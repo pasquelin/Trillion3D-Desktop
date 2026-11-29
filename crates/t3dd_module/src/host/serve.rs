@@ -447,14 +447,17 @@ impl ModuleHost {
         inputs: PrepareInputs,
         again: bool,
     ) -> Result<(), EngineError> {
+        let name = self.modules[place].present.name;
         if !again {
-            // A new life of the module: its handles carry its number.
-            self.lives = self.lives.saturating_add(1);
-            self.modules[place].instance = self.lives;
+            // A new life of the module: its handles carry its number, never given before.
+            let Some(next) = next_life(self.lives) else {
+                return Err(step_failed("prepare", name, &lives_exhausted(name)));
+            };
+            self.lives = next;
+            self.modules[place].instance = next;
         }
         let module = &mut self.modules[place];
         let instance = module.instance;
-        let name = module.present.name;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
             return Err(step_failed(
                 "prepare",
@@ -857,5 +860,40 @@ fn say_left_over(module: ModuleName, left: LeftOver) {
             count,
             kind
         );
+    }
+}
+
+/// The number of the life after `last`: `None` once it would reach `u32::MAX`, so that no
+/// number is ever given twice and a handle revoked never lives again. One comparison.
+fn next_life(last: u32) -> Option<u32> {
+    last.checked_add(1).filter(|&next| next < u32::MAX)
+}
+
+/// The error of a switch-on of `module` past the last number of a life.
+fn lives_exhausted(module: ModuleName) -> EngineError {
+    EngineError::new(
+        crate::codes::LIVES_EXHAUSTED,
+        t3dd_base::message!(
+            "the module {module} is not switched on: the host gave every number of a life it has",
+            module = module.0;
+            hint = "start the program again"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_life;
+
+    /// Each life takes the number after the last, rising; the one that would reach the last
+    /// number a life may have is refused, and stays refused: no number is given twice.
+    #[test]
+    fn a_life_number_is_never_reused() {
+        assert_eq!(next_life(0), Some(1));
+        assert_eq!(next_life(1), Some(2));
+        let last = u32::MAX - 1;
+        assert_eq!(next_life(last - 1), Some(last));
+        assert_eq!(next_life(last), None);
+        assert_eq!(next_life(u32::MAX), None);
     }
 }

@@ -107,6 +107,12 @@ t3dd_base::error_code!(
     pub OFFER_HELD = "module.offer_held"
 );
 
+t3dd_base::error_code!(
+    /// A switch-on refused: the host gave every number a life of a module may have, and never
+    /// gives one twice.
+    pub LIVES_EXHAUSTED = "module.lives_exhausted"
+);
+
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
     &FINGERPRINT_MISMATCH,
@@ -132,4 +138,5 @@ pub static ALL: &[&ErrorCode] = &[
     &OFFER_TWICE,
     &OFFER_ABSENT,
     &OFFER_HELD,
+    &LIVES_EXHAUSTED,
 ];
