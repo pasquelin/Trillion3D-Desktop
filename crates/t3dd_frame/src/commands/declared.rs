@@ -130,6 +130,9 @@ mod set {
         /// Its name.
         #[reflect(untrusted)]
         pub name: String,
+        /// Whether it is the main track: the one whose lots of service carry the service of the
+        /// settings.
+        pub main: bool,
         /// Its role: `authority`, `mirror`, `predicting` or `view`.
         #[reflect(trusted)]
         pub role: String,
@@ -207,10 +210,12 @@ mod set {
     }
 
     impl TrackEntry {
-        fn of(record: &TrackRecord) -> Self {
+        /// The entry of `record`, under a conductor whose main track is `main`.
+        fn of(record: &TrackRecord, main: Option<u16>) -> Self {
             Self {
                 track: u32::from(record.track),
                 name: name_of(record.name).to_owned(),
+                main: main == Some(record.track),
                 role: record.role.as_str().to_owned(),
                 authority: record.authority.map(u32::from),
                 group: record.group.map(u32::from),
@@ -428,7 +433,8 @@ mod set {
     #[reflect(name = "frame.status_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct StatusArgs {
-        /// Only this track, by its number or its name; every track when absent.
+        /// Only this track, by its number or its name; every track when absent, the main one
+        /// marked.
         #[reflect(length(1..=64))]
         pub track: Option<String>,
     }
@@ -448,7 +454,8 @@ mod set {
 
     /// State of the frame loop: each track, each output stage, and the conductor.
     ///
-    /// Per track: its role and group, whether it plays and since which step, its next step and
+    /// Every track when `track` is absent, the main track marked `main`; with `track`, that
+    /// track alone. Per track: its role and group, whether it plays and since which step, its next step and
     /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
     /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
     /// and in effect, its lots, and when its next step is due. Per stage: its images, the steps
@@ -468,10 +475,12 @@ mod set {
     fn frame_status(args: &StatusArgs, ctx: &ObserveCtx<'_>) -> Result<FrameStatus, CommandError> {
         let reader = reader_of(ctx)?;
         let conductor = conductor_of(&reader)?;
+        let main = conductor.main_track;
+        // Every track unless one is named: a group, or a preview beside the game, in one call.
         let mut tracks = Vec::new();
         match args.track.as_deref() {
-            Some(text) => tracks.push(TrackEntry::of(&find_track(&reader, text)?)),
-            None => reader.tracks(|record| tracks.push(TrackEntry::of(&record))),
+            Some(text) => tracks.push(TrackEntry::of(&find_track(&reader, text)?, main)),
+            None => reader.tracks(|record| tracks.push(TrackEntry::of(&record, main))),
         }
         let mut outputs = Vec::new();
         reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
@@ -572,7 +581,7 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<TrackEntry, CommandError> {
         let reader = reader_of(ctx)?;
-        conductor_of(&reader)?;
-        Ok(TrackEntry::of(&find_track(&reader, &args.track)?))
+        let main = conductor_of(&reader)?.main_track;
+        Ok(TrackEntry::of(&find_track(&reader, &args.track)?, main))
     }
 }

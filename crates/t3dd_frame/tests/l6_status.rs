@@ -196,6 +196,17 @@ fn status_says_role_group_and_state() {
                 .unwrap_or_else(|| panic!("the track {} is said", track.to_raw()))
         };
         let (one, two, three) = (entry(first), entry(second), entry(scene.born_paused));
+        // Every track is said, the main one marked: the first added with a main graph of
+        // service.
+        assert_eq!(status.tracks.len(), 3);
+        assert_eq!(
+            scene.rig.conductor.main_track(),
+            Some(first),
+            "the first track is main"
+        );
+        assert!(one.main);
+        assert!(!two.main);
+        assert!(!three.main);
         // Role and group: the two grouped tracks share their group, the third has none.
         assert_eq!(one.role, "authority");
         assert!(one.group.is_some());
