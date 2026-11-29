@@ -24,6 +24,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, system};
 
 use crate::track::{RATE, at, on, track_step};
@@ -516,5 +517,59 @@ fn a_duration_follows_a_change_of_rate() -> Outcome {
             "{before:?} to {after:?}"
         );
     }
+    Ok(())
+}
+
+/// The first step that starts at or after 100 ms once the step is fixed at the nominal rate
+/// from step 3, which starts at 30 ms: step 8, at 113.3 ms (step 7 starts at 96.7 ms).
+const AFTER_FAILED_AT: u64 = 8;
+
+/// The steps `failed_wait` ran at.
+static FAILED_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At its first run, asks to be called back 100 ms of simulated time on.
+#[system(module = "track_step")]
+fn failed_wait(mut wake: WakeAt<'_>) {
+    locked(&FAILED_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(TURNED_WAIT_NS);
+    }
+}
+
+/// A duration asked under a variable step; a variable step that fails; then a fixed step at the
+/// same step, whose anchor is the very anchor of the variable step that failed (its step, its
+/// instant, the nominal rate): the change of step mode alone turns the instant into the step it
+/// falls on, which the next deadline of the graph gives, and the system runs there.
+#[test]
+fn a_fixed_step_after_a_failed_variable_step_turns_the_instants_into_steps() -> Outcome {
+    let mut world = test_world()?;
+    for tick in 0..VARIABLE_BEFORE_FIXED {
+        track_step(
+            &mut world,
+            variable_at(tick, tick * EVEN_STEP_MS * NS_PER_MS),
+        )?;
+        world.run(&FAILED_WAIT)?;
+    }
+    let failed = variable_at(
+        VARIABLE_BEFORE_FIXED,
+        VARIABLE_BEFORE_FIXED * EVEN_STEP_MS * NS_PER_MS,
+    );
+    let start = world.version().0 + 1;
+    let step = VersionRange {
+        start: WorldVersion(start),
+        end: WorldVersion(start + 1),
+    };
+    world.open_step(step, failed)?;
+    world.abandon_step();
+    for tick in VARIABLE_BEFORE_FIXED..=AFTER_FAILED_AT {
+        track_step(&mut world, on(failed.anchor, tick))?;
+        assert_eq!(
+            world.next_deadline(GraphSlot::TESTS),
+            Some(TickIndex(AFTER_FAILED_AT)),
+            "at {tick}"
+        );
+        world.run(&FAILED_WAIT)?;
+    }
+    assert_eq!(*locked(&FAILED_RUNS), [0, AFTER_FAILED_AT]);
     Ok(())
 }
