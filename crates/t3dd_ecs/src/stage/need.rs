@@ -629,8 +629,8 @@ pub struct DeadlineCell {
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
 /// holds its three words of 8 bytes. A block of a power of two of bytes, aligned on its size,
 /// lies within one line of cache of any size from it up; every line of cache known is at least
-/// this long. The shared block of the cell of a system that asks to be called back grows from
-/// 40 to 64 bytes.
+/// this long. The shared block of the cell of a system that asks to be called back takes 64
+/// bytes: its two counts, then the cell on its own alignment.
 const DEADLINE_CELL_ALIGN_BYTES: usize = 32;
 
 // The attribute above cannot name the constant: the two must agree, and the words must fit.
