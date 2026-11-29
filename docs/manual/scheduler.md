@@ -74,7 +74,8 @@ prepares it itself. When the module is turned off, its enlistment goes with it.
 go on, and the journal says why), how many workers played it, and its longest play.
 `task.worker.list` shows the last priming each worker played and whether one waits for it;
 `task.status` counts the enlistments live and pending. The topics `task.priming.played` and
-`task.priming.failed` tell when an enlistment is played everywhere or fails. Under a full
+`task.priming.failed` tell when an enlistment is played everywhere or fails, a fault on a
+thread that plays it after it was told played included. Under a full
 load of images, a frame worker that never rests may not play it for a while: the enlistment
 stays `pending`, and nothing is wrong, only that worker may make its structure once, inside
 an image. The table of enlistments is made at start: `task.priming.max_entries` (8 by

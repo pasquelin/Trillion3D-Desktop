@@ -8,7 +8,7 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use loom::thread;
 
-use crate::atomics::{Explored, checker};
+use crate::atomics::{Explored, checker, phase_of};
 use crate::participant::{
     ASKED_TO_LEAVE, DEPARTURE_BITS, LEAVING, PRIMING_ASKED, STAYING, ask_priming_in,
     ask_to_leave_in, decide_to_leave_in, departure_of, keep_in, take_priming_request_in,
@@ -200,6 +200,46 @@ impl Case {
             self.content.store(held | FAULTED, Ordering::Release);
         })
     }
+}
+
+/// The pump tells a live case played everywhere while its task fails on a late thread: the
+/// fault is still to tell after both — reopened by the pump or by the failer, once — and the
+/// count of the ends untold holds it, one.
+#[test]
+fn a_fault_after_played_is_told_too() {
+    checker().check(|| {
+        let case = Case::live();
+        let untold = Arc::new(AtomicU32::new(1));
+        let pump = {
+            let (case, untold) = (Arc::clone(&case), Arc::clone(&untold));
+            thread::spawn(move || {
+                if case.words.tell_played(1) {
+                    untold.fetch_sub(1, Ordering::AcqRel);
+                    if case.words.reopen_if_failed(1) {
+                        untold.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+            })
+        };
+        if case.fail() && case.words.reopen_after_fault(1) {
+            untold.fetch_add(1, Ordering::AcqRel);
+        }
+        assert!(pump.join().is_ok());
+        assert!(
+            !case.words.is_told(1, phase_of(case.words.seen())),
+            "a fault after played left untold"
+        );
+        assert_eq!(
+            untold.load(Ordering::Acquire),
+            1,
+            "the fault not counted once"
+        );
+        assert_eq!(
+            case.words.tell_last(1),
+            Some(true),
+            "the fault told without its count"
+        );
+    });
 }
 
 /// The word of a case moves by number and phase: (a) a reader that copied the enlistment 1

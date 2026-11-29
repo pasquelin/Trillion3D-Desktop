@@ -157,6 +157,22 @@ const LONGEST_PLACE_BITS: u32 = 16;
 /// The mask of the participant in the longest play of a case.
 const LONGEST_PLACE_MASK: u64 = (1 << LONGEST_PLACE_BITS) - 1;
 
+/// Fixed (format): the low bits of the word of the ends told of a case that hold how far they
+/// are told; the number of the enlistment is above. Each mark of a number is above every mark
+/// of the numbers before it.
+const TOLD_BITS: u32 = 2;
+/// Fixed (structure): « played everywhere » told.
+const TOLD_PLAYED: u64 = 1;
+/// Fixed (structure): « played everywhere » told, then a fault kept: its end is to tell.
+const TOLD_REOPENED: u64 = 2;
+/// Fixed (structure): the last end told — a fault, or a withdrawal.
+const TOLD_LAST: u64 = 3;
+
+/// The mark of the ends of the enlistment `number` told as far as `stage`.
+const fn told_mark(number: u64, stage: u64) -> u64 {
+    (number << TOLD_BITS) | stage
+}
+
 /// The words of a case the protocol moves, over the atomics `A`: the hardware's in the engine,
 /// the model checker's in its models.
 pub(crate) struct CaseWords<A: Atomics = Hardware> {
@@ -164,7 +180,8 @@ pub(crate) struct CaseWords<A: Atomics = Hardware> {
     word: A::U64,
     /// The longest play, in nanoseconds above, its participant below: the larger kept.
     longest: A::U64,
-    /// The highest number whose end (played everywhere, failed, or withdrawn) is told.
+    /// How far the ends of its enlistment are told (`told_mark`): played everywhere, then a
+    /// fault, or a withdrawal; the larger kept.
     told: A::U64,
 }
 
@@ -251,21 +268,65 @@ impl<A: Atomics> CaseWords<A> {
         true
     }
 
-    /// Marks the end of the enlistment `number` told: whether it was not yet, so that each end
-    /// is counted once, by the first to mark it.
-    pub(crate) fn tell(&self, number: u64) -> bool {
-        self.told.fetch_max(number, Ordering::AcqRel) < number
+    /// Marks the end « played everywhere » of the enlistment `number` told: whether it was not
+    /// yet — the first to mark it gives its count of untold ends back. A fault kept since is
+    /// seen by `reopen_if_failed`, or by its failer (`reopen_after_fault`).
+    pub(crate) fn tell_played(&self, number: u64) -> bool {
+        self.told
+            .fetch_max(told_mark(number, TOLD_PLAYED), Ordering::AcqRel)
+            < told_mark(number, TOLD_PLAYED)
     }
 
-    /// Whether the end of the enlistment `number` is told already.
-    pub(crate) fn is_told(&self, number: u64) -> bool {
-        self.told.load(Ordering::Acquire) >= number
+    /// Marks the last end of the enlistment `number` told — its fault, or its withdrawal:
+    /// `None` when it was told already; otherwise whether a count of untold ends is given back,
+    /// which is not the case when only « played » was told and no fault reopened it.
+    pub(crate) fn tell_last(&self, number: u64) -> Option<bool> {
+        let held = self
+            .told
+            .fetch_max(told_mark(number, TOLD_LAST), Ordering::AcqRel);
+        (held < told_mark(number, TOLD_LAST)).then_some(held != told_mark(number, TOLD_PLAYED))
+    }
+
+    /// After `tell_played`, a barrier, then the word read: a fault kept since the case was read
+    /// live reopens its end, so that the fault is told too. Whether it did: one end more to
+    /// tell. Facing `reopen_after_fault`, one of the two sees the other.
+    pub(crate) fn reopen_if_failed(&self, number: u64) -> bool {
+        A::fence(Ordering::SeqCst);
+        self.seen() != word(number, LIVE) && self.reopen(number)
+    }
+
+    /// After a fault kept, a barrier: an enlistment told played already is reopened, so that
+    /// its fault is told too. Whether it did: one end more to tell.
+    pub(crate) fn reopen_after_fault(&self, number: u64) -> bool {
+        A::fence(Ordering::SeqCst);
+        self.reopen(number)
+    }
+
+    /// Reopens the end of the enlistment `number` told played only: whether it did.
+    fn reopen(&self, number: u64) -> bool {
+        self.told
+            .compare_exchange(
+                told_mark(number, TOLD_PLAYED),
+                told_mark(number, TOLD_REOPENED),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Whether every end of the enlistment `number` in phase `phase` is told already: its last
+    /// one, or « played » while it is still live.
+    pub(crate) fn is_told(&self, number: u64, phase: u64) -> bool {
+        let told = self.told.load(Ordering::Acquire);
+        told >= told_mark(number, TOLD_LAST)
+            || (phase == LIVE && told == told_mark(number, TOLD_PLAYED))
     }
 
     /// Frees the case of the enlistment `number`, live or failed; a fault being written is
-    /// waited out (a few writes). Its end is marked told first. Whether its end was untold.
+    /// waited out (a few writes). Its last end is marked told first. Whether a count of untold
+    /// ends is given back.
     pub(crate) fn retire(&self, number: u64) -> bool {
-        let untold = self.tell(number);
+        let untold = self.tell_last(number) == Some(true);
         let mut wait = Backoff::default();
         let mut now = self.seen();
         loop {
@@ -381,7 +442,10 @@ pub(crate) struct PrimingTable {
     enlisting: Mutex<u64>,
     /// The highest number published: every enlistment up to it is past its writing.
     published: AtomicU64,
-    /// The enlistments whose end the pump of the topics has not told: read alone when none.
+    /// The ends of the enlistments the pump of the topics has not told — played everywhere, a
+    /// fault, a fault after played — read alone when none. Each end is counted up before it can
+    /// be told; a count given back by one thread while another counts up may leave it off for a
+    /// moment, which costs one walk of the table, never an end untold.
     untold: AtomicU32,
     /// Tests only: the reads made for priming beyond the word of a departure and the number a
     /// birth or an attach reads.
@@ -631,6 +695,10 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
             }),
         );
     }) {
+        // Told played already, its fault is one end more to tell.
+        if case.words.reopen_after_fault(number) {
+            shared.priming.untold.fetch_add(1, Ordering::AcqRel);
+        }
         let fault = if panicked {
             TaskError::PrimingPanicked
         } else {
@@ -742,7 +810,7 @@ fn each_reading(shared: &Shared, untold_only: bool, mut each: impl FnMut(&Primin
             continue;
         }
         let number = generation_of(now);
-        if untold_only && case.words.is_told(number) {
+        if untold_only && case.words.is_told(number, phase_of(now)) {
             continue;
         }
         let Some(content) = copy_cell(&case.content) else {
@@ -814,30 +882,42 @@ pub(crate) fn tell_ends(shared: &Shared, mut tell: impl FnMut(PrimingEnd)) {
             reading.content.kind.name,
             reading.number,
         );
-        let end = match reading.state {
-            PrimingState::Played => PrimingEnd::Played {
-                module,
-                task,
-                number,
-                workers: reading.played,
-            },
+        match reading.state {
+            PrimingState::Played => {
+                if case.words.tell_played(number) {
+                    table.untold.fetch_sub(1, Ordering::AcqRel);
+                    tell(PrimingEnd::Played {
+                        module,
+                        task,
+                        number,
+                        workers: reading.played,
+                    });
+                    // A fault kept since the reading is told at a later call.
+                    if case.words.reopen_if_failed(number) {
+                        table.untold.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+            }
             PrimingState::Failed {
                 code,
                 participant,
                 panicked,
-            } => PrimingEnd::Failed {
-                module,
-                task,
-                number,
-                code,
-                participant: participant.0,
-                panicked,
-            },
-            PrimingState::Pending { .. } => return,
-        };
-        if case.words.tell(number) {
-            table.untold.fetch_sub(1, Ordering::AcqRel);
-            tell(end);
+            } => {
+                if let Some(counted) = case.words.tell_last(number) {
+                    if counted {
+                        table.untold.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    tell(PrimingEnd::Failed {
+                        module,
+                        task,
+                        number,
+                        code,
+                        participant: participant.0,
+                        panicked,
+                    });
+                }
+            }
+            PrimingState::Pending { .. } => {}
         }
     });
 }

@@ -435,6 +435,164 @@ fn a_failed_priming_is_reported_and_retired() {
     });
 }
 
+fn fail_late(payload: TaskPayload) -> Result<(), ErrorCode> {
+    note_play(payload);
+    let made = u64::try_from(plays(payload.0[0]).len()).unwrap_or(u64::MAX);
+    if made > payload.0[1] {
+        Err(TEST_FAULT)
+    } else {
+        Ok(())
+    }
+}
+
+/// Records its play, then gives a fault once its tag was played more times than the second
+/// word of its payload allows.
+static FAILING_LATE: PrimingKind = PrimingKind {
+    name: "test.failing_late",
+    run: fail_late,
+};
+
+/// Enlists `FAILING_LATE` tagged `tag`, played `allowed` times before it fails.
+fn enlist_failing_late(scheduler: &Scheduler, tag: u64, allowed: u64) -> Priming {
+    scheduler
+        .enlist_priming(PrimingSpec {
+            payload: TaskPayload([tag, allowed, 0, 0]),
+            ..spec(&FAILING_LATE, tag)
+        })
+        .unwrap_or_else(|error| panic!("enlisted: {error}"))
+}
+
+/// The ends of priming a test reads: a registry subscribed to `task.priming.played` and
+/// `task.priming.failed`, and their pump.
+struct Ends {
+    registry: Registry,
+    played: TopicId,
+    failed: TopicId,
+    sorter: t3dd_command::EventSorter,
+    events: TaskEvents,
+}
+
+impl Ends {
+    fn new(scheduler: &Arc<Scheduler>) -> Self {
+        let registry = registry(Some(scheduler));
+        let told = topics(&registry, &["task.priming.played", "task.priming.failed"]);
+        assert!(registry.subscribe(SourceId::live(23), &told).is_some());
+        let Some(sorter) = registry.event_sorter() else {
+            panic!("the sorter of the registry");
+        };
+        let events = TaskEvents::new(&registry, scheduler);
+        Self {
+            played: told[0],
+            failed: told[1],
+            sorter,
+            events,
+            registry,
+        }
+    }
+
+    /// Pumps the topics once: the ends told.
+    fn observe(&mut self, scheduler: &Scheduler) -> u32 {
+        self.events.observe(&self.registry, scheduler)
+    }
+
+    /// The words of every end of `topic` told so far.
+    fn told(&mut self, topic: TopicId) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+        payloads(&self.registry, &mut self.sorter, topic)
+    }
+
+    /// The number `task.priming.list` gives the enlistment of the task `name`.
+    fn number_of(&self, name: &str) -> u64 {
+        let list: PrimingList = result(&self.registry, "task.priming.list", "{}");
+        list.primings
+            .iter()
+            .find(|entry| entry.task == name)
+            .map_or(0, |entry| entry.number)
+    }
+
+    /// `priming`, played everywhere and told so, fails after on a thread `fail` makes play it:
+    /// its fault is told once, on `task.priming.failed`, with its number.
+    fn fault_after_played_is_told(
+        &mut self,
+        scheduler: &Scheduler,
+        priming: &Priming,
+        fail: impl FnOnce(),
+    ) {
+        assert!(played(priming));
+        let number = self.number_of(FAILING_LATE.name);
+        assert_eq!(self.observe(scheduler), 1, "played, told");
+        fail();
+        assert!(until(|| matches!(
+            priming.state(),
+            PrimingState::Failed { .. }
+        )));
+        assert_eq!(self.observe(scheduler), 1, "the fault after played, told");
+        assert_eq!(self.observe(scheduler), 0, "told once");
+        let failed = self.told(self.failed);
+        let [words] = &failed[..] else {
+            panic!("one fault told: {failed:?}");
+        };
+        assert_eq!(
+            words[..3],
+            [name_head(MODULE.0), name_head(FAILING_LATE.name), number]
+        );
+        assert_eq!(self.told(self.played).len(), 1);
+    }
+}
+
+#[test]
+fn a_fault_on_the_main_thread_after_played_is_told() {
+    within(|| {
+        let scheduler = start(&workers(1, 1), &one_level(8));
+        let mut ends = Ends::new(&scheduler);
+        let mut main = scheduler
+            .attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)
+            .unwrap_or_else(|error| panic!("{error}"));
+        // The two workers play it; the main thread, not counted while workers exist, third.
+        let priming = enlist_failing_late(&scheduler, tag(), 2);
+        ends.fault_after_played_is_told(&scheduler, &priming, || {
+            let _ = main.pump(NanoDuration(u64::MAX));
+        });
+        drop(main);
+    });
+}
+
+#[test]
+fn a_fault_on_a_worker_added_after_played_is_told() {
+    within(|| {
+        let topology = one_level(8);
+        let mut config = workers(1, 1);
+        let scheduler = start(&config, &topology);
+        let mut ends = Ends::new(&scheduler);
+        let priming = enlist_failing_late(&scheduler, tag(), 2);
+        ends.fault_after_played_is_told(&scheduler, &priming, || {
+            config.frame_workers = Count::Set(2);
+            if let Err(error) = scheduler.apply(&config, &topology) {
+                panic!("{error}");
+            }
+        });
+    });
+}
+
+#[test]
+fn a_fault_on_the_first_thread_attached_to_a_threadless_host_is_told() {
+    within(|| {
+        let scheduler = match Scheduler::start_with(&quiet(), &one_level(4), Box::new(NoThreads)) {
+            Ok(scheduler) => Arc::new(scheduler),
+            Err(error) => panic!("{error}"),
+        };
+        let mut ends = Ends::new(&scheduler);
+        // No thread counted: played at once, by none.
+        let priming = enlist_failing_late(&scheduler, tag(), 0);
+        assert_eq!(priming.state(), PrimingState::Played);
+        ends.fault_after_played_is_told(&scheduler, &priming, || {
+            let me = scheduler
+                .attach_current_thread(AttachedRole::Participant("caller"), CoreOccupancy::Sleeping)
+                .unwrap_or_else(|error| panic!("{error}"));
+            drop(me);
+        });
+    });
+}
+
 #[test]
 fn a_panicking_priming_is_caught() {
     within(|| {
