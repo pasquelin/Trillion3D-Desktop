@@ -58,10 +58,7 @@ macro_rules! refusal {
     };
 }
 
-refusal!(
-    ARGUMENT,
-    "the host takes these arguments only: --project <folder>, --set <name>=<value>, --settings-file <path>, --fact <name>=<value>, --grant <scopes>"
-);
+refusal!(ARGUMENT, "correct the argument the message names");
 refusal!(
     TWICE,
     "two crates declare the same setting: rename one of them"

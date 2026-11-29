@@ -55,8 +55,8 @@ pub use author::{
     new_settings_file, parse_settings_file, schema_directive,
 };
 pub use command_line::{
-    ArgumentError, CommandLineRead, SettingsFileArgument, SettingsFileFormat, read_command_line,
-    settings_file_format,
+    ArgumentError, CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, SettingsFileArgument,
+    SettingsFileFormat, flag_value, read_command_line, settings_file_format,
 };
 #[cfg(feature = "author-files")]
 pub use merge::{MergeConflict, MergeOutcome, merge3};

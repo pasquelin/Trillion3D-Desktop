@@ -3,7 +3,9 @@
 //! reader of the registry (`t3dd_settings::file::read_command_line`). Any other argument is
 //! refused, named: nothing is ignored in silence.
 
-use t3dd_settings::file::{CommandLineRead, read_command_line};
+use t3dd_settings::file::{
+    CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, flag_value, read_command_line,
+};
 use t3dd_settings::{CommandLineSetting, DeclIndex, EntryValue, RegistrySettings, SettingValue};
 
 use super::error::{self, EngineError};
@@ -14,7 +16,7 @@ const PROJECT_FLAG: &str = "--project";
 /// The flag of the scopes granted to the connection of an agent.
 const GRANT_FLAG: &str = "--grant";
 /// The flags the registry reads.
-const REGISTRY_FLAGS: &[&str] = &["--set", "--fact", "--settings-file"];
+const REGISTRY_FLAGS: &[&str] = &[SET_FLAG, FACT_FLAG, FILE_FLAG];
 /// The setting `--project` gives.
 const PROJECT_SETTING: &str = "engine.project_dir";
 
@@ -24,17 +26,6 @@ pub struct Launched {
     pub read: CommandLineRead,
     /// The scopes `--grant` gives.
     pub grants: LaunchGrants,
-}
-
-/// The value of `argument` when it is `flag`: `Some(None)` for the flag alone, its value next;
-/// `Some(Some(value))` for `flag=value`.
-fn flag_value<'a>(argument: &'a str, flag: &str) -> Option<Option<&'a str>> {
-    let rest = argument.strip_prefix(flag)?;
-    if rest.is_empty() {
-        Some(None)
-    } else {
-        rest.strip_prefix('=').map(Some)
-    }
 }
 
 /// Reads `arguments`, the program's name left out, with the names of the settings of `index`.
@@ -95,7 +86,9 @@ pub fn read_arguments(
             }
             None => {
                 return Err(error::argument(format!(
-                    "argument {rank}, `{argument}`, is not an argument of the host"
+                    "argument {rank}, `{argument}`, is not an argument of the host, which takes \
+                     {PROJECT_FLAG} <folder>, {SET_FLAG} <name>=<value>, {FILE_FLAG} <path>, \
+                     {FACT_FLAG} <name>=<value> and {GRANT_FLAG} <scopes>"
                 )));
             }
         }

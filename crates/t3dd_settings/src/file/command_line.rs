@@ -21,11 +21,11 @@ use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
 
 /// The flag of a value of the session.
-const SET_FLAG: &str = "--set";
+pub const SET_FLAG: &str = "--set";
 /// The flag of a fact given (development).
-const FACT_FLAG: &str = "--fact";
+pub const FACT_FLAG: &str = "--fact";
 /// The flag of a file of settings for the session.
-const FILE_FLAG: &str = "--settings-file";
+pub const FILE_FLAG: &str = "--settings-file";
 /// The fact of the levels of cores, the one fact that is no scalar: an array of objects, one
 /// per level (`docs/design/reglages.md`, amendment 19, point 36).
 const LEVELS_FACT: &str = "cpu.levels";
@@ -178,7 +178,7 @@ pub fn read_command_line(
 
 /// The value of `argument` when it is `flag`: `Some(None)` for the flag alone, its value
 /// following; `Some(Some(value))` for `flag=value`.
-fn flag_value<'a>(argument: &'a str, flag: &str) -> Option<Option<&'a str>> {
+pub fn flag_value<'a>(argument: &'a str, flag: &str) -> Option<Option<&'a str>> {
     let rest = argument.strip_prefix(flag)?;
     if rest.is_empty() {
         return Some(None);
