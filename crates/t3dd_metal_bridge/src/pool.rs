@@ -79,14 +79,18 @@ enum Origin {
     Background,
 }
 
-impl Origin {
-    /// The origin of a pool made for the reservoir `which`.
-    fn of(which: Reservoir) -> Self {
-        match which {
-            Reservoir::Spare => Self::Spare,
-            Reservoir::Background => Self::Background,
-        }
-    }
+/// One reservoir of a family, as its growth reads it.
+struct ReservoirOf<'f> {
+    /// Its pools.
+    pools: &'f ArrayQueue<CommandPool>,
+    /// The pools it made so far.
+    made: &'f AtomicUsize,
+    /// Its refusals since the last service point.
+    refused: &'f AtomicUsize,
+    /// The bound of its growth.
+    bound: usize,
+    /// Where a pool made for it goes back.
+    origin: Origin,
 }
 
 /// The two reservoirs of one family, its counts, and its bounds.
@@ -100,23 +104,6 @@ struct Family {
     /// The refusals since the last service point, which grows the reservoir by them.
     spare_refused: AtomicUsize,
     background_refused: AtomicUsize,
-}
-
-impl Family {
-    /// The reservoir `which`, the pools it made and its refusals since the last service point.
-    fn reservoir(
-        &self,
-        which: Reservoir,
-    ) -> (&ArrayQueue<CommandPool>, &AtomicUsize, &AtomicUsize) {
-        match which {
-            Reservoir::Spare => (&self.spare, &self.spare_made, &self.spare_refused),
-            Reservoir::Background => (
-                &self.background,
-                &self.background_made,
-                &self.background_refused,
-            ),
-        }
-    }
 }
 
 /// The reservoirs of a device, shared by the device and every pool taken from them.
@@ -210,15 +197,35 @@ impl PoolHome {
         device: &BridgeDevice,
         queue: NativeQueue,
     ) -> Result<(), BridgeError> {
-        let (reservoir, made, _) = family.reservoir(which);
+        let reservoir = self.reservoir(family, which);
         let pool = device.ready_pool(queue)?;
         if !device.timelines().owes_nothing(queue) {
-            made.fetch_add(1, Ordering::Relaxed);
-            self.send_back(pool, Origin::of(which));
-        } else if reservoir.push(pool).is_ok() {
-            made.fetch_add(1, Ordering::Relaxed);
+            reservoir.made.fetch_add(1, Ordering::Relaxed);
+            self.send_back(pool, reservoir.origin);
+        } else if reservoir.pools.push(pool).is_ok() {
+            reservoir.made.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
+    }
+
+    /// The reservoir `which` of `family`: the one match on the sort of a reservoir.
+    fn reservoir<'f>(&self, family: &'f Family, which: Reservoir) -> ReservoirOf<'f> {
+        match which {
+            Reservoir::Spare => ReservoirOf {
+                pools: &family.spare,
+                made: &family.spare_made,
+                refused: &family.spare_refused,
+                bound: self.spare_bound,
+                origin: Origin::Spare,
+            },
+            Reservoir::Background => ReservoirOf {
+                pools: &family.background,
+                made: &family.background_made,
+                refused: &family.background_refused,
+                bound: self.background_bound,
+                origin: Origin::Background,
+            },
+        }
     }
 
     fn family(&self, queue: NativeQueue) -> Option<&Family> {
@@ -272,13 +279,11 @@ impl PoolHome {
     /// Grows the reservoir `which` of `family` by its refusals since the last service point, up
     /// to its bound.
     fn grow(&self, family: &Family, which: Reservoir, device: &BridgeDevice, queue: NativeQueue) {
-        let (_, made, refused) = family.reservoir(which);
-        let bound = match which {
-            Reservoir::Spare => self.spare_bound,
-            Reservoir::Background => self.background_bound,
-        };
-        let asked = refused.swap(0, Ordering::Relaxed);
-        let room = bound.saturating_sub(made.load(Ordering::Relaxed));
+        let reservoir = self.reservoir(family, which);
+        let asked = reservoir.refused.swap(0, Ordering::Relaxed);
+        let room = reservoir
+            .bound
+            .saturating_sub(reservoir.made.load(Ordering::Relaxed));
         for _ in 0..asked.min(room) {
             if self.add(family, which, device, queue).is_err() {
                 return;
