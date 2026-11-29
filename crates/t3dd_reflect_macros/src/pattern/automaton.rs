@@ -316,7 +316,10 @@ fn build(program: &Program) -> Result<Raw, PatternError> {
         Ok(row)
     };
     let starting = builder.close(&[0], true, false);
-    let start = rank_of(Builder::state_of(starting, Vec::new(), true), &mut unwritten)?;
+    let start = rank_of(
+        Builder::state_of(starting, Vec::new(), true),
+        &mut unwritten,
+    )?;
     let mut next = Vec::new();
     for special in [DEAD_ROW, FOUND_ROW] {
         next.extend(std::iter::repeat_n(special, stride));
