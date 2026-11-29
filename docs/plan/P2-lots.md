@@ -15,15 +15,17 @@ Décision du mainteneur : **la fenêtre d'abord**. Ce chemin passe avant tout au
 | 1 | `frame-L3b` | P1 | — | corrections du troisième tour faites (`7edb87f4`, `develop` repris) ; quatrième tour en cours ; puis conformité finale, contrôle complet, fusion |
 | 1 | `core-L7a` | P1 | — | **fusionné** le 2026-11-29 (`5e1afcf7`) |
 | 1 | `metal-pont-L1` | P2 | — | second tour de relecture rendu et corrigé en partie (`7bfcce50`) ; un auteur de relais code les trois règles du design et la règle du tableau d'envoi ; puis troisième tour |
+| 1 | `tasks-amorcage` (la préparation de chaque fil avant son premier travail) | P1 | — | né le 2026-11-29 (`ordonnanceur.md` amendement 29) ; conformité de l'amendement en cours, puis auteur |
 | 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | écrit ; premier tour de relecture rendu (aucun grave, huit moyens) ; les neuf points du design tranchés ; un auteur corrige d'abord le contrat, d'où partent `gpu-L1` et `entrees-L1` |
 | 2 | `frame-L4` | P1 | `frame-L3b` | écrit (`60b1971e`), auteur neuf après `frame-L3b` |
 | 3 | `gpu-L1` | P2 | `core-L6` | pas lancé |
 | 3 | `entrees-L1` | P2 | `core-L6` | pas lancé |
 | 3 | `commandes-L3` (le lien entre processus) | P1 | `core-L6` | pas lancé |
 | 3 | `frame-demande-image` | P2 | `frame-L3b`, `frame-L4` | pas lancé |
+| 3 | `modules-amorcage` | P1 | `core-L6`, `tasks-amorcage` | pas lancé |
 | 4 | `gpu-L2` | P2 | `gpu-L1` | pas lancé |
 | 4 | `core-L7b` (le reste de la façade) | P1 | `core-L7a`, `core-L6`, `commandes-L3`, `frame-L3b` | pas lancé |
-| 5 | `gpu-L3` (la mire, en fichier image) | P2 | `gpu-L2`, `frame-demande-image` ; l'amendement d'`ordonnanceur.md` « une tâche d'amorçage par worker » | pas lancé |
+| 5 | `gpu-L3` (la mire, en fichier image) | P2 | `gpu-L2`, `frame-demande-image` ; `tasks-amorcage`, `modules-amorcage` | pas lancé |
 | 5 | `facade-fil-principal` | P2 | `core-L7b` | pas lancé |
 | 6 | `gpu-L4` | P2 | `gpu-L3` | pas lancé |
 | 6 | `fenetre-L1` | P2 | `entrees-L1`, `facade-fil-principal` | pas lancé |
@@ -53,7 +55,7 @@ Deux jalons visibles avant la fenêtre : la mire écrite dans un fichier image p
   jusqu'à un tour propre, conformité finale, contrôles, fusion dans `develop`.
 - Une dépendance externe qui n'est pas déjà sur la machine ne se télécharge qu'avec l'accord
   du mainteneur : l'auteur travaille hors ligne et s'arrête s'il en manque une.
-- **À écrire par l'agent qui conduit, avant le premier lot de `t3dd_gpu` qui encode** (`gpu.md` §13.6, amendement 1 ligne 28) : l'amendement d'`ordonnanceur.md` « une tâche d'amorçage par worker » (lancer une fois, hors image, une tâche donnée sur chaque worker de frame et de service, et sur tout worker ajouté en marche avant qu'il reçoive du travail). La crate-frontière Metal n'en dépend pas : elle offre la fonction d'amorçage, que son appelant lance.
+- **À écrire par l'agent qui conduit, avant le premier lot de `t3dd_gpu` qui encode** (`gpu.md` §13.6, amendement 1 ligne 28) : l'amendement d'`ordonnanceur.md` « une tâche d'amorçage par worker » (lancer une fois, hors image, une tâche donnée sur chaque worker de frame et de service, et sur tout worker ajouté en marche avant qu'il reçoive du travail). La crate-frontière Metal n'en dépend pas : elle offre la fonction d'amorçage, que son appelant lance. **Écrit le 2026-11-29** : `ordonnanceur.md` amendement 29 et `core.md` amendement 25 point 54 ; lots `tasks-amorcage` et `modules-amorcage` ; reste à dire dans `gpu.md` que l'inscription se fait à la préparation du module, pas à son installation.
 - **Reste à écrire par l'agent qui conduit** (`gpu.md` §13.6), chacun avant le lot qui en dépend : l'amendement « choix de la version d'un nœud » d'`ordonnanceur.md` (avant `offload-L1`) ; l'entrée de `deny.toml` qui refuse `ash` tant que `tracel-ash` sert (au premier lot de `t3dd_vulkan_bridge`). Fait le 2026-11-27 : la ligne `offload` de la table des modules (`core.md` amendement 26). Fait le 2026-11-29 : l'amendement « réouverture en cascade » (`core.md` amendement 25 point 27, lot `modules-reouverture`).
 - **Versé le 2026-11-29, à la validation de `presentation.md`** (DEC-251 ; son §13.6) : `frame.md` amendement 13 points 111 à 114 ; `core.md` amendement 25 points 23 à 27 ; `reglages.md` amendement 20 point 12 ; `commandes.md` amendement 37 point 34 ; le seuil de C-7 dans `docs/regles/05-criteres-chiffres.md` ; la liaison d'OpenXR est à l'amendement 7 de `gpu.md`. `libudev` (LGPL, bibliothèque du système liée au lancement par gilrs sous Linux), admise par DEC-251, se dit au rapport de P2.
 - **À porter aux designs de P2 pas encore écrits** (`presentation.md` §13.6), chacun avant son premier lot : `render-graph.md` : nommer le bloc de la caméra **par son adresse** dans l'anneau d'envoi, jamais par une copie faite à l'enregistrement ; poser dans le graphe de l'image le nœud du verrou juste avant `SubmitTask` et le nœud de l'avis juste après ; la marge de bord de la reprojection agrandit l'image rendue. `renderer.md` : lire la caméra par cette adresse, dans toute passe qui la lit. `shaders-et-pipelines.md` : compiler au chargement les variantes de la passe finale (une par profil de sortie) et le noyau du verrou par la carte graphique (C-3).
