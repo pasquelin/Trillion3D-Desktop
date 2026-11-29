@@ -25,11 +25,12 @@ use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use crate::atomics::{
     AtomicWord, Atomics, Backoff, CountingWord, Hardware, generation_of, phase_of, word,
 };
+use crate::diagnostics::wide;
 use crate::fixed::TaskPayload;
 use crate::participant::{
     LEAVING, Occupant, ParticipantIndex, ParticipantSlot, Scheduler, Shared, TaskError,
-    ask_priming_in, codes, departure_of, lock, put_cell, take_priming_request_in,
-    unpark_participant,
+    ask_priming_in, codes, copy_cell, departure_of, lock, priming_asked, put_cell,
+    take_priming_request_in, unpark_participant,
 };
 
 /// What a priming task runs: a name, for the diagnostics, and a compiled function, given the
@@ -153,6 +154,8 @@ const FAILED: u64 = 4;
 /// duration, in nanoseconds, is above. The participants stay far below (`task.max_participants`
 /// and `task.attached_participants_max` at their highest).
 const LONGEST_PLACE_BITS: u32 = 16;
+/// The mask of the participant in the longest play of a case.
+const LONGEST_PLACE_MASK: u64 = (1 << LONGEST_PLACE_BITS) - 1;
 
 /// The words of a case the protocol moves, over the atomics `A`: the hardware's in the engine,
 /// the model checker's in its models.
@@ -254,6 +257,11 @@ impl<A: Atomics> CaseWords<A> {
         self.told.fetch_max(number, Ordering::AcqRel) < number
     }
 
+    /// Whether the end of the enlistment `number` is told already.
+    pub(crate) fn is_told(&self, number: u64) -> bool {
+        self.told.load(Ordering::Acquire) >= number
+    }
+
     /// Frees the case of the enlistment `number`, live or failed; a fault being written is
     /// waited out (a few writes). Its end is marked told first. Whether its end was untold.
     pub(crate) fn retire(&self, number: u64) -> bool {
@@ -288,7 +296,7 @@ impl<A: Atomics> CaseWords<A> {
     /// Keeps the play of `nanos` on participant `place` when it is the longest.
     pub(crate) fn note_play(&self, nanos: u64, place: usize) {
         let held = nanos.min(u64::MAX >> LONGEST_PLACE_BITS);
-        let place = u64::try_from(place).unwrap_or(u64::MAX) & ((1 << LONGEST_PLACE_BITS) - 1);
+        let place = wide(place) & LONGEST_PLACE_MASK;
         self.longest
             .fetch_max((held << LONGEST_PLACE_BITS) | place, Ordering::Relaxed);
     }
@@ -299,7 +307,7 @@ impl<A: Atomics> CaseWords<A> {
         (longest != 0).then(|| {
             (
                 NanoDuration(longest >> LONGEST_PLACE_BITS),
-                usize::try_from(longest & ((1 << LONGEST_PLACE_BITS) - 1)).unwrap_or(0),
+                usize::try_from(longest & LONGEST_PLACE_MASK).unwrap_or(0),
             )
         })
     }
@@ -411,12 +419,6 @@ impl PrimingTable {
     fn looked(&self) {
         #[cfg(test)]
         self.looks.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// A copy of the content of `case`, waiting out a writer: for a case not live (failed),
-    /// or for a reading off the image.
-    fn content_of(case: &PrimingCase) -> Option<Content> {
-        crate::participant::copy_cell(&case.content)
     }
 }
 
@@ -598,38 +600,36 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
             place
         );
     }
-    let fault = match ran {
+    let (code, panicked) = match ran {
         Ok(Ok(())) => return,
-        Ok(Err(code)) => TaskError::PrimingFailed { code },
+        Ok(Err(code)) => (code, false),
         Err(_) => {
             // The stack the hook kept for the panic is not a node's: let go.
             drop(crate::diagnostics::take_panic_stack());
+            (codes::PRIMING_PANICKED, true)
+        }
+    };
+    let fault = Fault {
+        code,
+        participant: place,
+        panicked,
+    };
+    // The case still holds the content played: nothing writes it while it is live. The readers
+    // hold it for one copy, waited out.
+    if case.words.fail(number, || {
+        put_cell(
+            &case.content,
+            Some(Content {
+                fault: Some(fault),
+                ..content
+            }),
+        );
+    }) {
+        let fault = if panicked {
             TaskError::PrimingPanicked
-        }
-    };
-    let panicked = fault == TaskError::PrimingPanicked;
-    let code = match fault {
-        TaskError::PrimingFailed { code } => code,
-        _ => codes::PRIMING_PANICKED,
-    };
-    let kept = case.words.fail(number, || {
-        let mut wait = Backoff::default();
-        loop {
-            // The readers hold the case for one copy.
-            if let Ok(mut held) = case.content.try_borrow_mut() {
-                if let Some(held) = held.as_mut() {
-                    held.fault = Some(Fault {
-                        code,
-                        participant: place,
-                        panicked,
-                    });
-                }
-                return;
-            }
-            wait.snooze();
-        }
-    });
-    if kept {
+        } else {
+            TaskError::PrimingFailed { code }
+        };
         t3dd_journal::journal!(
             error,
             "task",
@@ -697,7 +697,7 @@ fn state_counted(shared: &Shared, at: usize, number: u64) -> (PrimingState, u32,
             // Its fault is being written: a few writes.
             FAILING => wait.snooze(),
             FAILED => {
-                let fault = PrimingTable::content_of(case).and_then(|content| content.fault);
+                let fault = copy_cell(&case.content).and_then(|content| content.fault);
                 if case.words.seen() == now {
                     return (fault.map_or(NOT_IN_TABLE, failed), 0, 0);
                 }
@@ -727,15 +727,19 @@ struct Reading {
     longest: Option<(NanoDuration, usize)>,
 }
 
-/// Each enlistment in the table, live or failed, with its state, given to `each`.
-fn each_reading(shared: &Shared, mut each: impl FnMut(&PrimingCase, Reading)) {
+/// Each enlistment in the table, live or failed, with its state, given to `each`; with
+/// `untold_only`, those whose end is told already are passed over before any copy or count.
+fn each_reading(shared: &Shared, untold_only: bool, mut each: impl FnMut(&PrimingCase, Reading)) {
     for (at, case) in shared.priming.cases.iter().enumerate() {
         let now = case.words.seen();
         if !matches!(phase_of(now), LIVE | FAILING | FAILED) {
             continue;
         }
         let number = generation_of(now);
-        let Some(content) = PrimingTable::content_of(case) else {
+        if untold_only && case.words.is_told(number) {
+            continue;
+        }
+        let Some(content) = copy_cell(&case.content) else {
             continue;
         };
         let (state, played, awaited) = state_counted(shared, at, number);
@@ -760,7 +764,7 @@ fn each_reading(shared: &Shared, mut each: impl FnMut(&PrimingCase, Reading)) {
 pub(crate) fn status(shared: &Shared) -> (u32, u32) {
     let mut live = 0;
     let mut pending = 0;
-    each_reading(shared, |_, reading| match reading.state {
+    each_reading(shared, false, |_, reading| match reading.state {
         PrimingState::Played => live += 1,
         PrimingState::Pending { .. } => {
             live += 1;
@@ -792,13 +796,13 @@ pub(crate) enum PrimingEnd {
 }
 
 /// Gives `tell` each end not told yet, once: the read of a counter when none waits; otherwise
-/// a walk of the table, and of the places for each enlistment pending. Off the image.
+/// a walk of the table, and of the places for each enlistment not told. Off the image.
 pub(crate) fn tell_ends(shared: &Shared, mut tell: impl FnMut(PrimingEnd)) {
     let table = &shared.priming;
     if table.untold.load(Ordering::Acquire) == 0 {
         return;
     }
-    each_reading(shared, |case, reading| {
+    each_reading(shared, true, |case, reading| {
         let (module, task, number) = (
             reading.content.module,
             reading.content.kind.name,
@@ -874,15 +878,10 @@ pub struct PrimingList {
     pub primings: Vec<PrimingEntry>,
 }
 
-/// A count as the commands write it.
-fn wide(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
 /// `task.priming.list`, read off the image: allocates.
 pub(crate) fn primings_of(scheduler: &Scheduler) -> PrimingList {
     let mut primings = Vec::new();
-    each_reading(&scheduler.shared, |_, reading| {
+    each_reading(&scheduler.shared, false, |_, reading| {
         let (state, fault) = match reading.state {
             PrimingState::Pending { .. } => ("pending", None),
             PrimingState::Played => ("played", None),
@@ -915,6 +914,6 @@ pub(crate) fn primings_of(scheduler: &Scheduler) -> PrimingList {
 pub(crate) fn of_participant(slot: &ParticipantSlot) -> (u64, bool) {
     (
         slot.state.played.load(Ordering::Acquire),
-        slot.state.departure.load(Ordering::Acquire) & crate::participant::PRIMING_ASKED != 0,
+        priming_asked(slot.state.departure.load(Ordering::Acquire)),
     )
 }

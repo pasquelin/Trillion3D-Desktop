@@ -207,6 +207,12 @@ pub(crate) const fn departure_of(word: u32) -> u32 {
     word & DEPARTURE_BITS
 }
 
+/// Whether the word `word` holds a request of priming.
+#[inline]
+pub(crate) const fn priming_asked(word: u32) -> bool {
+    word & PRIMING_ASKED != 0
+}
+
 /// Changes the word of a departure by `change` of what it holds, by compare-and-swap, until it
 /// is written or `change` declines: what it held when written, or when declined. Each access
 /// to the word goes through it but the plain reads, so that a change of the departure never
@@ -267,7 +273,7 @@ pub(crate) fn ask_priming_in<A: Atomics>(word: &A::U32) {
 /// published: a request posed after stays for its next look. Whether one was posed.
 pub(crate) fn take_priming_request_in<A: Atomics>(word: &A::U32) -> bool {
     change_word::<A>(word, Ordering::AcqRel, |now| {
-        (now & PRIMING_ASKED != 0).then_some(now & !PRIMING_ASKED)
+        priming_asked(now).then_some(now & !PRIMING_ASKED)
     })
     .is_ok()
 }

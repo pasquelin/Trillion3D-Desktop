@@ -27,7 +27,7 @@ use super::declared::{
     UNTHROTTLED, WORKERS_CHANGED,
 };
 
-use crate::diagnostics::{Signal, version_bits, word_node, word_pair};
+use crate::diagnostics::{Signal, version_bits, wide, word_node, word_pair};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
@@ -352,7 +352,7 @@ fn priming_words(
                 name_head(task),
                 number,
                 name_head(code.as_str()),
-                u64::try_from(participant).unwrap_or(u64::MAX),
+                wide(participant),
                 u64::from(panicked),
             ],
         ),

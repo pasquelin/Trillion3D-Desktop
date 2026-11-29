@@ -322,12 +322,12 @@ impl AttachedThread {
     /// pumps, one read of its own word, never per task.
     fn refresh_priming(&self) {
         if let Some(place) = self.place
-            && self.shared.slots[place]
-                .state
-                .departure
-                .load(Ordering::Acquire)
-                & super::PRIMING_ASKED
-                != 0
+            && super::priming_asked(
+                self.shared.slots[place]
+                    .state
+                    .departure
+                    .load(Ordering::Acquire),
+            )
         {
             crate::priming::play_asked(&self.shared, place);
         }

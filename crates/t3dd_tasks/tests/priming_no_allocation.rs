@@ -57,6 +57,15 @@ static NOTHING: PrimingKind = PrimingKind {
     run: nothing,
 };
 
+/// The enlistment of `kind`.
+fn enlistment(kind: &'static PrimingKind) -> PrimingSpec {
+    PrimingSpec {
+        kind,
+        payload: TaskPayload::default(),
+        module: ModuleName("test.priming"),
+    }
+}
+
 /// The ordinary tasks run, those that touch the value of their thread and those that do not.
 static RAN: AtomicU64 = AtomicU64::new(0);
 
@@ -133,20 +142,12 @@ fn warm() -> Result<Scheduler, TaskError> {
 fn an_ordinary_task_allocates_nothing_after_priming() {
     let (primed, enlisting, witness, once) = within(|| {
         let scheduler = warm()?;
-        let priming = scheduler.enlist_priming(PrimingSpec {
-            kind: &MAKE_KEPT,
-            payload: TaskPayload::default(),
-            module: ModuleName("test.priming"),
-        })?;
+        let priming = scheduler.enlist_priming(enlistment(&MAKE_KEPT))?;
         assert!(until(|| priming.state() == PrimingState::Played));
         let primed = counted(|| burst(&scheduler, &USE_KEPT))?;
         // An enlistment, its plays everywhere and its withdrawal.
         let enlisting = counted(|| {
-            let other = scheduler.enlist_priming(PrimingSpec {
-                kind: &NOTHING,
-                payload: TaskPayload::default(),
-                module: ModuleName("test.priming"),
-            })?;
+            let other = scheduler.enlist_priming(enlistment(&NOTHING))?;
             assert!(until(|| other.state() == PrimingState::Played));
             other.withdraw();
             Ok(())

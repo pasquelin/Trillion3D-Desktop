@@ -600,7 +600,7 @@ fn node_timing_on(scheduler: &Scheduler) -> bool {
 }
 
 /// A count of places, as a command writes it.
-fn wide(count: usize) -> u64 {
+pub(crate) fn wide(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 

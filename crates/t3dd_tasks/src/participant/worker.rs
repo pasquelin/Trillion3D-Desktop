@@ -621,7 +621,7 @@ fn asked_at_turn(
     if super::departure_of(word) != super::STAYING && slot.state.decide_to_leave() {
         return true;
     }
-    if word & super::PRIMING_ASKED != 0 {
+    if super::priming_asked(word) {
         match after {
             Some(band) if !band.is_frame() => crate::priming::play_asked(shared, place),
             _ => *play_at_rest = true,
@@ -1291,12 +1291,12 @@ pub(super) mod tests {
                 Ordering::Release,
             );
             CHAIN_ASKED.store(
-                ctx.shared.slots[ctx.participant]
-                    .state
-                    .departure
-                    .load(Ordering::Acquire)
-                    & crate::participant::PRIMING_ASKED
-                    != 0,
+                crate::participant::priming_asked(
+                    ctx.shared.slots[ctx.participant]
+                        .state
+                        .departure
+                        .load(Ordering::Acquire),
+                ),
                 Ordering::Release,
             );
         }

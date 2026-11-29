@@ -66,7 +66,12 @@ fn plays(tag: u64) -> Vec<ThreadId> {
 
 /// Whether the calling thread played the enlistment `tag`.
 fn played_here(tag: u64) -> bool {
-    plays(tag).contains(&std::thread::current().id())
+    held(&PLAYS).contains(&(std::thread::current().id(), tag))
+}
+
+/// Records a play of the calling thread, by the tag of `payload`.
+fn note_play(payload: TaskPayload) {
+    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
 }
 
 /// Each thread in `threads` once, and how many there are; a thread twice fails.
@@ -81,7 +86,7 @@ fn once_each(threads: &[ThreadId]) -> usize {
 }
 
 fn record(payload: TaskPayload) -> Result<(), ErrorCode> {
-    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
+    note_play(payload);
     Ok(())
 }
 
@@ -98,7 +103,7 @@ static RECORD_OTHER: PrimingKind = PrimingKind {
 };
 
 fn fail(payload: TaskPayload) -> Result<(), ErrorCode> {
-    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
+    note_play(payload);
     Err(TEST_FAULT)
 }
 
@@ -109,7 +114,7 @@ static FAILING: PrimingKind = PrimingKind {
 };
 
 fn panic_once_recorded(payload: TaskPayload) -> Result<(), ErrorCode> {
-    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
+    note_play(payload);
     panic!("the priming task of the test panics");
 }
 
@@ -167,9 +172,12 @@ static CHECKS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
 /// The checks of the tag `tag`: how many, and how many ran on a thread that had not played.
 fn checks(tag: u64) -> (usize, usize) {
-    let checks = held(&CHECKS);
-    let of: Vec<_> = checks.iter().filter(|(at, _)| *at == tag).collect();
-    (of.len(), of.iter().filter(|(_, played)| !played).count())
+    held(&CHECKS)
+        .iter()
+        .filter(|(at, _)| *at == tag)
+        .fold((0, 0), |(all, unplayed), (_, played)| {
+            (all + 1, unplayed + usize::from(!played))
+        })
 }
 
 fn check(_ctx: &TaskContext<'_>, payload: TaskPayload) {
@@ -193,7 +201,7 @@ fn each_worker_plays_a_priming_once_and_only_once() {
         let scheduler = start(&workers(2, 2), &one_level(8));
         assert!(
             all_asleep(&scheduler),
-            "some workers asleep at the enlistment"
+            "every worker asleep before the enlistment"
         );
         let (first, second) = (tag(), tag());
         let one = enlist(&scheduler, &RECORD, first);
@@ -746,7 +754,7 @@ static PLAY_GO: AtomicBool = AtomicBool::new(false);
 static PLAY_ENDED: AtomicBool = AtomicBool::new(false);
 
 fn held_play(payload: TaskPayload) -> Result<(), ErrorCode> {
-    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
+    note_play(payload);
     PLAY_HOLDS.store(true, Ordering::Release);
     let _ = until(|| PLAY_GO.load(Ordering::Acquire));
     PLAY_ENDED.store(true, Ordering::Release);
@@ -896,7 +904,7 @@ fn lasting(payload: TaskPayload) -> Result<(), ErrorCode> {
     let _ = poll::until_within(LIMIT / 4, || {
         INSIDE.load(Ordering::Acquire) >= AWAITED_INSIDE.load(Ordering::Acquire)
     });
-    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
+    note_play(payload);
     Ok(())
 }
 
