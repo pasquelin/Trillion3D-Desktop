@@ -862,16 +862,17 @@ impl Registry {
         sorted
     }
 
-    /// Whether a wait of events on `topics`, counted just now, whose read found nothing up to
-    /// `seen`, has something to read already: the level read in the one order of the counts of
-    /// the waits (`sort_events`: a pass that did not see the count is seen here); past `seen`
-    /// only, one event read, and only when the sorter numbered something since.
-    pub(crate) fn events_came(&self, topics: &[TopicId], seen: u64) -> bool {
+    /// Looks whether a wait of events on `topics`, counted just now, whose read found nothing
+    /// up to `seen`, has something to read already: `None` when it has, otherwise the level up
+    /// to which it found nothing, never below `seen`. The level is read in the one order of the
+    /// counts of the waits (`sort_events`: a pass that did not see the count is seen here);
+    /// past `seen` only, one event read, and only when the sorter numbered something since.
+    pub(crate) fn events_unseen_up_to(&self, topics: &[TopicId], seen: u64) -> Option<u64> {
         if self.events.level.load(Ordering::SeqCst) <= seen {
-            return false;
+            return Some(seen);
         }
         let read = self.read_events(topics, seen, 1);
-        !read.events.is_empty() || !read.gaps.is_empty()
+        (read.events.is_empty() && read.gaps.is_empty()).then_some(read.level)
     }
 
     /// The number the sorter has numbered up to: nothing after it can be read yet.

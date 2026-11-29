@@ -3174,14 +3174,17 @@ impl Registry {
             source.nearest_advanced = true;
         }
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
-        // no one, so the wait looks itself, and wakes the endpoint when it finds something.
+        // no one, so the wait looks itself, and wakes the endpoint when it finds something;
+        // finding nothing, it keeps how far it looked, so no service reads that again.
         if let Some(Waiting {
             on: WaitOn::Events { topics, looked, .. },
             ..
-        }) = source.waits.last()
-            && self.events_came(topics, *looked)
+        }) = source.waits.last_mut()
         {
-            self.wake();
+            match self.events_unseen_up_to(topics, *looked) {
+                Some(level) => *looked = level,
+                None => self.wake(),
+            }
         }
         true
     }
