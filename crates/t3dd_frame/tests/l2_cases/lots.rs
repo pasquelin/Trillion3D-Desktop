@@ -981,13 +981,10 @@ fn a_paused_lockstep_track_does_not_pace_its_master() {
         // Cycles until a lot of steps left and came back, not yet taken: the turn it played
         // has not been shown.
         let turn_played = |rig: &mut Rig, at: Nanos| loop {
-            rig.cycle(at);
-            let steps_out = rig.conductor.lockstep_phase() == LockstepPhase::Steps
-                && rig.conductor.in_flight() > 0;
-            wait_for("the lots back", || {
-                rig.conductor.lots_back() >= rig.conductor.in_flight()
-            });
-            if steps_out {
+            cycle(rig, at);
+            if rig.conductor.lockstep_phase() == LockstepPhase::Steps
+                && rig.conductor.in_flight() > 0
+            {
                 break;
             }
         };
