@@ -35,7 +35,7 @@ pub struct FrameFamilyBudgets {
     /// does not fit waits for the next step.
     #[reflect(range(FAMILY_BUDGET_LEAST..=FAMILY_BUDGET_MOST), unit = "count(thousandths)")]
     #[setting(default = FAMILY_BUDGET_DEFAULT_PERMILLE, machine = none,
-              origin = "reasoning: a cost of computing per step is said as a part of the step; each module gives its family its own default, measured by its bench",
+              origin = "to_measure: bench/pnj-… (non-player characters) and bench/physique-… (physics) measure the default each module gives its family; a cost of computing per step is said as a part of the step; a key whose module gave none takes a tenth of the step, so that ten such families fill one step at most",
               scope = track, sources = "project, platform, session", writer = author,
               keys = "frame_families", name = "frame.family.*.budget_permille",
               takes_effect = next_boundary)]
