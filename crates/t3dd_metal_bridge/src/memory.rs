@@ -683,8 +683,8 @@ pub struct HeapCreator {
 
 impl Drop for HeapCreator {
     /// Sends a count of the heap back to the service point (P182), at most once, never once
-    /// `release_heap` gave it back: announced first ([`ServiceHome::announce_heap`]), then sent
-    /// ([`HeapCreator::send_home`]). The way back kept by the destruction of the device while the
+    /// `release_heap` gave it back: announced first (`ServiceHome::announce_heap`), then sent
+    /// (`HeapCreator::send_home`). The way back kept by the destruction of the device while the
     /// GPU worked: the heap is kept until the end of the process (P4) and counted
     /// ([`crate::kept_at_close`]), never sent. No wait, no allocation.
     fn drop(&mut self) {
