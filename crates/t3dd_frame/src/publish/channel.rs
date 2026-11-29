@@ -1,6 +1,6 @@
-//! The typed channels of publication (`docs/design/frame.md` §3.9, amendment 13 point 97
-//! (a)): what a module publishes beside the transforms (the lights in P3, the bones in P6b),
-//! one lane per channel in each slot, filled by the steps of the slot, read by the output step
+//! The typed channels of publication (`docs/design/frame.md` §3.9, §15): what a module
+//! publishes beside the transforms (the lights in P3, the bones in P6b), one lane per channel
+//! in each slot, filled by the steps of the slot, read by the output step
 //! by step, with the same index by step as the records. A channel is declared once, at the
 //! module's `declare`: a typed handle, a rank among the channels; neither a name looked up nor
 //! a conversion on the way.

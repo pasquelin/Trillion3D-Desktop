@@ -1,7 +1,7 @@
-//! The lanes of a frame slot (`docs/design/frame.md` §3.6, §3.9, amendment 13 point 97 (b)
-//! and (c)): what the steps of a lot publish, the lanes of the records in the order of the
-//! world's blocks. Where each step's segment ends in them is the slot's own index of its steps
-//! (`FrameSlot::steps`), the one index of the slot.
+//! The lanes of a frame slot (`docs/design/frame.md` §3.6, §3.9, §15): what the steps of a
+//! lot publish, the lanes of the records in the order of the world's blocks. Where each step's
+//! segment ends in them is the slot's own index of its steps (`FrameSlot::steps`), the one
+//! index of the slot.
 //!
 //! Two families of lanes. The **transforms**: every entity a step changed, what the graphics
 //! card reads. The **display sets**: only the entities of the two sets the output treats

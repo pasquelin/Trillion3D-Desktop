@@ -46,7 +46,7 @@ pub const MIN_RING_SLOTS: u16 = 2;
 
 /// A step a slot holds, in its index: its clock, the real anchor of the lot that played it, and
 /// where its segments end in the lanes. The one index of the steps of a slot (`frame.md`
-/// amendment 13 point 97 (b)).
+/// §3.6, §15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SlotStep {
     /// The step and its instants.
@@ -463,7 +463,7 @@ impl FrameRing {
         Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
         let mut slot = waiting.slot;
         // Its copies of the settings of the render go to the next slot that stage reads; with
-        // none, the slot keeps them for it (amendment 13 point 97 (d)).
+        // none, the slot keeps them for it.
         let stage = waiting.stage;
         let next = self
             .waiting
@@ -641,9 +641,9 @@ impl FrameRing {
             skipped = skipped.saturating_add(waiting.slot.ticks());
             Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
             end -= 1;
-            // The newest gets its copies of the settings of the render (amendment 13 point 97
-            // (d)); one that cannot be written is lost with the slot, said by the extraction's
-            // own refusal of the same field.
+            // The newest gets its copies of the settings of the render; one that cannot be
+            // written is lost with the slot, said by the extraction's own refusal of the same
+            // field.
             if let Some(newest) = self.waiting.get_mut(end) {
                 let _lost = Self::carry_settings(&waiting.slot, &mut newest.slot);
             }

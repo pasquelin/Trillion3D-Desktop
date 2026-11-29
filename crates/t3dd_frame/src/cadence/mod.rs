@@ -1,4 +1,4 @@
-//! The cadence of the images (`docs/design/frame.md` §3.9, §3.12, §3.16 point 6): the delay of
+//! The cadence of the images (`docs/design/frame.md` §3.9, §3.12, §3.16): the delay of
 //! display D, the case the mode `auto` takes and its lock, the instant each image shows, and
 //! the blend that keeps the image from jumping when the case or the display changes.
 //!

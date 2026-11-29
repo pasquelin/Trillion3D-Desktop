@@ -1,9 +1,9 @@
 //! The copy, at extraction, of the sets of settings the preparation of the render reads
-//! (`docs/design/frame.md` §3.9, amendment 13 point 97 (d) and (e), `reglages.md` §3.9 and
-//! §14): the preparation runs while the simulation plays the next step, so it never reads the
-//! copies of the world; at each step's extraction, the sets it declares whose version advanced
-//! are copied into the slot, and only those, each with the version it holds. It keeps its
-//! former copy of the others.
+//! (`docs/design/frame.md` §3.9, §15, `reglages.md` §3.9 and §14): the preparation runs
+//! while the simulation plays the next step, so it never reads the copies of the world; at
+//! each step's extraction, the sets it declares whose version advanced are copied into the
+//! slot, and only those, each with the version it holds. It keeps its former copy of the
+//! others.
 //!
 //! Nothing is read when no copy of the world changed: one atomic read of the world
 //! (`World::settings_changed_at`) per step. A set copied is written field by field into the
