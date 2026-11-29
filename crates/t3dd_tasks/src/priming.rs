@@ -108,6 +108,13 @@ impl Priming {
     pub fn withdraw(self) {
         drop(self);
     }
+
+    /// Tests only: where it is in the table of `shared`, read whether or not the scheduler
+    /// still holds that state.
+    #[cfg(test)]
+    pub(crate) fn state_in(&self, shared: &Shared) -> PrimingState {
+        state_of(shared, self.case, self.number)
+    }
 }
 
 impl Drop for Priming {

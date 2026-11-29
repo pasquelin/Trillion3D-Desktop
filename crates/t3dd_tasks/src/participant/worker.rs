@@ -1366,4 +1366,31 @@ pub(super) mod tests {
         scheduler.close_frame_run();
         Ok(())
     }
+
+    /// The stop clears the table of priming: an enlistment is in it no more, even while the
+    /// state the scheduler shared lives on — held here through the stop.
+    #[test]
+    fn the_stop_clears_the_table_of_priming() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let priming = scheduler.enlist_priming(primed_spec())?;
+        assert!(until(
+            || priming.state() == crate::priming::PrimingState::Played
+        ));
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        let _report = scheduler.stop();
+        assert_eq!(
+            priming.state_in(&shared),
+            crate::priming::PrimingState::Pending {
+                played: 0,
+                awaited: 0
+            },
+            "an enlistment left in the table after the stop"
+        );
+        Ok(())
+    }
 }
