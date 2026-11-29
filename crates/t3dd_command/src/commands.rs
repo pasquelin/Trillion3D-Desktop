@@ -1231,6 +1231,7 @@ mod declared {
                 topics,
                 after: args.after,
                 limit,
+                looked: args.after.max(read.level),
             };
             if !registry.register_wait(source, invocation, deadline, on) {
                 return Err(registry.busy(ctx.site.track));

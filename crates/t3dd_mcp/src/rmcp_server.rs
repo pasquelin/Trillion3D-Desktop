@@ -273,15 +273,20 @@ async fn serve_ours(
 }
 
 /// The end of the service of a connection, whatever it is: once dropped, the task that watches
-/// the events is told to stop, and every task the service started is stopped (`rmcp`, the
-/// writer, the relay, the watcher, and those that serve a request of the resources), so that
-/// none outlives its connection, nor holds the server (amendment 37 point 21 (d)). At the own
-/// end of the service, every one of them has ended already: stopping them changes nothing.
+/// the events is told to stop, every call still in flight is cancelled (a call the host holds
+/// gives its thread back), and every task the service started is stopped (`rmcp`, the relay,
+/// the watcher, and those that serve a request of the resources), so that none outlives its
+/// connection, nor holds the server once its connection is gone. The writer alone is never
+/// stopped: once every task that hands it lines is gone, it writes the lines already in its
+/// queue, each whole, and ends; after a failure of the output it has ended already, and its
+/// queue went with it, since no one can read it. Nothing new enters its queue: the calls in
+/// flight are cancelled, and are answered by no line. At the own end of the service, every call
+/// and every task has ended already: this changes nothing.
 struct ServiceEnd {
+    server: Arc<Mutex<McpServer>>,
     stop: Arc<AtomicBool>,
     kick: Arc<Kick>,
     running: Option<AbortHandle>,
-    writer: Option<AbortHandle>,
     relay: Option<AbortHandle>,
     watcher: Option<AbortHandle>,
     /// The tasks that serve a request of the resources, those that ended taken out as others
@@ -306,7 +311,8 @@ impl ServiceEnd {
 impl Drop for ServiceEnd {
     fn drop(&mut self) {
         self.stop_watch();
-        for task in [&self.running, &self.writer, &self.relay, &self.watcher]
+        lock(&self.server).cancel_every_call();
+        for task in [&self.running, &self.relay, &self.watcher]
             .into_iter()
             .flatten()
         {
@@ -896,6 +902,11 @@ fn output_queue(settings: &McpSettings) -> (mpsc::Sender<Line>, mpsc::Receiver<L
 /// `ping`. Before the session of `rmcp` opens, no notification nor answer is handed to it (it
 /// would stop on one): those are dealt with here or dropped. Should `rmcp` stop all the same,
 /// every request after is answered by an error, and lists are still served.
+///
+/// On an error of its input, the lines already queued for the output are still written, each
+/// whole, then the writer ends, past the return; on an error of the output, they are dropped,
+/// no one being there to read them. Either way the calls in flight are cancelled, answered by
+/// no line, and no job is cancelled for them.
 pub async fn serve_rmcp(
     server: McpServer,
     input: Box<dyn AsyncRead + Send + Unpin>,
@@ -933,10 +944,10 @@ pub async fn serve_rmcp(
     let mut watcher: Option<JoinHandle<()>> = None;
     let stop = Arc::new(AtomicBool::new(false));
     let mut service_end = ServiceEnd {
+        server: Arc::clone(&server),
         stop: Arc::clone(&stop),
         kick: Arc::clone(&kick),
         running: None,
-        writer: None,
         relay: None,
         watcher: None,
         requests: JoinSet::new(),
@@ -965,7 +976,6 @@ pub async fn serve_rmcp(
         }
         Ok::<(), io::Error>(())
     });
-    service_end.writer = Some(writer.abort_handle());
     // The answers of `rmcp`, line by line, to the writer; when the writer is gone, they are
     // still read, and dropped, so that `rmcp` never waits on a full pipe.
     let relayed = lines.clone();
