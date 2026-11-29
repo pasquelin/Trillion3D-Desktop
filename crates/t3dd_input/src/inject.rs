@@ -149,13 +149,7 @@ impl InjectionPort {
                 board.set_held(slot, event.code, pressed(event));
             }
             InputKind::Axis => {
-                board.inject_axis(
-                    slot,
-                    event.code,
-                    axis_value(event),
-                    low_word(number),
-                    event.at,
-                );
+                board.inject_axis(slot, event.code, axis_value(event), low_word(number));
             }
             _ => board.add_motion(slot, event.kind, event.value),
         }

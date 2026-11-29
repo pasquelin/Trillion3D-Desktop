@@ -326,7 +326,8 @@ impl InputStateBoard {
     }
 
     /// Writes the value of axis `axis` of the real device of `slot`, at `at`: its one
-    /// producer only, under the sequence number of the slot.
+    /// producer only, under the sequence number of the slot. The newest instant of the slot is
+    /// the caller's to note (`note_time`), once per event.
     #[inline]
     pub(crate) fn write_axis(&self, slot: usize, axis: u16, value: f32, at: Nanos) {
         if !self.knows_axis(axis) {
@@ -347,7 +348,6 @@ impl InputStateBoard {
         header
             .sequence
             .store(sequence + WRITE_SPAN, Ordering::Release);
-        header.newest_at.fetch_max(at.0, Ordering::AcqRel);
     }
 
     /// Marks the start of a write under the sequence number of a slot: its number goes odd.
@@ -360,21 +360,14 @@ impl InputStateBoard {
     }
 
     /// Writes the value of axis `axis` of the injected device of `slot`, with the number of
-    /// its injection, in one word: any thread may call it.
+    /// its injection, in one word: any thread may call it. The newest instant of the slot is
+    /// the caller's to note (`note_time`), once per event.
     #[inline]
-    pub(crate) fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32, at: Nanos) {
-        let (Some(header), Some(word)) = (
-            self.headers.get(slot),
-            self.axis_values.word(slot, usize::from(axis)),
-        ) else {
-            return;
-        };
-        if !self.knows_axis(axis) {
-            return;
+    pub(crate) fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32) {
+        if let Some(word) = self.axis_values.word(slot, usize::from(axis)) {
+            let packed = u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS);
+            word.store(packed, Ordering::Release);
         }
-        let packed = u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS);
-        word.store(packed, Ordering::Release);
-        header.newest_at.fetch_max(at.0, Ordering::AcqRel);
     }
 
     /// Notes an event of `slot` at `at`: the newest instant of the slot only grows.
@@ -633,7 +626,8 @@ mod tests {
                     for code in (writer * 70)..(writer * 70 + 70) {
                         board.set_held(3, code, true);
                     }
-                    board.inject_axis(3, writer, f32::from(writer), u32::from(writer), Nanos(5));
+                    board.inject_axis(3, writer, f32::from(writer), u32::from(writer));
+                    board.note_time(3, Nanos(5));
                     board.add_motion(3, InputKind::Relative, [1.0, 0.0]);
                 });
             }
