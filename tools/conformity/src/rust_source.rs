@@ -93,6 +93,8 @@ const EXPRESSION_KEYWORDS: &[&str] = &["if", "while", "match", "return", "break"
 /// written once here, where the check refuses an expectation of one of them that does not carry
 /// a condition false on the web target; the tool reads them here to refuse them in its analysis.
 pub const WEB_LIST_LINTS: &[&str] = &["clippy::disallowed_methods", "clippy::disallowed_types"];
+/// What joins the words of the path of a lint in [`WEB_LIST_LINTS`].
+const LINT_PATH_SEPARATOR: &str = "::";
 /// The facts of the web target, `wasm32-unknown-unknown`, as a condition of compilation names
 /// them: each holds there, and the same fact of another value does not.
 const WEB_TARGET_FACTS: &[(&str, &str)] = &[
@@ -389,7 +391,9 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
     if is_one_of(name, ALLOW) {
         reading.hatch("allow-attribute", "`#[allow]`".to_owned());
     } else if is_one_of(name, EXPECT) {
-        let has_reason = arguments(meta).is_some_and(|items| {
+        // Read once, for the reason and for the lints.
+        let items = arguments(meta);
+        let has_reason = items.as_ref().is_some_and(|items| {
             items
                 .iter()
                 .any(|item| matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason")))
@@ -400,7 +404,7 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
                 "`#[expect]` without `reason = \"…\"`".to_owned(),
             );
         }
-        if !off_web && expects_a_web_list(meta) {
+        if !off_web && items.as_ref().is_some_and(names_a_web_list) {
             reading.hatch(
                 "web-expectation-unguarded",
                 "`#[expect]` of a lint of the lists of the web without a condition false on the \
@@ -411,8 +415,8 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
         }
     } else if is_one_of(name, PATH) {
         if let Meta::NameValue(pair) = meta
-            && let syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Str(target),
+            && let Expr::Lit(ExprLit {
+                lit: Lit::Str(target),
                 ..
             }) = &pair.value
             && !target.value().ends_with(RUST_EXTENSION)
@@ -434,20 +438,19 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
     }
 }
 
-/// Whether the expectation `meta` names a lint of the lists of the web ([`WEB_LIST_LINTS`]).
-fn expects_a_web_list(meta: &Meta) -> bool {
-    arguments(meta).is_some_and(|items| {
-        items.iter().any(|item| match item {
-            Meta::Path(path) => {
-                let written: Vec<String> = path
-                    .segments
-                    .iter()
-                    .map(|segment| segment.ident.to_string())
-                    .collect();
-                WEB_LIST_LINTS.contains(&written.join("::").as_str())
-            }
-            Meta::List(_) | Meta::NameValue(_) => false,
-        })
+/// Whether `items`, the arguments of an expectation, name a lint of the lists of the web
+/// ([`WEB_LIST_LINTS`]): each word of its path that word of the lint, compared without a text of
+/// its own.
+fn names_a_web_list(items: &Punctuated<Meta, Comma>) -> bool {
+    items.iter().any(|item| match item {
+        Meta::Path(path) => WEB_LIST_LINTS.iter().any(|lint| {
+            let mut words = lint.split(LINT_PATH_SEPARATOR);
+            path.segments
+                .iter()
+                .all(|segment| words.next().is_some_and(|word| segment.ident == word))
+                && words.next().is_none()
+        }),
+        Meta::List(_) | Meta::NameValue(_) => false,
     })
 }
 
