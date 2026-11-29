@@ -272,8 +272,8 @@ enum StepsRule {
     Hold,
 }
 
-/// What paces the phase master's images in a cycle, read once per cycle: the steps in
-/// lockstep, the beats in `external`; otherwise its own schedule.
+/// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
+/// in lockstep that plays, the beats in `external`; otherwise its own schedule.
 #[derive(Clone, Copy)]
 struct Paced {
     lockstep: bool,
@@ -961,9 +961,10 @@ impl FrameConductor {
         self.master_stage().map(|stage| stage.next_image)
     }
 
-    /// Whether a track is in lockstep, and whether one follows the external source while a
-    /// source is posed and not lost: one pass over the tracks, once
-    /// per cycle, after the beats are read.
+    /// Whether a track in lockstep plays, and whether one follows the external source while a
+    /// source is posed and not lost: one pass over the tracks, once per cycle, after the beats
+    /// are read. A track in lockstep that does not play (paused) paces nothing: with none
+    /// playing, the phase master follows its own cadence, and its next image bounds the sleep.
     fn paced(&self) -> Paced {
         let mut paced = Paced {
             lockstep: false,
@@ -971,7 +972,7 @@ impl FrameConductor {
         };
         for (_, track) in self.tracks.iter() {
             match track.clock.mode() {
-                ClockMode::Lockstep => paced.lockstep = true,
+                ClockMode::Lockstep => paced.lockstep |= track.state == TrackState::Awake,
                 ClockMode::External => paced.beats = true,
                 ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
             }
@@ -3308,10 +3309,10 @@ impl FrameConductor {
         }
     }
 
-    /// For each stage at home, its image if one is due with something new to show; in
-    /// lockstep, the phase master's image once the steps of the image are all back. `pass`
-    /// says which stages: the master alone, before the lots of the cycle, or every stage
-    /// still at home, after them.
+    /// For each stage at home, its image if one is due with something new to show; while a
+    /// track in lockstep plays, the phase master's image once the steps of the image are all
+    /// back. `pass` says which stages: the master alone, before the lots of the cycle, or every
+    /// stage still at home, after them.
     fn launch_images(
         &mut self,
         now: Nanos,
@@ -3348,7 +3349,14 @@ impl FrameConductor {
                             entry.flight.is_none() && (entry.lockstep_done || held == Some(id))
                         })
                 });
-            if all_done {
+            // An image the master launched at its own cadence while no track in lockstep played
+            // shows what it took then: a turn played since waits for it to come back. Read once
+            // per turn; while a track in lockstep plays, the master is always home here.
+            if all_done
+                && master
+                    .and_then(|master| self.stages.get(usize::from(master.0)))
+                    .is_none_or(|stage| stage.launched.is_none())
+            {
                 self.lockstep = LockstepPhase::Image;
             }
         }
@@ -3455,6 +3463,8 @@ impl FrameConductor {
         // A stage that may skip takes only its newest slots: the steps of the older ones are
         // skipped.
         let mut skipped = 0_u64;
+        // Whether it takes the slots of a track in lockstep.
+        let mut turns_taken = false;
         if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
             input.prepare(lockstep || blocked);
             over_half = input.returns.over_half();
@@ -3474,6 +3484,7 @@ impl FrameConductor {
                 };
                 // A track in lockstep waits for the image: the master leaves it nothing.
                 let older = if track.clock.mode() == ClockMode::Lockstep {
+                    turns_taken = true;
                     entry.ring.take_for_lockstep_image(in_ring, &mut take)
                 } else {
                     entry.ring.take_for_image(in_ring, &mut take)
@@ -3500,6 +3511,14 @@ impl FrameConductor {
                 report.launched += 1;
                 report.images += 1;
                 let master = self.phase_master().map(|(master, _)| master);
+                if turns_taken && !lockstep && master == Some(output) {
+                    // The master's image at its own cadence, no track in lockstep playing: it
+                    // shows the turns they played before, which are over; a track woken plays
+                    // its next turn, never the same image twice.
+                    for entry in self.entries.iter_mut().flatten() {
+                        entry.lockstep_done = false;
+                    }
+                }
                 if self.settings.pacing_markers && master == Some(output) {
                     self.mark(PacingMarker::RenderPrepStart, image);
                 }
@@ -3589,9 +3608,9 @@ impl FrameConductor {
                 TrackState::Asleep { until: None, .. } | TrackState::Paused { .. } => {}
             }
         }
-        // In lockstep, the phase master's images follow the steps, not its schedule; in
-        // `external`, the beats, which wake the conductor themselves. Refused, it is still tried
-        // again by its deadline, or nothing would wake the conductor.
+        // While a track in lockstep plays, the phase master's images follow its steps, not its
+        // schedule; in `external`, the beats, which wake the conductor themselves. Refused, it is
+        // still tried again by its deadline, or nothing would wake the conductor.
         let master = self.phase_master().map(|(master, _)| usize::from(master.0));
         for (rank, stage) in self.stages.iter().enumerate() {
             if stage.launched.is_some() {

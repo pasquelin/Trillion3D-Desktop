@@ -380,24 +380,21 @@ fn master_moved_with_a_reload_waiting() {
     in_lockstep_at_60(&mut rig, track, &images);
     open.store(true, Ordering::Release);
     rig.ask_service(main);
-    // In lockstep, the track paused, an image of the master leaves at each cycle: cycled until
-    // what is awaited is seen, never settled.
+    // The track paused paces nothing: the master follows its cadence, and the conductor rests.
     let at = rig.conductor.time();
-    wait_for("the reload refused", || {
-        rig.cycle(at);
-        rig.conductor.status().clock_reloads_refused == 1 && !rig.conductor.in_flight_of(track)
-    });
+    rig.settle(at);
+    assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
     // The main output, 30 images a second, becomes the phase master.
     image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
     assert_eq!(substeps_of(&rig, track), Some(4));
     // The next lot of service of the track reloads its clock under the new master.
     open.store(false, Ordering::Release);
     rig.ask_service(track);
-    wait_for("the reload taken", || {
-        rig.cycle(at);
-        limits(&rig, track).is_some_and(|limits| limits.max_backlog_ticks == 30)
-            && !rig.conductor.in_flight_of(track)
-    });
+    rig.settle(at);
+    assert_eq!(
+        limits(&rig, track).map(|limits| limits.max_backlog_ticks),
+        Some(30)
+    );
     assert_eq!(substeps_of(&rig, track), Some(4));
 }
 
