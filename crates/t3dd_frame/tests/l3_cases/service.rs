@@ -343,7 +343,7 @@ fn global_version_dated_for_each_track() {
         rig.settle(start);
         // The second track pauses at its step 1; the main track plays on.
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
-            let _ = sim.pause();
+            let _ = sim.pause(start);
         }
         for step in 1..4 {
             rig.settle(Nanos(start.0 + step * STEP_120));
