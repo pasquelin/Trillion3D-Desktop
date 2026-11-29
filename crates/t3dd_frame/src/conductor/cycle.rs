@@ -145,6 +145,9 @@ struct TrackEntry {
     clock_waits: ClockWaits,
     /// Whether values came in `clock_waits` that no reload of its clock carries yet.
     clock_fresh: bool,
+    /// In lockstep, the rate of the phase master (none: a master without a cadence) a stage
+    /// added while its lot was out gave: its steps per image follow it when the lot comes back.
+    master_moved: Option<Option<Rate>>,
 }
 
 /// What the conductor keeps of an output stage.
@@ -1111,6 +1114,7 @@ impl FrameConductor {
             authority_told: None,
             clock_waits: ClockWaits::default(),
             clock_fresh: false,
+            master_moved: None,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -1336,7 +1340,8 @@ impl FrameConductor {
     /// wait over them — and an asleep track is woken first. `max_pending_ticks` is raised with
     /// them, once the ring of the track is home (its slots are reserved again then), and the
     /// journal says so; a ring put in place says reloaded the values that waited for it. A
-    /// track whose lot is out follows its settings when it is back (`follow_clock_waits`).
+    /// track whose lot is out takes its steps per image when the lot is back, and its ring by a
+    /// reload (`follow_clock_waits`).
     fn follow_master_in_lockstep(&mut self) -> Result<(), FrameError> {
         let master = self.master_rate();
         let (order, now) = (self.ring_order, self.last_now);
@@ -1350,19 +1355,14 @@ impl FrameConductor {
             let Some(clock) =
                 track_lot(&mut entry.carrier).map(|lot| lot.boundary.clock_settings())
             else {
-                if !entry.clock_fresh {
-                    entry.clock_fresh = true;
-                    self.clock_fresh = self.clock_fresh.saturating_add(1);
-                }
+                entry.master_moved = Some(master);
+                mark_clock_fresh(entry, &mut self.clock_fresh);
                 continue;
             };
-            let substeps = entry
-                .clock_waits
-                .over(clock)
-                .substeps(track.clock.rate(), master);
-            if substeps != track.clock.lockstep_substeps() {
-                self.rest.wake(track, now);
-                track.clock.set_lockstep_substeps(substeps);
+            let (substeps, dropped) =
+                follow_master((track, entry, &mut self.rest), clock, master, now);
+            if dropped {
+                mark_clock_fresh(entry, &mut self.clock_fresh);
             }
             // The steps pending it will run: those of a ring that waits, when one does.
             let running = track.clock.limits().max_pending_ticks;
@@ -1983,6 +1983,12 @@ impl FrameConductor {
         };
         let played = steps_played(&flight.plan, &back.report, back.outcome);
         sim.clock.complete_lot(&flight.plan, played);
+        if let Some(moved) = entry.master_moved.take() {
+            // A stage added while the lot was out: its steps per image now, as a track at home
+            // took them; its clock is already marked to be read again, for its ring.
+            let clock = lot.boundary.clock_settings();
+            follow_master((sim, entry, &mut self.rest), clock, moved, now);
+        }
         // What takes effect at the next boundary now, the rest at the next lot of service; a
         // reload the clock no longer asks for leaves the values that waited for it running,
         // said reloaded.
@@ -2103,6 +2109,13 @@ impl FrameConductor {
         entry.flight = None;
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
+        // A stage added while the lot was out: its steps per image now, as a track at home took
+        // them; a reload it carried with other steps per image is dropped, never applied over
+        // them, its clock already marked to be read again.
+        let stale = entry.master_moved.take().is_some_and(|moved| {
+            let clock = lot.boundary.clock_settings();
+            follow_master((sim, entry, &mut self.rest), clock, moved, now).1
+        });
         // The graph of steps the lot bound; else the one kept from a refusal, installed again.
         let kept = entry.step_kept.take();
         let retried = step_graph.is_none() && kept.is_some();
@@ -2163,7 +2176,9 @@ impl FrameConductor {
                 entry.main_service = graph.main;
             }
         }
-        if let Some(reload) = reload {
+        if let Some(reload) = reload
+            && !stale
+        {
             Self::take_reload(
                 track,
                 (sim, entry),
@@ -2352,9 +2367,8 @@ impl FrameConductor {
             if let Some(entry) = entry_in(&mut self.entries, waiting) {
                 let kept = entry.clock_waits;
                 entry.clock_waits.follow(&waits);
-                if entry.clock_waits != kept && !entry.clock_fresh {
-                    entry.clock_fresh = true;
-                    self.clock_fresh = self.clock_fresh.saturating_add(1);
+                if entry.clock_waits != kept {
+                    mark_clock_fresh(entry, &mut self.clock_fresh);
                 }
             }
         }
@@ -3637,6 +3651,44 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
 /// Fixed (structure): the rings one reload retires at most, so the room each track keeps for
 /// them: the ring it ran, and the one reserved that waited to take its place.
 const RINGS_A_RELOAD_RETIRES: usize = 2;
+
+/// Marks the clock of `entry` to be read again at its next cycle at home (`follow_clock_waits`);
+/// `fresh` counts the tracks marked.
+fn mark_clock_fresh(entry: &mut TrackEntry, fresh: &mut u32) {
+    if !entry.clock_fresh {
+        entry.clock_fresh = true;
+        *fresh = fresh.saturating_add(1);
+    }
+}
+
+/// In lockstep, the steps per image of `sim` under a phase master at `master`, read from `clock`
+/// (what node 1 read in its copies) with the values that wait over them: set at once when they
+/// change, an asleep track woken first. A reload of its clock that waits, or that its lot
+/// carried, with other steps per image was made under the master before: it is dropped, never
+/// applied over them, and its ring with it. The steps per image, and whether a reload was
+/// dropped: its clock is then to be read again.
+fn follow_master(
+    (sim, entry, rest): (&mut SimTrack, &mut TrackEntry, &mut Rest),
+    clock: TrackClockSettings,
+    master: Option<Rate>,
+    now: Nanos,
+) -> (u32, bool) {
+    let substeps = entry
+        .clock_waits
+        .over(clock)
+        .substeps(sim.clock.rate(), master);
+    if substeps != sim.clock.lockstep_substeps() {
+        rest.wake(sim, now);
+        sim.clock.set_lockstep_substeps(substeps);
+    }
+    let dropped = entry
+        .clock_reload
+        .is_some_and(|reload| reload.substeps != substeps);
+    if dropped {
+        entry.clock_reload = None;
+    }
+    (substeps, dropped)
+}
 
 /// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
 /// its next lot of service (`due`) is due at `now`.
