@@ -571,7 +571,7 @@ pub struct SpawnRefused {
 }
 
 /// A wait of a caller, served by its endpoint without blocking a thread.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(PartialEq, Eq, Debug)]
 pub struct Waiting {
     /// The call that waits.
     pub invocation: InvocationId,
@@ -579,7 +579,95 @@ pub struct Waiting {
     pub deadline_ns: u64,
     /// What it waits for.
     pub on: WaitOn,
+    /// A wait of events counts itself among the waits on each of its topics while it lives,
+    /// for the sorter of the events (`Registry::sort_events`): given back when it goes, however
+    /// it goes (answered, dropped, its source ended or dropped).
+    counted: Option<WaitCounts>,
 }
+
+impl Waiting {
+    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
+    /// `counts` when it waits for events.
+    fn new(
+        invocation: InvocationId,
+        deadline_ns: u64,
+        on: WaitOn,
+        counts: &std::sync::Arc<[AtomicU32]>,
+    ) -> Self {
+        let counted = match &on {
+            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+            WaitOn::Job { .. } | WaitOn::Prepared(_) => None,
+        };
+        Self {
+            invocation,
+            deadline_ns,
+            on,
+            counted,
+        }
+    }
+}
+
+impl Clone for Waiting {
+    /// A copy counts itself too, as long as it lives.
+    fn clone(&self) -> Self {
+        let counted = match (&self.counted, &self.on) {
+            (Some(counted), WaitOn::Events { topics, .. }) => {
+                Some(WaitCounts::enter(&counted.0, topics))
+            }
+            _ => None,
+        };
+        Self {
+            invocation: self.invocation,
+            deadline_ns: self.deadline_ns,
+            on: self.on.clone(),
+            counted,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let (Some(counted), WaitOn::Events { topics, .. }) = (&self.counted, &self.on) {
+            counted.leave(topics);
+        }
+    }
+}
+
+/// The counts of the waits of events on each topic of a registry, by rank, as a wait of events
+/// holds them.
+#[derive(Debug)]
+struct WaitCounts(std::sync::Arc<[AtomicU32]>);
+
+impl WaitCounts {
+    /// A wait on `topics` counts itself among `counts`: in the one order of the level of the
+    /// sorter, so that either the sorter sees it or it sees what the sorter numbered.
+    fn enter(counts: &std::sync::Arc<[AtomicU32]>, topics: &[crate::events::TopicId]) -> Self {
+        for topic in topics {
+            if let Some(count) = counts.get(usize::from(topic.0)) {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Self(std::sync::Arc::clone(counts))
+    }
+
+    /// The wait on `topics` goes.
+    fn leave(&self, topics: &[crate::events::TopicId]) {
+        for topic in topics {
+            if let Some(count) = self.0.get(usize::from(topic.0)) {
+                count.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+impl PartialEq for WaitCounts {
+    /// The counts of one registry are themselves only.
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for WaitCounts {}
 
 /// What a call waits for.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -3090,15 +3178,26 @@ impl Registry {
         if source.waits.len() >= max {
             return false;
         }
-        source.waits.push(Waiting {
+        source.waits.push(Waiting::new(
             invocation,
             deadline_ns,
             on,
-        });
+            &self.events.waited,
+        ));
         if let Some(nearest) = &source.nearest
             && nearest.lower(deadline_ns)
         {
             source.nearest_advanced = true;
+        }
+        // A wait of events counted now: what the sorter numbered before it saw the count wakes
+        // no one, so the wait looks itself, and wakes the endpoint when it finds something.
+        if let Some(Waiting {
+            on: WaitOn::Events { topics, after, .. },
+            ..
+        }) = source.waits.last()
+            && self.events_came(topics, *after)
+        {
+            self.wake();
         }
         true
     }

@@ -854,6 +854,55 @@ fn held_waits_keep_their_bound_and_give_their_places_back() -> Outcome {
 }
 
 #[test]
+fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let progress = registry.topic("job.progress").ok_or("the other topic")?;
+    // Both topics kept by another reader; the sorter of the engine, played by the test.
+    registry
+        .subscribe(t3dd_command::SourceId::live(99), &[finished, progress])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let publish = |topic, sorter: &mut t3dd_command::EventSorter| {
+        registry.emit(
+            topic,
+            MAIN_TRACK,
+            TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [0; t3dd_command::EVENT_PAYLOAD_WORDS],
+        );
+        registry.sort_events(sorter);
+    };
+    // A read of `job.finished` that waits, held: the router asleep again after it.
+    let asleep = asleep_at_rest(&gate)?;
+    let args = json!({"topics": ["job.finished"], "after": 0, "wait_ms": LONG_WAIT_MS});
+    let reading = {
+        let (gate, args) = (gate.clone(), args.to_string());
+        std::thread::spawn(move || gate.call(&HostCall::new("event.read", &args)))
+    };
+    until("the router asleep again, the read held", || {
+        gate.router_sleeps() > asleep
+    })?;
+    let rounds = gate.router_rounds();
+    // An event of another topic wakes no one: the read is still held, the router asleep.
+    publish(progress, &mut sorter);
+    assert_eq!(gate.router_rounds(), rounds);
+    assert!(!reading.is_finished(), "a read answered by another topic");
+    // An event of its topic: the sorter wakes the router, which answers the read with it, long
+    // before its deadline.
+    publish(finished, &mut sorter);
+    let answer = json_of(&joined(reading, "the answer of the read held")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(
+        answer["result"]["events"].as_array().map(Vec::len),
+        Some(1),
+        "{answer}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_cancelled_held_wait_gives_its_place_back() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;

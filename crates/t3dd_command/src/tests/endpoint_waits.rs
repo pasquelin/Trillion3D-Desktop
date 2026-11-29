@@ -180,6 +180,117 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
     Ok(())
 }
 
+/// Counts the wakes of the endpoint of a registry.
+struct CountedWakes(std::sync::Arc<core::sync::atomic::AtomicU32>);
+
+impl crate::OutboundWaker for CountedWakes {
+    fn wake(&self) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How many waits of events count themselves on `topic`.
+fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
+    registry.events.waited[usize::from(topic.0)].load(core::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
+    let registry = registry()?;
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let woken = || wakes.load(core::sync::atomic::Ordering::SeqCst);
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let progress = registry.topic("job.progress").ok_or("the other topic")?;
+    // Both topics kept by another reader.
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let publish = |topic, sorter: &mut crate::events::EventSorter| {
+        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.sort_events(sorter);
+    };
+    // No one waits: a pass numbers a record and wakes no one.
+    publish(finished, &mut sorter);
+    assert_eq!(woken(), 0);
+    // A read waits on `job.finished`, after what is there: counted while it lives.
+    let mut source = linked_agent(12);
+    let args = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
+        registry.events_level()
+    );
+    let waiting = registry
+        .call(&mut source, CallRequest::json("event.read", &args))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    assert_eq!(
+        (waits_on(&registry, finished), waits_on(&registry, progress)),
+        (1, 0)
+    );
+    assert_eq!(woken(), 0);
+    // An event of another topic wakes no one; one of its topic wakes the endpoint, once.
+    publish(progress, &mut sorter);
+    assert_eq!(woken(), 0);
+    publish(finished, &mut sorter);
+    assert_eq!(woken(), 1);
+    // Answered, it counts itself no more: the next pass wakes no one.
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(waits_on(&registry, finished), 0);
+    publish(finished, &mut sorter);
+    assert_eq!(woken(), 1);
+    // Dropped, or gone with its source, a wait counts itself no more either.
+    let after = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
+        registry.events_level()
+    );
+    let dropped = registry
+        .call(&mut source, CallRequest::json("event.read", &after))
+        .ready()
+        .ok_or("at once")?;
+    registry
+        .call(&mut source, CallRequest::json("event.read", &after))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waits_on(&registry, finished), 2);
+    source.drop_wait(dropped.invocation);
+    assert_eq!(waits_on(&registry, finished), 1);
+    registry.end_source(&mut source);
+    assert_eq!(waits_on(&registry, finished), 0);
+    Ok(())
+}
+
+#[test]
+fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_endpoint() -> Outcome {
+    let registry = registry()?;
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    // The pass numbers an event while no wait is counted yet: it wakes no one.
+    let after = registry.events_level();
+    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 0);
+    // A wait read before that pass, counted after it: it sees the event, and wakes the
+    // endpoint itself.
+    let mut source = linked_agent(13);
+    let on = crate::jobs::WaitOn::Events {
+        topics: vec![finished],
+        after,
+        limit: 1,
+    };
+    let deadline = u64::MAX;
+    assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    Ok(())
+}
+
 #[test]
 fn a_link_interrupted_envelope_reads_by_the_schema_of_the_envelopes() -> Outcome {
     let registry = registry()?;

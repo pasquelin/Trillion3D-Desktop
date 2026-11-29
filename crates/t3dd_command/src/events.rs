@@ -119,6 +119,10 @@ pub(crate) struct EventHub {
     /// The global number the sorter has numbered up to at the end of its last pass: a
     /// reader never reads past it, so that a pass half seen is never read out of order.
     level: AtomicU64,
+    /// The waits of events (`event.read` with a duration) on each topic, by rank, counted
+    /// while each lives (`crate::jobs::Waiting`): a pass of the sorter that numbers a record
+    /// of a topic one waits on wakes the endpoint, which serves those waits.
+    pub(crate) waited: std::sync::Arc<[AtomicU32]>,
 }
 
 /// One subscription.
@@ -183,6 +187,7 @@ impl EventHub {
                 marks: AtomicU64::new(0),
             })
             .collect();
+        let topics_len = topics.len();
         let find = |name: &str| topic_named(&topics, name);
         let core = CoreTopics {
             job_progress: find("job.progress"),
@@ -198,6 +203,7 @@ impl EventHub {
             sorter_taken: AtomicBool::new(false),
             subscriptions: Mutex::new(Vec::new()),
             level: AtomicU64::new(0),
+            waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
         }
     }
 
@@ -459,6 +465,8 @@ pub struct EventSorter {
     next: u64,
     /// The records lost by each topic, as last told by `event.gap`.
     lost_told: Vec<u64>,
+    /// The topics this pass numbered a record of, by rank: cleared at its end.
+    numbered: Vec<bool>,
 }
 
 /// What a read of events found.
@@ -748,11 +756,15 @@ impl Registry {
             rings: self.events.topics.iter().map(|_| None).collect(),
             next: 0,
             lost_told: vec![0; self.events.topics.len()],
+            numbered: vec![false; self.events.topics.len()],
         })
     }
 
     /// Empties the queues into the rings, numbering each record: the sorter's work, off the
-    /// frame.
+    /// frame. Once the pass is numbered, the endpoint is woken when a wait of events is on a
+    /// topic the pass numbered a record of (§5: the sorter and the end of a job wake it alike),
+    /// so that the wait answers at the event, not at its deadline: one atomic read per topic
+    /// the pass numbered, none for a topic it did not; no wake when no one waits on them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
         let mut sorted = 0;
         for (rank, state) in self.events.topics.iter().enumerate() {
@@ -781,9 +793,11 @@ impl Registry {
                 record.seq = *next;
                 ring.push(record);
             };
+            let mut numbered = false;
             while let Some(record) = queue.pop() {
                 push(record, &mut sorter.next);
                 sorted += 1;
+                numbered = true;
             }
             // Records lost by a full queue: a mark at their place in the ring, met once by
             // each reader, and `event.gap`; never a silence.
@@ -805,6 +819,7 @@ impl Registry {
                     },
                     &mut sorter.next,
                 );
+                numbered = true;
                 self.emit_core(
                     CoreTopic::Gap,
                     crate::gate::MAIN_TRACK,
@@ -813,9 +828,32 @@ impl Registry {
                     [u64::try_from(rank).unwrap_or(u64::MAX), newly, 0],
                 );
             }
+            if let Some(seen) = sorter.numbered.get_mut(rank) {
+                *seen = numbered;
+            }
         }
-        self.events.level.store(sorter.next, Ordering::Release);
+        // Sequentially consistent with the count of a wait that registers: either this pass
+        // sees the wait counted, or the wait sees this level (`Registry::register_wait`).
+        self.events.level.store(sorter.next, Ordering::SeqCst);
+        let mut waited = false;
+        for (numbered, count) in sorter.numbered.iter_mut().zip(self.events.waited.iter()) {
+            waited |= core::mem::take(numbered) && count.load(Ordering::SeqCst) > 0;
+        }
+        if waited {
+            self.wake();
+        }
         sorted
+    }
+
+    /// Whether a wait of events on `topics` after `after`, counted just now, has something to
+    /// read already: the level read in the one order of the counts of the waits (`sort_events`:
+    /// a pass that did not see the count is seen here), then, past `after`, one event read.
+    pub(crate) fn events_came(&self, topics: &[TopicId], after: u64) -> bool {
+        if self.events.level.load(Ordering::SeqCst) <= after {
+            return false;
+        }
+        let read = self.read_events(topics, after, 1);
+        !read.events.is_empty() || !read.gaps.is_empty()
     }
 
     /// The number the sorter has numbered up to: nothing after it can be read yet.
