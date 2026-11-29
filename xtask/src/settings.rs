@@ -424,14 +424,15 @@ pub struct BenchSettings {
               sources = "project, session", writer = author)]
     pub poll_seconds: u32,
 
-    /// The pause for the chip to cool after the builds of a bench, before the wait; read by
-    /// the benches of `bench-runner` from the variable of the machine side,
-    /// `T3DD_BENCH_COOLDOWN_SECONDS` (no command of the tool runs a bench), never by a series,
-    /// which builds nothing before its wait.
+    /// The pause for the chip to cool after the builds of a bench, before the wait. A bench
+    /// run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`:
+    /// no command of the tool runs a bench with the settings resolved yet, so the value the
+    /// project file or a session gives here does not reach it. Never read by a series, which
+    /// builds nothing before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
@@ -486,13 +487,15 @@ pub struct BenchSettings {
               sources = "project, session", writer = author)]
     pub same_level_percent: u32,
 
-    /// The changes of the clock a bench reads for the step of its clock; read by the benches
-    /// from the variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`, in every process
-    /// of a run (no command of the tool runs a bench), never by a series, which reads no step.
+    /// The changes of the clock a bench reads for the step of its clock, in every process of a
+    /// run. A bench run by hand reads only its variable of the machine side,
+    /// `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings
+    /// resolved yet, so the value the project file or a session gives here does not reach it.
+    /// Never read by a series, which reads no step.
     #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=u32::MAX), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub clock_step_changes: u32,
 }
 
