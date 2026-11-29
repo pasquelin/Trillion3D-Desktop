@@ -2,11 +2,14 @@
 //! from a terminal.
 //!
 //! ```text
-//! conformity-check [--json] [--section <name or number>]... [--threads <count>] [--help]
+//! conformity-check [--json] [--section <name or number>]... [--threads <count>]
+//!                  [--files-per-batch <count>] [--header-stem-chars <count>] [--help]
 //! ```
 //!
 //! `--threads` is the setting `dev.conformity.threads`: how many threads read the files, one per
-//! core when 0 (its default); 1 while a bench holds the machine.
+//! core when 0 (its default); 1 while a bench holds the machine. `--files-per-batch` is
+//! `dev.conformity.files_per_batch`, `--header-stem-chars` is
+//! `dev.conformity.header_stem_chars`; the defaults when not given.
 //!
 //! It writes each section and what it found, or, with `--json`, one JSON object
 //! (`t3dd.conformity.v1`). Its exit status is the one of the terminal of the commands
@@ -21,11 +24,12 @@
 mod sources;
 
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use conformity_check::{
-    DEFAULT_THREADS, Report, Section, Severity, check_and_fingerprint, root_of,
+    LEAST_FILES_PER_BATCH, Report, Section, Settings, Severity, check_and_fingerprint, root_of,
 };
 use serde_json::{Value, json};
 
@@ -48,32 +52,25 @@ const SOURCES_CHANGED: &str = "sources_changed";
 const REBUILD: &str = "cargo build -p conformity-check";
 
 /// What the command line asks.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
     json: bool,
     sections: Vec<Section>,
-    /// The setting `dev.conformity.threads`.
-    threads: usize,
+    /// The settings `dev.conformity.*`.
+    settings: Settings,
     help: bool,
 }
 
-impl Default for Asked {
-    fn default() -> Self {
-        Self {
-            json: false,
-            sections: Vec::new(),
-            threads: DEFAULT_THREADS,
-            help: false,
-        }
-    }
-}
-
 const USAGE: &str = "Usage: conformity-check [--json] [--section <name or number>]... \
-[--threads <count>] [--help]\n\
+[--threads <count>] [--files-per-batch <count>] [--header-stem-chars <count>] [--help]\n\
 \n\
 Checks the repository that holds the current folder against the rules of the project.\n\
 --threads is the setting dev.conformity.threads: how many threads read the files, one per core \
 when 0 (the default); give 1 while a bench holds the machine.\n\
+--files-per-batch is the setting dev.conformity.files_per_batch: how many files a thread takes \
+at a time, at least 1.\n\
+--header-stem-chars is the setting dev.conformity.header_stem_chars: how many letters, digits \
+or _ a name needs before .h to be read as a C header.\n\
 \n\
 Sections:\n";
 
@@ -115,7 +112,7 @@ fn run(
         }
     };
     let report = match root_of(start).and_then(|root| {
-        check_and_fingerprint(&root, &asked.sections, asked.threads, sources::is_source)
+        check_and_fingerprint(&root, &asked.sections, &asked.settings, sources::is_source)
     }) {
         Ok(report) => report,
         Err(error) => return failed(&error.to_string(), asked.json, out, errors),
@@ -208,18 +205,28 @@ fn asked(arguments: &[String]) -> Result<Asked, String> {
                     Section::named(name).ok_or_else(|| format!("`{name}` is not a section"))?;
                 asked.sections.push(section);
             }
-            "--threads" => {
-                let count = words
-                    .next()
-                    .ok_or_else(|| "`--threads` needs a count".to_owned())?;
-                asked.threads = count
-                    .parse()
-                    .map_err(|_| format!("`{count}` is not a count of threads"))?;
+            "--threads" => asked.settings.threads = count(word, words.next())?,
+            "--files-per-batch" => {
+                let files = count(word, words.next())?;
+                asked.settings.files_per_batch = NonZeroUsize::new(files).ok_or_else(|| {
+                    format!("`{word}` takes at least {LEAST_FILES_PER_BATCH} file, not {files}")
+                })?;
+            }
+            "--header-stem-chars" => {
+                asked.settings.header_stem_chars = count(word, words.next())?;
             }
             other => return Err(format!("`{other}` is not understood")),
         }
     }
     Ok(asked)
+}
+
+/// The count `given` after the option `option`.
+fn count(option: &str, given: Option<&String>) -> Result<usize, String> {
+    let given = given.ok_or_else(|| format!("`{option}` needs a count"))?;
+    given
+        .parse()
+        .map_err(|_| format!("`{given}` is not a count, after `{option}`"))
 }
 
 /// The answer in text: each section, `ok` or what it found, then the counts.
@@ -313,16 +320,30 @@ mod tests {
             Ok(Asked {
                 json: true,
                 sections: vec![Section::Documentation, Section::Gate],
-                threads: DEFAULT_THREADS,
+                settings: Settings::default(),
                 help: false,
             })
         );
         assert_eq!(
-            asked(&words("--threads 1")).map(|asked| asked.threads),
-            Ok(1)
+            asked(&words(
+                "--threads 1 --files-per-batch 2 --header-stem-chars 5"
+            ))
+            .map(|asked| asked.settings),
+            Ok(Settings {
+                threads: 1,
+                files_per_batch: NonZeroUsize::MIN.saturating_add(1),
+                header_stem_chars: 5,
+            })
         );
-        assert!(asked(&words("--threads")).is_err());
-        assert!(asked(&words("--threads many")).is_err());
+        for refused in [
+            "--threads",
+            "--threads many",
+            "--files-per-batch 0",
+            "--files-per-batch",
+            "--header-stem-chars -1",
+        ] {
+            assert!(asked(&words(refused)).is_err(), "{refused}");
+        }
         assert!(asked(&words("--section")).is_err());
         assert!(asked(&words("--section nine")).is_err());
         assert!(asked(&words("--licences")).is_err());

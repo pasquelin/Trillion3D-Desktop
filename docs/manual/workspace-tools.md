@@ -125,6 +125,8 @@ format = "t3dd.settings.v1"
 | `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait; read by the benches, not by a series | `60` | `0` to `4294967295` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
+| `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | project, session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 
@@ -1255,7 +1257,13 @@ the repository in one pass: each file is read once, given to every section that 
 let go, so that its memory stays that of a few files, however large the repository grows. The
 setting `dev.conformity.threads` says how many threads read the files: its default, `0`, is one
 per core the machine has, read where it runs; give it as `--threads <count>` to the program, or
-as the argument `threads` to the command. It has seven sections; without a section named, it
+as the argument `threads` to the command. The settings `dev.conformity.files_per_batch` (how many
+files a thread takes at a time) and `dev.conformity.header_stem_chars` (how many characters a name
+needs before `.h` to be read as a C header) are given the same way: `--files-per-batch <count>`
+and `--header-stem-chars <count>` to the program, `files_per_batch` and `header_stem_chars` to
+the command. The program reads no file of settings: run alone, as the step `conformity` of
+`tools/check.sh` runs it, it takes the defaults of the settings, not the values of
+`settings/project.toml`, which the command reads. It has seven sections; without a section named, it
 checks them all. Name a section by its name or its number.
 
 | # | Name | What it refuses |

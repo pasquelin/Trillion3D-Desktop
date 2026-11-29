@@ -31,6 +31,7 @@ pub mod vocabulary_patterns;
 mod words;
 
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use repository::Repository;
@@ -168,6 +169,51 @@ pub struct Report {
 /// of the engine, writes it here; the declaration of the setting in the tool reads it.
 pub const DEFAULT_THREADS: usize = 0;
 
+/// Setting default (dev.conformity.files_per_batch): how many files a thread takes from the list
+/// at a time, 8: few enough that the threads end together, whatever the sizes of the files,
+/// enough that taking them costs nothing. It changes how the work is shared, never what the
+/// check finds.
+pub const DEFAULT_FILES_PER_BATCH: usize = 8;
+
+/// Setting bound (dev.conformity.files_per_batch): the fewest files a thread takes at a time,
+/// one: a batch of none would take nothing.
+pub const LEAST_FILES_PER_BATCH: usize = 1;
+
+/// Setting default (dev.conformity.header_stem_chars): how many letters, digits or `_` a name
+/// needs before `.h` for the documentation to read it as the name of a C header, 3: shorter
+/// ones (`x.h`) are more often a variable or an abbreviation of a text than a header.
+pub const DEFAULT_HEADER_STEM_CHARS: usize = 3;
+
+/// The default of the files a thread takes at a time, never none: checked at compile time.
+const DEFAULT_BATCH: NonZeroUsize = match NonZeroUsize::new(DEFAULT_FILES_PER_BATCH) {
+    Some(batch) => batch,
+    None => panic!("the default of dev.conformity.files_per_batch takes at least one file"),
+};
+
+/// The settings of the check, `dev.conformity.*`: what the tool resolves for
+/// `dev.conformity.check`, or what the command line of the program gives, the defaults
+/// otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// How many threads read the files (`dev.conformity.threads`): one per core when 0.
+    pub threads: usize,
+    /// How many files a thread takes from the list at a time (`dev.conformity.files_per_batch`).
+    pub files_per_batch: NonZeroUsize,
+    /// How many letters, digits or `_` a name needs before `.h` to be read as the name of a C
+    /// header (`dev.conformity.header_stem_chars`).
+    pub header_stem_chars: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            threads: DEFAULT_THREADS,
+            files_per_batch: DEFAULT_BATCH,
+            header_stem_chars: DEFAULT_HEADER_STEM_CHARS,
+        }
+    }
+}
+
 /// The fingerprint of a file the pass read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileFingerprint {
@@ -269,13 +315,17 @@ impl std::error::Error for CheckError {}
 /// Checks the repository at `root` on `sections` (every section when empty), in one pass over
 /// its files.
 pub fn check(root: &Path, sections: &[Section]) -> Result<Report, CheckError> {
-    check_with(root, sections, DEFAULT_THREADS)
+    check_with(root, sections, &Settings::default())
 }
 
 /// Checks the repository at `root` on `sections` (every section when empty), its files read by
 /// `threads` threads (the setting `dev.conformity.threads`; 0, one per core).
-pub fn check_with(root: &Path, sections: &[Section], threads: usize) -> Result<Report, CheckError> {
-    check_and_fingerprint(root, sections, threads, |_| false)
+pub fn check_with(
+    root: &Path,
+    sections: &[Section],
+    settings: &Settings,
+) -> Result<Report, CheckError> {
+    check_and_fingerprint(root, sections, settings, |_| false)
 }
 
 /// Checks the repository at `root` on `sections` (every section when empty), and gives in the
@@ -284,7 +334,7 @@ pub fn check_with(root: &Path, sections: &[Section], threads: usize) -> Result<R
 pub fn check_and_fingerprint(
     root: &Path,
     sections: &[Section],
-    threads: usize,
+    settings: &Settings,
     fingerprinted: fn(&str) -> bool,
 ) -> Result<Report, CheckError> {
     let repository = Repository::open(root)?;
@@ -295,7 +345,7 @@ pub fn check_and_fingerprint(
     };
     chosen.sort();
     chosen.dedup();
-    let outcome = sections::run(&repository, &chosen, threads, fingerprinted);
+    let outcome = sections::run(&repository, &chosen, settings, fingerprinted);
     Ok(Report {
         sections: chosen,
         files: repository.files.len(),

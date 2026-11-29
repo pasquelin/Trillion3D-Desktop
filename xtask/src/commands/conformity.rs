@@ -24,16 +24,33 @@ pub struct ConformityArgs {
     /// the machine has when 0; 1 while a bench holds the machine. The value of the project, or
     /// the default of the setting, when absent.
     pub threads: Option<u32>,
+    /// How many files a thread takes at a time (the setting `dev.conformity.files_per_batch`),
+    /// at least 1. The value of the project, or the default of the setting, when absent.
+    pub files_per_batch: Option<u32>,
+    /// How many letters, digits or `_` a name needs before `.h` to be read as a C header (the
+    /// setting `dev.conformity.header_stem_chars`). The value of the project, or the default of
+    /// the setting, when absent.
+    pub header_stem_chars: Option<u32>,
 }
 
 impl ConformityArgs {
-    /// The threads these arguments and the settings of the repository at `root` give.
-    fn threads(&self, root: &Path) -> std::result::Result<u32, t3dd_command::CommandError> {
+    /// The settings of the check these arguments and the settings of the repository at `root`
+    /// give.
+    fn settings(
+        &self,
+        root: &Path,
+    ) -> std::result::Result<conformity_check::Settings, t3dd_command::CommandError> {
+        use crate::settings::ConformitySettings;
         let mut session = crate::settings::Session::new();
-        session.give(crate::settings::ConformitySettings::THREADS, self.threads);
-        let held: crate::settings::ConformitySettings =
-            crate::settings::resolve(root, &session)?.set();
-        Ok(held.threads)
+        session.give(ConformitySettings::THREADS, self.threads);
+        session.give(ConformitySettings::FILES_PER_BATCH, self.files_per_batch);
+        session.give(
+            ConformitySettings::HEADER_STEM_CHARS,
+            self.header_stem_chars,
+        );
+        let held: ConformitySettings = crate::settings::resolve(root, &session)?.set();
+        held.check_settings()
+            .map_err(|error| crate::commands::command_error(&error, commands::READ_FAILED))
     }
 }
 
@@ -245,8 +262,8 @@ pub mod commands {
         let sections =
             chosen_sections(&args.sections).map_err(|error| command_error(&error, READ_FAILED))?;
         let root = start_root()?;
-        let threads = usize::try_from(args.threads(&root)?).unwrap_or(usize::MAX);
-        let report = conformity_check::check_with(&root, &sections, threads)
+        let settings = args.settings(&root)?;
+        let report = conformity_check::check_with(&root, &sections, &settings)
             .map_err(|error| command_error(&failed(&error), READ_FAILED))?;
         *result = ConformityReport::of(&report);
         verdict(&report)
@@ -276,7 +293,7 @@ pub mod commands {
     pub fn check_plan(args: &ConformityArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let sections =
             chosen_sections(&args.sections).map_err(|error| command_error(&error, READ_FAILED))?;
-        args.threads(&start_root()?)?;
+        args.settings(&start_root()?)?;
         Ok(Plan {
             summary: if sections.is_empty() {
                 "reads the files git lists and checks every section; changes nothing".to_owned()

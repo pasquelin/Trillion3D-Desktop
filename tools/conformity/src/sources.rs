@@ -116,7 +116,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use conformity_check::{DEFAULT_THREADS, Section, check_and_fingerprint};
+    use conformity_check::{Section, Settings, check_and_fingerprint};
 
     use super::*;
 
@@ -128,9 +128,14 @@ mod tests {
     /// The fingerprints of the sources of the repository at `root`, from a pass that runs the
     /// one section that reads no text.
     fn present(root: &Path) -> Result<Vec<FileFingerprint>, String> {
-        check_and_fingerprint(root, &[Section::Provenance], DEFAULT_THREADS, is_source)
-            .map(|report| report.fingerprints)
-            .map_err(|error| error.to_string())
+        check_and_fingerprint(
+            root,
+            &[Section::Provenance],
+            &Settings::default(),
+            is_source,
+        )
+        .map(|report| report.fingerprints)
+        .map_err(|error| error.to_string())
     }
 
     #[test]

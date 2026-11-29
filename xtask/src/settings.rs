@@ -286,15 +286,28 @@ const THERMAL_LIMIT_MOST: u32 = machine_bound(bench_runner::MOST_THERMAL_PRESSUR
 /// The least of `dev.bench.listed_processes`, that of the machine side.
 const LISTED_LEAST: u32 = machine_bound(bench_runner::LEAST_LISTED_PROCESSES);
 
-/// The default of `dev.conformity.threads`, the constant of the conformity check, in 32 bits:
-/// its width checked at compile time, so that the conversion never cuts it.
-const CONFORMITY_THREADS_DEFAULT: u32 = {
+/// A count the conformity check writes, as a default or a bound of one of its settings, in 32
+/// bits: its width checked at compile time, so that the conversion never cuts it.
+const fn conformity_count(count: usize) -> u32 {
     assert!(
-        conformity_check::DEFAULT_THREADS <= u32::MAX as usize,
-        "the default threads of the conformity check hold in 32 bits"
+        count <= u32::MAX as usize,
+        "a count of the conformity check holds in 32 bits"
     );
-    conformity_check::DEFAULT_THREADS as u32
-};
+    count as u32
+}
+
+/// The default of `dev.conformity.threads`, that of the conformity check.
+const CONFORMITY_THREADS_DEFAULT: u32 = conformity_count(conformity_check::DEFAULT_THREADS);
+
+/// The default of `dev.conformity.files_per_batch`, that of the conformity check.
+const FILES_PER_BATCH_DEFAULT: u32 = conformity_count(conformity_check::DEFAULT_FILES_PER_BATCH);
+
+/// The least of `dev.conformity.files_per_batch`, that of the conformity check.
+const FILES_PER_BATCH_LEAST: u32 = conformity_count(conformity_check::LEAST_FILES_PER_BATCH);
+
+/// The default of `dev.conformity.header_stem_chars`, that of the conformity check.
+const HEADER_STEM_CHARS_DEFAULT: u32 =
+    conformity_count(conformity_check::DEFAULT_HEADER_STEM_CHARS);
 
 /// The value of the setting `setting` of the machine side as its variable holds it, from the
 /// settings `bench` resolved in `resolved`: the load limit as the rule `auto` when the rule
@@ -451,6 +464,35 @@ pub struct ConformitySettings {
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
               sources = "project, session", writer = author)]
     pub threads: u32,
+
+    /// How many files a thread takes from the list at a time: it changes how the work is
+    /// shared, never what the check finds.
+    #[reflect(range(FILES_PER_BATCH_LEAST..=u32::MAX), unit = "count(files)")]
+    #[setting(default = FILES_PER_BATCH_DEFAULT, machine = none,
+              origin = "reasoning: few enough that the threads end together, whatever the sizes of the files, enough that taking them costs nothing (docs/design/workspace.md, amendments 15 point 11 and 20 point 2)",
+              sources = "project, session", writer = author)]
+    pub files_per_batch: u32,
+
+    /// How many letters, digits or `_` a name needs before `.h` for the documentation to read
+    /// it as the name of a C header.
+    #[reflect(range(0..=u32::MAX), unit = "count(characters)")]
+    #[setting(default = HEADER_STEM_CHARS_DEFAULT, machine = none,
+              origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/design/workspace.md, amendment 20, point 2)",
+              sources = "project, session", writer = author)]
+    pub header_stem_chars: u32,
+}
+
+impl ConformitySettings {
+    /// The settings of the conformity check these values give.
+    pub fn check_settings(&self) -> crate::error::Result<conformity_check::Settings> {
+        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+        Ok(conformity_check::Settings {
+            threads: count(self.threads),
+            files_per_batch: std::num::NonZeroUsize::new(count(self.files_per_batch))
+                .ok_or_else(|| out_of_bounds(Self::FILES_PER_BATCH))?,
+            header_stem_chars: count(self.header_stem_chars),
+        })
+    }
 }
 
 /// The settings of `dev.check.run`.
@@ -790,11 +832,11 @@ mod tests {
             super::texts(&graph.game_workspaces),
             [crate::settings_coverage::DEFAULT_GAME]
         );
-        // The threads of the conformity check: the default of the check, written once there.
+        // The settings of the conformity check: the defaults of the check, written once there.
         let conformity: super::ConformitySettings = resolved.set();
         assert_eq!(
-            usize::try_from(conformity.threads).ok(),
-            Some(conformity_check::DEFAULT_THREADS)
+            conformity.check_settings()?,
+            conformity_check::Settings::default()
         );
         Ok(())
     }
