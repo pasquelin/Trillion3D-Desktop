@@ -37,9 +37,9 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::{FileLimits, UserFilePlace};
 use t3dd_settings::{
-    DeclIndex, DefaultContext, DefaultRule, EntryValue, FactSet, FactValue, FactView, FileLayer,
-    Lookup, ParsedSettingsFile, RegistrySettings, SettingSetDecl, SettingValue, SettingsBatch,
-    SettingsBuilder, SettingsEntry, SettingsRegistry, VersionOut,
+    DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
+    SettingSetDecl, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, VersionOut,
+    value_before_freeze,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET, TaskEvents, ThrottleEvents};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
@@ -225,66 +225,6 @@ fn drawn_bits() -> u64 {
     std::hash::RandomState::new().build_hasher().finish()
 }
 
-/// The value a setting takes before the freeze: the one its strongest source written gives (the
-/// command line, its last value; then the files of the session, the last that writes it; then
-/// the file of the project), else its declared default, its rule played on `facts`; `auto`
-/// written is its rule. What the place of the file of the player reads, its settings coming
-/// from these sources alone (`setting.dev_user_dir`: the session; `setting.user_file`: the
-/// project and the session).
-fn early_value(
-    decl: &'static SettingSetDecl,
-    name: &str,
-    written: &Written<'_>,
-    facts: &FactSet,
-    context: DefaultContext,
-) -> Option<SettingValue> {
-    let key = match written.index.lookup(name) {
-        Lookup::Found { key, .. } => Some(key),
-        Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
-    };
-    let in_files = || {
-        let session = written
-            .files
-            .iter()
-            .rev()
-            .filter(|file| matches!(file.origin.layer, FileLayer::Session));
-        let project = written
-            .files
-            .iter()
-            .filter(|file| matches!(file.origin.layer, FileLayer::Project));
-        // In one file, the first entry of a key holds, as the registry reads it.
-        session.chain(project).find_map(|file| {
-            file.values
-                .iter()
-                .find(|entry| Some(entry.key) == key)
-                .map(|entry| &entry.value)
-        })
-    };
-    let strongest = written
-        .launched
-        .read
-        .settings
-        .iter()
-        .rev()
-        .find(|setting| &*setting.target == name)
-        .map(|setting| &setting.value)
-        .or_else(in_files);
-    if let Some(EntryValue::Value(value)) = strongest {
-        return Some(value.clone());
-    }
-    let (rank, setting) = decl
-        .settings
-        .iter()
-        .enumerate()
-        .find(|(_, setting)| setting.name == name)?;
-    Some(match setting.default {
-        DefaultRule::Derived { rule, reads } => rule(&FactView::of_facts(facts, reads)),
-        DefaultRule::Fixed | DefaultRule::ByHost => {
-            (decl.new_default)(&context).read(t3dd_settings::FieldIndex(u16::try_from(rank).ok()?))
-        }
-    })
-}
-
 /// What is written before the freeze: the command line, and the files read so far.
 struct Written<'a> {
     /// The arguments of the launch.
@@ -307,9 +247,15 @@ fn player_place(
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
     let text = |name| {
-        early_value(FileSettings::DECL, name, written, facts, context)
-            .and_then(|value| value.as_text().map(str::to_owned))
-            .filter(|text| !text.is_empty())
+        value_before_freeze(
+            written.index,
+            written.files,
+            &written.launched.read.settings,
+            facts,
+            name,
+        )
+        .and_then(|value| value.as_text().map(str::to_owned))
+        .filter(|text| !text.is_empty())
     };
     if context.profile == HostProfile::ShippedGame {
         let file = text("setting.user_file")?;

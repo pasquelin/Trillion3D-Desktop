@@ -1045,6 +1045,77 @@ fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
     );
 }
 
+/// The file of the player of `project`, under the folder `folder` of the configuration folder
+/// of the user: one file per project, named by the folder of the project.
+fn player_file(project: &Project, folder: &str) -> PathBuf {
+    let named = project.folder();
+    let name = named.file_name().unwrap_or_default();
+    project
+        .user()
+        .join(folder)
+        .join(name)
+        .join(PLAYER_FILE_NAME)
+}
+
+/// A file of settings of the session that writes `setting.dev_user_dir`.
+fn folder_of_the_player_written(folder: &str) -> String {
+    format!("format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"{folder}\"\n")
+}
+
+/// Starts a host on `project` with `more`, writes a value of the player and stops: the file of
+/// the player is written at the stop, where the host placed it.
+fn write_a_value_of_the_player(project: &Project, more: &[&str]) {
+    let mut arguments = vec!["--set", "setting.user_save_delay_ms=60000"];
+    arguments.extend_from_slice(more);
+    let mut host = project.launch(&arguments, &[]);
+    let written = call(
+        &mut host,
+        "setting.user.set",
+        r#"{"name":"setting.list_page_size","value":"42"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    assert_eq!(report.user_files_written, 1, "{report:?}");
+}
+
+/// `setting.dev_user_dir` is admitted from the session alone: written in the file of the
+/// project, it is refused, and the file of the player stays where the rule puts it.
+#[test]
+fn a_folder_of_the_player_written_in_the_file_of_the_project_moves_nothing() {
+    let _alone = alone();
+    let project = Project::new(Some(&folder_of_the_player_written("elsewhere")));
+    write_a_value_of_the_player(&project, &[]);
+    assert!(player_file(&project, DEV_USER_FOLDER).exists());
+    assert!(!player_file(&project, "elsewhere").exists());
+}
+
+/// Two files of the session that write `setting.dev_user_dir`, given in both orders: the
+/// registry takes them by their path, the last winning, and the file of the player is placed
+/// the same.
+#[test]
+fn two_files_of_the_session_place_the_file_of_the_player_the_same_in_both_orders() {
+    let _alone = alone();
+    let files = [("project:a.toml", "first"), ("project:b.toml", "second")];
+    for order in [[0, 1], [1, 0]] {
+        let project = Project::new(None);
+        let mut arguments = Vec::new();
+        for at in order {
+            let (logical, folder) = files[at];
+            let name = logical.trim_start_matches("project:");
+            if let Err(error) = std::fs::write(
+                project.folder().join(name),
+                folder_of_the_player_written(folder),
+            ) {
+                panic!("a file of the session is written: {error}");
+            }
+            arguments.extend(["--settings-file", logical]);
+        }
+        write_a_value_of_the_player(&project, &arguments);
+        assert!(player_file(&project, "second").exists(), "{order:?}");
+        assert!(!player_file(&project, "first").exists(), "{order:?}");
+    }
+}
+
 #[test]
 fn pending_user_files_written_at_stop() {
     let _alone = alone();

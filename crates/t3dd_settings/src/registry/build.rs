@@ -18,7 +18,7 @@ use crate::decl::{
     DefaultContext, DefaultRule, FieldBits, GroupName, MachineRule, OnlyIn, Scope, Selects,
     SettingDecl, SettingSetDecl, Source, TakesEffect,
 };
-use crate::fact::FactSet;
+use crate::fact::{FactSet, FactView};
 use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
@@ -1415,6 +1415,67 @@ fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Reso
         );
         debug_assert!(written.is_ok(), "a resolved value fits its field");
     }
+}
+
+/// The value of the setting `name` before the freeze, as the registry resolves it from the
+/// sources written so far: the strongest written value, read only in the layers the setting
+/// declares in its sources — the command line `command_line` (into the session, its last
+/// value), then the files `files` in the order the registry installs them (the files of the
+/// session by their path, the last that writes it winning; in one file, the first entry of a
+/// key) — else its declared default, its rule played on `facts`; `auto` written is its rule.
+/// The files of the platforms and of the profiles, chosen at the freeze, are not read. What a
+/// host reads before the freeze to find its files; `None` for a name `index` does not know.
+pub fn value_before_freeze(
+    index: &DeclIndex,
+    files: &[ParsedSettingsFile],
+    command_line: &[CommandLineSetting],
+    facts: &FactSet,
+    name: &str,
+) -> Option<SettingValue> {
+    let Lookup::Found { key, .. } = index.lookup(name) else {
+        return None;
+    };
+    let decl = index.decl(key)?;
+    let on_line = || {
+        command_line
+            .iter()
+            .rev()
+            .find(|setting| &*setting.target == name)
+            .map(|setting| &setting.value)
+            .filter(|_| decl.sources.contains(Source::Session))
+    };
+    let in_files = || {
+        let mut read: Vec<&ParsedSettingsFile> = files
+            .iter()
+            .filter(|file| {
+                let source = match file.origin.layer {
+                    FileLayer::Project => Source::Project,
+                    FileLayer::User => Source::User,
+                    FileLayer::Session => Source::Session,
+                    _ => return false,
+                };
+                decl.sources.contains(source)
+            })
+            .collect();
+        read.sort_by(|a, b| {
+            (layer_rank(a.origin.layer), &a.origin.path)
+                .cmp(&(layer_rank(b.origin.layer), &b.origin.path))
+        });
+        read.into_iter().rev().find_map(|file| {
+            file.values
+                .iter()
+                .find(|entry| entry.key == key)
+                .map(|entry| &entry.value)
+        })
+    };
+    if let Some(EntryValue::Value(value)) = on_line().or_else(in_files) {
+        return Some(value.clone());
+    }
+    let (set, field) = index.location(key)?;
+    Some(match decl.default {
+        DefaultRule::Derived { rule, reads } => rule(&FactView::of_facts(facts, reads)),
+        DefaultRule::Fixed | DefaultRule::ByHost => (set.new_default)(&index.host()?).read(field),
+    })
 }
 
 /// The rank of a layer in the order files are installed.
