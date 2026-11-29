@@ -356,13 +356,18 @@ impl ServicePoint {
 
     /// Makes a new heap resident (P172: the heap passes from its maker to the service point,
     /// then to its one placer): it enters the residency set, which is committed, and its
-    /// [`HeapCreator`] is given.
+    /// [`HeapCreator`] is given. Refused, nothing changed, the heap given back to the caller with
+    /// the refusal (a heap or a service point of another device: `gpu.wrong_device`), so that its
+    /// anchor and its count go back to its own service point.
     pub fn make_resident(
         &mut self,
         device: &BridgeDevice,
         heap: NewHeap,
-    ) -> Result<HeapCreator, BridgeError> {
-        self.core()?.make_resident(device, heap)
+    ) -> Result<HeapCreator, (BridgeError, NewHeap)> {
+        match self.core() {
+            Ok(core) => core.make_resident(device, heap),
+            Err(error) => Err((error, heap)),
+        }
     }
 
     /// Gives a heap back, once no resource is placed in it any more (P82): it leaves the
@@ -584,10 +589,12 @@ impl ServiceCore {
         &mut self,
         device: &BridgeDevice,
         heap: NewHeap,
-    ) -> Result<HeapCreator, BridgeError> {
-        self.check(device)?;
+    ) -> Result<HeapCreator, (BridgeError, NewHeap)> {
+        if let Err(error) = self.check(device) {
+            return Err((error, heap));
+        }
         if heap.anchor.device() != device.id().tag() {
-            return Err(BridgeError::WrongDevice);
+            return Err((BridgeError::WrongDevice, heap));
         }
         self.residency.0.addAllocation(heap.heap.allocation());
         self.commit_now();

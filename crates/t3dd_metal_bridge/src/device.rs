@@ -2972,6 +2972,38 @@ mod tests {
         opened.device.create_heap(&TEST_HEAP).must();
     }
 
+    /// `refused_heap_comes_back_unchanged` (P172): a heap refused by the service point of another
+    /// device, or given with another device, comes back to its caller with the refusal, and the
+    /// set that refused it is not committed; its own service point makes it resident, and once
+    /// let go its count comes back: a device that allows one heap makes a second.
+    #[test]
+    fn refused_heap_comes_back_unchanged() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let one_heap = OpenOptions {
+            max_heaps: 1,
+            ..options(ApiPath::Metal3)
+        };
+        let mut a = open(adapter.registry_id, &one_heap).must();
+        let mut b = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let heap = a.device.create_heap(&TEST_HEAP).must();
+        let commits = b.service.commits();
+        let Err((refused, heap)) = b.service.make_resident(&b.device, heap) else {
+            panic!("a heap of another device is refused");
+        };
+        assert_eq!(refused, BridgeError::WrongDevice);
+        let Err((refused, heap)) = b.service.make_resident(&a.device, heap) else {
+            panic!("a service point of another device refuses");
+        };
+        assert_eq!(refused, BridgeError::WrongDevice);
+        assert_eq!(b.service.commits(), commits, "a refusal commits nothing");
+        drop(a.service.make_resident(&a.device, heap).must());
+        settle(&mut a);
+        assert_eq!(a.service.returning_heaps(), 0);
+        a.device.create_heap(&TEST_HEAP).must();
+    }
+
     /// `service_point_dropped_keeps_its_heaps` (P182, P183): a heap let go
     /// waits in the way back; the service point is let go: the heap and the residency set live
     /// on, held by the device, which gives them to the next service point, one at a time; that
