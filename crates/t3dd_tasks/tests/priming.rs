@@ -528,6 +528,12 @@ fn task_priming_list_reports_each_entry() {
     within(|| {
         let scheduler = start(&workers(1, 1), &one_level(4));
         let registry = registry(Some(&scheduler));
+        let told = topics(&registry, &["task.priming.played", "task.priming.failed"]);
+        assert!(registry.subscribe(SourceId::live(22), &told).is_some());
+        let Some(mut sorter) = registry.event_sorter() else {
+            panic!("the sorter of the registry");
+        };
+        let mut events = TaskEvents::new(&registry, &scheduler);
         let (good, bad) = (tag(), tag());
         let played_one = enlist(&scheduler, &RECORD, good);
         let failed_one = enlist(&scheduler, &FAILING, bad);
@@ -572,6 +578,21 @@ fn task_priming_list_reports_each_entry() {
         );
         let status: StatusReport = result(&registry, "task.status", "{}");
         assert_eq!((status.primings_live, status.primings_pending), (1, 0));
+        // Each end told once: played by the two workers, failed.
+        assert_eq!(events.observe(&registry, &scheduler), 2);
+        assert_eq!(events.observe(&registry, &scheduler), 0, "told once");
+        assert_eq!(
+            payloads(&registry, &mut sorter, told[0]),
+            vec![[
+                name_head(MODULE.0),
+                name_head(RECORD.name),
+                first.number,
+                2,
+                0,
+                0
+            ]]
+        );
+        assert_eq!(payloads(&registry, &mut sorter, told[1]).len(), 1);
     });
 }
 
@@ -581,6 +602,9 @@ fn a_dedicated_thread_is_not_primed() {
         static DEDICATED: Mutex<Option<ThreadId>> = Mutex::new(None);
         static LET_GO: AtomicBool = AtomicBool::new(false);
         let scheduler = start(&workers(1, 1), &one_level(4));
+        // One enlistment before the thread is made, one while it runs.
+        let before = tag();
+        let first = enlist(&scheduler, &RECORD, before);
         let spec = DedicatedSpec {
             name: "test-dedicated",
             role: DedicatedRole::Service,
@@ -600,9 +624,14 @@ fn a_dedicated_thread_is_not_primed() {
         assert!(until(|| held(&DEDICATED).is_some()));
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
-        assert!(played(&priming));
+        assert!(played(&first) && played(&priming));
         let dedicated = held(&DEDICATED).unwrap_or_else(|| panic!("its thread"));
-        assert!(!plays(at).contains(&dedicated), "a dedicated thread played");
+        for tag in [before, at] {
+            assert!(
+                !plays(tag).contains(&dedicated),
+                "a dedicated thread played"
+            );
+        }
         LET_GO.store(true, Ordering::Release);
         assert!(until(|| thread.is_finished()));
     });
