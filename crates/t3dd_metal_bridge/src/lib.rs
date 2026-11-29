@@ -79,7 +79,9 @@ pub use memory::{
     BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
     TextureFormat, TextureUsage, ViewDesc,
 };
-pub use pool::{BackgroundPool, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir};
+pub use pool::{
+    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir,
+};
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
 pub use residency::{ServiceError, ServicePoint};

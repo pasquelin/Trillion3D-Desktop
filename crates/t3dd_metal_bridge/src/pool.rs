@@ -59,6 +59,26 @@ impl PoolExhausted {
     }
 }
 
+/// What a take of a pool of a background reservoir refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundRefusal {
+    /// The background reservoir of the family is empty (`gpu.pool_exhausted`): counted, the
+    /// reservoir grown at the next service point.
+    Exhausted(PoolExhausted),
+    /// Never: a queue past the queues of the device (`gpu.unknown_queue`); nothing counted.
+    Refused(BridgeError),
+}
+
+impl BackgroundRefusal {
+    /// The stable code of the refusal.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Exhausted(exhausted) => exhausted.code(),
+            Self::Refused(refused) => refused.code(),
+        }
+    }
+}
+
 /// The counts of the reservoirs, for `gpu.status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PoolCounts {
@@ -493,25 +513,25 @@ impl BridgeDevice {
     }
 
     /// A pool of the background reservoir of the family of `queue` (F15, P114): refused, counted,
-    /// when it is empty (`gpu.pool_exhausted`), the reservoir grown at the next service point.
+    /// when it is empty (`gpu.pool_exhausted`), the reservoir grown at the next service point;
+    /// refused, nothing counted, for a queue past the queues of the device (`gpu.unknown_queue`).
     /// One take on a queue without a lock; no allocation, no wait.
     pub fn take_background_pool(
         &self,
         queue: NativeQueue,
-    ) -> Result<BackgroundPool, PoolExhausted> {
+    ) -> Result<BackgroundPool, BackgroundRefusal> {
         let home = self.pool_home();
-        let Some(family) = home.family(queue) else {
-            return Err(PoolExhausted {
-                reservoir: Reservoir::Background,
-                size: home.background_start,
-            });
-        };
+        let family = home
+            .family(queue)
+            .ok_or(BackgroundRefusal::Refused(BridgeError::UnknownQueue))?;
         match family.background.pop() {
             Some(pool) => Ok(BackgroundPool {
                 pool,
                 home: Arc::clone(home),
             }),
-            None => Err(home.refuse(family, Reservoir::Background)),
+            None => Err(BackgroundRefusal::Exhausted(
+                home.refuse(family, Reservoir::Background),
+            )),
         }
     }
 
@@ -761,7 +781,15 @@ mod tests {
         );
         assert!(device.create_pool(device.queue(1).must()).is_ok());
         let background = device.take_background_pool(queue).must();
-        assert!(device.take_background_pool(queue).is_err(), "refused once");
+        let exhausted = device.take_background_pool(queue).map(|_| ()).err();
+        assert!(
+            matches!(exhausted, Some(BackgroundRefusal::Exhausted(_))),
+            "refused once"
+        );
+        assert_eq!(
+            exhausted.map(|refused| refused.code()),
+            Some("gpu.pool_exhausted")
+        );
         assert_eq!(device.pool_counts().background_refused, 1);
         drop(background);
         assert_eq!(
@@ -820,6 +848,31 @@ mod tests {
             let home = opened.device.pool_home();
             assert_eq!(home.len(queue, Reservoir::Background), 1, "{api:?}");
             assert_eq!(home.len(queue, Reservoir::Spare), 2, "{api:?}");
+        }
+    }
+
+    /// `unknown_queue_is_refused_by_name_and_not_counted` (F15): a queue past the queues of the
+    /// device, as a queue of a device of more queues would be, is refused by `gpu.unknown_queue`,
+    /// and nothing is counted: it is not a want of pools. On each path.
+    #[test]
+    fn unknown_queue_is_refused_by_name_and_not_counted() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let past = NativeQueue::from_index(options(api).queues.get());
+            let counts = device.pool_counts();
+            let refused = device.take_background_pool(past).map(|_| ()).err();
+            assert_eq!(
+                refused,
+                Some(BackgroundRefusal::Refused(BridgeError::UnknownQueue)),
+                "{api:?}"
+            );
+            assert_eq!(
+                refused.map(|refused| refused.code()),
+                Some("gpu.unknown_queue"),
+                "{api:?}"
+            );
+            assert_eq!(device.pool_counts(), counts, "{api:?}: nothing counted");
         }
     }
 }
