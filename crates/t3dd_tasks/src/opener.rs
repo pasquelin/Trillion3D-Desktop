@@ -23,16 +23,21 @@ use crate::queue::Band;
 use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
 use crate::timer::{TimerHandle, TimerSpec};
 
-/// What `TaskOpener::close_owned` did for a module: the timers it disarmed, the threads it
-/// asked to stop because nobody had, and a watch of each thread that was asked before and
-/// still runs.
+/// What `TaskOpener::close_owned` did for a life of a module: the timers it disarmed, the
+/// threads it asked to stop because nobody had, and a watch of every thread of the life still
+/// running, asked by its module or by the close. The caller waits on these watches, never on
+/// the threads: a thread is reported only if it still runs past the time its module gives its
+/// threads to end, so a thread that ends by itself soon after — its channel closed by the
+/// stop — is never reported.
 #[derive(Debug, Default)]
 pub struct OwnedReport {
     /// The timers of the module still armed, disarmed.
     pub timers_disarmed: u32,
-    /// The threads of the module still running that nobody had asked to stop, asked now.
+    /// The threads of the life still running that nobody had asked to stop, asked now.
     pub threads_asked: u32,
-    /// The threads of the module asked to stop before, still running.
+    /// A watch of every thread of the life still running. The caller's vector, which the close
+    /// adds to: reserved by the caller for every thread a life may hold, the close allocates
+    /// nothing.
     pub still_running: Vec<ThreadWatch>,
 }
 
@@ -173,10 +178,11 @@ impl TaskOpener {
     /// Closes what the life `owner` of a module still holds, after its stop: every timer of the
     /// module still armed is disarmed (those of a life before were disarmed at its own stop);
     /// every thread this life opened still running and never asked to stop is asked; a watch of
-    /// every thread of this life asked before and still running goes to `report`, which this
-    /// call adds to. The threads of a life before are neither asked nor watched again. It never
-    /// waits for a thread. Off the frame: one walk of the timers (atomic reads) and one of the
-    /// threads, under the lock of their list.
+    /// every thread of this life still running, asked before or now, goes to `report`, which
+    /// this call adds to. The threads of a life before are neither asked nor watched again. It
+    /// never waits for a thread. Off the frame: one walk of the timers (atomic reads) and one of
+    /// the threads, under the lock of their list; no allocation while `report.still_running`
+    /// has room.
     pub fn close_owned(&self, owner: TaskOwner, report: &mut OwnedReport) {
         let Some(shared) = self.shared.upgrade() else {
             return;

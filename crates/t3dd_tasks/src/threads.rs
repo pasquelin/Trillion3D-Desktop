@@ -571,9 +571,10 @@ impl core::fmt::Debug for ThreadWatch {
 }
 
 /// Closes the threads the life `owner` of a module opened and that still run: each one not
-/// asked to stop is asked now and counted in `asked`; a watch of each one already asked goes to
-/// `still_running`. The threads of its other lives are left as they are. Off the frame: one
-/// walk of the list, under its lock.
+/// asked to stop is asked now and counted in `asked`; a watch of each one, asked by its module
+/// or here, goes to `still_running`. The threads of its other lives are left as they are. Off
+/// the frame: one walk of the list, under its lock; no allocation while `still_running` has
+/// room.
 pub(crate) fn close_owned_threads(
     shared: &Arc<Shared>,
     owner: TaskOwner,
@@ -583,16 +584,15 @@ pub(crate) fn close_owned_threads(
     shared
         .threads
         .each_owned(owner, |enlisted, name, already_asked| {
-            if already_asked {
-                still_running.push(ThreadWatch {
-                    shared: Arc::downgrade(shared),
-                    place: enlisted,
-                    name,
-                });
-            } else {
+            if !already_asked {
                 shared.threads.ask_stop(enlisted);
                 *asked = asked.saturating_add(1);
             }
+            still_running.push(ThreadWatch {
+                shared: Arc::downgrade(shared),
+                place: enlisted,
+                name,
+            });
         });
 }
 

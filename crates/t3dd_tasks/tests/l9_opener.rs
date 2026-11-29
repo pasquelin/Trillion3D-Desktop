@@ -103,7 +103,7 @@ fn ended(thread: &DedicatedThread) -> bool {
 }
 
 /// After the stop of a module: its two timers disarmed; its thread nobody asked, asked and
-/// counted, and it ends; its thread asked before, not counted but watched, still running.
+/// counted, and it ends; closed again, nothing is left.
 #[test]
 fn owned_timers_and_threads_are_closed_by_module() {
     within(|| -> Result<(), TaskError> {
@@ -114,23 +114,14 @@ fn owned_timers_and_threads_are_closed_by_module() {
         arm(&scheduler, &opener, "test.alpha.second", "alpha")?;
         let forgotten =
             opener.spawn_dedicated_for(alpha, spec("test-alpha-forgotten"), until_asked())?;
-        let (release, body) = until_released();
-        let asked = opener.spawn_dedicated_for(alpha, spec("test-alpha-asked"), body)?;
-        asked.request_stop();
 
         let mut report = OwnedReport::default();
         opener.close_owned(alpha, &mut report);
         assert_eq!(report.timers_disarmed, 2);
         assert!(armed(&scheduler).is_empty(), "{:?}", armed(&scheduler));
-        assert_eq!(report.threads_asked, 1, "only the thread nobody asked");
+        assert_eq!(report.threads_asked, 1);
         assert!(ended(&forgotten), "the thread asked by the close ends");
-        assert_eq!(report.still_running.len(), 1);
-        let watch = &report.still_running[0];
-        assert!(watch.stop_requested() && !watch.is_finished());
 
-        drop(release);
-        assert!(ended(&asked));
-        assert!(watch.is_finished());
         let mut again = OwnedReport::default();
         opener.close_owned(alpha, &mut again);
         assert_eq!(
@@ -142,6 +133,57 @@ fn owned_timers_and_threads_are_closed_by_module() {
             (0, 0, 0),
             "nothing is left to close"
         );
+        let _ = scheduler.stop();
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// After the stop of a module, every thread of its life still running is watched: the one its
+/// module forgot, asked and counted by the close, and the one it asked itself, not counted; the
+/// watches go into the vector the caller reserved, which does not grow, and read each thread
+/// until it ends.
+#[test]
+fn close_owned_watches_every_living_thread() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let alpha = life("alpha", 1);
+        let (release_forgotten, body) = until_released();
+        let forgotten = opener.spawn_dedicated_for(alpha, spec("test-alpha-forgotten"), body)?;
+        let (release_asked, body) = until_released();
+        let asked = opener.spawn_dedicated_for(alpha, spec("test-alpha-asked"), body)?;
+        asked.request_stop();
+
+        let mut report = OwnedReport {
+            still_running: Vec::with_capacity(2),
+            ..OwnedReport::default()
+        };
+        let reserved = report.still_running.as_ptr();
+        opener.close_owned(alpha, &mut report);
+        assert_eq!(report.threads_asked, 1, "only the thread nobody asked");
+        assert_eq!(
+            report.still_running.as_ptr(),
+            reserved,
+            "the close allocated"
+        );
+        let mut names: Vec<&str> = report
+            .still_running
+            .iter()
+            .map(|watch| watch.name())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["test-alpha-asked", "test-alpha-forgotten"]);
+        assert!(
+            report
+                .still_running
+                .iter()
+                .all(|watch| watch.stop_requested() && !watch.is_finished())
+        );
+
+        drop((release_forgotten, release_asked));
+        assert!(ended(&forgotten) && ended(&asked));
+        assert!(report.still_running.iter().all(|watch| watch.is_finished()));
         let _ = scheduler.stop();
         Ok(())
     })
