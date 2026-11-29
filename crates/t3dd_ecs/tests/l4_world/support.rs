@@ -1,11 +1,16 @@
 //! The types and the worlds the tests of the lot L4 share: their reflection derived, their
 //! declarations written by hand, as the derivation of `Component` will write them.
 
+#[path = "../common/changed_rows.rs"]
+mod changed_rows;
+
+pub use changed_rows::changed;
+
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey,
-    ComponentSet, EcsError, EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl,
-    RelationTargets, Role, SameBits, Storage, StorageShare, Tracking, TypeRegistry, World,
+    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
+    EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role,
+    SameBits, Storage, StorageShare, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -280,14 +285,6 @@ impl ComponentBundle for Bundle {
             visitor.component(Heading::DECL, BundleValue::Moved(&mut self.heading));
         }
     }
-}
-
-/// The rows of the type of `key` changed after `since`, as `changed_rows` reads them.
-pub fn changed(world: &World, key: ComponentKey, since: WorldVersion) -> Result<u64, EcsError> {
-    Ok(world
-        .changed_rows(key, since)
-        .for_each(&mut |_, _| {})?
-        .rows_read)
 }
 
 /// The nodes of the steps of these tests.

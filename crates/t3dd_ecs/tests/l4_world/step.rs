@@ -11,7 +11,8 @@ use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, Holds, Outcome, Position, STRIDE, executed, in_node, nodes, share_of, step, world,
+    Bundle, Holds, Outcome, Position, STRIDE, changed, executed, in_node, nodes, share_of, step,
+    world,
 };
 
 #[test]
@@ -181,10 +182,7 @@ fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
         )?;
         let mut records = Vec::new();
         world.log_since(cursor, &mut |version, _| records.push(version))?;
-        let rows = world
-            .changed_rows(position, cursor)
-            .for_each(&mut |_, _| {})?
-            .rows_read;
+        let rows = changed(&world, position, cursor)?;
         // The creation of the step and the creation of the boundary, each once, at their
         // versions.
         assert_eq!(records, [WorldVersion(base + 2), boundary], "round {round}");
