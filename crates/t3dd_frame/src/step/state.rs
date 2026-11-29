@@ -77,9 +77,9 @@ pub struct TrackBoundary {
     clock_read: bool,
     /// The times node 1 read them: what a test and `frame.status` count.
     clock_reads: u64,
-    /// Whether node 1 wrote a deadline of the reads since it last saw their table empty: reads
-    /// that deadline left may still wait.
-    reads_left: bool,
+    /// The keys of the table of the reads and of their deadline, when node 1 wrote a deadline
+    /// since it last saw that table empty: reads that deadline left may still wait.
+    reads_left: Option<ReadsKeys>,
     /// Whether step 1c of node 1 applied a version since node S1 last read the budget of a
     /// lot of service in the copies, in a lot of steps or of no step: true at first, so that the
     /// first lot reads it.
@@ -143,7 +143,7 @@ impl TrackBoundary {
             clock,
             clock_read: false,
             clock_reads: 0,
-            reads_left: false,
+            reads_left: None,
             budget_moved: true,
             played: false,
             steps: Box::new(NoDocuments),
@@ -225,7 +225,7 @@ impl TrackBoundary {
             .map_err(|error| {
                 errors::of_code(error.code(), "the table of the reads of the boundary")
             })?;
-        self.reads_left = false;
+        self.reads_left = None;
         self.open = Some(OpenBoundary {
             commands,
             registry,
@@ -260,18 +260,15 @@ impl TrackBoundary {
 
     /// Whether the table of the track holds work a later boundary plays: a game action dated
     /// for a step to come, an answer that waits for its place in the outbound queue, or a read
-    /// the deadline of the reads left, whose table is looked at only when a deadline was
-    /// written since it was last seen empty.
+    /// the deadline of the reads left, whose table is looked at by its key, only when a
+    /// deadline was written since it was last seen empty.
     fn work_left(&self, world: &World) -> bool {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
         open.commands.dated() > 0
             || open.commands.waiting() > 0
-            || (self.reads_left
-                && world
-                    .resource::<BoundaryReads>()
-                    .is_ok_and(|reads| reads.pending_len() > 0))
+            || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
     }
 
     /// Whether the table of the commands of the track is open.
@@ -421,17 +418,17 @@ impl TrackBoundary {
         report: &BoundaryReport,
     ) -> bool {
         if report.reads == 0 {
-            if !self.reads_left {
+            if self.reads_left.is_none() {
                 return false;
             }
             if keys.waiting(world) == 0 {
-                self.reads_left = false;
+                self.reads_left = None;
                 return false;
             }
         }
         if let Ok(mut held) = world.resource_mut_at::<BoundaryDeadline>(keys.deadline) {
             held.at = report.reads_deadline;
-            self.reads_left = true;
+            self.reads_left = Some(keys);
         }
         true
     }
@@ -448,7 +445,7 @@ impl TrackBoundary {
         deadline: Nanos,
     ) {
         let report = play_boundary_reads(registry, world, 0..keys.waiting(world), deadline);
-        self.reads_left = report.left > 0;
+        self.reads_left = (report.left > 0).then_some(keys);
     }
 }
 

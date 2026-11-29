@@ -548,7 +548,8 @@ impl GraphRuntime {
     /// Takes the body out of `slot`, no run in flight, for `release` (`gives_back`: its
     /// generation moves, its version always) or `clear` (its version moves when a body was
     /// there): the places of the inboxes the body kept given back, its stacks of panics kept for
-    /// the pump, the body retired, as a body replaced is; the body comes back.
+    /// the pump, the body retired, as a body replaced is. The body comes back for `clear`;
+    /// `release` gives it to the retired ones without a copy of its reference.
     fn take_body(
         &self,
         shared: &Shared,
@@ -589,12 +590,18 @@ impl GraphRuntime {
             state.reservation.fetch_add(1, Ordering::AcqRel);
         }
         state.run.busy.store(false, Ordering::Release);
-        if let Some(old) = old.as_ref() {
-            self.unkeep_inbox(old);
-            self.keep_stacks(old);
-            self.retire(shared, Arc::clone(old));
+        let Some(old) = old else {
+            return Ok(None);
+        };
+        self.unkeep_inbox(&old);
+        self.keep_stacks(&old);
+        if gives_back {
+            // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
+            self.retire(shared, old);
+            return Ok(None);
         }
-        Ok(old)
+        self.retire(shared, Arc::clone(&old));
+        Ok(Some(old))
     }
 
     /// Time 3 (§3.7): installs `body` in `slot`, no run of it in flight. An exclusive take of

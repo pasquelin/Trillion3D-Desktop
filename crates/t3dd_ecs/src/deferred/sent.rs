@@ -130,26 +130,21 @@ impl World {
         &mut self,
         sink: &mut dyn SentCommandSink,
     ) -> Result<bool, EcsError> {
-        let sent = self
-            .cells
-            .deferred
-            .writers
-            .try_borrow()
-            .map(|table| any_sent(&table))
-            .map_err(|_| EcsError::Busy)?;
-        if !sent {
-            return Ok(false);
-        }
-        // The table leaves the world while its commands run on it: a command reaches the whole
-        // world, and the lanes are read meanwhile.
-        let mut table: WriterTable = core::mem::take(
-            &mut *self
+        // One borrow of the table: read, and taken out only when a system sent a command.
+        let mut table: WriterTable = {
+            let mut held = self
                 .cells
                 .deferred
                 .writers
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?,
-        );
+                .map_err(|_| EcsError::Busy)?;
+            if !any_sent(&held) {
+                return Ok(false);
+            }
+            // The table leaves the world while its commands run on it: a command reaches the
+            // whole world, and the lanes are read meanwhile.
+            core::mem::take(&mut *held)
+        };
         let outcome = self.run_sent_commands(&table, sink);
         for writer in &mut table.writers {
             writer.sent.store(false, Ordering::Release);

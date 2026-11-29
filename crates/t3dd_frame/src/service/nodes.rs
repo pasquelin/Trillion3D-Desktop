@@ -85,16 +85,16 @@ impl ExclusiveTask for SettingsIntake {
         };
         service.begin_lot(now, &self.commands);
         // The entries the facade gave, before the entries waiting are applied: one the full queue
-        // refuses waits for the next lot, in its order.
-        if !entries.is_empty() {
-            // The two lists change places, each keeping its room: what the full queue refuses
-            // goes back to the list of the entries, nothing allocated once both have room.
-            core::mem::swap(entries, entries_spare);
-            for entry in entries_spare.drain(..) {
-                if let Err(entry) = service.push(entry) {
-                    entries.push(entry);
-                }
+        // refuses waits for the next lot, in its order, in the spare list, which then changes
+        // places with the list of the entries. While nothing is refused, the facade fills the
+        // same list, which keeps its room: the spare list takes room only on a refusal.
+        for entry in entries.drain(..) {
+            if let Err(entry) = service.push(entry) {
+                entries_spare.push(entry);
             }
+        }
+        if !entries_spare.is_empty() {
+            core::mem::swap(entries, entries_spare);
         }
         while let Some(delta) = returns.pop() {
             service.give_back(delta);

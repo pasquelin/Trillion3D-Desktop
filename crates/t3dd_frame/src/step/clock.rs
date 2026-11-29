@@ -7,7 +7,9 @@
 use core::num::NonZeroU32;
 
 use t3dd_ecs::World;
-use t3dd_settings::{FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingValue};
+use t3dd_settings::{
+    FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingSetValue, SettingValue,
+};
 
 use crate::clock::SimSpeed;
 use crate::conductor::TrackClockSettings;
@@ -203,60 +205,50 @@ fn optional(value: &SettingValue) -> Option<Option<u32>> {
     }
 }
 
-/// The value of `setting` in the copies of `world`, read by `read`, when it holds one.
-fn read_in<T>(
-    world: &World,
-    setting: SettingRef,
-    read: impl Fn(&SettingValue) -> Option<T>,
-) -> Option<T> {
-    read_copy(world, setting.set, |copy| read(&copy.read(setting.field)))
-}
-
 /// The nine settings of the clock in the copies of `world`, the value of `base` where it holds
-/// no copy, or a value no setting of the build gives. Off the steady state: a read per setting.
+/// no copy, or a value no setting of the build gives. Off the steady state: one read of the
+/// copies per set.
 pub(crate) fn read_clock(world: &World, base: TrackClockSettings) -> TrackClockSettings {
     let mut read = base;
-    let speed = |value: &SettingValue| value.as_float().and_then(SimSpeed::new);
-    let fraction = |value: &SettingValue| whole(value).and_then(NonZeroU32::new);
-    put(
-        &mut read.time_scale,
-        read_in(world, FrameTimeSettings::TIME_SCALE, speed),
-    );
-    put(
-        &mut read.catchup_span_ms,
-        read_in(world, FrameSimSettings::CATCHUP_SPAN_MS, whole),
-    );
-    put(
-        &mut read.max_ticks_per_job,
-        read_in(world, FrameSimSettings::MAX_TICKS_PER_JOB, optional),
-    );
-    put(
-        &mut read.max_backlog_ticks,
-        read_in(world, FrameSimSettings::MAX_BACKLOG_TICKS, optional),
-    );
-    put(
-        &mut read.backlog_lots,
-        read_in(world, FrameSimSettings::BACKLOG_LOTS, whole),
-    );
-    put(
-        &mut read.max_pending_ticks,
-        read_in(world, FramePipelineSettings::MAX_PENDING_TICKS, optional),
-    );
-    put(
-        &mut read.min_step_fraction,
-        read_in(
-            world,
-            FrameVariableStepSettings::MIN_STEP_FRACTION,
-            fraction,
-        ),
-    );
-    put(
-        &mut read.max_step_ticks,
-        read_in(world, FrameVariableStepSettings::MAX_STEP_TICKS, optional),
-    );
-    put(
-        &mut read.lockstep_substeps,
-        read_in(world, FrameLockstepSettings::SUBSTEPS, optional),
-    );
+    let value = |copy: &dyn SettingSetValue, setting: SettingRef| copy.read(setting.field);
+    let time_scale = read_copy(world, FrameTimeSettings::DECL, |copy| {
+        value(copy, FrameTimeSettings::TIME_SCALE)
+            .as_float()
+            .and_then(SimSpeed::new)
+    });
+    put(&mut read.time_scale, time_scale);
+    let sim = read_copy(world, FrameSimSettings::DECL, |copy| {
+        Some((
+            whole(&value(copy, FrameSimSettings::CATCHUP_SPAN_MS)),
+            optional(&value(copy, FrameSimSettings::MAX_TICKS_PER_JOB)),
+            optional(&value(copy, FrameSimSettings::MAX_BACKLOG_TICKS)),
+            whole(&value(copy, FrameSimSettings::BACKLOG_LOTS)),
+        ))
+    });
+    if let Some((span, per_job, backlog, lots)) = sim {
+        put(&mut read.catchup_span_ms, span);
+        put(&mut read.max_ticks_per_job, per_job);
+        put(&mut read.max_backlog_ticks, backlog);
+        put(&mut read.backlog_lots, lots);
+    }
+    let pending = read_copy(world, FramePipelineSettings::DECL, |copy| {
+        optional(&value(copy, FramePipelineSettings::MAX_PENDING_TICKS))
+    });
+    put(&mut read.max_pending_ticks, pending);
+    let variable = read_copy(world, FrameVariableStepSettings::DECL, |copy| {
+        Some((
+            whole(&value(copy, FrameVariableStepSettings::MIN_STEP_FRACTION))
+                .and_then(NonZeroU32::new),
+            optional(&value(copy, FrameVariableStepSettings::MAX_STEP_TICKS)),
+        ))
+    });
+    if let Some((fraction, ticks)) = variable {
+        put(&mut read.min_step_fraction, fraction);
+        put(&mut read.max_step_ticks, ticks);
+    }
+    let substeps = read_copy(world, FrameLockstepSettings::DECL, |copy| {
+        optional(&value(copy, FrameLockstepSettings::SUBSTEPS))
+    });
+    put(&mut read.lockstep_substeps, substeps);
     read
 }

@@ -253,8 +253,8 @@ pub struct MainServiceLoad {
     /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
     /// refuses waits for the next lot.
     pub entries: Vec<SettingsEntry>,
-    /// The list node S1 takes the entries given into while it pushes them: the two change places
-    /// at each lot that has some, each keeping its room, so that a full queue costs no list.
+    /// The list node S1 keeps the entries the full queue refuses in, then changes places with
+    /// `entries`, each keeping its room: empty and untouched while nothing is refused.
     pub(crate) entries_spare: Vec<SettingsEntry>,
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
     /// track divided by `frame.service.budget_fraction`.
