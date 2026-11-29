@@ -33,7 +33,7 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+use objc2_foundation::{NSInteger, NSOperatingSystemVersion, NSProcessInfo};
 use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
 
 use crate::BridgeError;
@@ -84,39 +84,20 @@ enum AppleSystem {
 /// visionOS 2. One entry per system, in the order of [`AppleSystem`] (checked when the crate
 /// compiles), read by [`system_floor`].
 const APPLE_SYSTEM_FLOOR: [(AppleSystem, NSOperatingSystemVersion); 4] = [
-    (
-        AppleSystem::MacOs,
-        NSOperatingSystemVersion {
-            majorVersion: 15,
-            minorVersion: 0,
-            patchVersion: 0,
-        },
-    ),
-    (
-        AppleSystem::Ios,
-        NSOperatingSystemVersion {
-            majorVersion: 18,
-            minorVersion: 0,
-            patchVersion: 0,
-        },
-    ),
-    (
-        AppleSystem::TvOs,
-        NSOperatingSystemVersion {
-            majorVersion: 18,
-            minorVersion: 0,
-            patchVersion: 0,
-        },
-    ),
-    (
-        AppleSystem::VisionOs,
-        NSOperatingSystemVersion {
-            majorVersion: 2,
-            minorVersion: 0,
-            patchVersion: 0,
-        },
-    ),
+    (AppleSystem::MacOs, major_version(15)),
+    (AppleSystem::Ios, major_version(18)),
+    (AppleSystem::TvOs, major_version(18)),
+    (AppleSystem::VisionOs, major_version(2)),
 ];
+
+/// The version `major.0.0` of a system.
+const fn major_version(major: NSInteger) -> NSOperatingSystemVersion {
+    NSOperatingSystemVersion {
+        majorVersion: major,
+        minorVersion: 0,
+        patchVersion: 0,
+    }
+}
 
 // Each entry of the floor names its system, in the order `system_floor` reads them.
 const _: () = assert!(matches!(
@@ -364,21 +345,11 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     let events = QueueEvents::new(&device, options.queues.get())?;
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let counts = ObjectCounts::new(options);
-    let table = NativeTable::new(Arc::clone(&epochs), counts.capacity()?)?;
+    let capacity = counts.capacity()?;
+    let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
     let bind = BindTable::new(&device, options.table_cases, &limits)?;
-    // The step of the slots: their bytes rounded up to `READBACK_SLOT_ALIGNMENT`, so that any
-    // format admitted copies into any slot (P53).
-    let slot_step = options
-        .readback_slot_bytes
-        .checked_next_multiple_of(READBACK_SLOT_ALIGNMENT)
-        .filter(|step| *step > 0)
-        .ok_or(BridgeError::InvalidDescription)?;
-    // The slots of a ring stay below what a link of a chain names.
-    let readback_bytes = u32::try_from(options.readback_slots)
-        .ok()
-        .filter(|slots| *slots != u32::MAX)
-        .and_then(|slots| u64::from(slots).checked_mul(slot_step))
-        .ok_or(BridgeError::InvalidDescription)?;
+    let (slot_step, readback_bytes) =
+        readback_ring_bytes(options.readback_slots, options.readback_slot_bytes)?;
     let readback_buffer = memory::new_readback_buffer(&device, readback_bytes, &limits)?;
     for allocation in [bind.buffer_allocation(), bind.neutral_allocation()] {
         residency.0.addAllocation(allocation);
@@ -389,8 +360,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     residency.0.commit();
     // The place of the ring of the opening, then one per slot of the table: a ring is an object
     // of the table (§3.13).
-    let places = counts
-        .capacity()?
+    let places = capacity
         .checked_add(ReadbackSlots::place_of_rank(0))
         .ok_or(BridgeError::InvalidDescription)?;
     let readback = ReadbackSlots::with_places(id, places);
@@ -437,6 +407,23 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     // The reservoirs of command pools at their starting sizes, their parts made (§3.10).
     opened.device.pools.fill(&opened.device)?;
     Ok(opened)
+}
+
+/// The step of readback slots of `slot_bytes` bytes, rounded up to `READBACK_SLOT_ALIGNMENT` so
+/// that any format admitted copies into any slot (P53), and the bytes of a ring of `slots` of
+/// them, whose slots stay below what a link of a chain names: refused otherwise
+/// (`gpu.invalid_description`).
+fn readback_ring_bytes(slots: usize, slot_bytes: u64) -> Result<(u64, u64), BridgeError> {
+    let step = slot_bytes
+        .checked_next_multiple_of(READBACK_SLOT_ALIGNMENT)
+        .filter(|step| *step > 0)
+        .ok_or(BridgeError::InvalidDescription)?;
+    let bytes = u32::try_from(slots)
+        .ok()
+        .filter(|slots| *slots != u32::MAX)
+        .and_then(|slots| u64::from(slots).checked_mul(step))
+        .ok_or(BridgeError::InvalidDescription)?;
+    Ok((step, bytes))
 }
 
 /// A device of Metal, shared by every thread (`Send + Sync`): every value it gives carries its
@@ -498,11 +485,7 @@ const KINDS_ONLY_RESERVED: usize = 2;
 impl ObjectCounts {
     fn new(options: &OpenOptions) -> Self {
         Self {
-            alive: [
-                AtomicUsize::new(0),
-                AtomicUsize::new(0),
-                AtomicUsize::new(0),
-            ],
+            alive: Default::default(),
             limits: [options.max_buffers, options.max_textures, options.max_heaps],
             others: [options.max_pipelines, options.max_accels],
         }
@@ -846,15 +829,10 @@ impl BridgeDevice {
         slots: usize,
         slot_bytes: u64,
     ) -> Result<ReadRingId, BridgeError> {
-        let step = slot_bytes
-            .checked_next_multiple_of(READBACK_SLOT_ALIGNMENT)
-            .filter(|step| *step > 0)
-            .ok_or(BridgeError::InvalidDescription)?;
-        let bytes = u32::try_from(slots)
-            .ok()
-            .filter(|slots| *slots != 0 && *slots != u32::MAX)
-            .and_then(|slots| u64::from(slots).checked_mul(step))
-            .ok_or(BridgeError::InvalidDescription)?;
+        if slots == 0 {
+            return Err(BridgeError::InvalidDescription);
+        }
+        let (step, bytes) = readback_ring_bytes(slots, slot_bytes)?;
         let made = crate::autorelease::per_call(|| {
             memory::new_readback_buffer(&self.native, bytes, &self.limits)
         })?;
@@ -1113,28 +1091,67 @@ mod tests {
         opened.service.release(&opened.device, slot).must();
     }
 
+    /// Retires each of `slots`, then gives each back once the epochs are reached.
+    fn give_back(opened: &mut OpenedDevice, slots: &[NativeSlot]) {
+        for &slot in slots {
+            opened.device.retire(slot).must();
+        }
+        settle(opened);
+        for &slot in slots {
+            release_fully(opened, slot);
+        }
+    }
+
+    /// A square texture of `SIDE` pixels.
+    fn texture_desc(usage: TextureUsage, kind: MemoryKind) -> TextureDesc {
+        TextureDesc {
+            width: SIDE,
+            height: SIDE,
+            format: TextureFormat::Rgba8Unorm,
+            usage,
+            kind,
+        }
+    }
+
     fn target(device: &BridgeDevice, usage: TextureUsage) -> NativeSlot {
         device
-            .create_texture(&TextureDesc {
-                width: SIDE,
-                height: SIDE,
-                format: TextureFormat::Rgba8Unorm,
-                usage,
-                kind: MemoryKind::Device,
-            })
+            .create_texture(&texture_desc(usage, MemoryKind::Device))
             .must()
     }
 
-    fn buffer(device: &BridgeDevice, kind: MemoryKind, usage: BufferUsage) -> NativeSlot {
-        device
-            .create_buffer(&BufferDesc {
-                bytes: 256,
-                kind,
-                usage,
-                upload_ring: false,
-            })
-            .must()
+    /// The bytes of the buffers of the tests, and of their copies.
+    const BUFFER_BYTES: u64 = 256;
+
+    /// A buffer of `BUFFER_BYTES`, no upload ring.
+    fn buffer_desc(kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
+        BufferDesc {
+            bytes: BUFFER_BYTES,
+            kind,
+            usage,
+            upload_ring: false,
+        }
     }
+
+    fn buffer(device: &BridgeDevice, kind: MemoryKind, usage: BufferUsage) -> NativeSlot {
+        device.create_buffer(&buffer_desc(kind, usage)).must()
+    }
+
+    /// A copy of `BUFFER_BYTES` from the start of `source` to the start of `destination`.
+    fn whole_copy(source: NativeSlot, destination: NativeSlot) -> BufferCopy {
+        BufferCopy {
+            source,
+            source_offset: 0,
+            destination,
+            destination_offset: 0,
+            bytes: BUFFER_BYTES,
+        }
+    }
+
+    /// The heap of the tests.
+    const TEST_HEAP: HeapDesc = HeapDesc {
+        bytes: 1 << 20,
+        kind: MemoryKind::Device,
+    };
 
     /// `apple_system_below_its_floor_is_refused_by_name` (P2): the decision, from the system and
     /// its version alone, tried on any machine: each of the four systems meets the floor at its
@@ -1142,11 +1159,6 @@ mod tests {
     /// version before; below, the opening is refused by `gpu.adapter_below_floor`.
     #[test]
     fn apple_system_below_its_floor_is_refused_by_name() {
-        let version = |major| NSOperatingSystemVersion {
-            majorVersion: major,
-            minorVersion: 0,
-            patchVersion: 0,
-        };
         for (system, floor, before) in [
             (AppleSystem::MacOs, 15, 14),
             (AppleSystem::Ios, 18, 17),
@@ -1154,12 +1166,12 @@ mod tests {
             (AppleSystem::VisionOs, 2, 1),
         ] {
             assert_eq!(
-                system_verdict(system, version(floor)),
+                system_verdict(system, major_version(floor)),
                 FloorVerdict::Meets,
                 "{system:?}"
             );
             assert_eq!(
-                system_verdict(system, version(before)),
+                system_verdict(system, major_version(before)),
                 FloorVerdict::Below {
                     missing: "system.version"
                 },
@@ -1284,9 +1296,7 @@ mod tests {
             drop(borrow);
             pool_a.recycle(cleared.spent).must();
             pool_b.recycle(read.spent).must();
-            opened.device.retire(texture).must();
-            settle(&mut opened);
-            release_fully(&mut opened, texture);
+            give_back(&mut opened, &[texture]);
         }
     }
 
@@ -1420,19 +1430,7 @@ mod tests {
                 kept,
                 "{api:?}: the wait dropped"
             );
-            wait_done(&opened, queue, read.value);
-            let device = &opened.device;
-            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
-                panic!("{api:?}: the slot is written and its writer done");
-            };
-            assert!(
-                borrow
-                    .bytes()
-                    .chunks(4)
-                    .all(|texel| texel == [0, 0, 255, 255]),
-                "{api:?}: the copy saw the clear"
-            );
-            drop(borrow);
+            assert_read(&opened, queue, read.value, slot, [0, 0, 255, 255], api);
             other.recycle(read.spent).must();
             // Without the cut, the wait stays, counted.
             let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
@@ -1500,7 +1498,6 @@ mod tests {
         const RELEASES: usize = 80;
         /// The case of the table the view takes.
         const VIEW_CASE: u32 = 1;
-        let bytes = 256;
         for (_, api) in paths() {
             for _ in 0..RELEASES {
                 // A device of its own each round: the first command buffers of a queue are those
@@ -1523,18 +1520,13 @@ mod tests {
                         writable: false,
                     })
                     .must();
-                let heap = device.create_heap(&WAY_BACK_HEAP).must();
+                let heap = device.create_heap(&TEST_HEAP).must();
                 let mut creator = opened.service.make_resident(&opened.device, heap).must();
                 let placed = opened
                     .device
                     .place_buffer(
                         &mut creator,
-                        &BufferDesc {
-                            bytes,
-                            kind: MemoryKind::Device,
-                            usage: BufferUsage::COPY_SOURCE,
-                            upload_ring: false,
-                        },
+                        &buffer_desc(MemoryKind::Device, BufferUsage::COPY_SOURCE),
                         0,
                     )
                     .must();
@@ -1543,16 +1535,7 @@ mod tests {
                 let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                 batch.clear(device, texture, [1.0, 1.0, 0.0, 1.0]).must();
                 batch
-                    .copy_buffer(
-                        device,
-                        &BufferCopy {
-                            source: placed,
-                            source_offset: 0,
-                            destination: copied,
-                            destination_offset: 0,
-                            bytes,
-                        },
-                    )
+                    .copy_buffer(device, &whole_copy(placed, copied))
                     .must();
                 let cleared = send(device, batch, &[]);
                 // Read back on the other queue, which waits for it: every object is given back
@@ -1660,18 +1643,7 @@ mod tests {
                 "{api:?}: the cut, kept, is written in the next pass"
             );
             let read = send(device, batch, &[]);
-            wait_done(&opened, queue, read.value);
-            let device = &opened.device;
-            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
-                panic!("{api:?}: the slot is written and its writer done");
-            };
-            assert!(
-                borrow
-                    .bytes()
-                    .chunks(4)
-                    .all(|texel| texel == [255, 0, 255, 255])
-            );
-            drop(borrow);
+            assert_read(&opened, queue, read.value, slot, [255, 0, 255, 255], api);
             pool.recycle(read.spent).must();
         }
     }
@@ -1726,23 +1698,9 @@ mod tests {
             };
             assert_eq!(batch.cut_messages(), written, "{api:?}");
             let read = send(device, batch, &[]);
-            wait_done(&opened, queue, read.value);
-            let device = &opened.device;
-            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
-                panic!("the slot is written and its writer done");
-            };
-            assert!(
-                borrow
-                    .bytes()
-                    .chunks(4)
-                    .all(|texel| texel == [0, 255, 0, 255]),
-                "{api:?}"
-            );
-            drop(borrow);
+            assert_read(&opened, queue, read.value, slot, [0, 255, 0, 255], api);
             pool.recycle(read.spent).must();
-            opened.device.retire(texture).must();
-            settle(&mut opened);
-            release_fully(&mut opened, texture);
+            give_back(&mut opened, &[texture]);
         }
     }
 
@@ -1798,18 +1756,7 @@ mod tests {
             let slot = device.readback_slot(0).must();
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
             batch.clear(device, x, [0.0, 0.0, 1.0, 1.0]).must();
-            batch
-                .copy_buffer(
-                    device,
-                    &BufferCopy {
-                        source: y,
-                        source_offset: 0,
-                        destination: z,
-                        destination_offset: 0,
-                        bytes: 256,
-                    },
-                )
-                .must();
+            batch.copy_buffer(device, &whole_copy(y, z)).must();
             let before = batch.watch_encoder().must().load().must();
             batch.cut(device, &RENDER_TO_COPY).must();
             batch
@@ -1826,13 +1773,7 @@ mod tests {
             let read = send(device, batch, &[]);
             assert_read(&opened, queue, read.value, slot, [0, 0, 255, 255], api);
             pool.recycle(read.spent).must();
-            for resource in [x, y, z] {
-                opened.device.retire(resource).must();
-            }
-            settle(&mut opened);
-            for resource in [x, y, z] {
-                release_fully(&mut opened, resource);
-            }
+            give_back(&mut opened, &[x, y, z]);
         }
     }
 
@@ -1874,9 +1815,7 @@ mod tests {
             assert_read(&opened, queue, read.value, slot, [255, 255, 0, 255], api);
             clearing.recycle(cleared.spent).must();
             reading.recycle(read.spent).must();
-            opened.device.retire(x).must();
-            settle(&mut opened);
-            release_fully(&mut opened, x);
+            give_back(&mut opened, &[x]);
         }
     }
 
@@ -1932,9 +1871,7 @@ mod tests {
                 assert_read(&opened, queue, read.value, slot, [255, 0, 255, 255], api);
             }
             pool.recycle(read.spent).must();
-            opened.device.retire(x).must();
-            settle(&mut opened);
-            release_fully(&mut opened, x);
+            give_back(&mut opened, &[x]);
         }
     }
 
@@ -1997,18 +1934,7 @@ mod tests {
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
-            batch
-                .copy_buffer(
-                    device,
-                    &BufferCopy {
-                        source: from,
-                        source_offset: 0,
-                        destination: to,
-                        destination_offset: 0,
-                        bytes: 256,
-                    },
-                )
-                .must();
+            batch.copy_buffer(device, &whole_copy(from, to)).must();
             let copied = send(device, batch, &[]);
             pool.recycle(copied.spent).must();
             wait_done(&opened, queue, copied.value);
@@ -2067,13 +1993,7 @@ mod tests {
                 );
             }
             drop(batch);
-            for slot in [from, to] {
-                opened.device.retire(slot).must();
-            }
-            settle(&mut opened);
-            for slot in [from, to] {
-                release_fully(&mut opened, slot);
-            }
+            give_back(&mut opened, &[from, to]);
         }
     }
 
@@ -2230,18 +2150,15 @@ mod tests {
         let device = &opened.device;
         let mut pool = device.create_pool(device.queue(0).must()).must();
         let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
-        let copy_to = |destination| BufferCopy {
-            source,
-            source_offset: 0,
-            destination,
-            destination_offset: 0,
-            bytes: 256,
-        };
         assert_eq!(
-            batch.copy_buffer(device, &copy_to(marked)),
+            batch.copy_buffer(device, &whole_copy(source, marked)),
             Err(BridgeError::UsageMismatch)
         );
-        assert!(batch.copy_buffer(device, &copy_to(unmarked)).is_ok());
+        assert!(
+            batch
+                .copy_buffer(device, &whole_copy(source, unmarked))
+                .is_ok()
+        );
         pool.discard(batch).must();
     }
 
@@ -2279,24 +2196,13 @@ mod tests {
         let bind = device.bind_table();
         assert_ne!(bind.read(5), Some(bind.neutral()));
         assert_eq!(bind.read(6), Some(bind.neutral()));
-        let heap = device
-            .create_heap(&HeapDesc {
-                bytes: 1 << 20,
-                kind: MemoryKind::Device,
-            })
-            .must();
+        let heap = device.create_heap(&TEST_HEAP).must();
         let mut creator = opened.service.make_resident(&opened.device, heap).must();
         let device = &opened.device;
         let placed = device
             .place_texture(
                 &mut creator,
-                &TextureDesc {
-                    width: SIDE,
-                    height: SIDE,
-                    format: TextureFormat::Rgba8Unorm,
-                    usage: TextureUsage::SHADER_READ,
-                    kind: MemoryKind::Device,
-                },
+                &texture_desc(TextureUsage::SHADER_READ, MemoryKind::Device),
                 0,
             )
             .must();
@@ -2377,20 +2283,9 @@ mod tests {
         let Some(mut opened) = metal3() else {
             return;
         };
-        let heap = opened
-            .device
-            .create_heap(&HeapDesc {
-                bytes: 1 << 20,
-                kind: MemoryKind::Device,
-            })
-            .must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
         let mut creator = opened.service.make_resident(&opened.device, heap).must();
-        let desc = BufferDesc {
-            bytes: 256,
-            kind: MemoryKind::Device,
-            usage: BufferUsage::COPY_SOURCE,
-            upload_ring: false,
-        };
+        let desc = buffer_desc(MemoryKind::Device, BufferUsage::COPY_SOURCE);
         assert_eq!(
             opened
                 .device
@@ -2448,24 +2343,13 @@ mod tests {
         let Some(mut opened) = metal3() else {
             return;
         };
-        let heap = opened
-            .device
-            .create_heap(&HeapDesc {
-                bytes: 1 << 20,
-                kind: MemoryKind::Device,
-            })
-            .must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
         let mut creator = opened.service.make_resident(&opened.device, heap).must();
         let device = &opened.device;
         let placed = device
             .place_buffer(
                 &mut creator,
-                &BufferDesc {
-                    bytes: 256,
-                    kind: MemoryKind::Device,
-                    usage: BufferUsage::COPY_SOURCE,
-                    upload_ring: false,
-                },
+                &buffer_desc(MemoryKind::Device, BufferUsage::COPY_SOURCE),
                 0,
             )
             .must();
@@ -2476,18 +2360,7 @@ mod tests {
         let mut pool = device.create_pool(queue).must();
         let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         let held = batch.hold_on_gpu(device);
-        batch
-            .copy_buffer(
-                device,
-                &BufferCopy {
-                    source: placed,
-                    source_offset: 0,
-                    destination: into,
-                    destination_offset: 0,
-                    bytes: 256,
-                },
-            )
-            .must();
+        batch.copy_buffer(device, &whole_copy(placed, into)).must();
         let sent = send(device, batch, &[]);
         let watched = creator.watch_heap();
         drop(creator);
@@ -2508,12 +2381,6 @@ mod tests {
         assert_gone(&watched, ApiPath::Metal3);
     }
 
-    /// The heap of the tests of the way back of the heaps.
-    const WAY_BACK_HEAP: HeapDesc = HeapDesc {
-        bytes: 1 << 20,
-        kind: MemoryKind::Device,
-    };
-
     /// `released_heap_never_fills_the_way_back` (P182): on a device of one
     /// heap, a heap given back by `release_heap` sends nothing to the way back; the next heap,
     /// let go before the next service point, comes back, is given back, and its count with it: a
@@ -2528,7 +2395,7 @@ mod tests {
             ..options(ApiPath::Metal3)
         };
         let mut opened = open(adapter.registry_id, &one_heap).must();
-        let heap = opened.device.create_heap(&WAY_BACK_HEAP).must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
         let first = opened.service.make_resident(&opened.device, heap).must();
         // Its anchor retired at the first try, given back once its epoch is reached.
         let Err((_, first)) = opened.service.release_heap(&opened.device, first) else {
@@ -2540,14 +2407,14 @@ mod tests {
             .release_heap(&opened.device, first)
             .map_err(|(refusal, _)| refusal)
             .must();
-        let heap = opened.device.create_heap(&WAY_BACK_HEAP).must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
         let second = opened.service.make_resident(&opened.device, heap).must();
         let watched = second.watch_heap();
         drop(second);
         settle(&mut opened);
         assert_eq!(opened.service.returning_heaps(), 0);
         assert_gone(&watched, ApiPath::Metal3);
-        opened.device.create_heap(&WAY_BACK_HEAP).must();
+        opened.device.create_heap(&TEST_HEAP).must();
     }
 
     /// `service_point_dropped_keeps_its_heaps` (P182, P183): a heap let go
@@ -2559,7 +2426,7 @@ mod tests {
         let Some(mut opened) = metal3() else {
             return;
         };
-        let heap = opened.device.create_heap(&WAY_BACK_HEAP).must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
         let creator = opened.service.make_resident(&opened.device, heap).must();
         let watched = creator.watch_heap();
         drop(creator);
@@ -2607,18 +2474,7 @@ mod tests {
             let mut pool = device.create_pool(queue).must();
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
             let held = batch.hold_on_gpu(device);
-            batch
-                .copy_buffer(
-                    device,
-                    &BufferCopy {
-                        source: read,
-                        source_offset: 0,
-                        destination: into,
-                        destination_offset: 0,
-                        bytes: 256,
-                    },
-                )
-                .must();
+            batch.copy_buffer(device, &whole_copy(read, into)).must();
             let sent = send(device, batch, &[]);
             let set = opened.service.watch_set().must();
             let OpenedDevice {
@@ -2639,13 +2495,7 @@ mod tests {
             held.setSignaledValue(1);
             wait_done(&opened, queue, sent.value);
             pool.recycle(sent.spent).must();
-            for slot in [read, into] {
-                opened.device.retire(slot).must();
-            }
-            settle(&mut opened);
-            for slot in [read, into] {
-                release_fully(&mut opened, slot);
-            }
+            give_back(&mut opened, &[read, into]);
         }
     }
 
@@ -2785,18 +2635,7 @@ mod tests {
                     let mut pool = device.create_pool(queue).must();
                     let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                     batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
-                    batch
-                        .copy_buffer(
-                            device,
-                            &BufferCopy {
-                                source: from,
-                                source_offset: 0,
-                                destination: to,
-                                destination_offset: 0,
-                                bytes: 256,
-                            },
-                        )
-                        .must();
+                    batch.copy_buffer(device, &whole_copy(from, to)).must();
                     watched.extend(batch.watch_encoder());
                     batch
                         .read_back(device, ReadSource::Texture { texture }, slot)
@@ -2839,12 +2678,7 @@ mod tests {
         .must();
         let usage = BufferUsage::COPY_SOURCE;
         let first = buffer(&opened.device, MemoryKind::Device, usage);
-        let desc = BufferDesc {
-            bytes: 256,
-            kind: MemoryKind::Device,
-            usage,
-            upload_ring: false,
-        };
+        let desc = buffer_desc(MemoryKind::Device, usage);
         assert_eq!(
             opened.device.create_buffer(&desc).err(),
             Some(BridgeError::TableFull)
@@ -2941,20 +2775,9 @@ mod tests {
                 .must();
                 let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
                 // Placed buffers: no residency set names them, so only the table holds them.
-                let heap = opened
-                    .device
-                    .create_heap(&HeapDesc {
-                        bytes: 1 << 20,
-                        kind: MemoryKind::Device,
-                    })
-                    .must();
+                let heap = opened.device.create_heap(&TEST_HEAP).must();
                 let mut creator = opened.service.make_resident(&opened.device, heap).must();
-                let desc = BufferDesc {
-                    bytes: 256,
-                    kind: MemoryKind::Device,
-                    usage,
-                    upload_ring: false,
-                };
+                let desc = buffer_desc(MemoryKind::Device, usage);
                 let device = &opened.device;
                 let from = device.place_buffer(&mut creator, &desc, 0).must();
                 let align = 1 << 16;
@@ -2972,18 +2795,7 @@ mod tests {
                 let mut pool = device.create_pool(queue).must();
                 let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                 let held = (at_close != AtClose::Done).then(|| batch.hold_on_gpu(device));
-                batch
-                    .copy_buffer(
-                        device,
-                        &BufferCopy {
-                            source: from,
-                            source_offset: 0,
-                            destination: to,
-                            destination_offset: 0,
-                            bytes: 256,
-                        },
-                    )
-                    .must();
+                batch.copy_buffer(device, &whole_copy(from, to)).must();
                 let submitted = send(device, batch, &[]);
                 if at_close == AtClose::Done {
                     wait_done(&opened, queue, submitted.value);
@@ -3226,13 +3038,7 @@ mod tests {
             );
             // The pool of a worker of a frame, reserved at the start of each image.
             let mut frames = [device.create_frame_pool(queue).must()];
-            let copy = BufferCopy {
-                source: from,
-                source_offset: 0,
-                destination: to,
-                destination_offset: 0,
-                bytes: 256,
-            };
+            let copy = whole_copy(from, to);
             let mut last = 0;
             // The lists of a submission, reserved once, as a worker does.
             let mut batches = Vec::with_capacity(1);
@@ -3364,15 +3170,7 @@ mod tests {
             return;
         };
         let device = &opened.device;
-        let texture = device
-            .create_texture(&TextureDesc {
-                width: SIDE,
-                height: SIDE,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsage::COPY_DESTINATION,
-                kind: MemoryKind::Device,
-            })
-            .must();
+        let texture = target(device, TextureUsage::COPY_DESTINATION);
         // Room for the longest row refused below: its refusal is the layout's, not the range's.
         let longest = 4 * u64::from(device.largest_texture_side());
         let rows = device
@@ -3419,17 +3217,7 @@ mod tests {
         };
         let device = &opened.device;
         let usage = TextureUsage::COPY_DESTINATION.with(TextureUsage::SHADER_READ);
-        let texture = |kind| {
-            device
-                .create_texture(&TextureDesc {
-                    width: SIDE,
-                    height: SIDE,
-                    format: TextureFormat::Rgba8Unorm,
-                    usage,
-                    kind,
-                })
-                .must()
-        };
+        let texture = |kind| device.create_texture(&texture_desc(usage, kind)).must();
         let (upload, private) = (texture(MemoryKind::Upload), texture(MemoryKind::Device));
         let rows = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
         opened.service.service(&opened.device).must();
@@ -3475,36 +3263,15 @@ mod tests {
             buffer(&opened.device, MemoryKind::Device, usage),
             buffer(&opened.device, MemoryKind::Device, usage),
         );
-        let heap = opened
-            .device
-            .create_heap(&HeapDesc {
-                bytes: 1 << 20,
-                kind: MemoryKind::Device,
-            })
-            .must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
         let mut creator = opened.service.make_resident(&opened.device, heap).must();
         let placed = opened
             .device
-            .place_buffer(
-                &mut creator,
-                &BufferDesc {
-                    bytes: 256,
-                    kind: MemoryKind::Device,
-                    usage,
-                    upload_ring: false,
-                },
-                0,
-            )
+            .place_buffer(&mut creator, &buffer_desc(MemoryKind::Device, usage), 0)
             .must();
         assert_eq!(opened.device.is_ready(placed), Ok(true));
         assert_eq!(opened.device.is_ready(from), Ok(false));
-        let copy = BufferCopy {
-            source: from,
-            source_offset: 0,
-            destination: to,
-            destination_offset: 0,
-            bytes: 256,
-        };
+        let copy = whole_copy(from, to);
         let mut pool = opened
             .device
             .create_pool(opened.device.queue(0).must())
