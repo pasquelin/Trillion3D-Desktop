@@ -496,10 +496,10 @@ pub struct BenchSettings {
     /// run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and
     /// `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of
     /// their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of
-    /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the machine side,
-    /// `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings
-    /// resolved yet, so the value the project file or a session gives here does not reach it.
-    /// Never read by a series, which reads no step.
+    /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the
+    /// machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the
+    /// settings resolved yet, so the value the project file or a session gives here does not
+    /// reach it. Never read by a series, which reads no step.
     #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",

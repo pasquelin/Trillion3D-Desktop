@@ -60,11 +60,11 @@ export CARGO_BUILD_WARNINGS=deny
 default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api hardcoded release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
-# `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never in the CI (see the
-# head of this file). `advisories` reads live data, the advisory database and the
-# registry, through the network: an advisory published on an unrelated dependency, or a
-# tree without network, would block a lot. `build-time-tool` builds a copy of the
-# workspace three times and holds the machine. `bench` checks the projects of bench/,
+# `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
+# in the CI (see the head of this file). `advisories` reads live data, the advisory
+# database and the registry, through the network: an advisory published on an unrelated
+# dependency, or a tree without network, would block a lot. `build-time-tool` builds a
+# copy of the workspace three times and holds the machine. `bench` checks the projects of bench/,
 # outside the workspace (`dev.bench.check`); the loops of prep-maths read the maths
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
 # `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C

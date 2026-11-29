@@ -44,9 +44,8 @@ const PERMILLE_IN_ONE: f64 = 1000.0;
 ///
 /// When the variable holds a value that is not a whole number from
 /// [`LEAST_NOISE_IQR_PERMILLE`] to [`MOST_NOISE_IQR_PERMILLE`], with the message that says so:
-/// never replaced. A run of a bench
-/// refuses that value before it starts (exit status 2); only a process that reads the rule
-/// without a run gets here.
+/// never replaced. A run of a bench refuses that value before it starts (exit status 2); only a
+/// process that reads the rule without a run gets here.
 pub fn noise_iqrs() -> f64 {
     match crate::noise_iqr_permille() {
         Ok(permille) => factor_of(permille),

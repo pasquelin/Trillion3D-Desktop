@@ -453,7 +453,7 @@ pub const fn whole_default(setting: SettingName) -> u64 {
 
 /// The default of the setting `setting` written as a text, read in a constant: a setting whose
 /// default is a whole number does not compile where it is read as a text. The one reading of a
-/// text default, for the benches and for the build-time tool.
+/// text default, for the build-time tool.
 pub const fn text_default(setting: SettingName) -> &'static str {
     match setting.default {
         MachineDefault::Text(text) => text,
@@ -483,13 +483,19 @@ pub const SETTINGS: &[SettingName] = &[
 /// the variable the process inherits from its run, or its default. For a process a bench runs,
 /// which has no [`Context`]; a value its variable holds wrongly is said, never replaced.
 pub fn clock_step_changes() -> Result<u64, String> {
-    whole_setting(
+    clock_step_changes_in(&setting_text).map_err(|stop| stop.message().to_owned())
+}
+
+/// The setting [`CLOCK_STEP_CHANGES`] that `lookup` gives, or its default, within its bounds:
+/// the one reading of the run ([`MachineSettings`]) and of its processes.
+fn clock_step_changes_in(lookup: Lookup) -> Result<u64, Stop> {
+    let changes = whole_setting_in(
+        lookup,
         CLOCK_STEP_CHANGES.variable,
         DEFAULT_CLOCK_STEP_CHANGES,
         LEAST_CLOCK_STEP_CHANGES,
-    )
-    .and_then(|changes| at_most(CLOCK_STEP_CHANGES, changes, MOST_CLOCK_STEP_CHANGES))
-    .map_err(|stop| stop.message().to_owned())
+    )?;
+    at_most(CLOCK_STEP_CHANGES, changes, MOST_CLOCK_STEP_CHANGES)
 }
 
 /// The factor of the noise rule in thousandths: the setting [`NOISE_IQR`], from the variable
@@ -498,15 +504,21 @@ pub fn clock_step_changes() -> Result<u64, String> {
 pub fn noise_iqr_permille() -> Result<u64, String> {
     static READ: OnceLock<Result<u64, String>> = OnceLock::new();
     READ.get_or_init(|| {
-        whole_setting(
-            NOISE_IQR.variable,
-            DEFAULT_NOISE_IQR_PERMILLE,
-            LEAST_NOISE_IQR_PERMILLE,
-        )
-        .and_then(|permille| at_most(NOISE_IQR, permille, MOST_NOISE_IQR_PERMILLE))
-        .map_err(|stop| stop.message().to_owned())
+        noise_iqr_permille_in(&setting_text).map_err(|stop| stop.message().to_owned())
     })
     .clone()
+}
+
+/// The setting [`NOISE_IQR`] that `lookup` gives, or its default, within its bounds: the one
+/// reading of the run ([`MachineSettings`]) and of its processes.
+fn noise_iqr_permille_in(lookup: Lookup) -> Result<u64, Stop> {
+    let permille = whole_setting_in(
+        lookup,
+        NOISE_IQR.variable,
+        DEFAULT_NOISE_IQR_PERMILLE,
+        LEAST_NOISE_IQR_PERMILLE,
+    )?;
+    at_most(NOISE_IQR, permille, MOST_NOISE_IQR_PERMILLE)
 }
 
 /// The value of [`ALLOW_COMPILERS`] that allows them.
@@ -674,16 +686,8 @@ impl MachineSettings {
                 LoadLimit::Given(_) => CoreLevels::default(),
             },
             same_level,
-            clock_step_changes: at_most(
-                CLOCK_STEP_CHANGES,
-                whole_of!(CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES)?,
-                MOST_CLOCK_STEP_CHANGES,
-            )?,
-            noise_iqr_permille: at_most(
-                NOISE_IQR,
-                whole_of!(NOISE_IQR, LEAST_NOISE_IQR_PERMILLE)?,
-                MOST_NOISE_IQR_PERMILLE,
-            )?,
+            clock_step_changes: clock_step_changes_in(lookup)?,
+            noise_iqr_permille: noise_iqr_permille_in(lookup)?,
             load_limit,
             wait_limit: whole_of!(WAIT_LIMIT, 0)?,
             poll: whole_of!(POLL, LEAST_POLL_SECONDS)?,
