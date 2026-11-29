@@ -808,7 +808,12 @@ impl Rig {
 
     /// One cycle at `now`, and what it did.
     pub fn cycle(&mut self, now: Nanos) -> CycleReport {
-        cycle_with(&mut self.conductor, &self.scheduler, &mut self.services, now)
+        cycle_with(
+            &mut self.conductor,
+            &self.scheduler,
+            &mut self.services,
+            now,
+        )
     }
 
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
