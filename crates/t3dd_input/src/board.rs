@@ -26,7 +26,7 @@ use crate::record::{InputKind, PAIR};
 /// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
 /// years at 8 000 Hz. The boundary and the glance of an image read the same sums at the same
 /// scale.
-pub const MOTION_SUM_FRACTION_BITS: u32 = 16;
+pub(crate) const MOTION_SUM_FRACTION_BITS: u32 = 16;
 
 /// Fixed (format): the steps of a sum of motion in one unit of the device.
 pub const MOTION_SUM_SCALE: f64 = (1_u64 << MOTION_SUM_FRACTION_BITS) as f64;
@@ -274,7 +274,7 @@ impl InputStateBoard {
     /// Readies slot `slot` for a device just attached: no button held, every axis at rest,
     /// written by one producer or, `injected`, by any thread. The sums are not reset: they
     /// only grow, and a reader reads their differences.
-    pub fn ready_slot(&self, slot: usize, injected: bool) {
+    pub(crate) fn ready_slot(&self, slot: usize, injected: bool) {
         let Some(header) = self.headers.get(slot) else {
             return;
         };
@@ -300,7 +300,7 @@ impl InputStateBoard {
     /// Adds a motion of `kind` (relative or wheel) to the sums of `slot`: an atomic addition,
     /// right whatever the order of the writers.
     #[inline]
-    pub fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR]) {
+    pub(crate) fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR]) {
         let (Some(header), Some(sums)) = (self.headers.get(slot), MotionSum::of_kind(kind)) else {
             return;
         };
@@ -312,7 +312,7 @@ impl InputStateBoard {
     /// Holds or releases button `code` of `slot`; returns whether it was held before. An
     /// atomic « or » or « and » on its bit: right whatever the order of the writers.
     #[inline]
-    pub fn set_held(&self, slot: usize, code: u16, down: bool) -> bool {
+    pub(crate) fn set_held(&self, slot: usize, code: u16, down: bool) -> bool {
         let Some(word) = self.held_word(slot, code) else {
             return false;
         };
@@ -328,7 +328,7 @@ impl InputStateBoard {
     /// Writes the value of axis `axis` of the real device of `slot`, at `at`: its one
     /// producer only, under the sequence number of the slot.
     #[inline]
-    pub fn write_axis(&self, slot: usize, axis: u16, value: f32, at: Nanos) {
+    pub(crate) fn write_axis(&self, slot: usize, axis: u16, value: f32, at: Nanos) {
         if !self.knows_axis(axis) {
             return;
         }
@@ -362,7 +362,7 @@ impl InputStateBoard {
     /// Writes the value of axis `axis` of the injected device of `slot`, with the number of
     /// its injection, in one word: any thread may call it.
     #[inline]
-    pub fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32, at: Nanos) {
+    pub(crate) fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32, at: Nanos) {
         let (Some(header), Some(word)) = (
             self.headers.get(slot),
             self.axis_values.word(slot, usize::from(axis)),
@@ -379,7 +379,7 @@ impl InputStateBoard {
 
     /// Notes an event of `slot` at `at`: the newest instant of the slot only grows.
     #[inline]
-    pub fn note_time(&self, slot: usize, at: Nanos) {
+    pub(crate) fn note_time(&self, slot: usize, at: Nanos) {
         if let Some(header) = self.headers.get(slot) {
             header.newest_at.fetch_max(at.0, Ordering::AcqRel);
         }
@@ -387,7 +387,7 @@ impl InputStateBoard {
 
     /// Puts every axis of the real device of `slot` at rest, at `at`, under its sequence
     /// number: its producer does it when the device leaves.
-    pub fn rest_axes(&self, slot: usize, at: Nanos) {
+    pub(crate) fn rest_axes(&self, slot: usize, at: Nanos) {
         let Some(header) = self.headers.get(slot) else {
             return;
         };
@@ -399,11 +399,6 @@ impl InputStateBoard {
         header
             .sequence
             .store(sequence + WRITE_SPAN, Ordering::Release);
-    }
-
-    /// Publishes the kinds served natively, a word of `InputKind::bit`.
-    pub fn set_native_kinds(&self, kinds: u32) {
-        self.native_kinds.store(kinds, Ordering::Release);
     }
 
     // ----- the readers ------------------------------------------------------------------

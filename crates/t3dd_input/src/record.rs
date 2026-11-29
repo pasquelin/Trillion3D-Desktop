@@ -153,7 +153,7 @@ pub struct InputRecord {
     /// `SYSTEM_TIME` says so, its receipt's otherwise.
     pub at_ns: u64,
     /// The order of the record in its ring: two equal times are told apart by it.
-    pub seq: u32,
+    pub(crate) seq: u32,
     /// The device, in its compact form (`InputDeviceId::compact`): its slot and generation.
     pub device: u32,
     /// The window, in its compact form; `NO_WINDOW` for a device of no window.
@@ -167,7 +167,7 @@ pub struct InputRecord {
     /// The value; its layout is said by the kind.
     pub payload: [u8; PAYLOAD_BYTES],
     /// Alignment; never read.
-    reserved: u32,
+    _reserved: u32,
 }
 
 const _: () = assert!(
@@ -187,7 +187,7 @@ const SECOND: usize = 8;
 impl InputRecord {
     /// A record of `kind` for `device` and `window`, at `at`, without payload; its order is
     /// given by the ring it enters.
-    pub fn new(kind: InputKind, device: u32, window: u32, code: u16, at: Nanos) -> Self {
+    pub(crate) fn new(kind: InputKind, device: u32, window: u32, code: u16, at: Nanos) -> Self {
         Self {
             at_ns: at.0,
             seq: 0,
@@ -197,12 +197,12 @@ impl InputRecord {
             flags: RecordFlags::NONE,
             code,
             payload: [0; PAYLOAD_BYTES],
-            reserved: 0,
+            _reserved: 0,
         }
     }
 
     /// A key or a button, pressed or released.
-    pub fn front(kind: InputKind, device: u32, window: u32, code: u16, down: bool) -> Self {
+    pub(crate) fn front(kind: InputKind, device: u32, window: u32, code: u16, down: bool) -> Self {
         let mut record = Self::new(kind, device, window, code, Nanos(0));
         record.payload[0] = u8::from(down);
         record
@@ -214,7 +214,7 @@ impl InputRecord {
     }
 
     /// An absolute axis and its value.
-    pub fn axis(device: u32, window: u32, code: u16, value: f32) -> Self {
+    pub(crate) fn axis(device: u32, window: u32, code: u16, value: f32) -> Self {
         let mut record = Self::new(InputKind::Axis, device, window, code, Nanos(0));
         write_f32(&mut record.payload, 0, value);
         record
@@ -226,7 +226,7 @@ impl InputRecord {
     }
 
     /// A relative motion or a wheel: `kind` is one of the two.
-    pub fn motion(kind: InputKind, device: u32, window: u32, delta: [f64; PAIR]) -> Self {
+    pub(crate) fn motion(kind: InputKind, device: u32, window: u32, delta: [f64; PAIR]) -> Self {
         let mut record = Self::new(kind, device, window, 0, Nanos(0));
         write_f64(&mut record.payload, 0, delta[0]);
         write_f64(&mut record.payload, SECOND, delta[1]);
@@ -240,7 +240,7 @@ impl InputRecord {
     }
 
     /// A finger of a touch surface: `finger` is its code.
-    pub fn touch(
+    pub(crate) fn touch(
         device: u32,
         window: u32,
         finger: u16,

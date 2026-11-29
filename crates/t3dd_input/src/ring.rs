@@ -87,13 +87,6 @@ impl StampRules {
         }
     }
 
-    /// Applies new values of the two settings.
-    pub fn set(&self, use_system: bool, max_skew_ms: u32) {
-        self.use_system.store(use_system, Ordering::Relaxed);
-        self.max_skew_ns
-            .store(u64::from(max_skew_ms) * NS_PER_MS, Ordering::Relaxed);
-    }
-
     /// The instant of an event and its flags, or `None` for the flags when a time of the
     /// system was refused: later than the receipt, or earlier by more than the skew.
     fn stamp(&self, time: EventTime) -> (Nanos, RecordFlags, bool) {
@@ -151,12 +144,9 @@ pub struct RingSizes {
 /// devices, the rules of the time, the counts of each producer and the injection queue.
 /// Infrastructure of the module, one per module, made off the frame.
 pub struct InputShared {
-    /// The board of the devices.
-    pub board: InputStateBoard,
-    /// The table of the devices.
-    pub devices: DeviceTable,
-    /// The rules of the time of an event.
-    pub stamps: StampRules,
+    pub(crate) board: InputStateBoard,
+    pub(crate) devices: DeviceTable,
+    pub(crate) stamps: StampRules,
     producers: [CacheAligned<ProducerCounters>; ProducerKind::COUNT],
     pub(crate) injection: BoundedQueue<InputRecord>,
     pub(crate) injection_seq: CacheAligned<AtomicU64>,
@@ -174,6 +164,17 @@ impl InputShared {
             injection: BoundedQueue::new(sizes.records),
             injection_seq: CacheAligned(AtomicU64::new(0)),
         }
+    }
+
+    /// The board of the devices, to read: only the producers of this crate and the injection
+    /// write it.
+    pub fn board(&self) -> &InputStateBoard {
+        &self.board
+    }
+
+    /// The table of the devices, to read: only the producers and the boundary change it.
+    pub fn devices(&self) -> &DeviceTable {
+        &self.devices
     }
 
     /// The counts of producer `kind`.
@@ -222,11 +223,6 @@ impl ProducerRing {
     /// The producer this ring belongs to.
     pub fn kind(&self) -> ProducerKind {
         self.kind
-    }
-
-    /// What the producers share.
-    pub fn shared(&self) -> &InputShared {
-        &self.shared
     }
 
     /// Takes a slot for a device seen arriving, readies its slot, and writes its attach
@@ -966,7 +962,26 @@ mod tests {
         let status = rings.shared().producer_status(ProducerKind::Raw);
         assert_eq!(status.stamp_rejected, 2);
         // With `input.os_timestamp = reception`, the system's time is not even looked at.
-        rings.shared().stamps.set(false, 5);
+        let mut rings = super::InputRings::new(
+            Arc::new(InputShared::new(
+                rings.shared().board().shape(),
+                StampRules::new(false, 5),
+                rings.sizes,
+            )),
+            rings.sizes,
+        );
+        let mut ring = rings
+            .open_producer(ProducerKind::Raw, false)
+            .ok_or("open")?;
+        let mouse = ring
+            .attach(
+                DeviceKind::Mouse,
+                InputPath::RawInput,
+                intern("mouse")?,
+                1,
+                at(0),
+            )
+            .map_err(|refusal| format!("{refusal:?}"))?;
         ring.motion(
             mouse,
             1,
@@ -975,9 +990,9 @@ mod tests {
             dated(103 * ms, 102 * ms),
         );
         let last = drained(&mut rings, 200 * ms);
-        assert_eq!(last.first().map(|record| record.at_ns), Some(103 * ms));
+        assert_eq!(last.last().map(|record| record.at_ns), Some(103 * ms));
         let status = rings.shared().producer_status(ProducerKind::Raw);
-        assert_eq!(status.stamp_rejected, 2);
+        assert_eq!(status.stamp_rejected, 0);
         Ok(())
     }
 

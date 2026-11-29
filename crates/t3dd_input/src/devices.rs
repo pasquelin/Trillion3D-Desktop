@@ -26,7 +26,7 @@ define_handle! {
 /// Fixed (format): the bits of the slot in the compact form of a device (the field `device`
 /// of a record); the generation takes the others. The bound of `input.devices.max`, 4 096,
 /// fits in them.
-pub const COMPACT_SLOT_BITS: u32 = 16;
+pub(crate) const COMPACT_SLOT_BITS: u32 = 16;
 
 /// Fixed (format): the mask of the slot in the compact form.
 const COMPACT_SLOT_MASK: u32 = (1 << COMPACT_SLOT_BITS) - 1;
@@ -268,7 +268,10 @@ impl DeviceTable {
     /// # Errors
     ///
     /// `DeviceRefusal::TableFull` when no slot is free: counted.
-    pub fn attach(&self, description: DeviceDescription) -> Result<InputDeviceId, DeviceRefusal> {
+    pub(crate) fn attach(
+        &self,
+        description: DeviceDescription,
+    ) -> Result<InputDeviceId, DeviceRefusal> {
         for (at, slot) in self.slots.iter().enumerate() {
             let word = slot.word.load(Ordering::Acquire);
             let (state, generation) = split_word(word);
@@ -307,7 +310,7 @@ impl DeviceTable {
     /// # Errors
     ///
     /// `DeviceRefusal::Stale` when the handle names no attached device.
-    pub fn mark_detached(&self, id: InputDeviceId) -> Result<(), DeviceRefusal> {
+    pub(crate) fn mark_detached(&self, id: InputDeviceId) -> Result<(), DeviceRefusal> {
         let slot = self.slots.get(id.slot()).ok_or(DeviceRefusal::Stale)?;
         let generation = id.raw().generation();
         slot.word
@@ -326,7 +329,7 @@ impl DeviceTable {
     /// the boundary that read its detach record. The slot comes back free at its next
     /// generation. Returns the device freed; `None` when the slot was not detached at that
     /// generation (an old record).
-    pub fn confirm_detached(&self, compact: u32) -> Option<InputDeviceId> {
+    pub(crate) fn confirm_detached(&self, compact: u32) -> Option<InputDeviceId> {
         let at = InputDeviceId::slot_of_compact(compact);
         let slot = self.slots.get(at)?;
         let word = slot.word.load(Ordering::Acquire);
