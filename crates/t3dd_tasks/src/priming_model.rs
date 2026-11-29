@@ -162,6 +162,43 @@ fn a_worker_born_during_an_enlistment_plays_first_or_is_counted_pending() {
     });
 }
 
+/// A worker already there takes its request off, then reads the number published, while an
+/// enlister publishes the enlistment 2, poses a barrier and asks it — its bit still posed from
+/// the enlistment 1: the worker reads the enlistment 2, or its request stays posed for its next
+/// look. The enlister writes the bit even when it is posed, so that the taking off that reads
+/// that write reads the number published before it.
+#[test]
+fn a_request_posed_while_one_is_taken_off_is_never_lost() {
+    checker().check(|| {
+        let birth = Arc::new(Birth {
+            published: AtomicU64::new(ENLISTED - 1),
+            departure: AtomicU32::new(STAYING | PRIMING_ASKED),
+            played: AtomicU64::new(ENLISTED - 2),
+            occupied: AtomicBool::new(true),
+            asked: AtomicBool::new(false),
+            played_through: AtomicU64::new(0),
+        });
+        let enlister = {
+            let birth = Arc::clone(&birth);
+            thread::spawn(move || {
+                birth.published.store(ENLISTED, Ordering::Release);
+                announce::<Explored>([&birth.departure].into_iter());
+            })
+        };
+        if take_priming_request_in::<Explored>(&birth.departure) {
+            birth
+                .played_through
+                .store(birth.published.load(Ordering::Acquire), Ordering::Relaxed);
+        }
+        assert!(enlister.join().is_ok());
+        assert!(
+            birth.played_through.load(Ordering::Relaxed) >= ENLISTED
+                || birth.departure.load(Ordering::Acquire) & PRIMING_ASKED != 0,
+            "a request posed while one was taken off was lost"
+        );
+    });
+}
+
 /// One case and its content, in the models of the word of a case. The content is read with
 /// `Acquire` and written with `Release`, as the cell of the engine is borrowed and given back.
 struct Case {
@@ -331,13 +368,20 @@ fn the_case_word_never_fails_another_enlistment() {
             .collect();
         let kept = case.fail();
         assert!(kept, "the one fault of a live case is kept");
+        let mut any_played = false;
         for player in players {
             let content = player.join().unwrap_or(u64::MAX);
             assert!(
                 content <= 1,
                 "a reader played a content written while the case was live"
             );
+            any_played |= content == 1;
         }
+        assert_eq!(
+            case.words.longest().is_some(),
+            any_played,
+            "a play noted that was not made, or one made and not noted"
+        );
         assert_eq!(case.content.load(Ordering::Acquire), 1 | FAULTED);
         assert!(!case.fail(), "a second fault was kept");
     });

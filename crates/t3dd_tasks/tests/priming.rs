@@ -6,6 +6,7 @@
 
 mod l5_calls;
 mod l5_common;
+mod l5_events;
 mod l5_topics;
 mod poll;
 
@@ -14,7 +15,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
-use t3dd_collections::ContentHash;
 use t3dd_command::{Registry, SourceId, TopicId};
 use t3dd_tasks::{
     AttachedRole, Band, Choice, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, NoThreads,
@@ -26,6 +26,7 @@ use t3dd_tasks::{
 use l5_calls::result;
 use l5_common::bound::{LIMIT, within};
 use l5_common::{one_level, quiet, registry, start};
+use l5_events::{name_head, payloads};
 use l5_topics::topics;
 
 t3dd_base::error_code!(
@@ -36,9 +37,10 @@ t3dd_base::error_code!(
 /// The module of the enlistments of the tests.
 const MODULE: ModuleName = ModuleName("test.priming");
 
-/// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
+/// Waits until `done`, at most half of `LIMIT` (`poll`), so that a fact that never comes fails
+/// with the message of its own assertion: whether it came.
 fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(LIMIT, done)
+    poll::until_within(LIMIT / 2, done)
 }
 
 /// Takes `mutex`, a panic of another test left aside.
@@ -240,17 +242,27 @@ fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
         let at = tag();
         let priming = enlist(&scheduler, &RECORD, at);
         assert!(played(&priming));
-        config.frame_workers = Count::Set(3);
-        config.service_workers = Count::Set(2);
-        if let Err(error) = scheduler.apply(&config, &topology) {
-            panic!("{error}");
-        }
-        for _ in 0..BURST {
-            for band in [Band::Frame, Band::Service, Band::Deferred] {
-                let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([at, 0, 0, 0]), band);
+        with_holds(|| {
+            // The two workers there held, one after the other: the new ones take the checks.
+            let other = tag();
+            for (band, holding) in [(Band::Frame, 1), (Band::Service, 2)] {
+                scheduler
+                    .spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([other, 0, 0, 0]), band)
+                    .unwrap_or_else(|error| panic!("{error}"));
+                assert!(until(|| HOLDING.load(Ordering::Acquire) == holding));
             }
-        }
-        assert!(until(|| checks(at).0 == 3 * BURST as usize));
+            config.frame_workers = Count::Set(3);
+            config.service_workers = Count::Set(2);
+            if let Err(error) = scheduler.apply(&config, &topology) {
+                panic!("{error}");
+            }
+            for _ in 0..BURST {
+                for band in [Band::Frame, Band::Service, Band::Deferred] {
+                    let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([at, 0, 0, 0]), band);
+                }
+            }
+            assert!(until(|| checks(at).0 == 3 * BURST as usize));
+        });
         assert_eq!(checks(at).1, 0, "a task ran on a worker not primed");
         assert!(until(|| live(&scheduler) == 5));
         assert!(played(&priming));
@@ -309,13 +321,23 @@ static HOLD_THEN_CHECK: TaskKind = TaskKind {
 /// The holds of one test at a time: the tests that hold share `RELEASE` and `HOLDING`.
 static HOLDS: Mutex<()> = Mutex::new(());
 
+/// Lets the held workers go when dropped: at the end of a body, or when one of its assertions
+/// fails, so that the stop of its scheduler never waits for them.
+struct Released;
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        RELEASE.store(true, Ordering::Release);
+    }
+}
+
 /// Runs `body` with the holds of this program to itself, released and counted from zero.
 fn with_holds(body: impl FnOnce()) {
     let _holds = held(&HOLDS);
     RELEASE.store(false, Ordering::Release);
     HOLDING.store(0, Ordering::Release);
+    let _released = Released;
     body();
-    RELEASE.store(true, Ordering::Release);
 }
 
 #[test]
@@ -377,13 +399,7 @@ fn a_failed_priming_is_reported_and_retired() {
         let topology = one_level(8);
         let mut config = workers(1, 1);
         let scheduler = start(&config, &topology);
-        let registry = registry(Some(&scheduler));
-        let failed = topics(&registry, &["task.priming.failed"]);
-        assert!(registry.subscribe(SourceId::live(21), &failed).is_some());
-        let Some(mut sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
-        let mut events = TaskEvents::new(&registry, &scheduler);
+        let mut ends = Ends::new(&scheduler);
         let at = tag();
         let priming = enlist(&scheduler, &FAILING, at);
         assert!(until(|| matches!(
@@ -399,21 +415,20 @@ fn a_failed_priming_is_reported_and_retired() {
             panic!("failed");
         };
         assert_eq!((code, panicked), (TEST_FAULT, false));
-        assert_eq!(events.observe(&registry, &scheduler), 1, "told once");
-        assert_eq!(events.observe(&registry, &scheduler), 0, "told once");
-        let told = payloads(&registry, &mut sorter, failed[0]);
-        assert_eq!(told.len(), 1);
+        assert_eq!(ends.observe(&scheduler), 1, "told once");
+        assert_eq!(ends.observe(&scheduler), 0, "told once");
         assert_eq!(
-            told[0],
-            [
+            ends.told(ends.failed),
+            vec![[
                 name_head(MODULE.0),
                 name_head(FAILING.name),
-                told[0][2],
+                ends.number_of(FAILING.name),
                 name_head(TEST_FAULT.as_str()),
                 u64::try_from(participant.0).unwrap_or(u64::MAX),
                 0
-            ]
+            ]]
         );
+        assert!(ends.told(ends.played).is_empty(), "never played everywhere");
         // Withdrawn: no thread plays it, not even one born after; the workers go on. A play
         // begun before the fault may end after it: every worker asleep first.
         assert!(all_asleep(&scheduler));
@@ -641,6 +656,8 @@ fn a_dropped_priming_is_never_played_again() {
             let _ = scheduler.spawn_fixed(&CHECK, TaskPayload([checked, 0, 0, 0]), Band::Frame);
         }
         assert!(until(|| checks(checked).0 == BURST as usize));
+        // Every worker born after past its birth, the table read.
+        assert!(all_asleep(&scheduler));
         assert_eq!(once_each(&plays(at)), 2, "played by a worker born after");
     });
 }
@@ -695,13 +712,8 @@ fn priming_table_full_is_refused() {
 fn task_priming_list_reports_each_entry() {
     within(|| {
         let scheduler = start(&workers(1, 1), &one_level(4));
-        let registry = registry(Some(&scheduler));
-        let told = topics(&registry, &["task.priming.played", "task.priming.failed"]);
-        assert!(registry.subscribe(SourceId::live(22), &told).is_some());
-        let Some(mut sorter) = registry.event_sorter() else {
-            panic!("the sorter of the registry");
-        };
-        let mut events = TaskEvents::new(&registry, &scheduler);
+        let mut ends = Ends::new(&scheduler);
+        let registry = &ends.registry;
         let (good, bad) = (tag(), tag());
         let played_one = enlist(&scheduler, &RECORD, good);
         let failed_one = enlist(&scheduler, &FAILING, bad);
@@ -710,7 +722,7 @@ fn task_priming_list_reports_each_entry() {
             failed_one.state(),
             PrimingState::Failed { .. }
         )));
-        let list: PrimingList = result(&registry, "task.priming.list", "{}");
+        let list: PrimingList = result(registry, "task.priming.list", "{}");
         let [first, second] = &list.primings[..] else {
             panic!("two entries: {list:?}");
         };
@@ -738,20 +750,20 @@ fn task_priming_list_reports_each_entry() {
         // The workers show the last number they played — the second enlistment may ask a
         // worker again after its first play: waited for —; the status counts the live ones.
         assert!(until(|| {
-            let workers: WorkerList = result(&registry, "task.worker.list", "{}");
+            let workers: WorkerList = result(registry, "task.worker.list", "{}");
             workers.workers.len() == 2
                 && workers
                     .workers
                     .iter()
                     .all(|worker| worker.last_priming >= second.number && !worker.priming_asked)
         }));
-        let status: StatusReport = result(&registry, "task.status", "{}");
+        let status: StatusReport = result(registry, "task.status", "{}");
         assert_eq!((status.primings_live, status.primings_pending), (1, 0));
         // Each end told once: played by the two workers, failed.
-        assert_eq!(events.observe(&registry, &scheduler), 2);
-        assert_eq!(events.observe(&registry, &scheduler), 0, "told once");
+        assert_eq!(ends.observe(&scheduler), 2);
+        assert_eq!(ends.observe(&scheduler), 0, "told once");
         assert_eq!(
-            payloads(&registry, &mut sorter, told[0]),
+            ends.told(ends.played),
             vec![[
                 name_head(MODULE.0),
                 name_head(RECORD.name),
@@ -761,7 +773,7 @@ fn task_priming_list_reports_each_entry() {
                 0
             ]]
         );
-        assert_eq!(payloads(&registry, &mut sorter, told[1]).len(), 1);
+        assert_eq!(ends.told(ends.failed).len(), 1);
     });
 }
 
@@ -1099,25 +1111,21 @@ fn simultaneous_plays_of_one_case_count_once_each_and_reach_played() {
     });
 }
 
-/// The words of every event of `topic` told so far, oldest first.
-fn payloads(
-    registry: &Registry,
-    sorter: &mut t3dd_command::EventSorter,
-    topic: TopicId,
-) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
-    registry.sort_events(sorter);
-    registry
-        .read_events(&[topic], 0, usize::MAX)
-        .events
-        .iter()
-        .map(|record| record.payload)
-        .collect()
-}
-
-/// The first eight bytes of the hash of `text`: how an event names a module or a task.
-fn name_head(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
+#[test]
+fn after_the_stop_an_enlistment_is_awaited_nowhere() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let priming = enlist(&scheduler, &RECORD, tag());
+        assert!(played(&priming));
+        let _report = scheduler.stop();
+        assert_eq!(
+            priming.state(),
+            PrimingState::Pending {
+                played: 0,
+                awaited: 0
+            },
+            "no thread plays it any more"
+        );
+    });
 }
