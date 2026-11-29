@@ -27,6 +27,7 @@ use super::service::{ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
+use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{ServiceGraph, ServiceHook};
@@ -113,6 +114,8 @@ struct TrackEntry {
     lots: [u64; LotKind::TRACK_KINDS],
     refused: [u64; LotKind::TRACK_KINDS],
     steps: u64,
+    /// The sleeps it asked in a mode of its clock that does not jump over the steps slept.
+    sleeps_held: u64,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
 }
@@ -328,6 +331,8 @@ pub struct FrameConductor {
     last_now: Nanos,
     stop: Arc<AtomicBool>,
     status: ConductorStatus,
+    /// The wake of the log armed while no lot is in flight and no track plays.
+    rest: Rest,
 }
 
 /// The input of a track's lots, from its carrier.
@@ -537,6 +542,7 @@ impl FrameConductor {
             last_now: clock.now(),
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
+            rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -662,6 +668,7 @@ impl FrameConductor {
 
     /// The table of tracks, to change: pause, resume, groups.
     pub fn tracks_mut(&mut self) -> &mut TrackTable {
+        self.rest.recount();
         &mut self.tracks
     }
 
@@ -697,6 +704,18 @@ impl FrameConductor {
     /// The steps `track` played.
     pub fn track_steps(&self, track: TrackId) -> Option<u64> {
         Some(self.entry(track)?.steps)
+    }
+
+    /// The steps `track` skipped asleep, as if they were played (`frame.status`).
+    pub fn steps_slept(&self, track: TrackId) -> Option<u64> {
+        self.tracks.get(track).map(SimTrack::steps_slept)
+    }
+
+    /// The sleeps `track` asked in a mode of its clock without the jump over the steps slept
+    /// (`lockstep`, `external`, a variable step), held awake: what `frame.status` says keeps it
+    /// awake, with the mode (`idle::jumps_slept_steps`).
+    pub fn sleeps_held(&self, track: TrackId) -> Option<u64> {
+        Some(self.entry(track)?.sleeps_held)
     }
 
     /// Whether `track` has a lot in flight.
@@ -982,6 +1001,7 @@ impl FrameConductor {
             lots: [0; LotKind::TRACK_KINDS],
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
+            sleeps_held: 0,
             main_service,
         };
         let place = usize::from(id.to_raw());
@@ -1002,6 +1022,7 @@ impl FrameConductor {
             // Off the frame, once the track exists: a command adds a track, never a step.
             journal_raise(asked, raised, true);
         }
+        self.rest.recount();
         Ok(id)
     }
 
@@ -1265,6 +1286,8 @@ impl FrameConductor {
             if let Some(entry) = entry_in(&mut self.entries, id)
                 && core::mem::take(&mut entry.fell_back)
             {
+                // Woken first, in the mode it slept in: a mode never changes under a sleep.
+                self.rest.wake(track, now);
                 track.clock.set_mode(ClockMode::External, now);
             }
         }
@@ -1308,16 +1331,31 @@ impl FrameConductor {
         if self.drive != ConductorDrive::Owned {
             return Err(errors::wrong_drive());
         }
+        let ended = self.cycles(scheduler, services);
+        if ended.is_ok() {
+            self.drain(scheduler, services);
+            // The stop is spent once the loop ended: a run after it starts again, and a stop
+            // asked before a run is kept (amendment 9, point 6).
+            self.stop.store(false, Ordering::Release);
+        }
+        // However the loop ended, it no longer rests.
+        self.rest.quit();
+        ended.map(|()| self.status)
+    }
+
+    /// The cycles of `run`, each followed by its sleep, until the stop is asked or a cycle
+    /// fails.
+    fn cycles(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+    ) -> Result<(), FrameError> {
         while !self.stop.load(Ordering::Acquire) {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
             self.sleep(report.deadline);
         }
-        self.drain(scheduler, services);
-        // The stop is spent once the loop ended: a run after it starts again, and a stop asked
-        // before a run is kept (amendment 9, point 6).
-        self.stop.store(false, Ordering::Release);
-        Ok(self.status)
+        Ok(())
     }
 
     /// Takes back every lot in flight, sleeping until each comes back: what the end of the
@@ -1432,6 +1470,20 @@ impl FrameConductor {
         if self.ports().any(FrameCompletionPort::has_returned) {
             self.status.sleeps_skipped += 1;
             return;
+        }
+        let mut until = until;
+        if self
+            .rest
+            .before_wait(self.in_flight, &self.tracks, &mut self.attached)
+        {
+            // A drain refused: tried again by the retry of a refused lot, at the latest.
+            let step = self
+                .main_track
+                .and_then(|main| self.tracks.get(main))
+                .and_then(|sim| some_duration(sim.clock.step().duration_ns));
+            if let Retry::At(retry) = retry_at(self.last_now, step, self.target_period) {
+                until = earlier(until, retry);
+            }
         }
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
@@ -1577,6 +1629,8 @@ impl FrameConductor {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
         self.status.cycles += 1;
         self.last_now = now;
+        // Before any lot leaves: a conductor that rested disarms the wake of the log.
+        self.rest.leave();
         if self.stages.is_empty()
             && self
                 .tracks
@@ -1739,13 +1793,20 @@ impl FrameConductor {
         if stepped && sim.clock.mode() == ClockMode::Lockstep {
             entry.lockstep_done = true;
         }
-        let sleep = core::mem::take(&mut lot.sleep);
-        // A track paused meanwhile stays paused: only an awake track falls asleep.
-        match if sim.state == TrackState::Awake {
-            sleep
-        } else {
-            SleepRequest::Awake
-        } {
+        let before = sim.state;
+        // A track paused meanwhile stays paused: only an awake track falls asleep, never by a
+        // lot that failed (it is paused below), and only in a mode of its clock that jumps over
+        // the steps it sleeps through; held awake in the others, counted.
+        let sleep = match core::mem::take(&mut lot.sleep) {
+            SleepRequest::Awake => SleepRequest::Awake,
+            _ if failed || sim.state != TrackState::Awake => SleepRequest::Awake,
+            _ if !jumps_slept_steps(&sim.clock) => {
+                entry.sleeps_held = entry.sleeps_held.saturating_add(1);
+                SleepRequest::Awake
+            }
+            asked => asked,
+        };
+        match sleep {
             SleepRequest::Awake => {}
             SleepRequest::Indefinitely => {
                 sim.state = TrackState::Asleep {
@@ -1762,8 +1823,9 @@ impl FrameConductor {
         }
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
-            sim.pause();
+            sim.pause(self.last_now);
         }
+        self.rest.moved(before, sim.state);
         entry.carrier = Some(back.input);
         // Every track that waited on this one is asked again.
         for other in self.entries.iter_mut().flatten() {
@@ -1830,7 +1892,10 @@ impl FrameConductor {
         if failed {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
             if let Some(sim) = self.tracks.get_mut(track) {
-                sim.pause();
+                let before = sim.state;
+                // At the instant of this cycle: an asleep track leaves its sleep first.
+                sim.pause(self.last_now);
+                self.rest.moved(before, sim.state);
             }
         }
         if let Some(bundle) = bundle {
@@ -1968,6 +2033,8 @@ impl FrameConductor {
                         continue;
                     };
                     if core::mem::take(&mut entry.fell_back) {
+                        // Woken first, in the mode it slept in.
+                        self.rest.wake(track, now);
                         track.clock.set_mode(ClockMode::External, now);
                     }
                 }
@@ -1992,6 +2059,7 @@ impl FrameConductor {
                 if track.clock.mode() != ClockMode::External {
                     continue;
                 }
+                self.rest.wake(track, now);
                 track.clock.set_mode(ClockMode::Realtime, now);
                 if let Some(entry) = entry_in(&mut self.entries, id) {
                     entry.fell_back = true;
@@ -2013,6 +2081,7 @@ impl FrameConductor {
         let entries = &mut self.entries;
         let stages = &mut self.stages;
         let status = &mut self.status;
+        let rest = &mut self.rest;
         load.route.deliver(|entry: RouteEntry| match entry.target {
             PublishTarget::Track(track) => {
                 let Some(lot) =
@@ -2025,9 +2094,9 @@ impl FrameConductor {
                         if let Some(sim) = tracks.get_mut(track)
                             && matches!(sim.state, TrackState::Asleep { .. })
                         {
-                            // A value changed may change what its systems do: it wakes, its
-                            // next step due now.
-                            sim.resume(now);
+                            // A value changed may change what its systems do: it wakes, past
+                            // the steps it slept through.
+                            rest.wake(sim, now);
                             status.woken_by_settings += 1;
                         }
                         None
@@ -2365,14 +2434,14 @@ impl FrameConductor {
             TrackState::Paused { .. } if mailbox => false,
             TrackState::Paused { .. } => return StepsLaunch::Nothing,
             TrackState::Asleep { until, .. } => {
-                let reached = until.is_some_and(|until| sim.clock.due_at(until) <= now);
+                let reached = until.is_some_and(|until| due_to_wake(&sim.clock, until, now) <= now);
                 // Buffers left in its mailbox wake it too: they apply at its next step.
                 if !reached && !mailbox {
                     return StepsLaunch::Nothing;
                 }
-                // Out of its sleep: its next step is due now, without a burst (frame-L5 owns
-                // the jump over the steps proven empty); in lockstep, in its turn only.
-                sim.resume(now);
+                // Out of its sleep: past the steps it slept through, its real anchor kept,
+                // without a burst; in lockstep, in its turn only.
+                self.rest.wake(sim, now);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }
@@ -2832,7 +2901,7 @@ impl FrameConductor {
                 TrackState::Asleep {
                     until: Some(until), ..
                 } => {
-                    deadline = earlier(deadline, track.clock.due_at(until).max(now));
+                    deadline = earlier(deadline, due_to_wake(&track.clock, until, now));
                 }
                 TrackState::Asleep { until: None, .. } | TrackState::Paused { .. } => {}
             }
@@ -2964,6 +3033,51 @@ impl Drop for FrameConductor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conductor::{NoServices, ParkWaiter};
+    use crate::track::TrackRole;
+
+    /// A loop that ends on a failed cycle while it rests gives the rest back, as one that
+    /// stops does.
+    #[test]
+    fn a_failed_cycle_gives_the_rest_back() -> crate::step::tests::Outcome {
+        let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
+        let waiter = Box::new(ParkWaiter::new(
+            scheduler.clock(),
+            NanoDuration(0),
+            NonZeroUsize::MIN,
+        ));
+        let settings = FrameSettings::default();
+        let mut conductor = FrameConductor::new(
+            &settings,
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        // A track in lockstep without an output: the next cycle fails.
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.lockstep")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let clock = settings.clock_settings(spec.rate, None);
+        let mut track = SimTrack::new(spec, clock, conductor.last_now);
+        track
+            .clock
+            .set_mode(ClockMode::Lockstep, conductor.last_now);
+        conductor.tracks.add(track)?;
+        // At rest first, its rest set by hand: the flag of the rest, the process's, that other
+        // tests of the program read, is never set.
+        conductor.rest = Rest::resting();
+        assert!(conductor.rest.rests());
+        let mut services = NoServices;
+        assert!(conductor.run(&scheduler, &mut services).is_err());
+        assert!(!conductor.rest.rests(), "the rest outlived the loop");
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
 
     /// Without a step nor a period, a refused lot waits for the next wake, by no deadline
     /// (amendment 9, points 21 and 26); with them, the shortest.

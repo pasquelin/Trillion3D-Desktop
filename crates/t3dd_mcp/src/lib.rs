@@ -1,7 +1,9 @@
 //! MCP server generated from the command registry.
 //!
-//! Work package P1, lots `commandes-L4` and `commandes-L4d`. Design: `docs/design/commandes.md`
-//! (§3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments 26 to 30, 32, 33).
+//! Work package P1, lots `commandes-L4`, `commandes-L4d` and `commandes-L4c`. Design:
+//! `docs/design/commandes.md` (§3.7.3, §3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments
+//! 26 to 30, 32, 33). The topics of events are resources an agent lists, reads and subscribes
+//! to, at both revisions of MCP and on both servers (amendment 32 point 18).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
@@ -92,6 +94,7 @@ mod rmcp_server;
 mod server;
 mod settings;
 mod settings_inbox;
+mod subscriptions;
 
 pub use gate_host::GateHost;
 pub use host::{HostCall, McpHost, TraceContext};

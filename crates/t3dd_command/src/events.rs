@@ -200,6 +200,13 @@ impl EventHub {
             level: AtomicU64::new(0),
         }
     }
+
+    /// The reading end of the ring of `topic`, once the sorter made it.
+    fn reader_of(&self, topic: TopicId) -> Option<&RingReader<EventRecord>> {
+        self.topics
+            .get(usize::from(topic.0))
+            .and_then(|state| state.reader.get())
+    }
 }
 
 /// The topic of `name` among `topics`.
@@ -660,12 +667,7 @@ impl Registry {
             .zip(subscription.cursors.iter_mut())
             .enumerate()
         {
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             let mut taken = 0;
@@ -821,6 +823,44 @@ impl Registry {
         self.events.level.load(Ordering::Acquire)
     }
 
+    /// Reads the `limit` newest events of `topics`, up to the level of the sorter, in the order
+    /// of their numbers: each ring entered back from its last record the sorter numbered (a
+    /// record written past the level is not read yet), never read from its start, as many
+    /// records back as make `limit` events, the marks of losses not counted. `last` is the
+    /// number of the newest record of those topics up to the level, 0 when they hold none; no
+    /// gap is told, the newest being what is asked.
+    pub fn read_newest(&self, topics: &[TopicId], limit: usize) -> EventsRead {
+        let level = self.events_level();
+        let mut read = EventsRead::default();
+        let found = &mut read.events;
+        let mut last = 0;
+        for topic in topics {
+            let Some(reader) = self.events.reader_of(*topic) else {
+                continue;
+            };
+            // Back from the last record numbered up to the level, each record copied once,
+            // until `limit` events: a record let go, or not written yet, ends the window.
+            let mut number = ring_cursor(reader, level);
+            let mut held = 0;
+            while held < limit && number > 0 {
+                let t3dd_collections::RingRead::Record(record) = reader.get(number) else {
+                    break;
+                };
+                last = last.max(record.seq);
+                if !is_loss_mark(&record) {
+                    found.push(record);
+                    held += 1;
+                }
+                number -= 1;
+            }
+        }
+        found.sort_by_key(|record| record.seq);
+        let older = found.len().saturating_sub(limit);
+        found.drain(..older);
+        read.last = last;
+        read
+    }
+
     /// Reads the events of `topics` numbered after `after`, at most `limit`, up to the
     /// level of the sorter. Each ring is entered where `after` stands, found by halving,
     /// never read from its start; the marks of losses after `after` are said as gaps, so a
@@ -842,12 +882,7 @@ impl Registry {
         // Whether a ring held more than `limit` could take: something is left for later.
         let mut left = false;
         for topic in topics {
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             let mut taken = 0;
@@ -895,12 +930,7 @@ impl Registry {
             if let_go <= after {
                 continue;
             }
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             let size = u64::try_from(reader.capacity()).unwrap_or(u64::MAX);
@@ -930,5 +960,45 @@ mod tests {
         let mut words = [0; EventRecord::WORDS];
         record.to_words(&mut words);
         assert_eq!(EventRecord::from_words(&words), record);
+    }
+
+    #[test]
+    fn a_newest_read_ends_at_the_level_the_sorter_published() -> Result<(), String> {
+        let registry = crate::tests::registry().map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("a topic")?;
+        let rank = usize::from(finished.0);
+        registry
+            .subscribe(SourceId::live(1), &[finished])
+            .ok_or("subscribed")?;
+        let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+        registry.emit(
+            finished,
+            crate::gate::MAIN_TRACK,
+            TickIndex(1),
+            InvocationId::NONE,
+            [1; 6],
+        );
+        registry.sort_events(&mut sorter);
+        let level = registry.events_level();
+        // The sorter has written a record in the ring, and not yet published its level.
+        let ahead = EventRecord {
+            seq: level + 1,
+            topic: u16::try_from(rank).map_err(|error| error.to_string())?,
+            track: 0,
+            tick: 2,
+            invocation: (0, 0),
+            payload: [2; 6],
+        };
+        sorter
+            .rings
+            .get_mut(rank)
+            .and_then(Option::as_mut)
+            .ok_or("the ring of the topic")?
+            .push(ahead);
+        let read = registry.read_newest(&[finished], 1);
+        assert_eq!(read.last, level);
+        let seqs: Vec<u64> = read.events.iter().map(|event| event.seq).collect();
+        assert_eq!(seqs, [level]);
+        Ok(())
     }
 }

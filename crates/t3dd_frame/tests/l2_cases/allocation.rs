@@ -46,7 +46,7 @@ fn conductor_passages_allocate_nothing() {
                 match cycle % 1_000 {
                     100 => {
                         if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
-                            let _ = track.pause();
+                            let _ = track.pause(Nanos(now));
                             if matches!(track.state, TrackState::Paused { .. }) {
                                 paused += 1;
                             }
@@ -202,7 +202,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
             // Paused, the track publishes nothing: both stages read everything, and every slot
             // of the grown ring comes home, free.
             if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-                let _ = track.pause();
+                let _ = track.pause(Nanos(now));
                 paused = matches!(track.state, TrackState::Paused { .. });
             }
             for _ in 0..12 {

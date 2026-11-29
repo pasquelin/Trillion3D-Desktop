@@ -244,7 +244,7 @@ impl TrackClock {
     /// The last step due at real instant `now` under the real anchor, if any: the step that
     /// contains the simulated instant reached at `now`, by the exact inverse (`tick_at`).
     #[inline]
-    fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
+    pub(crate) fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
         let elapsed = now.0.checked_sub(self.real.real.0)?;
         let sim = self
             .real
@@ -298,8 +298,8 @@ impl TrackClock {
     }
 
     /// The next step is due at once: a new real anchor at `now`, and, under an external
-    /// source, at its next beat. After a start, a resume, a wake without a deadline, or a
-    /// change of speed, rate or mode; no burst follows (CL-7).
+    /// source, at its next beat. After a start, a resume after a pause, or a change of speed,
+    /// rate or mode; a wake keeps the anchor where a track sleeps; no burst follows (CL-7).
     pub fn re_anchor(&mut self, now: Nanos) {
         self.real = RealAnchor {
             tick: self.next,

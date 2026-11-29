@@ -296,11 +296,11 @@ fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
     Ok((step, step.start))
 }
 
-/// Closes the step `step`.
-fn close(world: &mut World, step: VersionRange) {
+/// Closes the step `step`, run by the node of rank 0; whether it wrote.
+fn close(world: &mut World, step: VersionRange) -> bool {
     let mut ran = NodeSet::with_capacity(1);
     ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
+    world.written_in(step, &ran)
 }
 
 #[test]
@@ -929,5 +929,113 @@ fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<()
         plan_binds(&world, other.id(), world.authority_check())?,
         Err(codes::BIND_WRONG_VALUE)
     );
+    Ok(())
+}
+
+/// Builds nothing: a declaration written by hand that is refused before it is built.
+fn never_built(_setup: &SystemSetup<'_>) -> Result<crate::stage::BuiltSystem, EcsError> {
+    Err(EcsError::Busy)
+}
+
+/// Runs nothing: the run of an exclusive system written by hand.
+fn idle(_world: &mut World) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// A declaration of the module `unit` written by hand: exclusive or not, in a family or not,
+/// in the passes of a setting or not.
+const fn by_hand(
+    exclusive: bool,
+    family: Option<&'static str>,
+    passes: Option<&'static str>,
+) -> SystemDecl {
+    SystemDecl {
+        name: "unit.by_hand",
+        module: "unit",
+        build: never_built,
+        exclusive,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: crate::stage::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family,
+        touches: None,
+        destroys_with: None,
+        passes,
+    }
+}
+
+static EXCLUSIVE_IN_PASSES: SystemDecl = by_hand(true, None, Some("unit.passes"));
+static MEMBER_IN_PASSES: SystemDecl = by_hand(false, Some("unit_team"), Some("unit.passes"));
+static KEY_REFUSED: SystemDecl = by_hand(false, None, Some("Unit Passes"));
+static EXCLUSIVE_IN_FAMILY: SystemDecl = by_hand(true, Some("unit_team"), None);
+
+#[test]
+fn a_refusal_by_hand_says_the_text_of_the_derivation() -> Result<(), EcsError> {
+    let world = world(0)?;
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
+    // What the derivation refuses when it compiles, a declaration written by hand is refused
+    // when it is built, with the same text.
+    for (decl, text) in [
+        (
+            &EXCLUSIVE_IN_PASSES,
+            t3dd_ecs_macros::refusal_text!(passes_on_exclusive),
+        ),
+        (
+            &MEMBER_IN_PASSES,
+            t3dd_ecs_macros::refusal_text!(passes_in_family),
+        ),
+        (
+            &KEY_REFUSED,
+            t3dd_ecs_macros::refusal_text!(passes_key_invalid),
+        ),
+    ] {
+        let refused = decl.build_for(&setup).err();
+        assert!(
+            matches!(refused, Some(EcsError::PassesRefused { reason, .. }) if reason == text),
+            "{refused:?}"
+        );
+    }
+    let refused = super::node::build_exclusive(&setup, &EXCLUSIVE_IN_FAMILY, idle).err();
+    assert!(
+        refused.as_ref().is_some_and(|refused| refused
+            .to_string()
+            .ends_with(t3dd_ecs_macros::refusal_text!(family_on_exclusive))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let types = world.types().clone();
+    let made = ADVANCE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(0)))?;
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(0), &ADVANCE, &made)?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    // The freeze the world has: nothing touched, the graph prepared before kept.
+    assert_eq!(
+        world.rekey(&types)?,
+        crate::registry::RekeyReport::default()
+    );
+    let StageNode::Parallel(mut task) = made.node else {
+        return Err(EcsError::WrongType);
+    };
+    let mut binding = world.storage_binding()?;
+    task.bind_to(&mut binding)?;
+    drop(binding);
+    // A step of the graph prepared before, not prepared again: what its node writes is seen
+    // by the write summary of the step.
+    let (step, version) = open(&mut world)?;
+    let blocks = task.plan_at(version).blocks;
+    assert!(blocks > 0);
+    task.run_blocks(0, 0..blocks)?;
+    assert!(close(&mut world, step));
     Ok(())
 }

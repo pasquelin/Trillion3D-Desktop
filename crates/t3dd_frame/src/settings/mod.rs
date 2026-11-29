@@ -21,4 +21,5 @@ pub use conductor::{
     FrameSimSettings, FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings,
     FrameWaitSettings,
 };
+pub use idle::FrameIdleSettings;
 pub use service::{FrameFamilySettings, FrameReloadSettings};

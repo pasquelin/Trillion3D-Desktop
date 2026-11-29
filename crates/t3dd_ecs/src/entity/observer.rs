@@ -10,7 +10,7 @@ use t3dd_collections::ContentHash;
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
 use crate::identity::CellKey;
-use crate::registry::ComponentKey;
+use crate::registry::{ComponentKey, KeyMap};
 
 /// What a change of structure did.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -70,6 +70,18 @@ impl StructureRecord {
     /// The same record, applied by the node of rank `node` in the graph of its step.
     pub(crate) const fn at_node(self, node: u32) -> Self {
         Self { node, ..self }
+    }
+
+    /// The same record at the new key of its type (`World::rekey`); a record of a type the new
+    /// keys forget names no type, never the type another takes its key.
+    pub(crate) fn rekeyed(self, map: &KeyMap) -> Self {
+        match self.key() {
+            Some(key) => Self {
+                key: map.component(key).map_or(NO_KEY, ComponentKey::raw),
+                ..self
+            },
+            None => self,
+        }
     }
 
     /// The entity changed.
@@ -162,4 +174,10 @@ pub trait StructureObserver: Send + Sync {
     /// moved entities without a record too (a change of group alone), never with an empty
     /// list.
     fn moved(&mut self, _world: &World, _entities: &[EntityHandle]) {}
+
+    /// The types of the world were given new keys (`World::rekey`): an observer that keeps a
+    /// key from one call to the next reads its new one in `map`, once the world holds them all.
+    /// Nothing by default: an observer that reads its keys in the types of the world at each
+    /// call has nothing to do.
+    fn rekeyed(&mut self, _map: &KeyMap) {}
 }
