@@ -7,7 +7,9 @@
 //! step its world is still in (`World::abandon_step`), on the worker that ends the run, before
 //! the lot is deposited: the world always comes back to the conductor out of a step.
 
-use t3dd_base::TickIndex;
+use std::sync::Arc;
+
+use t3dd_base::{HasErrorCode, TickIndex};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskContext, TaskFault};
@@ -18,12 +20,15 @@ use super::on_world::lot_of;
 use crate::clock::SimClock;
 use crate::conductor::{FrameConductor, LotKind, TrackLot};
 use crate::idle::SleepRule;
+use crate::publish::PublishFeed;
 
 /// Node 10 of the graph of a step, which closes it: the nodes of the systems whose writes the
 /// write summary reads, and what decides the sleep of the track from it.
 pub(crate) struct ClosingNode {
     pub(crate) executed: NodeSet,
     pub(crate) sleep: SleepRule,
+    /// What the publication of the step wrote, for a world that publishes.
+    pub(crate) publication: Option<Arc<PublishFeed>>,
 }
 
 impl ExclusiveTask for ClosingNode {
@@ -33,11 +38,16 @@ impl ExclusiveTask for ClosingNode {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
+        // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
+        if let Some(publication) = &self.publication {
+            publication
+                .hand_over(lot.slot.as_mut())
+                .map_err(|error| TaskFault { code: error.code() })?;
+        }
         // The step of the track closes first: a refusal leaves the world in the step, which the
         // hook of end leaves (amendment 13 point 81 (c)).
         if let Some(slot) = lot.slot.as_mut() {
-            // The end of the step's segment in the lanes: the lanes the publication fills. The
-            // exchange of the block outputs against the lanes, before it, is frame-L4's.
+            // The end of the step's segment in the lanes the publication filled.
             let clock = *lot.world.resource::<SimClock>().map_err(fault)?;
             slot.close_tick(clock).map_err(|_| TaskFault {
                 code: codes::SEGMENT_INDEX_FULL,

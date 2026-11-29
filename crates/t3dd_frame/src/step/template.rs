@@ -39,6 +39,7 @@ use crate::clock::SimClock;
 use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
 use crate::idle::{AwakeSystems, SleepRule};
+use crate::publish::Publication;
 use crate::track::FrameError;
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
@@ -175,10 +176,10 @@ impl StepTemplate {
     /// declared in passes once per pass, its count read in the settings of the target), the
     /// points of application after `simulate` and after `react`, the
     /// systems of `publish` and the nodes of the variant beside them, the systems of `send`,
-    /// node 10. It places neither the publication of the template (node 9, its block outputs)
-    /// nor the exchange of its cases against the lanes of the slot at node 10: their places are
-    /// after the systems of `publish` and at node 10. The rules of the classes are checked over
-    /// the graph here (`GraphSystems::check`).
+    /// node 10. A world that holds the placement and the display sets publishes: node 9 after
+    /// the systems of `publish`, before the nodes of the variant, and node 10 exchanges its
+    /// cases against the lanes of the slot. The rules of the classes are checked over the graph
+    /// here (`GraphSystems::check`).
     ///
     /// # Errors
     ///
@@ -212,7 +213,7 @@ impl StepTemplate {
             actions,
             side_nodes: SideNodes(mut side_nodes),
             sleep_decided,
-            publish: _,
+            publish,
         } = self.variant;
         let families = self.families;
         let commands = self.commands;
@@ -248,6 +249,8 @@ impl StepTemplate {
         let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
         let mut foreign: Vec<usize> = Vec::new();
         let mut written_ranks: Vec<u32> = Vec::new();
+        let mut publication = Publication::of(target.types, id, publish)
+            .map_err(|error| errors::of_code(error.code(), "the account of the publication"))?;
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();
@@ -303,7 +306,14 @@ impl StepTemplate {
                 PhaseName::React => append_point(&mut spec, target, ApplyPoint::AfterReact),
                 // The systems of `publish` are placed, then the nodes of the variant; the place
                 // of the publication of the template is between them.
-                PhaseName::Publish => spec.nodes.append(&mut side_nodes),
+                PhaseName::Publish => {
+                    spec.nodes.extend(
+                        publication
+                            .as_mut()
+                            .and_then(|it| it.node(template_parallel)),
+                    );
+                    spec.nodes.append(&mut side_nodes);
+                }
                 PhaseName::Boundary | PhaseName::Send => {}
             }
             foreign.extend(first_foreign..spec.nodes.len());
@@ -331,6 +341,7 @@ impl StepTemplate {
             Box::new(ClosingNode {
                 executed,
                 sleep: SleepRule::new(sleep_decided, awake),
+                publication: publication.as_ref().map(Publication::feed),
             }),
         ));
         if let Some(first) = spec.nodes.first_mut() {
@@ -346,6 +357,7 @@ impl StepTemplate {
                         .then(|| target.types.resources().key_of::<FamilySteps>())
                         .flatten()
                         .map(|key| FamilyReads::of(&families, key)),
+                    publication: publication.as_ref().map(Publication::feed),
                     nodes: count,
                 }),
             );
@@ -359,6 +371,8 @@ impl StepTemplate {
             keeping_awake,
             #[cfg(test)]
             written,
+            #[cfg(test)]
+            publication: publication.as_ref().map(Publication::feed),
         })
     }
 }
@@ -1054,6 +1068,8 @@ pub struct StepGraph {
     keeping_awake: Vec<&'static str>,
     #[cfg(test)]
     written: NodeSet,
+    #[cfg(test)]
+    publication: Option<Arc<crate::publish::PublishFeed>>,
 }
 
 impl StepGraph {
@@ -1068,6 +1084,12 @@ impl StepGraph {
     #[cfg(test)]
     pub(crate) fn closing_set(&self) -> &NodeSet {
         &self.written
+    }
+
+    /// What nodes 1, 9 and 10 share, for a world that publishes: kept in the tests only.
+    #[cfg(test)]
+    pub(crate) fn publication(&self) -> Option<&Arc<crate::publish::PublishFeed>> {
+        self.publication.as_ref()
     }
 
     /// Where the nodes of each family are: read by the tests of the shares.

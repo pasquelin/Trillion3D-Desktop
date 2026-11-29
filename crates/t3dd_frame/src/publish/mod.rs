@@ -18,6 +18,7 @@
 
 mod channel;
 mod lanes;
+mod node;
 mod record;
 mod saturation;
 mod sets;
@@ -25,6 +26,7 @@ mod settings_copy;
 
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
 pub use lanes::{Lanes, PublishedStep, SegmentEnds, SlotPublication};
+pub(crate) use node::{Publication, PublishFeed};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };

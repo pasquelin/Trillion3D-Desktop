@@ -1,0 +1,570 @@
+//! Node 9 of the step, the publication (`docs/design/frame.md` §3.7, §3.9), and what it shares
+//! with node 1, which hands it its settings, and with node 10, which exchanges what it wrote
+//! against the lanes of the slot.
+//!
+//! - **One walk.** One query reads, with each row the step changed (its global placement, or
+//!   its membership of a display set), the switches of the two display sets and the bit of the
+//!   jump; the jump is cleared in the same walk, once the record is written. A block where no
+//!   switch is on nor marked pays no test per row for it.
+//! - **As many parts as threads.** The plan cuts the blocks of the query into at most
+//!   `frame.publish.threads` contiguous parts; each part writes its own case, and node 10 reads
+//!   the cases in the order of the parts, which is the order of the blocks: the records come in
+//!   the same order whatever the threads.
+//! - **Nothing on a step where nothing moved.** The plan first compares the versions of the
+//!   three types it watches with the version last published: none moved, no task, no borrow,
+//!   no setting read.
+//! - **Its settings handed by node 1.** After the version due at the step is applied, node 1
+//!   reads the tolerance of the shear and the threads in the copies of the world when they
+//!   changed, or when it never read them, and posts them under a generation; the plan reads them
+//!   only when the generation moved. The first step of a track never publishes under the
+//!   defaults.
+
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
+use t3dd_base::HasErrorCode;
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::{AnyRowsChanged, QueryRun, QueryState, Switch, SwitchMut, SwitchRun};
+use t3dd_ecs::settings::SpatialRules;
+use t3dd_ecs::spatial::{GlobalPlacement, Placement};
+use t3dd_ecs::{
+    AccessKey, AccessList, Component, ComponentKey, EcsError, FrozenTypes, StorageBinding,
+    StorageShare, World, WorldId,
+};
+use t3dd_tasks::{
+    AccessSet, BindError, BlockOutput, FrameTask, NodeSpec, OutputError, PlanInput, TaskContext,
+    TaskFault, WorkPlan,
+};
+
+use super::record::{TransformRecord, flags};
+use super::sets::{CpuInterpolated, LatePresented};
+use crate::ring::FrameSlot;
+use crate::settings::{FramePublishSettings, publish_threads, read_copy};
+use crate::step::PublishPolicy;
+
+/// Fixed (format): the name of node 9, as `task.graph.get` shows it.
+pub(crate) const PUBLISH_NODE: &str = "frame.step.publish";
+
+/// Fixed (format): the account of the memory of the cases of the publication.
+const PUBLISH_ACCOUNT: &str = "frame.publish";
+
+/// What the walk reads of a row, and the bit of the jump it clears.
+type Walked = (
+    &'static GlobalPlacement,
+    Switch<LatePresented>,
+    Switch<CpuInterpolated>,
+    SwitchMut<Placement>,
+);
+
+/// The rows the walk keeps: those whose global placement, or membership of a display set,
+/// changed since the last publication.
+type Moved = AnyRowsChanged<(GlobalPlacement, LatePresented, CpuInterpolated)>;
+
+/// The query of the publication.
+type PublishQuery = QueryState<Walked, Moved>;
+
+/// Fixed (format): the value of the bit of the jump of a row that jumped, as the declaration of
+/// `Placement` says it: the value of its switch at birth is « no jump ».
+const JUMPED: bool = Placement::DECL.switched_off_at_birth;
+
+/// Fixed (format): the flags that put a record in the lanes of the display sets.
+const SET_FLAGS: u32 = flags::LATE_MEMBER
+    | flags::CPU_MEMBER
+    | flags::LATE_IN
+    | flags::LATE_OUT
+    | flags::CPU_IN
+    | flags::CPU_OUT;
+
+/// The case of one part: the records of its blocks, those of the display sets apart, and the
+/// rows it published sheared.
+pub(crate) struct PartCase {
+    transforms: FrameBuffer<TransformRecord>,
+    sets: FrameBuffer<TransformRecord>,
+    sheared: u64,
+}
+
+impl PartCase {
+    /// An empty case, under `account`.
+    fn new(account: MemoryAccount) -> Self {
+        Self {
+            transforms: FrameBuffer::new(account, 0),
+            sets: FrameBuffer::new(account, 0),
+            sheared: 0,
+        }
+    }
+
+    /// Empties the case for its part, its capacity kept.
+    #[inline]
+    fn restart(&mut self) {
+        self.transforms.recycle();
+        self.sets.recycle();
+        self.sheared = 0;
+    }
+}
+
+/// What nodes 1, 9 and 10 of the graph of a step share: the settings node 1 hands node 9, under
+/// a generation; the cases node 9 writes by part, which node 10 exchanges; the version node 9
+/// planned to publish, which node 10 makes the version published once the records are in the
+/// slot. Made by the template, one per graph: not a datum of the game.
+pub(crate) struct PublishFeed {
+    policy: PublishPolicy,
+    /// Raised by node 1 after it posted new values: the plan reads them only when it moved.
+    generation: AtomicU64,
+    /// `ecs.spatial.shear_tolerance`, as the bits of an `f64`.
+    tolerance: AtomicU64,
+    /// `frame.publish.threads`.
+    threads: AtomicU32,
+    /// Under `PublishPolicy::LastOfLot`: whether the step is the last of its lot.
+    last_of_lot: AtomicBool,
+    /// The highest version of the copies of the world node 1 read at.
+    read_at: AtomicU64,
+    /// Whether node 1 ever read them: the version 0 is never taken for « read ».
+    read: AtomicBool,
+    /// The records of the step, by part.
+    output: BlockOutput<PartCase>,
+    /// The version node 9 planned to publish at.
+    planned: AtomicU64,
+    /// The version of the last publication handed over: what the next walk keeps the rows
+    /// changed after.
+    published: AtomicU64,
+}
+
+impl PublishFeed {
+    /// The feed of a graph whose steps publish under `policy`, its cases made for the most
+    /// threads the setting allows, under `account`: never grown.
+    fn new(policy: PublishPolicy, account: MemoryAccount) -> Self {
+        Self {
+            policy,
+            generation: AtomicU64::new(0),
+            tolerance: AtomicU64::new(SpatialRules::default().shear_tolerance.to_bits()),
+            threads: AtomicU32::new(publish_threads(None, None, None)),
+            last_of_lot: AtomicBool::new(false),
+            read_at: AtomicU64::new(0),
+            read: AtomicBool::new(false),
+            output: BlockOutput::with_capacity(crate::settings::PUBLISH_THREADS_MOST, || {
+                PartCase::new(account)
+            }),
+            planned: AtomicU64::new(0),
+            published: AtomicU64::new(0),
+        }
+    }
+
+    /// Node 1, after the version due at the step is applied: notes whether the step is the last
+    /// of its lot (`ticks_left`, the steps of the lot from this one, under
+    /// `PublishPolicy::LastOfLot` only), then reads the tolerance of the shear and the threads
+    /// in the copies of `world` when they changed since its last read, or when it never read
+    /// them, and posts them. A step where nothing changed costs one atomic read.
+    #[inline]
+    pub(crate) fn follow(&self, world: &World, ticks_left: u32) {
+        if self.policy == PublishPolicy::LastOfLot {
+            self.last_of_lot.store(ticks_left == 1, Ordering::Relaxed);
+        }
+        let changed = world.settings_changed_at().0;
+        if self.read.load(Ordering::Relaxed) && changed <= self.read_at.load(Ordering::Relaxed) {
+            return;
+        }
+        self.read_settings(world, changed);
+    }
+
+    /// The cold path of `follow`: the two settings read in the copies of `world`, posted.
+    #[cold]
+    #[inline(never)]
+    fn read_settings(&self, world: &World, changed: u64) {
+        // An exclusive node holds the world: its copies are never borrowed elsewhere.
+        let tolerance = world.spatial_rules().unwrap_or_default().shear_tolerance;
+        let threads = read_copy(world, FramePublishSettings::DECL, |copy| {
+            t3dd_reflect::value_as::<FramePublishSettings>(copy).map(|values| values.threads)
+        })
+        .unwrap_or_else(|| publish_threads(None, None, None));
+        self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
+        self.threads.store(threads, Ordering::Relaxed);
+        self.read_at.store(changed, Ordering::Relaxed);
+        self.read.store(true, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Node 10: exchanges the cases node 9 wrote at this step against the lanes of `slot`, in
+    /// the order of the parts, each case that holds a record one lane of its family, counts the
+    /// rows published sheared, and makes the version planned the version published. A step
+    /// where node 9 planned nothing costs one atomic read. Without a slot, the records are
+    /// dropped and the version published stays: the next publication gives them again.
+    ///
+    /// # Errors
+    ///
+    /// `task.output_busy`: a case still borrowed, a fault of construction.
+    #[inline]
+    pub(crate) fn hand_over(&self, mut slot: Option<&mut FrameSlot>) -> Result<(), OutputError> {
+        let parts = self.output.cases();
+        if parts == 0 {
+            return Ok(());
+        }
+        for part in 0..parts {
+            self.output.write(part, |case| {
+                if let Some(slot) = slot.as_deref_mut() {
+                    let publication = slot.publication_mut();
+                    if !case.transforms.is_empty() {
+                        publication.transforms_mut().exchange(&mut case.transforms);
+                    }
+                    if !case.sets.is_empty() {
+                        publication.sets_mut().exchange(&mut case.sets);
+                    }
+                    publication.count_sheared(case.sheared);
+                }
+                case.restart();
+            })?;
+        }
+        // The round is over: the next step that plans nothing hands over nothing.
+        self.output.begin(0)?;
+        if slot.is_some() {
+            self.published
+                .store(self.planned.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// The generation of the settings node 1 posted: what the tests count the reads by.
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
+/// What a plan that has work leaves to its tasks.
+struct PlanState {
+    query: PublishQuery,
+    /// The generation of the settings last taken.
+    generation: u64,
+    tolerance: f64,
+    threads: u32,
+    /// The blocks of the query at this plan, and the parts they are cut into.
+    blocks: u32,
+    parts: u32,
+    version: WorldVersion,
+    since: WorldVersion,
+    /// What the plan failed with: the one task of the run gives it as its fault.
+    failure: Option<TaskFault>,
+}
+
+/// Node 9 of the graph of a step: the query of the publication and the state of its plan, its
+/// share of the storage from the binding, the three types whose versions say whether anything
+/// moved, and the feed it shares with nodes 1 and 10.
+pub(crate) struct PublishNode {
+    world: WorldId,
+    feed: Arc<PublishFeed>,
+    watched: [ComponentKey; 3],
+    share: Option<StorageShare>,
+    state: AtomicRefCell<PlanState>,
+    /// Whether the last plan found its state borrowed: a fault of construction, given by the
+    /// one task of its run.
+    refused: AtomicBool,
+}
+
+/// Fixed (structure): the plan of a run whose one task gives its fault.
+const ONE_BLOCK: WorkPlan = WorkPlan {
+    blocks: 1,
+    rows: None,
+};
+
+/// The blocks of part `part` of `parts` over `blocks` blocks: contiguous, in order, each block
+/// in one part.
+#[inline]
+fn part_blocks(part: u32, parts: u32, blocks: u32) -> Range<u32> {
+    let edge = |part: u32| {
+        let at = u64::from(part) * u64::from(blocks) / u64::from(parts.max(1));
+        u32::try_from(at).unwrap_or(blocks)
+    };
+    edge(part)..edge(part.saturating_add(1))
+}
+
+impl PublishNode {
+    /// The plan of a run at `version`: nothing when no type it watches moved since the last
+    /// publication, or, under `PublishPolicy::LastOfLot`, before the last step of the lot.
+    fn plan_at(&self, version: WorldVersion) -> WorkPlan {
+        let Some(share) = &self.share else {
+            // Unbound: the task runs and gives `ecs.node_not_bound`.
+            return ONE_BLOCK;
+        };
+        let feed = &*self.feed;
+        if feed.policy == PublishPolicy::LastOfLot && !feed.last_of_lot.load(Ordering::Relaxed) {
+            return WorkPlan::default();
+        }
+        let since = feed.published.load(Ordering::Relaxed);
+        let moved = self
+            .watched
+            .iter()
+            .any(|&key| share.type_version(key).is_ok_and(|at| at.0 > since));
+        if !moved {
+            return WorkPlan::default();
+        }
+        // The plan runs alone for its node: its state is free, or a task of a run before still
+        // holds it, a fault of construction, never a wait.
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            self.refused.store(true, Ordering::Relaxed);
+            return ONE_BLOCK;
+        };
+        state.failure = None;
+        let generation = feed.generation.load(Ordering::Acquire);
+        if generation != state.generation {
+            state.generation = generation;
+            state.tolerance = f64::from_bits(feed.tolerance.load(Ordering::Relaxed));
+            state.threads = feed.threads.load(Ordering::Relaxed);
+        }
+        let blocks = match state.query.plan(share) {
+            Ok(plan) => plan.blocks,
+            Err(error) => {
+                state.failure = Some(TaskFault { code: error.code() });
+                return ONE_BLOCK;
+            }
+        };
+        let parts = state.threads.min(blocks);
+        if parts == 0 {
+            // No row to publish at all: nothing to hand over, the version is published.
+            feed.published.store(version.0, Ordering::Relaxed);
+            return WorkPlan::default();
+        }
+        if let Err(error) = feed.output.begin(parts) {
+            state.failure = Some(TaskFault { code: error.code() });
+            return ONE_BLOCK;
+        }
+        feed.planned.store(version.0, Ordering::Relaxed);
+        state.blocks = blocks;
+        state.parts = parts;
+        state.version = version;
+        state.since = WorldVersion(since);
+        WorkPlan {
+            blocks: parts,
+            rows: None,
+        }
+    }
+
+    /// Writes the cases of the parts `parts`, each by one walk of its blocks.
+    fn run_parts(&self, parts: Range<u32>) -> Result<(), TaskFault> {
+        let share = self.share.as_ref().ok_or(TaskFault {
+            code: EcsError::NodeNotBound.code(),
+        })?;
+        let busy = TaskFault {
+            code: EcsError::Busy.code(),
+        };
+        if self.refused.swap(false, Ordering::Relaxed) {
+            return Err(busy);
+        }
+        let state = self.state.try_borrow().map_err(|_| busy)?;
+        if let Some(failure) = state.failure {
+            return Err(failure);
+        }
+        for part in parts {
+            let run = QueryRun {
+                version: state.version,
+                since: state.since,
+                blocks: part_blocks(part, state.parts, state.blocks),
+            };
+            let mut query = share
+                .query(&state.query, run)
+                .map_err(|error| TaskFault { code: error.code() })?;
+            let walked = self.feed.output.write(part, |case| {
+                case.restart();
+                walk(&mut query, case, state.tolerance, state.since)
+            });
+            walked
+                .map_err(|error| TaskFault { code: error.code() })?
+                .map_err(|error| TaskFault { code: error.code() })?;
+        }
+        Ok(())
+    }
+}
+
+/// Walks the rows `query` keeps into `case`: the record of each, its flags read with the row,
+/// the jump cleared once the record is written.
+#[inline]
+fn walk(
+    query: &mut t3dd_ecs::Query<'_, Walked, Moved>,
+    case: &mut PartCase,
+    tolerance: f64,
+    since: WorldVersion,
+) -> Result<(), EcsError> {
+    query.for_each_run(|view| {
+        let entities = view.entities();
+        let (placed, late, cpu, mut jump) = view.split();
+        // A run where no switch of the sets is on nor marked pays no test per row for them; a
+        // run whose bit of the jump cannot be set pays none for it.
+        let sets = may_hold(&late, since) || may_hold(&cpu, since);
+        let jumps = jump.present() && (!JUMPED || jump.any_on());
+        for (at, (entity, global)) in entities.iter().zip(placed).enumerate() {
+            let decomposed = global.linear.to_scale_rotation(tolerance);
+            let mut bits = 0;
+            if decomposed.sheared {
+                bits |= flags::SHEARED;
+                case.sheared += 1;
+            }
+            if sets {
+                bits |= LATE_BITS.of(&late, at, since) | CPU_BITS.of(&cpu, at, since);
+            }
+            let jumped = jumps && jump.is_on(at) == JUMPED;
+            if jumped {
+                bits |= flags::TELEPORT;
+            }
+            let record = TransformRecord::new(
+                entity.raw().index(),
+                bits,
+                global.position,
+                decomposed.rotation,
+                decomposed.scale,
+            );
+            case.transforms.push(record);
+            if bits & SET_FLAGS != 0 {
+                case.sets.push(record);
+            }
+            if jumped {
+                jump.set(at, !JUMPED);
+            }
+        }
+    })
+}
+
+/// Whether a row of the run of `set` may be in it, or have entered or left it after `since`.
+#[inline]
+fn may_hold(set: &SwitchRun<'_>, since: WorldVersion) -> bool {
+    set.any_on() || set.any_marked_since(since)
+}
+
+/// The flags of one display set in a record.
+struct SetBits {
+    member: u32,
+    entered: u32,
+    left: u32,
+}
+
+/// Fixed (format): the flags of the set the output presents late.
+const LATE_BITS: SetBits = SetBits {
+    member: flags::LATE_MEMBER,
+    entered: flags::LATE_IN,
+    left: flags::LATE_OUT,
+};
+
+/// Fixed (format): the flags of the set the processor interpolates.
+const CPU_BITS: SetBits = SetBits {
+    member: flags::CPU_MEMBER,
+    entered: flags::CPU_IN,
+    left: flags::CPU_OUT,
+};
+
+impl SetBits {
+    /// The flags of the row `at` for the set of `run`: a member when its switch is on, entered
+    /// or left when it was flipped after `since`.
+    #[inline]
+    fn of(&self, run: &SwitchRun<'_>, at: usize, since: WorldVersion) -> u32 {
+        let on = run.is_on(at);
+        let mut bits = if on { self.member } else { 0 };
+        if run.marked_since(at, since) {
+            bits |= if on { self.entered } else { self.left };
+        }
+        bits
+    }
+}
+
+impl FrameTask for PublishNode {
+    fn plan(&self, input: &PlanInput) -> WorkPlan {
+        self.plan_at(WorldVersion(input.version))
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, parts: Range<u32>) -> Result<(), TaskFault> {
+        self.run_parts(parts)
+    }
+
+    fn bind(&mut self, binding: &mut dyn core::any::Any) -> Result<(), BindError> {
+        let wrong = BindError {
+            code: t3dd_ecs::codes::BIND_WRONG_VALUE,
+        };
+        let binding = binding.downcast_mut::<StorageBinding>().ok_or(wrong)?;
+        if binding.world() != self.world {
+            return Err(wrong);
+        }
+        self.share = Some(binding.share());
+        Ok(())
+    }
+}
+
+/// The publication of a graph of steps, as the template assembles it: node 9, until it is
+/// placed, its accesses, and the feed nodes 1 and 10 are given.
+pub(crate) struct Publication {
+    node: Option<PublishNode>,
+    access: AccessSet,
+    feed: Arc<PublishFeed>,
+}
+
+impl Publication {
+    /// The publication of the world `world` of the types `types`, its steps publishing under
+    /// `policy`; none for a world without the types it reads (the placement and the display
+    /// sets): it has nothing to publish. Off the frame: it allocates.
+    ///
+    /// # Errors
+    ///
+    /// `ecs.no_memory_account` when the account of its cases cannot be declared.
+    pub(crate) fn of(
+        types: &FrozenTypes,
+        world: WorldId,
+        policy: PublishPolicy,
+    ) -> Result<Option<Self>, EcsError> {
+        let Ok(query) = PublishQuery::new(types) else {
+            return Ok(None);
+        };
+        let watched = [
+            types.key_of::<GlobalPlacement>(),
+            types.key_of::<LatePresented>(),
+            types.key_of::<CpuInterpolated>(),
+        ];
+        let [Some(global), Some(late), Some(cpu)] = watched else {
+            return Ok(None);
+        };
+        let mut accesses = AccessList::new();
+        query.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
+        let account = declare_account(PUBLISH_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
+        let feed = Arc::new(PublishFeed::new(policy, account));
+        let defaults = &*feed;
+        let state = PlanState {
+            query,
+            generation: 0,
+            tolerance: f64::from_bits(defaults.tolerance.load(Ordering::Relaxed)),
+            threads: defaults.threads.load(Ordering::Relaxed),
+            blocks: 0,
+            parts: 0,
+            version: WorldVersion(0),
+            since: WorldVersion(0),
+            failure: None,
+        };
+        Ok(Some(Self {
+            node: Some(PublishNode {
+                world,
+                feed: Arc::clone(&feed),
+                watched: [global, late, cpu],
+                share: None,
+                state: AtomicRefCell::new(state),
+                refused: AtomicBool::new(false),
+            }),
+            access: accesses.to_access_set(),
+            feed,
+        }))
+    }
+
+    /// Node 9, made by `parallel` under its name and given its accesses: once.
+    pub(crate) fn node(
+        &mut self,
+        parallel: fn(&'static str, Box<dyn FrameTask>) -> NodeSpec,
+    ) -> Option<NodeSpec> {
+        let node = self.node.take()?;
+        let mut spec = parallel(PUBLISH_NODE, Box::new(node));
+        spec.access = core::mem::take(&mut self.access);
+        Some(spec)
+    }
+
+    /// The feed nodes 1 and 10 are given.
+    pub(crate) fn feed(&self) -> Arc<PublishFeed> {
+        Arc::clone(&self.feed)
+    }
+}
+
+#[cfg(test)]
+mod tests;

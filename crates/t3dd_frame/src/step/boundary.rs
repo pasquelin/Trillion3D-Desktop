@@ -15,6 +15,8 @@
 //! world out of a step, once it played the reads that wait itself, since no node 2 runs: the
 //! calls of the surfaces, their reads and the edits of the scene are played in a pause too.
 
+use std::sync::Arc;
+
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{ResourceKey, World, WorldId};
 use t3dd_settings::SettingsPublisher;
@@ -27,6 +29,7 @@ use super::state::BoundaryCommands;
 use super::variant::ActionSource;
 use crate::clock::{LotPlan, SimClock};
 use crate::family::FamilyReads;
+use crate::publish::PublishFeed;
 use crate::track::DatedItem;
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
@@ -44,6 +47,8 @@ pub(crate) struct BoundaryNode {
     /// What node 1 reads of the settings of the families, when the graph holds a system of a
     /// family: node 1 opens their step.
     pub(crate) families: Option<FamilyReads>,
+    /// What node 1 hands the publication, for a world that publishes.
+    pub(crate) publication: Option<Arc<PublishFeed>>,
     pub(crate) nodes: u32,
 }
 
@@ -161,6 +166,10 @@ impl ExclusiveTask for BoundaryNode {
         // sets, in a lot without a step too: the conductor takes them when the lot is back.
         if clock_moved {
             lot.boundary.read_clock(&lot.world);
+        }
+        // The settings of the publication of this step, read again only when the copies moved.
+        if let Some(publication) = &self.publication {
+            publication.follow(&lot.world, lot.plan.ticks);
         }
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends, once the reads that wait are played.

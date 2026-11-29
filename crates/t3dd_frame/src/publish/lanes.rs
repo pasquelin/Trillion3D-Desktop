@@ -104,14 +104,15 @@ impl Lanes {
     }
 }
 
-/// What the steps of a slot published: the two families of lanes, the lanes of the typed
-/// channels of the modules, the sets of settings the preparation of the render reads that
-/// advanced, and the real anchor of the lot under way. Where each step ends in them is the
-/// slot's index (`FrameSlot::steps`).
+/// What the steps of a slot published: the two families of lanes, the rows they published
+/// sheared, the lanes of the typed channels of the modules, the sets of settings the
+/// preparation of the render reads that advanced, and the real anchor of the lot under way.
+/// Where each step ends in them is the slot's index (`FrameSlot::steps`).
 #[derive(Debug)]
 pub struct SlotPublication {
     transforms: Lanes,
     sets: Lanes,
+    sheared: u64,
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
@@ -151,6 +152,7 @@ impl SlotPublication {
         Self {
             transforms: Lanes::default(),
             sets: Lanes::default(),
+            sheared: 0,
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
@@ -175,6 +177,18 @@ impl SlotPublication {
     /// The lanes of the display sets, to exchange the cases of the step under way.
     pub fn sets_mut(&mut self) -> &mut Lanes {
         &mut self.sets
+    }
+
+    /// The rows the steps of the slot published sheared, by their nearest decomposition: each
+    /// row once per step that published it.
+    pub fn sheared_rows(&self) -> u64 {
+        self.sheared
+    }
+
+    /// Counts `rows` more rows published sheared: by the closing node of a step.
+    #[inline]
+    pub(crate) fn count_sheared(&mut self, rows: u64) {
+        self.sheared = self.sheared.saturating_add(rows);
     }
 
     /// The real anchor of the lot under way, when the conductor gave it at its launch: each
@@ -229,6 +243,7 @@ impl SlotPublication {
     pub(crate) fn restart(&mut self, keep_settings: bool) {
         self.transforms.restart();
         self.sets.restart();
+        self.sheared = 0;
         self.real = None;
         self.channels.restart();
         if !keep_settings {

@@ -187,7 +187,7 @@ pub(crate) fn step_lot(world: World) -> TrackLot {
 }
 
 /// Arms `lot` for `ticks` steps from `first`, as the conductor does at a launch.
-fn arm(lot: &mut TrackLot, first: TickIndex, ticks: u32) {
+pub(crate) fn arm(lot: &mut TrackLot, first: TickIndex, ticks: u32) {
     lot.prepare(LotKind::Step, true);
     lot.plan.first = first;
     lot.plan.ticks = ticks;
@@ -921,7 +921,7 @@ fn step_time(tick: u64) -> t3dd_ecs::StepTime {
 
 /// The step `tick` of `world`: opened one version past its boundary, `inside` given the world
 /// and the version of the boundary, then closed as node 10 closes it.
-fn one_step(
+pub(crate) fn one_step(
     world: &mut World,
     tick: u64,
     inside: impl FnOnce(&mut World, WorldVersion),
