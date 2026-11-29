@@ -1,5 +1,5 @@
 //! The simulated time of a track, below every crate that reads it: its instants, the anchor of
-//! its rate, and the exact integer conversions between an instant, a duration and a step
+//! its rate, and the exact integer conversions between an instant and a step
 //! (`docs/design/frame.md` §3.3, `docs/design/ecs.md` §3.6). Written once: the frame loop
 //! keeps the anchor, the world compares a deadline with it, and both read these.
 
@@ -69,18 +69,6 @@ pub fn tick_at(anchor: RateAnchor, at: SimInstant) -> TickIndex {
     TickIndex(anchor.tick.0.saturating_add(anchor.rate.index_at_ns(since)))
 }
 
-/// The step a duration of simulated time after step `tick` falls on: the first step that
-/// starts at or after the start of `tick` plus `duration_ns`, and never before `tick + 1`. In
-/// integers, exact, without a floating-point number: the same on every machine and at every
-/// replay. At a fixed rate, the duration of n steps from `tick`
-/// (`tick_start(tick + n) − tick_start(tick)`) gives `tick + n`; a duration in seconds gives
-/// the same instant at every rate. An instant past 2⁶⁴ − 1 ns stays at that bound.
-#[inline]
-pub fn tick_after_duration(anchor: RateAnchor, tick: TickIndex, duration_ns: u64) -> TickIndex {
-    let at = tick_start(anchor, tick).0.saturating_add(duration_ns);
-    first_tick_from(anchor, SimInstant(at)).max(TickIndex(tick.0.saturating_add(1)))
-}
-
 /// The first step that starts at or after `at`: the step after the last one that starts
 /// strictly before it, the anchor's own step for an instant at or before the anchor's. In
 /// integers, exact.
@@ -98,7 +86,7 @@ mod tests {
     use super::*;
     use crate::units::NS_PER_SECOND;
 
-    /// Steps checked from each step a duration starts at.
+    /// Steps checked from each step of the test.
     const SPAN: u64 = 400;
 
     #[test]
@@ -113,11 +101,10 @@ mod tests {
         assert_eq!(tick_at(moved, SimInstant(0)), TickIndex(90));
     }
 
-    /// The first step that starts at or after the instant asked, by a walk of the steps: what
-    /// `tick_after_duration` gives in one division.
-    fn walked(anchor: RateAnchor, tick: TickIndex, duration_ns: u64) -> TickIndex {
-        let at = tick_start(anchor, tick).0 + duration_ns;
-        let mut step = tick.0 + 1;
+    /// The first step that starts at or after `at`, by a walk of the steps from `tick`: what
+    /// `first_tick_from` gives in one division.
+    fn walked(anchor: RateAnchor, tick: TickIndex, at: u64) -> TickIndex {
+        let mut step = tick.0;
         while tick_start(anchor, TickIndex(step)).0 < at {
             step += 1;
         }
@@ -125,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn a_duration_falls_on_the_first_step_at_or_after_its_instant() {
+    fn an_instant_falls_on_the_first_step_that_starts_at_or_after_it() {
         let rates = [
             Rate::whole(60),
             Rate::whole(120),
@@ -137,40 +124,35 @@ mod tests {
             let anchor = RateAnchor::at_birth(Rate::whole(30)).moved_to(TickIndex(7), rate);
             for tick in [anchor.tick.0, anchor.tick.0 + 1, anchor.tick.0 + 1_000] {
                 let tick = TickIndex(tick);
-                let start = tick_start(anchor, tick).0;
                 for n in 1..SPAN {
-                    let span = tick_start(anchor, TickIndex(tick.0 + n)).0 - start;
-                    // n steps of exact duration: n steps on.
+                    let start = tick_start(anchor, TickIndex(tick.0 + n)).0;
+                    // The start of a step: that step.
                     assert_eq!(
-                        tick_after_duration(anchor, tick, span),
+                        first_tick_from(anchor, SimInstant(start)),
                         TickIndex(tick.0 + n)
                     );
                     // One nanosecond more or less: the step after, or that one.
                     assert_eq!(
-                        tick_after_duration(anchor, tick, span + 1),
+                        first_tick_from(anchor, SimInstant(start + 1)),
                         TickIndex(tick.0 + n + 1)
                     );
                     assert_eq!(
-                        tick_after_duration(anchor, tick, span - 1),
-                        walked(anchor, tick, span - 1)
+                        first_tick_from(anchor, SimInstant(start - 1)),
+                        walked(anchor, tick, start - 1)
                     );
                 }
-                // Never before the next step, even for no time at all.
-                assert_eq!(tick_after_duration(anchor, tick, 0), TickIndex(tick.0 + 1));
-                assert_eq!(tick_after_duration(anchor, tick, 1), TickIndex(tick.0 + 1));
             }
+            // At or before the instant of the anchor: its own step.
+            assert_eq!(first_tick_from(anchor, anchor.instant), anchor.tick);
+            assert_eq!(first_tick_from(anchor, SimInstant(0)), anchor.tick);
         }
         // Half a second at 60, 120 and 144 steps a second: 30, 60 and 72 steps.
         for (hz, steps) in [(60, 30), (120, 60), (144, 72)] {
             let anchor = RateAnchor::at_birth(Rate::whole(hz));
             assert_eq!(
-                tick_after_duration(anchor, TickIndex(0), NS_PER_SECOND / 2),
+                first_tick_from(anchor, SimInstant(NS_PER_SECOND / 2)),
                 TickIndex(steps)
             );
         }
-        // Past the last instant: the bound, never a wrap.
-        let anchor = RateAnchor::at_birth(Rate::whole(120));
-        let far = tick_after_duration(anchor, TickIndex(u64::MAX - 1), u64::MAX);
-        assert_eq!(far, TickIndex(u64::MAX));
     }
 }

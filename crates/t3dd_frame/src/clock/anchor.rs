@@ -1,9 +1,9 @@
 //! The simulated time of a track: the clock and the step its systems read (`docs/design/frame.md`
 //! §3.3). Its instants, the anchor of its rate and the exact integer conversions between an
-//! instant, a duration and a step live in `t3dd_base`, below the world that reads them too.
+//! instant and a step live in `t3dd_base`, below the world that reads them too.
 
 use t3dd_base::{NS_PER_SECOND, Rate, TickIndex};
-pub use t3dd_base::{RateAnchor, SimInstant, tick_after_duration, tick_at, tick_start};
+pub use t3dd_base::{RateAnchor, SimInstant, tick_at, tick_start};
 
 /// Fixed (math): the factor that turns the quotient rounded down, `⌊a / b⌋`, into the
 /// quotient to the nearest, `⌊(2a + b) / 2b⌋`, a half rounded up.

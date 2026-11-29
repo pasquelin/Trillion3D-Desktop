@@ -25,9 +25,7 @@ mod catchup;
 mod real;
 mod track_clock;
 
-pub use anchor::{
-    RateAnchor, SimClock, SimInstant, SimStep, tick_after_duration, tick_at, tick_start,
-};
+pub use anchor::{RateAnchor, SimClock, SimInstant, SimStep, tick_at, tick_start};
 pub use catchup::{
     CatchupLimits, DropCause, DropTotals, LotPlan, TimeDropped, ticks_per_job_for_span,
 };
