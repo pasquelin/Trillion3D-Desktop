@@ -114,7 +114,7 @@ impl StampRules {
 
 /// The counts of one producer, read by `input.status`.
 #[derive(Default)]
-pub struct ProducerCounters {
+pub(crate) struct ProducerCounters {
     open: AtomicBool,
     pushed: AtomicU64,
     overflowed: AtomicU64,
@@ -212,6 +212,8 @@ pub struct ProducerRing {
     records: SpscRing<InputRecord>,
     text: Option<SpscRing<u8>>,
     text_place: u64,
+    pushed: u64,
+    overflowed: u64,
     seq: u32,
     shared: Arc<InputShared>,
 }
@@ -469,7 +471,8 @@ impl ProducerRing {
             return self.overflow();
         }
         let counters = self.shared.counters(self.kind);
-        counters.pushed.fetch_add(1, Ordering::Relaxed);
+        self.pushed += 1;
+        counters.pushed.store(self.pushed, Ordering::Relaxed);
         counters
             .free_slots
             .store(as_count(self.records.free_slots()), Ordering::Relaxed);
@@ -479,7 +482,10 @@ impl ProducerRing {
     /// Counts a record that did not fit.
     fn overflow(&mut self) -> Written {
         let counters = self.shared.counters(self.kind);
-        counters.overflowed.fetch_add(1, Ordering::Release);
+        self.overflowed += 1;
+        counters
+            .overflowed
+            .store(self.overflowed, Ordering::Release);
         counters.free_slots.store(0, Ordering::Relaxed);
         Written::Overflowed
     }
@@ -579,6 +585,8 @@ impl InputRings {
             records,
             text: text_ring,
             text_place: 0,
+            pushed: counters.pushed.load(Ordering::Relaxed),
+            overflowed: counters.overflowed.load(Ordering::Relaxed),
             seq: 0,
             shared: Arc::clone(&self.shared),
         })
