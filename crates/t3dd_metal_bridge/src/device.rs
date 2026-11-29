@@ -33,7 +33,6 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::{NSInteger, NSOperatingSystemVersion, NSProcessInfo};
 use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
 
 use crate::BridgeError;
@@ -70,6 +69,7 @@ const APPLE_TEXTURE_2D_SIDE_BY_FAMILY: [(AppleFamily, u32); 4] = [
 const APPLE_FAMILY_FLOOR: AppleFamily = AppleFamily::Apple7;
 
 /// The systems of Apple, as the floor names them; iPadOS is iOS to the compiler.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppleSystem {
     MacOs,
@@ -78,73 +78,30 @@ enum AppleSystem {
     VisionOs,
 }
 
-/// Fixed (standard): the first version of each system that has residency sets, the floor of the
-/// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; fiche
-/// `MTLResidencySet`, read on 2026-11-27 and 2026-11-29): macOS 15, iOS and iPadOS 18, tvOS 18,
-/// visionOS 2. One entry per system, in the order of [`AppleSystem`] (checked when the crate
-/// compiles), read by [`system_floor`].
-const APPLE_SYSTEM_FLOOR: [(AppleSystem, NSOperatingSystemVersion); 4] = [
-    (AppleSystem::MacOs, major_version(15)),
-    (AppleSystem::Ios, major_version(18)),
-    (AppleSystem::TvOs, major_version(18)),
-    (AppleSystem::VisionOs, major_version(2)),
-];
-
-/// The version `major.0.0` of a system.
-const fn major_version(major: NSInteger) -> NSOperatingSystemVersion {
-    NSOperatingSystemVersion {
-        majorVersion: major,
-        minorVersion: 0,
-        patchVersion: 0,
-    }
-}
-
-// Each entry of the floor names its system, in the order `system_floor` reads them.
-const _: () = assert!(matches!(
-    APPLE_SYSTEM_FLOOR,
-    [
-        (AppleSystem::MacOs, _),
-        (AppleSystem::Ios, _),
-        (AppleSystem::TvOs, _),
-        (AppleSystem::VisionOs, _)
-    ]
-));
-
-/// The floor of `system`: a match on the system, which misses none.
-fn system_floor(system: AppleSystem) -> NSOperatingSystemVersion {
-    let [(_, macos), (_, ios), (_, tvos), (_, visionos)] = APPLE_SYSTEM_FLOOR;
-    match system {
-        AppleSystem::MacOs => macos,
-        AppleSystem::Ios => ios,
-        AppleSystem::TvOs => tvos,
-        AppleSystem::VisionOs => visionos,
-    }
-}
-
-/// The system the crate is built for.
-const THIS_SYSTEM: AppleSystem = if cfg!(target_os = "tvos") {
-    AppleSystem::TvOs
-} else if cfg!(target_os = "visionos") {
-    AppleSystem::VisionOs
-} else if cfg!(target_os = "ios") {
-    AppleSystem::Ios
-} else {
-    AppleSystem::MacOs
-};
-
-/// What the floor says of a system and its version (P2): it meets it, or it is below. Decided from
-/// the system and the version alone, so that it is tried on any machine.
-fn system_verdict(system: AppleSystem, running: NSOperatingSystemVersion) -> FloorVerdict {
-    let floor = system_floor(system);
-    let version = |v: &NSOperatingSystemVersion| (v.majorVersion, v.minorVersion, v.patchVersion);
-    if version(&running) >= version(&floor) {
-        FloorVerdict::Meets
-    } else {
-        FloorVerdict::Below {
-            missing: "system.version",
+/// Writes the floor of the systems of Apple once, by its numbers: the decision of production,
+/// `system_meets_floor`, a call of `objc2::available!`, which takes only written numbers and
+/// compares the version of the running system with the entry of the system the crate is built
+/// for (a binary of iOS, wherever it runs, with the version of iOS its host carries); and, for the
+/// tests alone, the table `APPLE_SYSTEM_FLOOR`. The crate has no comparison of versions of its own.
+macro_rules! apple_system_floor {
+    ($($system:ident: $name:ident = $major:literal),+ $(,)?) => {
+        /// Whether the running system meets its floor (P2): its version read once per process
+        /// (`objc2` keeps it in an atomic word), then one atomic read per call; off the image.
+        fn system_meets_floor() -> bool {
+            objc2::available!($($name = $major),+)
         }
-    }
+
+        /// The floor of each system, as the decision reads it.
+        #[cfg(test)]
+        const APPLE_SYSTEM_FLOOR: &[(AppleSystem, u16)] = &[$((AppleSystem::$system, $major)),+];
+    };
 }
+
+// Fixed (standard): the first version of each system that has residency sets, the floor of the
+// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; fiche
+// `MTLResidencySet`, read on 2026-11-27 and 2026-11-29): macOS 15, iOS and iPadOS 18, tvOS 18,
+// visionOS 2.
+apple_system_floor!(MacOs: macos = 15, Ios: ios = 18, TvOs: tvos = 18, VisionOs: visionos = 2);
 
 /// The largest side of a 2D texture on a device of `family` (P9).
 fn texture_side_of(family: AppleFamily) -> u32 {
@@ -217,7 +174,7 @@ pub struct AdapterInfo {
 
 /// Lists the adapters of the system and reads their capabilities (F1, P135: the list is held
 /// for the reading). Off the image: it allocates. What the system gives to be released later
-/// (the process's information, the names) goes in the call's own pool (P181).
+/// (the names) goes in the call's own pool (P181).
 pub fn adapters() -> Vec<AdapterInfo> {
     crate::autorelease::per_call(|| {
         let system = this_system();
@@ -228,12 +185,15 @@ pub fn adapters() -> Vec<AdapterInfo> {
     })
 }
 
-/// The verdict of the running system against the floor.
+/// The verdict of the running system against the floor (P2).
 fn this_system() -> FloorVerdict {
-    system_verdict(
-        THIS_SYSTEM,
-        NSProcessInfo::processInfo().operatingSystemVersion(),
-    )
+    if system_meets_floor() {
+        FloorVerdict::Meets
+    } else {
+        FloorVerdict::Below {
+            missing: "system.version",
+        }
+    }
 }
 
 fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) -> AdapterInfo {
@@ -1244,31 +1204,23 @@ mod tests {
         kind: MemoryKind::Device,
     };
 
-    /// `apple_system_below_its_floor_is_refused_by_name` (P2): the decision, from the system and
-    /// its version alone, tried on any machine: each of the four systems meets the floor at its
-    /// version (macOS 15, iOS 18, tvOS 18, visionOS 2) and is below it, by its version, at the
-    /// version before; below, the opening is refused by `gpu.adapter_below_floor`.
+    /// `apple_system_below_its_floor_is_refused_by_name` (P2): the floor the decision reads is the
+    /// floor decided (DEC-241, DEC-252; these numbers are its oracle, which the program does not
+    /// read): macOS 15, iOS 18, tvOS 18, visionOS 2; the machine of the test meets it; a system
+    /// below it is refused by `gpu.adapter_below_floor`.
     #[test]
     fn apple_system_below_its_floor_is_refused_by_name() {
-        for (system, floor, before) in [
-            (AppleSystem::MacOs, 15, 14),
-            (AppleSystem::Ios, 18, 17),
-            (AppleSystem::TvOs, 18, 17),
-            (AppleSystem::VisionOs, 2, 1),
-        ] {
-            assert_eq!(
-                system_verdict(system, major_version(floor)),
-                FloorVerdict::Meets,
-                "{system:?}"
-            );
-            assert_eq!(
-                system_verdict(system, major_version(before)),
-                FloorVerdict::Below {
-                    missing: "system.version"
-                },
-                "{system:?}"
-            );
-        }
+        assert_eq!(
+            APPLE_SYSTEM_FLOOR,
+            [
+                (AppleSystem::MacOs, 15),
+                (AppleSystem::Ios, 18),
+                (AppleSystem::TvOs, 18),
+                (AppleSystem::VisionOs, 2),
+            ]
+        );
+        assert!(system_meets_floor());
+        assert_eq!(this_system(), FloorVerdict::Meets);
         assert_eq!(BridgeError::BelowFloor.code(), "gpu.adapter_below_floor");
     }
 
@@ -1277,7 +1229,9 @@ mod tests {
     /// `gpu.adapter_not_found`; it is `gpu.adapter_below_floor`.
     #[test]
     fn system_below_its_floor_is_refused_before_metal() {
-        let below = system_verdict(THIS_SYSTEM, major_version(0));
+        let below = FloorVerdict::Below {
+            missing: "system.version",
+        };
         assert_eq!(
             open_on_system(below, u64::MAX, &options(ApiPath::Metal3))
                 .map(|_| ())
