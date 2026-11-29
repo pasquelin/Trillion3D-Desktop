@@ -666,3 +666,54 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static DEAD_SEEN: ServerSeen = ServerSeen::new();
+static DEAD: Server = Server {
+    seen: &DEAD_SEEN,
+    ask_at_prepare: false,
+};
+static P_DEAD: PresentModule = present("dead_request", &[], &DEAD);
+
+/// A service asked by a life, which stops before it is served, serves nothing to the next
+/// life of the module: switched on again and served lot after lot, it is never called.
+#[test]
+fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    DEAD_SEEN.opener()?.request_service();
+    for on in [false, true] {
+        let switch = Switch {
+            on,
+            cascade: false,
+            dry_run: false,
+            invocation: 13,
+        };
+        host.board().request("dead_request", switch)?;
+        let wanted = if on {
+            t3dd_module::ModuleState::On
+        } else {
+            t3dd_module::ModuleState::Off
+        };
+        assert!(until(|| {
+            host.serve(&mut ctx, unbounded());
+            host.state_of("dead_request") == Some(wanted)
+        }));
+    }
+    for _ in 0..3 {
+        host.serve(&mut ctx, unbounded());
+    }
+    assert_eq!(
+        DEAD_SEEN.served(),
+        0,
+        "the next life was served for the one before"
+    );
+    scheduler.stop();
+    Ok(())
+}

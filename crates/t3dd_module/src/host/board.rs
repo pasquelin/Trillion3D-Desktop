@@ -115,7 +115,8 @@ pub(crate) struct BoardEntry {
     /// The number of its living life, 0 for none: what its handles read.
     alive: AtomicU32,
     /// Whether its service was asked: cleared by node S3 just before it serves the module, or
-    /// as it posts again the preparation of a module blocked.
+    /// as it posts again the preparation of a module blocked; and at the end of a life and the
+    /// beginning of the next, so that no life is served for the one before.
     service: AtomicBool,
     /// What it misses while it waits blocked: read by the commands only when its state says
     /// blocked, off the frame.
@@ -183,8 +184,10 @@ impl BoardEntry {
         instance != 0 && self.alive.load(Ordering::Acquire) == instance
     }
 
-    /// Makes `instance` the living life: its handles open and publish.
+    /// Makes `instance` the living life: its handles open and publish. Its flag of service
+    /// starts down: a request of the life before, which crossed its end, serves nothing here.
     pub(crate) fn begin_life(&self, instance: u32) {
+        self.service.store(false, Ordering::Release);
         self.alive.store(instance, Ordering::Release);
     }
 
@@ -193,9 +196,12 @@ impl BoardEntry {
     /// the box emptied here or refused. A fence follows the revocation, paired with the one a
     /// handle poses between arming a timer and reading the life again: the walk of the timers
     /// that follows sees that timer, or the handle sees the life ended and disarms it.
+    /// Its flag of service goes down after the revocation: a request of the life that ended
+    /// serves nothing to the next.
     pub(crate) fn end_life(&self) {
         self.alive.store(0, Ordering::Release);
         fence(Ordering::SeqCst);
+        self.service.store(false, Ordering::Release);
         self.facts.empty();
     }
 
