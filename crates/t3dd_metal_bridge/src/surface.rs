@@ -969,9 +969,10 @@ pub fn create_surface(
         // without a link (§3.20).
         layer.setAllowsNextDrawableTimeout(true);
         apply_desc(&layer, desc)?;
-        layer.setDrawableSize(size_of(extent));
         let host = attach(window, &layer, main)?;
+        // The size of the images after the frame and the scale, as `resize_layer` sets them.
         host.fit(&layer, extent.width)?;
+        layer.setDrawableSize(size_of(extent));
         let images = layer.maximumDrawableCount();
         let shared = Arc::new(SurfaceShared::new(
             images,
