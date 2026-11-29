@@ -249,11 +249,30 @@ impl TrackBoundary {
 
     /// Whether commands keep the track of this boundary awake at the node that closes a step
     /// (`docs/design/frame.md` §3.10): its boundary played one, a system sent one that the next
-    /// boundary plays, or calls wait in its table. Read once a lot, at its last step, and only
-    /// when the track would fall asleep.
+    /// boundary plays, calls wait in its queue, or its table holds work a later boundary plays.
+    /// Read once a lot, at its last step, and only when the track would fall asleep.
     #[inline]
     pub(crate) fn commands_keep_awake(&self, world: &World, track: TrackId) -> bool {
-        self.played || world.sent_commands_pending() || self.calls_waiting(track)
+        self.played
+            || world.sent_commands_pending()
+            || self.calls_waiting(track)
+            || self.work_left(world)
+    }
+
+    /// Whether the table of the track holds work a later boundary plays: a game action dated
+    /// for a step to come, an answer that waits for its place in the outbound queue, or a read
+    /// the deadline of the reads left, whose table is looked at only when a deadline was
+    /// written since it was last seen empty.
+    fn work_left(&self, world: &World) -> bool {
+        let Some(open) = self.open.as_ref() else {
+            return false;
+        };
+        open.commands.dated() > 0
+            || open.commands.waiting() > 0
+            || (self.reads_left
+                && world
+                    .resource::<BoundaryReads>()
+                    .is_ok_and(|reads| reads.pending_len() > 0))
     }
 
     /// Whether the table of the commands of the track is open.

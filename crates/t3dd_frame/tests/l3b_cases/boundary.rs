@@ -718,6 +718,78 @@ fn played_world() -> World {
     world
 }
 
+/// Whether `track` is asleep.
+fn asleep(bench: &Bench, track: TrackId) -> bool {
+    bench
+        .rig
+        .conductor
+        .tracks()
+        .get(track)
+        .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+}
+
+/// The steps a game action of the test of the sleep is dated ahead of the next step.
+const LEAD: u64 = 2;
+
+#[test]
+fn a_dated_action_keeps_the_track_awake() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        // No system: a step that writes nothing would let it fall asleep.
+        let track = bench.track_in("l3b.lead", &[], false, Some(TALLY_READER), played_world());
+        bench.step();
+        let next = bench.rig.conductor.track_steps(track).unwrap_or(0);
+        let at = TickIndex(next + LEAD);
+        let action = bench.call_at(
+            track,
+            "tally.action.run",
+            r#"{"digit": 7}"#,
+            Some(DateTarget::Tick(at)),
+        );
+        // Its boundary dates the action for a step to come: the track stays awake for it, and
+        // plays it at its step.
+        for _ in 0..=LEAD {
+            bench.step();
+            assert!(!asleep(&bench, track) || bench.answer_if_any(action).is_some());
+        }
+        let answer = bench.answer(action);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(answer.applied_at_tick, Some(at));
+        assert_eq!(bench.tally(track), 7);
+    });
+}
+
+#[test]
+fn a_read_left_keeps_the_track_awake() {
+    within(|| {
+        let reader = BoundarySettingsReader {
+            read: read_spent,
+            ..TALLY_READER
+        };
+        let mut bench = Bench::new(2);
+        // No system: a step that writes nothing would let it fall asleep.
+        let track = bench.track("l3b.read_left", &[], false, Some(reader));
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "read_left");
+        settings.write(
+            &mut bench.rig,
+            track,
+            "tally.boundary.budget_permille",
+            SettingValue::Unsigned(SPENT_PERMILLE.into()),
+        );
+        bench.step();
+        bench.step();
+        // Its boundary spends its budget at once: the read waits in the table, and the track
+        // stays awake for it.
+        let read = bench.call(track, "tally.total.get", "{}");
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+            assert!(bench.answer_if_any(read).is_none());
+            assert!(!asleep(&bench, track), "asleep with a read left");
+        }
+    });
+}
+
 #[test]
 fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
     within(|| {
