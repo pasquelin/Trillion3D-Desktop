@@ -46,7 +46,7 @@ pub use model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel, OsVersion,
 };
 pub use model::path::{
-    BlockReason, FOLLOW_NAME, INDIRECT_LEVEL_SETTING, INDIRECT_LEVELS, Link, LinkSet, MAX_LINKS,
+    BlockReason, INDIRECT_LEVEL_SETTING, INDIRECT_LEVELS, Link, LinkSet, MAX_LINKS,
     PATH_FORCE_SETTING, PATH_NAMES, PATH_TABLE, PathForce, PathForces, PathId, PathRow, PathState,
     Technique,
 };

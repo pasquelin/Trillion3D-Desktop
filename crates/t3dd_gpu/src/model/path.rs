@@ -10,6 +10,7 @@ use core::fmt;
 use t3dd_base::same_text;
 
 use crate::model::identity::ApiFamily;
+use crate::settings::base::PathForceChoice;
 
 /// A path: the rank of its name in `PATH_NAMES`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -280,17 +281,24 @@ pub struct PathRow {
     pub cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
     /// Its fallback, when no link is carried.
     pub fallback: Option<PathId>,
-    /// The name a setting gives its native chain (`native`, `placed`, `on`); empty when no
-    /// setting forces it so.
-    pub native_force: &'static str,
-    /// The name a setting gives its fallback (`fold`, `slices`, `command_buffer`,
-    /// `cpu_copy`), if a setting may force it.
-    pub fallback_force: Option<&'static str>,
+    /// What forces its native chain, if a setting may.
+    pub(crate) native_force: Option<ForceBy>,
+    /// What forces its fallback, if a setting may.
+    pub(crate) fallback_force: Option<ForceBy>,
     /// Whether a setting may turn it off.
     pub may_turn_off: bool,
     /// The refusal of a value of `gpu.path.force` outside the row, with the values it takes;
     /// empty for a row that key does not force.
-    pub force_refusal: &'static str,
+    pub(crate) force_refusal: &'static str,
+}
+
+/// What forces a row to one of its paths.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ForceBy {
+    /// A setting of the row's own, whose type says which of its values asks which force.
+    OwnSetting,
+    /// This value of `gpu.path.force`.
+    PathForce(PathForceChoice),
 }
 
 impl PathRow {
@@ -299,16 +307,17 @@ impl PathRow {
         self.cells[family.column()]
     }
 
-    /// The force a setting value names for this row (`auto` follows); `None` when the row
-    /// does not take that value.
-    pub fn force_named(&self, value: &str) -> Option<PathForce> {
-        if value == FOLLOW_NAME {
+    /// The force a value of `gpu.path.force` asks of this row (`auto` follows); `None` when
+    /// the row does not take that value. One byte compared per force.
+    pub(crate) fn force_named(&self, value: PathForceChoice) -> Option<PathForce> {
+        let by = Some(ForceBy::PathForce(value));
+        if value == PathForceChoice::Auto {
             Some(PathForce::Follow)
-        } else if !self.native_force.is_empty() && value == self.native_force {
+        } else if self.native_force == by {
             Some(PathForce::Native)
-        } else if self.fallback_force == Some(value) {
+        } else if self.fallback_force == by {
             Some(PathForce::Fallback)
-        } else if self.may_turn_off && value == PathId::OFF.name() {
+        } else if self.may_turn_off && value == PathForceChoice::Off {
             Some(PathForce::Off)
         } else {
             None
@@ -319,21 +328,74 @@ impl PathRow {
     pub fn takes(&self, force: PathForce) -> bool {
         match force {
             PathForce::Follow => true,
-            PathForce::Native => !self.native_force.is_empty(),
+            PathForce::Native => self.native_force.is_some(),
             PathForce::Fallback => self.fallback_force.is_some(),
             PathForce::Off => self.may_turn_off,
         }
     }
 }
 
-/// Fixed (format): the value of `gpu.path.force` that follows what the device carries.
-pub const FOLLOW_NAME: &str = "auto";
 /// Fixed (format): the keyed setting that forces the rows without a setting of their own.
 pub const PATH_FORCE_SETTING: &str = "gpu.path.force";
 /// Fixed (format): the setting that bounds the levels of driving by the GPU.
 pub const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
-/// Fixed (format): the name of the native chain a setting forces.
-const NATIVE: &str = "native";
+/// Fixed (format): the head of the refusal of a value of `gpu.path.force` outside its row.
+const REFUSAL_HEAD: &str = "gpu.path.force.";
+/// Fixed (format): what follows the capability in that refusal.
+const REFUSAL_TAKES: &str = " takes: ";
+/// Fixed (format): what separates two values in that refusal.
+const REFUSAL_SEPARATOR: &str = ", ";
+
+/// The length of the refusal of `capability`, which takes `values`.
+const fn refusal_len(capability: &str, values: &[PathForceChoice]) -> usize {
+    let mut len = REFUSAL_HEAD.len() + capability.len() + REFUSAL_TAKES.len();
+    let mut at = 0;
+    while at < values.len() {
+        if at > 0 {
+            len += REFUSAL_SEPARATOR.len();
+        }
+        len += values[at].as_str().len();
+        at += 1;
+    }
+    len
+}
+
+/// Copies `text` into `out` from `at`; where it ends.
+const fn append<const N: usize>(out: &mut [u8; N], at: usize, text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while from < bytes.len() {
+        out[at + from] = bytes[from];
+        from += 1;
+    }
+    at + bytes.len()
+}
+
+/// The refusal of `capability`, which takes `values`, by the names the reflection gives them:
+/// `gpu.path.force.<capability> takes: auto, ...`. Built at compile time.
+const fn refusal_bytes<const N: usize>(capability: &str, values: &[PathForceChoice]) -> [u8; N] {
+    let mut out = [0; N];
+    let mut end = append(&mut out, 0, REFUSAL_HEAD);
+    end = append(&mut out, end, capability);
+    end = append(&mut out, end, REFUSAL_TAKES);
+    let mut at = 0;
+    while at < values.len() {
+        if at > 0 {
+            end = append(&mut out, end, REFUSAL_SEPARATOR);
+        }
+        end = append(&mut out, end, values[at].as_str());
+        at += 1;
+    }
+    out
+}
+
+/// `bytes` as a text; a refusal is built from texts, so it always is one.
+const fn refusal_text(bytes: &'static [u8]) -> &'static str {
+    match core::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => panic!("a refusal is built from texts"),
+    }
+}
 
 /// A capability: one line of the table of paths.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -423,46 +485,49 @@ const fn unforced(
         forced_by: "",
         cells,
         fallback,
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: false,
         force_refusal: "",
     }
 }
 
-/// A row `gpu.path.force` forces: to its native chain (`native`, or the name given), and off
-/// or to its fallback (by the name given). Its refusal is written here from the same names.
+/// A row `gpu.path.force` forces: to its native chain (`Native`, or the value given), and off
+/// or to its fallback (by the value given). Its refusal is built here from the same values,
+/// by the names the reflection gives them: the names are written once, by their type.
 macro_rules! forced_by_path {
-    (@row $capability:literal, $cells:expr, $fallback:expr, $native:literal,
-     $fallback_force:expr, $may_turn_off:literal, $last:literal) => {
+    (@row $capability:literal, $cells:expr, $fallback:expr, $native:ident,
+     $fallback_force:expr, $may_turn_off:literal, $last:ident) => {
         PathRow {
             capability: $capability,
             forced_by: PATH_FORCE_SETTING,
             cells: $cells,
             fallback: Some($fallback),
-            native_force: $native,
+            native_force: Some(ForceBy::PathForce(PathForceChoice::$native)),
             fallback_force: $fallback_force,
             may_turn_off: $may_turn_off,
-            force_refusal: concat!(
-                "gpu.path.force.",
-                $capability,
-                " takes: auto, ",
-                $native,
-                ", ",
-                $last
-            ),
+            force_refusal: {
+                const VALUES: &[PathForceChoice] = &[
+                    PathForceChoice::Auto,
+                    PathForceChoice::$native,
+                    PathForceChoice::$last,
+                ];
+                static TEXT: [u8; refusal_len($capability, VALUES)] =
+                    refusal_bytes($capability, VALUES);
+                refusal_text(&TEXT)
+            },
         }
     };
     ($capability:literal, $cells:expr, $fallback:expr) => {
-        forced_by_path!(@row $capability, $cells, $fallback, "native", None, true, "off")
+        forced_by_path!(@row $capability, $cells, $fallback, Native, None, true, Off)
     };
-    ($capability:literal, $cells:expr, $fallback:expr, native $native:literal) => {
-        forced_by_path!(@row $capability, $cells, $fallback, $native, None, true, "off")
+    ($capability:literal, $cells:expr, $fallback:expr, native $native:ident) => {
+        forced_by_path!(@row $capability, $cells, $fallback, $native, None, true, Off)
     };
-    ($capability:literal, $cells:expr, $fallback:expr, fallback $fallback_force:literal) => {
+    ($capability:literal, $cells:expr, $fallback:expr, fallback $fallback_force:ident) => {
         forced_by_path!(
-            @row $capability, $cells, $fallback, "native", Some($fallback_force), false,
-            $fallback_force
+            @row $capability, $cells, $fallback, Native,
+            Some(ForceBy::PathForce(PathForceChoice::$fallback_force)), false, $fallback_force
         )
     };
 }
@@ -493,7 +558,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             &[link(PathId::BOUNDED)],
         ],
         fallback: None,
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: false,
         force_refusal: "",
@@ -534,8 +599,8 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: Some(PathId::MAIN_QUEUE),
-        native_force: NATIVE,
-        fallback_force: Some("fold"),
+        native_force: Some(ForceBy::OwnSetting),
+        fallback_force: Some(ForceBy::OwnSetting),
         may_turn_off: false,
         force_refusal: "",
     },
@@ -550,8 +615,8 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: Some(PathId::MAIN_QUEUE),
-        native_force: NATIVE,
-        fallback_force: Some("fold"),
+        native_force: Some(ForceBy::OwnSetting),
+        fallback_force: Some(ForceBy::OwnSetting),
         may_turn_off: false,
         force_refusal: "",
     },
@@ -566,8 +631,8 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: Some(PathId::SLICES),
-        native_force: NATIVE,
-        fallback_force: Some("slices"),
+        native_force: Some(ForceBy::OwnSetting),
+        fallback_force: Some(ForceBy::OwnSetting),
         may_turn_off: true,
         force_refusal: "",
     },
@@ -588,7 +653,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             &[link(PathId::DRAW_INDIRECT)],
         ],
         fallback: Some(PathId::INDIRECT_LOOP),
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: false,
         force_refusal: "",
@@ -604,7 +669,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: None,
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: true,
         force_refusal: "",
@@ -620,7 +685,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: None,
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: true,
         force_refusal: "",
@@ -636,7 +701,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: Some(PathId::COMPUTE_AND_INDIRECT),
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: true,
         force_refusal: "",
@@ -652,7 +717,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: Some(PathId::SEPARATE_PASSES),
-        native_force: "on",
+        native_force: Some(ForceBy::OwnSetting),
         fallback_force: None,
         may_turn_off: true,
         force_refusal: "",
@@ -667,7 +732,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         PathId::DEDICATED,
-        native "placed"
+        native Placed
     ),
     forced_by_path!(
         "sparse",
@@ -710,7 +775,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         fallback: Some(PathId::SOFTWARE_RAYS),
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: true,
         force_refusal: "",
@@ -750,7 +815,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             &[link(PathId::TIMESTAMP_QUERY)],
         ],
         PathId::COMMAND_BUFFER,
-        fallback "command_buffer"
+        fallback CommandBuffer
     ),
     PathRow {
         capability: "fault_diagnosis",
@@ -763,7 +828,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             &[link(PathId::DEVICE_LOST_REPORT)],
         ],
         fallback: Some(PathId::MARKERS_ONLY),
-        native_force: "",
+        native_force: None,
         fallback_force: None,
         may_turn_off: false,
         force_refusal: "",
@@ -803,7 +868,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             NONE,
         ],
         PathId::CPU_COPY,
-        fallback "cpu_copy"
+        fallback CpuCopy
     ),
     forced_by_path!(
         "multiview",

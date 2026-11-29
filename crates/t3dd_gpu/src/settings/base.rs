@@ -142,7 +142,7 @@ pub enum PathForceChoice {
 impl PathForceChoice {
     /// The text form: the name the reflection publishes for the value, the one a row of the
     /// table of paths names its forces by.
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         <Self as Reflected>::TYPE_DESC.variants[self as usize].name
     }
 }
@@ -348,7 +348,7 @@ fn path_forces_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> 
     for (key, technique) in path_force_keys().enumerate() {
         let value = PathForceChoice::from_value(&set.read_keyed(GpuPathSettings::FORCE.field, key));
         if let Ok(value) = value
-            && technique.row().force_named(value.as_str()).is_none()
+            && technique.row().force_named(value).is_none()
         {
             return Err(CombinationError {
                 settings: PATH_FORCE_IN_CAUSE,
@@ -419,7 +419,7 @@ impl PathSettingValues<'_> {
         for (key, technique) in path_force_keys().enumerate() {
             let force = technique
                 .row()
-                .force_named(self.force.get(key).as_str())
+                .force_named(*self.force.get(key))
                 .ok_or(technique.name())?;
             forces.set(technique, force)?;
         }
@@ -445,7 +445,44 @@ pub(crate) fn force_key(
 
 #[cfg(test)]
 mod tests {
+    use t3dd_settings::choice_value;
+
     use super::*;
+
+    #[test]
+    fn each_refusal_lists_what_its_row_takes() {
+        let variants = <PathForceChoice as Reflected>::TYPE_DESC.variants;
+        let values: Vec<PathForceChoice> = (0..variants.len())
+            .filter_map(|rank| PathForceChoice::from_value(&choice_value(rank)).ok())
+            .collect();
+        assert_eq!(values.len(), variants.len());
+        for technique in path_force_keys() {
+            let row = technique.row();
+            let mut taken: Vec<&str> = values
+                .iter()
+                .filter(|&&value| row.force_named(value).is_some())
+                .map(|value| value.as_str())
+                .collect();
+            taken.sort_unstable();
+            let listed = row
+                .force_refusal
+                .strip_prefix(&format!("gpu.path.force.{} takes: ", technique.name()))
+                .map(|values| {
+                    let mut listed: Vec<&str> = values.split(", ").collect();
+                    listed.sort_unstable();
+                    listed
+                });
+            assert_eq!(listed, Some(taken), "{technique:?}");
+        }
+        assert_eq!(
+            Technique::Alias.row().force_refusal,
+            "gpu.path.force.alias takes: auto, placed, off"
+        );
+        assert_eq!(
+            Technique::Timing.row().force_refusal,
+            "gpu.path.force.timing takes: auto, native, command_buffer"
+        );
+    }
 
     #[test]
     fn a_path_outside_its_row_is_refused_by_name() {
