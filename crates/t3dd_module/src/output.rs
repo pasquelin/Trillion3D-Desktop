@@ -105,34 +105,38 @@ impl LeftOver {
     /// The kinds left, each with its count, in a fixed order.
     pub fn kinds(&self) -> LeftKinds {
         LeftKinds {
-            kinds: [
-                ("resources", self.resources),
-                ("timer", self.timers),
-                ("thread_outlived_stop", self.threads_outlived_stop),
-            ],
-            next: 0,
+            left: *self,
+            kinds: LEFT_KINDS.iter(),
         }
     }
 }
 
+/// How a count of what a module left is read.
+type CountOf = fn(&LeftOver) -> usize;
+
+/// Fixed (structure): the kinds a module may leave, by name, in the order they are said.
+const LEFT_KINDS: &[(&str, CountOf)] = &[
+    ("resources", |left| left.resources),
+    ("timer", |left| left.timers),
+    ("thread_outlived_stop", |left| left.threads_outlived_stop),
+];
+
 /// The kinds a module left, each with its count, in a fixed order (`LeftOver::kinds`).
 #[derive(Clone, Debug)]
 pub struct LeftKinds {
-    kinds: [(&'static str, usize); 3],
-    next: usize,
+    left: LeftOver,
+    kinds: core::slice::Iter<'static, (&'static str, CountOf)>,
 }
 
 impl Iterator for LeftKinds {
     type Item = (&'static str, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(&kind) = self.kinds.get(self.next) {
-            self.next += 1;
-            if kind.1 > 0 {
-                return Some(kind);
-            }
-        }
-        None
+        let left = &self.left;
+        self.kinds
+            .by_ref()
+            .map(|&(name, count)| (name, count(left)))
+            .find(|&(_, count)| count > 0)
     }
 }
 

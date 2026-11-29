@@ -41,10 +41,10 @@ const LOWERING_OPTIONS: &[&str] = &["-A", "--allow", "--cap-lints", "--force-war
 const KEPT_LEVELS: &[&str] = &["forbid", "deny"];
 
 /// The handles of a module that no step may hold (docs/design/core.md §3.7).
-const MODULE_HANDLES: [&str; 2] = ["ModuleOpener", "FactOutbox"];
+const MODULE_HANDLES: &[&str] = &["ModuleOpener", "FactOutbox"];
 /// What makes a value that is `Send` shareable between threads, written on the same line as a
 /// handle of a module.
-const SHAREABLE: [&str; 8] = [
+const SHAREABLE: &[&str] = &[
     "Mutex<",
     "RwLock<",
     "OnceLock<",
@@ -480,7 +480,9 @@ mod tests {
     #[test]
     fn a_module_handle_made_shareable_is_seen() {
         // The lines are made here, so that this file never holds one the check refuses.
-        let [opener, outbox] = MODULE_HANDLES;
+        let &[opener, outbox] = MODULE_HANDLES else {
+            panic!("the two handles of a module");
+        };
         let locked = format!("static KEPT: {}Option<{opener}>> = None;", SHAREABLE[0]);
         assert!(shares_a_handle(&locked));
         assert!(shares_a_handle(&format!(
