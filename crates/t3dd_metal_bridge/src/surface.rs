@@ -532,8 +532,7 @@ impl LinkDelegate {
             // the link is paused (one message, safe on the thread it calls on): it wakes nothing
             // more until the end its surface asked of the main queue ends it (amendment 5, line
             // 10).
-            if ivars.shared.finished.load(Ordering::Acquire) {
-                link.setPaused(true);
+            if pause_if_finished(&ivars.shared, link) {
                 return;
             }
             let image = LinkImage {
@@ -550,6 +549,18 @@ impl LinkDelegate {
             ivars.wake.unpark();
         });
     }
+}
+
+/// The part of the delegate that ends its work once its surface is dead (amendment 5, line 10):
+/// the flag "finished" read (`Acquire`: pairs with the `Release` of the death of the surface);
+/// raised, the link is paused (one message, safe on the thread it calls on) and wakes nothing
+/// more until the end its surface asked of the main queue ends it. Whether it paused the link.
+fn pause_if_finished(shared: &SurfaceShared, link: &CAMetalDisplayLink) -> bool {
+    let finished = shared.finished.load(Ordering::Acquire);
+    if finished {
+        link.setPaused(true);
+    }
+    finished
 }
 
 /// A display link and its delegate, which the link does not retain (P156).
@@ -1732,6 +1743,24 @@ impl DisplayLinkControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `dropped_surface_pauses_its_link_in_the_delegate` (amendment 6, line 5): the body of the
+    /// delegate, called by the test, leaves the link of a live surface running, and pauses the
+    /// link of a surface dead; on the thread of the test, the body touching only what is safe on
+    /// any thread (P189). The order between the system and the turn of the main queue is kept by
+    /// the reading and `examples/p2-fenetre`.
+    #[test]
+    fn dropped_surface_pauses_its_link_in_the_delegate() {
+        let layer = CAMetalLayer::new();
+        let link = CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), &layer);
+        let shared = SurfaceShared::new(1, true);
+        assert!(!pause_if_finished(&shared, &link));
+        assert!(!link.isPaused(), "the link of a live surface runs");
+        shared.finished.store(true, Ordering::Release);
+        assert!(pause_if_finished(&shared, &link));
+        assert!(link.isPaused(), "the link of a dead surface is paused");
+        link.invalidate();
+    }
 
     /// `expired_acquisition_is_counted` (amendment 6, line 5): an acquisition whose `nextDrawable`
     /// gave no image is counted, with its wait; one that gave an image sets the wait only; a wait
