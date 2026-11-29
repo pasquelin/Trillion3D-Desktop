@@ -1,11 +1,10 @@
 //! Who an adapter is: its kind, its driver, the generation of API it speaks, its verdict
 //! against the floor, and the key the pipeline cache keeps (`DriverIdentity`).
 
+use t3dd_base::DisplayKey;
 use t3dd_collections::NameId;
 
 use crate::model::capability::CapabilityProfile;
-use t3dd_base::DisplayKey;
-
 use crate::model::handles::AdapterId;
 
 /// What kind of adapter it is.

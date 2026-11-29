@@ -2,9 +2,9 @@
 //! what forces the table of paths. Each default and each bound is written once, here; the
 //! module reads them into `DeviceOptions` and into the choice of the adapter.
 
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::{
-    CombinationError, KeyedSetting, SettingChoice, SettingSetValue, SettingValue, Settings,
+    CombinationError, KeyedSetting, SettingChoice, SettingSetValue, SettingType, Settings,
 };
 
 use crate::model::path::{INDIRECT_LEVELS, PATH_FORCE_SETTING, PathForce, PathForces, Technique};
@@ -71,7 +71,8 @@ pub enum VulkanBinding {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.queue_choice")]
 pub enum QueueChoice {
-    /// Native where a distinct queue exists, folded otherwise.
+    /// The rule of the queue: the copy queue native where a distinct one exists, folded
+    /// otherwise; the compute queue folded while no measured policy shows a winning pair.
     #[default]
     Auto,
     /// The native queue.
@@ -149,16 +150,10 @@ impl PathForceChoice {
         Self::CpuCopy,
     ];
 
-    /// The text form, as a row of the table of paths names its forces.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Native => "native",
-            Self::Off => "off",
-            Self::Placed => "placed",
-            Self::CommandBuffer => "command_buffer",
-            Self::CpuCopy => "cpu_copy",
-        }
+    /// The text form: the name the reflection publishes for the value, the one a row of the
+    /// table of paths names its forces by.
+    pub fn as_str(self) -> &'static str {
+        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
     }
 }
 
@@ -361,11 +356,8 @@ const PATH_FORCE_IN_CAUSE: &[&str] = &[PATH_FORCE_SETTING];
 /// takes it.
 fn path_forces_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     for (key, technique) in path_force_keys().enumerate() {
-        let value = match set.read_keyed(GpuPathSettings::FORCE.field, key) {
-            SettingValue::Choice(rank) => PathForceChoice::ALL.get(usize::from(rank)),
-            _ => None,
-        };
-        if let Some(value) = value
+        let value = PathForceChoice::from_value(&set.read_keyed(GpuPathSettings::FORCE.field, key));
+        if let Ok(value) = value
             && technique.row().force_named(value.as_str()).is_none()
         {
             return Err(CombinationError {
@@ -445,26 +437,25 @@ impl PathSettingValues<'_> {
     }
 }
 
+/// Writes `value` for the key of `technique` in `force`: the one helper of the tests of the
+/// crate that force a path.
+#[cfg(test)]
+pub(crate) fn force_key(
+    force: &mut KeyedSetting<PathForceChoice>,
+    technique: Technique,
+    value: PathForceChoice,
+) {
+    let Some(key) = path_force_keys().position(|key| key == technique) else {
+        panic!("{technique:?} is a key of gpu.path.force");
+    };
+    if let Err(error) = force.write(key, &value.to_value()) {
+        panic!("a choice is written: {error:?}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::choice_value;
-
     use super::*;
-
-    /// The rank of `value` in its choice.
-    fn rank(value: PathForceChoice) -> usize {
-        PathForceChoice::ALL
-            .iter()
-            .position(|&choice| choice == value)
-            .unwrap_or_else(|| panic!("a value of the choice"))
-    }
-
-    /// The rank of the key of `technique` in `gpu.path.force`.
-    fn key(technique: Technique) -> usize {
-        path_force_keys()
-            .position(|key| key == technique)
-            .unwrap_or_else(|| panic!("a key of gpu.path.force"))
-    }
 
     #[test]
     fn a_path_outside_its_row_is_refused_by_name() {
@@ -476,20 +467,15 @@ mod tests {
             (Technique::SharedSurface, PathForceChoice::CpuCopy),
             (Technique::Sparse, PathForceChoice::Native),
         ] {
-            settings
-                .force
-                .write(key(technique), &choice_value(rank(value)))
-                .unwrap_or_else(|error| panic!("{}: {error:?}", "a choice is written"));
+            force_key(&mut settings.force, technique, value);
         }
         assert_eq!(path_forces_valid(&settings), Ok(()));
         // `placed` belongs to the alias of transients, not to sparse resources.
-        settings
-            .force
-            .write(
-                key(Technique::Sparse),
-                &choice_value(rank(PathForceChoice::Placed)),
-            )
-            .unwrap_or_else(|error| panic!("{}: {error:?}", "a choice is written"));
+        force_key(
+            &mut settings.force,
+            Technique::Sparse,
+            PathForceChoice::Placed,
+        );
         let Err(refusal) = path_forces_valid(&settings) else {
             panic!("refused");
         };

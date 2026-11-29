@@ -15,6 +15,7 @@ use crate::model::handles::{ASKED_ID, ASKED_RANK, AdapterAsked, AdapterId};
 use crate::model::identity::{
     AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion,
 };
+use crate::settings::base::ADAPTER_CHOICE_AUTO;
 
 /// The adapters added and removed by a new reading of the list.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -62,8 +63,6 @@ pub enum AdapterChoice {
     Id(AdapterId),
 }
 
-/// Fixed (format): the text of `AdapterChoice::Auto`.
-const CHOICE_AUTO: &str = "auto";
 /// Fixed (format): the most digits of a rank, nine, which `u32` always holds.
 const RANK_DIGITS: usize = 9;
 /// Fixed (format): the base of the digits of an identifier.
@@ -73,7 +72,7 @@ impl AdapterChoice {
     /// Reads a text of the pattern of `gpu.adapter.choice` (the registry refuses any other
     /// first); every rank of the pattern holds in `u32`. `None` for a text outside it.
     pub fn parse(text: &str) -> Option<Self> {
-        if text == CHOICE_AUTO {
+        if text == ADAPTER_CHOICE_AUTO {
             return Some(Self::Auto);
         }
         let canonical = |digits: &str, is_digit: fn(&u8) -> bool| {
@@ -100,7 +99,7 @@ impl AdapterChoice {
 impl fmt::Display for AdapterChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Auto => f.write_str(CHOICE_AUTO),
+            Self::Auto => f.write_str(ADAPTER_CHOICE_AUTO),
             Self::Rank(rank) => AdapterAsked::Rank(*rank).fmt(f),
             Self::Id(id) => AdapterAsked::Id(*id).fmt(f),
         }
@@ -182,14 +181,6 @@ impl GpuSystem {
         allow_software: bool,
         window_display: Option<DisplayKey>,
     ) -> Result<AdapterId, GpuError> {
-        let at_floor = |adapter: &GpuAdapterInfo| match adapter.floor {
-            FloorVerdict::Meets => Ok(adapter.id),
-            FloorVerdict::Below { missing, reason } => Err(GpuError::AdapterBelowFloor {
-                adapter: adapter.id,
-                missing,
-                reason,
-            }),
-        };
         match choice {
             AdapterChoice::Rank(rank) => usize::try_from(rank)
                 .ok()
@@ -198,14 +189,7 @@ impl GpuSystem {
                     asked: AdapterAsked::Rank(rank),
                 })
                 .and_then(at_floor),
-            AdapterChoice::Id(id) => self
-                .adapters
-                .iter()
-                .find(|adapter| adapter.id == id)
-                .ok_or(GpuError::AdapterNotFound {
-                    asked: AdapterAsked::Id(id),
-                })
-                .and_then(at_floor),
+            AdapterChoice::Id(id) => find_adapter(&self.adapters, id).and_then(at_floor),
             AdapterChoice::Auto => {
                 let usable = self
                     .adapters
@@ -243,18 +227,8 @@ impl GpuSystem {
         adapter: AdapterId,
         options: &DeviceOptions,
     ) -> Result<GpuDevice, GpuError> {
-        let info = self.adapters.iter().find(|info| info.id == adapter).ok_or(
-            GpuError::AdapterNotFound {
-                asked: AdapterAsked::Id(adapter),
-            },
-        )?;
-        if let FloorVerdict::Below { missing, reason } = info.floor {
-            return Err(GpuError::AdapterBelowFloor {
-                adapter,
-                missing,
-                reason,
-            });
-        }
+        let info = find_adapter(&self.adapters, adapter)?;
+        at_floor(info)?;
         let capabilities = GpuCapabilities::select(info, options)?;
         let identity = DriverIdentity {
             api: capabilities.api(),
@@ -277,6 +251,32 @@ impl fmt::Debug for GpuSystem {
             .field("adapters", &self.adapters)
             .field("os_version", &self.os_version)
             .finish_non_exhaustive()
+    }
+}
+
+/// The adapter `id` of `adapters`; `gpu.adapter_not_found` when none has it.
+pub(crate) fn find_adapter(
+    adapters: &[GpuAdapterInfo],
+    id: AdapterId,
+) -> Result<&GpuAdapterInfo, GpuError> {
+    adapters
+        .iter()
+        .find(|adapter| adapter.id == id)
+        .ok_or(GpuError::AdapterNotFound {
+            asked: AdapterAsked::Id(id),
+        })
+}
+
+/// `adapter`'s identifier if it meets the floor; `gpu.adapter_below_floor`, with what it
+/// misses and why, otherwise.
+fn at_floor(adapter: &GpuAdapterInfo) -> Result<AdapterId, GpuError> {
+    match adapter.floor {
+        FloorVerdict::Meets => Ok(adapter.id),
+        FloorVerdict::Below { missing, reason } => Err(GpuError::AdapterBelowFloor {
+            adapter: adapter.id,
+            missing,
+            reason,
+        }),
     }
 }
 

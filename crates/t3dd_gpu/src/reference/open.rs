@@ -4,8 +4,9 @@ use core::any::Any;
 
 use crate::backend::{DeviceBackend, DeviceOptions, RuntimeConstraints};
 use crate::model::error::GpuError;
-use crate::model::handles::{AdapterAsked, AdapterId};
+use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
+use crate::system::find_adapter;
 
 /// A device of the reference backend: the adapter it simulates and the options it was opened
 /// with. Each holds its own state; nothing is shared between two of them.
@@ -39,11 +40,7 @@ pub(super) fn open(
     adapter: AdapterId,
     options: &DeviceOptions,
 ) -> Result<Box<dyn DeviceBackend>, GpuError> {
-    if adapters.iter().all(|info| info.id != adapter) {
-        return Err(GpuError::AdapterNotFound {
-            asked: AdapterAsked::Id(adapter),
-        });
-    }
+    find_adapter(adapters, adapter)?;
     Ok(Box::new(ReferenceDevice {
         adapter,
         runtime: options.runtime.clone(),

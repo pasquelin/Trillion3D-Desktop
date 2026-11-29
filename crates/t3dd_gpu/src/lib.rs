@@ -5,8 +5,8 @@
 //! - **The model** (`model`): the names of adapters, displays and objects; who an adapter is
 //!   (`GpuAdapterInfo`, `DriverIdentity`, `FloorVerdict`); what a device carries
 //!   (`CapabilityProfile`, `GpuCapabilities`); the table of paths, one state per capability,
-//!   taken, forced or blocked with its reason (`PathState`, `select_paths`); the refusals and
-//!   their codes (`GpuError`).
+//!   taken, forced or blocked with its reason (`PathState`, `GpuCapabilities::select`); the
+//!   refusals and their codes (`GpuError`).
 //! - **The contract of a backend** (`GpuBackend`, `DeviceBackend`): list, open, and the cold
 //!   access to the realization (`as_any`); `DeviceOptions` and what a headset's runtime
 //!   imposes (`RuntimeConstraints`).

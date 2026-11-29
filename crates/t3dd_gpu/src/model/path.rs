@@ -7,6 +7,8 @@
 
 use core::fmt;
 
+use t3dd_base::same_text;
+
 use crate::model::identity::ApiFamily;
 
 /// A path: the rank of its name in `PATH_NAMES`.
@@ -143,28 +145,12 @@ path_names! {
 
 const _: () = assert!(PATH_NAMES.len() <= u8::MAX as usize);
 
-/// Whether two texts are equal, at compile time.
-const fn same_text(left: &str, right: &str) -> bool {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut at = 0;
-    while at < left.len() {
-        if left[at] != right[at] {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
-
 impl PathId {
     /// The path named `name`; a name outside the table fails the build.
     const fn of(name: &str) -> Self {
         let mut rank = 0;
         while rank < PATH_NAMES.len() {
-            if same_text(PATH_NAMES[rank], name) {
+            if same_text(PATH_NAMES[rank].as_bytes(), name.as_bytes()) {
                 return Self(rank as u8);
             }
             rank += 1;
@@ -433,19 +419,40 @@ const fn unforced(
     }
 }
 
-/// A row `gpu.path.force` forces to its native chain or off; its refusal is written here.
-macro_rules! native_or_off {
-    ($capability:literal, $cells:expr, $fallback:expr) => {
+/// A row `gpu.path.force` forces: to its native chain (`native`, or the name given), and off
+/// or to its fallback (by the name given). Its refusal is written here from the same names.
+macro_rules! forced_by_path {
+    (@row $capability:literal, $cells:expr, $fallback:expr, $native:literal,
+     $fallback_force:expr, $may_turn_off:literal, $last:literal) => {
         PathRow {
             capability: $capability,
             forced_by: PATH_FORCE_SETTING,
             cells: $cells,
             fallback: Some($fallback),
-            native_force: NATIVE,
-            fallback_force: None,
-            may_turn_off: true,
-            force_refusal: concat!("gpu.path.force.", $capability, " takes: auto, native, off"),
+            native_force: $native,
+            fallback_force: $fallback_force,
+            may_turn_off: $may_turn_off,
+            force_refusal: concat!(
+                "gpu.path.force.",
+                $capability,
+                " takes: auto, ",
+                $native,
+                ", ",
+                $last
+            ),
         }
+    };
+    ($capability:literal, $cells:expr, $fallback:expr) => {
+        forced_by_path!(@row $capability, $cells, $fallback, "native", None, true, "off")
+    };
+    ($capability:literal, $cells:expr, $fallback:expr, native $native:literal) => {
+        forced_by_path!(@row $capability, $cells, $fallback, $native, None, true, "off")
+    };
+    ($capability:literal, $cells:expr, $fallback:expr, fallback $fallback_force:literal) => {
+        forced_by_path!(
+            @row $capability, $cells, $fallback, "native", Some($fallback_force), false,
+            $fallback_force
+        )
     };
 }
 
@@ -639,23 +646,19 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         may_turn_off: true,
         force_refusal: "",
     },
-    PathRow {
-        capability: "alias",
-        forced_by: PATH_FORCE_SETTING,
-        cells: [
+    forced_by_path!(
+        "alias",
+        [
             &[link(PathId::PLACEMENT_HEAP)],
             &[link(PathId::BOUND_AT_OFFSET)],
             &[link(PathId::PLACED)],
             KIT,
             NONE,
         ],
-        fallback: Some(PathId::DEDICATED),
-        native_force: "placed",
-        fallback_force: None,
-        may_turn_off: true,
-        force_refusal: "gpu.path.force.alias takes: auto, placed, off",
-    },
-    native_or_off!(
+        PathId::DEDICATED,
+        native "placed"
+    ),
+    forced_by_path!(
         "sparse",
         [
             &[
@@ -669,12 +672,12 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::SOFTWARE_TABLE
     ),
-    native_or_off!(
+    forced_by_path!(
         "sampler_feedback",
         [NONE, NONE, &[link(PathId::SAMPLER_FEEDBACK)], KIT, NONE],
         PathId::SOFTWARE_FEEDBACK
     ),
-    native_or_off!(
+    forced_by_path!(
         "file_to_gpu",
         [
             &[link(PathId::IO_QUEUE)],
@@ -701,7 +704,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         may_turn_off: true,
         force_refusal: "",
     },
-    native_or_off!(
+    forced_by_path!(
         "cooperative_matrix",
         [
             &[metal4(PathId::TENSOR), link(PathId::SIMDGROUP_MATRIX)],
@@ -712,7 +715,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::PLAIN_COMPUTE
     ),
-    native_or_off!(
+    forced_by_path!(
         "variable_rate",
         [
             &[link(PathId::RASTERIZATION_RATE_MAP)],
@@ -723,10 +726,9 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::FULL_RATE
     ),
-    PathRow {
-        capability: "timing",
-        forced_by: PATH_FORCE_SETTING,
-        cells: [
+    forced_by_path!(
+        "timing",
+        [
             &[
                 metal4(PathId::COUNTER_HEAP),
                 link(PathId::STAGE_BOUNDARY_SAMPLES),
@@ -736,12 +738,9 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
             KIT,
             &[link(PathId::TIMESTAMP_QUERY)],
         ],
-        fallback: Some(PathId::COMMAND_BUFFER),
-        native_force: NATIVE,
-        fallback_force: Some("command_buffer"),
-        may_turn_off: false,
-        force_refusal: "gpu.path.force.timing takes: auto, native, command_buffer",
-    },
+        PathId::COMMAND_BUFFER,
+        fallback "command_buffer"
+    ),
     PathRow {
         capability: "fault_diagnosis",
         forced_by: "gpu.diag.markers, gpu.diag.api_fault_trail",
@@ -758,7 +757,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         may_turn_off: false,
         force_refusal: "",
     },
-    native_or_off!(
+    forced_by_path!(
         "native_pipeline_cache",
         [
             &[
@@ -772,7 +771,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::COMPILE_AT_LOAD
     ),
-    native_or_off!(
+    forced_by_path!(
         "multi_gpu",
         [
             &[link(PathId::SHARED_EVENT)],
@@ -783,23 +782,19 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::SINGLE_GPU
     ),
-    PathRow {
-        capability: "shared_surface",
-        forced_by: PATH_FORCE_SETTING,
-        cells: [
+    forced_by_path!(
+        "shared_surface",
+        [
             &[link(PathId::SHARED_SURFACE)],
             &[link(PathId::EXTERNAL_MEMORY)],
             &[link(PathId::SHARED_HANDLE)],
             KIT,
             NONE,
         ],
-        fallback: Some(PathId::CPU_COPY),
-        native_force: NATIVE,
-        fallback_force: Some("cpu_copy"),
-        may_turn_off: false,
-        force_refusal: "gpu.path.force.shared_surface takes: auto, native, cpu_copy",
-    },
-    native_or_off!(
+        PathId::CPU_COPY,
+        fallback "cpu_copy"
+    ),
+    forced_by_path!(
         "multiview",
         [
             &[link(PathId::VERTEX_AMPLIFICATION)],
@@ -810,7 +805,7 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::PASS_PER_VIEW
     ),
-    native_or_off!(
+    forced_by_path!(
         "atomic64",
         [
             &[link(PathId::ATOMIC64)],
@@ -821,12 +816,12 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         PathId::TWO_WRITES
     ),
-    native_or_off!(
+    forced_by_path!(
         "forward_progress",
         [&[link(PathId::FORWARD_PROGRESS)], NONE, NONE, KIT, NONE],
         PathId::LOCK_FREE
     ),
-    native_or_off!(
+    forced_by_path!(
         "hdr_output",
         [
             &[link(PathId::EXTENDED_RANGE)],

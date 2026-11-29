@@ -74,6 +74,8 @@ pub struct GpuCapabilities {
     profile: CapabilityProfile,
     api: GpuApiLevel,
     paths: [PathState; Technique::COUNT],
+    /// The highest level of driving by the GPU in use, from `paths`.
+    indirect_level: u8,
 }
 
 impl GpuCapabilities {
@@ -87,12 +89,11 @@ impl GpuCapabilities {
         let profile = adapter.profile;
         let column = profile.column;
         let on_metal = column == ApiFamily::Metal;
-        let argument_table = profile.links[Technique::Binding.rank()].carries(METAL4_BINDING);
         let metal3 = on_metal
             && match options.metal_api {
                 MetalApi::Metal3 => true,
                 MetalApi::Metal4 => false,
-                MetalApi::Auto => !argument_table,
+                MetalApi::Auto => !profile.links[Technique::Binding.rank()].carries(METAL4_BINDING),
             };
         let binding_link = match (column, options.metal_api, options.vulkan_binding) {
             (ApiFamily::Metal, MetalApi::Metal4, _) => Some(METAL4_BINDING),
@@ -103,25 +104,24 @@ impl GpuCapabilities {
             _ => None,
         };
         let paths = Technique::ALL.map(|technique| {
-            let row = technique.row();
             let force = options.paths.get(technique);
-            match technique {
+            let carried = match technique {
                 // Its extension comes with the module of work graphs, which `select` does
                 // not receive yet.
-                Technique::IndirectLevel3 => PathState::Blocked(BlockReason::ModuleNotChosen),
+                Technique::IndirectLevel3 => {
+                    return PathState::Blocked(BlockReason::ModuleNotChosen);
+                }
                 // Never presumed: folded until a measured policy says a pair wins.
-                Technique::AsyncCompute if force == PathForce::Follow => row.fallback.map_or(
-                    PathState::Blocked(BlockReason::NotCarried),
-                    PathState::Taken,
-                ),
-                _ => row.select(RowInput {
-                    column,
-                    carried: profile.links[technique.rank()],
-                    metal3,
-                    force,
-                    requested: binding_link.filter(|_| technique == Technique::Binding),
-                }),
-            }
+                Technique::AsyncCompute if force == PathForce::Follow => LinkSet::NONE,
+                _ => profile.links[technique.rank()],
+            };
+            technique.row().select(RowInput {
+                column,
+                carried,
+                metal3,
+                force,
+                requested: binding_link.filter(|_| technique == Technique::Binding),
+            })
         });
         if let PathState::Blocked(reason) = paths[Technique::Binding.rank()] {
             return Err(GpuError::PathBlocked {
@@ -135,10 +135,21 @@ impl GpuCapabilities {
             (_, true, false) => GpuApiLevel::Metal4,
             (api, false, _) => api,
         };
+        let indirect_level = Technique::ALL
+            .into_iter()
+            .zip(paths)
+            .filter_map(|(technique, state)| {
+                technique
+                    .indirect_level()
+                    .filter(|_| state.path().is_some())
+            })
+            .max()
+            .unwrap_or_default();
         Ok(Self {
             profile,
             api,
             paths,
+            indirect_level,
         })
     }
 
@@ -167,16 +178,10 @@ impl GpuCapabilities {
         Technique::ALL.into_iter().zip(self.paths)
     }
 
-    /// The highest level of driving by the GPU in use: the fact `gpu.indirect_level`.
+    /// The highest level of driving by the GPU in use, 0 for none: the fact
+    /// `gpu.indirect_level`, one field read.
     pub fn indirect_level(&self) -> u8 {
-        self.paths()
-            .filter_map(|(technique, state)| {
-                technique
-                    .indirect_level()
-                    .filter(|_| state.path().is_some())
-            })
-            .max()
-            .unwrap_or_default()
+        self.indirect_level
     }
 }
 
