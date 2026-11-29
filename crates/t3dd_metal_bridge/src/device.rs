@@ -3047,12 +3047,13 @@ mod tests {
             assert_eq!(pool_a.discard(b1).err(), Some(BridgeError::PoolMismatch));
             let b2 = device.open_batch(&mut pool_b, BatchKind::Frame).must();
             pool_b.discard(b2).must();
-            // A's parts were let go with the refused batch: A makes others. Their value is the
-            // one noted at their submission: recycled while the GPU holds the batch, they are
-            // not reused before the GPU reached it.
+            // A's parts came home by its box with the refused batch: A takes them again, and
+            // makes none. Their value is the one noted at their submission: recycled while the
+            // GPU holds the batch, they are not reused before the GPU reached it.
             wait_done(&opened, queue, value);
             let device = &opened.device;
             let a2 = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+            assert_eq!(pool_a.sets_made(), 1, "{api:?}: A's parts came home");
             let held = a2.hold_on_gpu(device);
             let again = send(device, a2, &[]);
             assert!(again.value > value);
@@ -3316,9 +3317,9 @@ mod tests {
     }
 
     /// `pool_destroyed_in_flight_keeps_its_commands` (P4): the parts of a batch the GPU has not
-    /// finished, let go with their pool or with their spent batch, keep their command buffer and,
-    /// under Metal 4, their allocator, until the end of the process; once the GPU is done, they
-    /// go.
+    /// finished, let go with their pool or with their spent batch once their pool is dead, keep
+    /// their command buffer and, under Metal 4, their allocator, until the end of the process;
+    /// once the GPU is done, they go.
     #[test]
     fn pool_destroyed_in_flight_keeps_its_commands() {
         for (_, api) in paths() {
@@ -3339,6 +3340,7 @@ mod tests {
                     pool.recycle(submitted.spent).must();
                     drop(pool);
                 } else {
+                    drop(pool);
                     drop(submitted);
                 }
                 for object in &watched {
@@ -3354,6 +3356,71 @@ mod tests {
                     // says a queue of Metal 4 retains it.
                     wait_done(&opened, queue, value);
                 }
+            }
+        }
+    }
+
+    /// `parts_outliving_their_pool_die_alone` (§3.10, P4): a pool made by `create_pool` and let go
+    /// while a batch of it submitted lives; the parts hold their pool weakly, so it dies at once;
+    /// once the GPU is done, the spent batch let go gives its native objects back, and nothing is
+    /// kept. On each path.
+    #[test]
+    fn parts_outliving_their_pool_die_alone() {
+        for (_, api) in paths() {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let submitted = send(device, batch, &[]);
+            assert!(submitted.spent.pool_alive(), "{api:?}");
+            drop(pool);
+            assert!(
+                !submitted.spent.pool_alive(),
+                "{api:?}: the parts held their pool"
+            );
+            wait_done(&opened, queue, submitted.value);
+            let watched = submitted.spent.watch();
+            drop(submitted);
+            for object in &watched {
+                assert_gone(object, api);
+            }
+        }
+    }
+
+    /// `parts_coming_home_race_their_pool` (§3.10): a thousand rounds of a batch submitted, done on
+    /// the GPU, and its spent batch let go on another thread while the owner of its pool looks at
+    /// the pool and opens it: the pool waits for its parts and takes them from its box, never
+    /// making a second set. On each path.
+    #[test]
+    fn parts_coming_home_race_their_pool() {
+        /// The rounds of the race.
+        const ROUNDS: usize = 1000;
+        for (_, api) in paths() {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            for _ in 0..ROUNDS {
+                let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                let Sent { value, spent } = send(device, batch, &[]);
+                wait_done(&opened, queue, value);
+                std::thread::scope(|scope| {
+                    scope.spawn(move || drop(spent));
+                    // Until the parts are home; the delay only bounds a fault.
+                    let start = std::time::Instant::now();
+                    let batch = loop {
+                        if pool.is_free()
+                            && let Ok(batch) = device.open_batch(&mut pool, BatchKind::Frame)
+                        {
+                            break batch;
+                        }
+                        assert!(start.elapsed() < FAULT_DELAY, "{api:?}: never home");
+                        std::hint::spin_loop();
+                    };
+                    pool.discard(batch).must();
+                });
+                assert_eq!(pool.sets_made(), 1, "{api:?}: a second set of parts");
             }
         }
     }
@@ -3504,7 +3571,8 @@ mod tests {
     /// image, opening a region of the upload ring and taking a slice of it, opening a batch,
     /// clearing, cutting, copying (the slice uploaded among them), reading back a buffer or a
     /// texture, submitting, a refused submission, recycling, throwing a batch away into its pool,
-    /// reading the value reached, trying and dropping a borrow. On each path of the machine; each
+    /// reading the value reached, trying and dropping a borrow, letting a spent batch go and
+    /// opening the batch that takes its parts from the box. On each path of the machine; each
     /// function counted alone.
     ///
     /// With debug assertions on, `objc2` checks the signature of every message it sends, and
@@ -3660,6 +3728,19 @@ mod tests {
                 let (count, discarded) = allocations(|| frames[0].discard(batch));
                 counted(count, "discard");
                 discarded.must();
+                // A spent batch let go: its parts come home by the box of their pool, and the
+                // next opening takes them from it.
+                batches.push(device.open_batch(&mut frames[0], BatchKind::Frame).must());
+                let value = device.submit(&mut batches, &[], &mut spent).must();
+                let done = spent.pop().must();
+                let (count, ()) = allocations(|| drop(done));
+                counted(count, "a spent batch let go");
+                wait_done(&opened, queue, value);
+                let device = &opened.device;
+                let (count, batch) =
+                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
+                counted(count, "open_batch after the return by the box");
+                frames[0].discard(batch.must()).must();
             }
             assert!(last > 0);
         }

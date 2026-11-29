@@ -16,7 +16,8 @@
 //!   holds the sum of the bounds. A pool taken from a reservoir and let go (a thread that dies
 //!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
 //!   is free, and grows a reservoir by its refusals since the last service point, up to its
-//!   bound, off the image.
+//!   bound, off the image. A pool on the way back comes back with its parts: those of a spent
+//!   batch let go come home by its box, which it takes from when it is looked at.
 //! - A pool enters its reservoir only once its queue owes no place in the array of its submission
 //!   token (§3.11): a pool made while a submission holds the token waits on the way back, and the
 //!   service point after takes the place, then puts it in. Nothing waits for the token.
@@ -266,7 +267,7 @@ impl PoolHome {
         let timelines = device.timelines();
         timelines.take_owed_places();
         for _ in 0..self.returning.len() {
-            let Some((pool, origin)) = self.returning.pop() else {
+            let Some((mut pool, origin)) = self.returning.pop() else {
                 break;
             };
             if pool.is_free() && timelines.owes_nothing(pool.queue()) {
@@ -405,7 +406,7 @@ impl Drop for BackgroundPool {
 impl FramePool {
     /// Whether it keeps its pool for this image: free, and not borrowed from the background
     /// reservoir (a borrowed pool goes back to it as soon as a spare one replaces it).
-    fn keeps(&self) -> bool {
+    fn keeps(&mut self) -> bool {
         self.origin != Origin::Background && self.pool.is_free()
     }
 
@@ -601,7 +602,7 @@ mod tests {
                 "{api:?}: the exchange undone, the spare back"
             );
             assert!(
-                frames.iter().all(|frame| !frame.is_free()),
+                frames.iter_mut().all(|frame| !frame.is_free()),
                 "{api:?}: the pools as they were"
             );
             drop((third, fourth, fifth));
@@ -618,45 +619,82 @@ mod tests {
 
     /// A pool whose parts are out, in a batch submitted and not given back yet, is busy even once
     /// the GPU reached its value: it opens no batch, which would make other parts on the path of an
-    /// image, and the reservation exchanges it, without an allocation; once its parts die, the
-    /// service point puts it back with the spares. On each path.
+    /// image, and the reservation exchanges it, without an allocation. The spent batch, on another
+    /// thread, is let go, or given to the pool that replaced it and refused: its parts come home by
+    /// the box of their pool, which the service point puts back with the spares, holding the same
+    /// set of parts, its only one, which its next opening takes again. On each path.
     #[test]
     fn pool_with_parts_out_is_swapped_without_allocating() {
         for (adapter, api) in paths() {
-            let mut opened = open(adapter, &options(api)).must();
-            let device = &opened.device;
-            let queue = device.queue(0).must();
-            let mut frames = [device.create_frame_pool(queue).must()];
-            let mut batches = vec![device.open_batch(&mut frames[0], BatchKind::Frame).must()];
-            let mut spent = Vec::with_capacity(batches.len());
-            let value = device.submit(&mut batches, &[], &mut spent).must();
-            let began = std::time::Instant::now();
-            while device.completed(queue) < value {
-                assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never reached");
-                std::thread::yield_now();
+            for refused in [false, true] {
+                let mut opened = open(adapter, &options(api)).must();
+                let device = &opened.device;
+                let queue = device.queue(0).must();
+                let mut frames = [device.create_frame_pool(queue).must()];
+                let mut batches = vec![device.open_batch(&mut frames[0], BatchKind::Frame).must()];
+                let mut spent = Vec::with_capacity(batches.len());
+                let value = device.submit(&mut batches, &[], &mut spent).must();
+                let spent = spent.pop().must();
+                let parts = spent.parts_address();
+                let began = std::time::Instant::now();
+                while device.completed(queue) < value {
+                    assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never reached");
+                    std::thread::yield_now();
+                }
+                assert!(!frames[0].is_free(), "{api:?}: its parts are out");
+                assert_eq!(
+                    device
+                        .open_batch(&mut frames[0], BatchKind::Frame)
+                        .map(|_| ())
+                        .err(),
+                    Some(BridgeError::PoolBusy),
+                    "{api:?}"
+                );
+                crate::prime_this_thread();
+                let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
+                assert_eq!(reserved, Ok(()), "{api:?}");
+                assert_eq!(counted, 0, "{api:?}: the reservation allocated");
+                assert!(frames[0].is_free(), "{api:?}: exchanged for a free pool");
+                let spares = device.pool_home().len(queue, Reservoir::Spare);
+                let replacing = &mut frames[0];
+                std::thread::scope(|scope| {
+                    scope.spawn(move || {
+                        if refused {
+                            assert_eq!(
+                                replacing.recycle(spent).err(),
+                                Some(BridgeError::PoolMismatch),
+                                "{api:?}"
+                            );
+                        } else {
+                            drop(spent);
+                        }
+                    });
+                });
+                opened.service.service(&opened.device).must();
+                let device = &opened.device;
+                assert_eq!(
+                    device.pool_home().len(queue, Reservoir::Spare),
+                    spares + 1,
+                    "{api:?}: back with the spares"
+                );
+                // A worker whose own pool is busy takes the spare: the pool that came home.
+                let mut others = [device.create_frame_pool(queue).must()];
+                let busy = device.open_batch(&mut others[0], BatchKind::Frame).must();
+                device.reserve_frame_pools(&mut others).must();
+                assert_eq!(
+                    others[0].parts_address(),
+                    Some(parts),
+                    "{api:?}: home with its parts"
+                );
+                let again = device.open_batch(&mut others[0], BatchKind::Frame).must();
+                assert_eq!(
+                    others[0].sets_made(),
+                    1,
+                    "{api:?}: its only set, taken again"
+                );
+                others[0].discard(again).must();
+                drop(busy);
             }
-            assert!(!frames[0].is_free(), "{api:?}: its parts are out");
-            assert_eq!(
-                device
-                    .open_batch(&mut frames[0], BatchKind::Frame)
-                    .map(|_| ())
-                    .err(),
-                Some(BridgeError::PoolBusy),
-                "{api:?}"
-            );
-            crate::prime_this_thread();
-            let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
-            assert_eq!(reserved, Ok(()), "{api:?}");
-            assert_eq!(counted, 0, "{api:?}: the reservation allocated");
-            assert!(frames[0].is_free(), "{api:?}: exchanged for a free pool");
-            let spares = device.pool_home().len(queue, Reservoir::Spare);
-            drop(spent);
-            opened.service.service(&opened.device).must();
-            assert_eq!(
-                opened.device.pool_home().len(queue, Reservoir::Spare),
-                spares + 1,
-                "{api:?}: back with the spares"
-            );
         }
     }
 

@@ -7,7 +7,9 @@
 //!   submission, and back to the pool ([`CommandPool::recycle`]): the command buffer, its pass
 //!   descriptor and, under Metal 4, its command allocator; the head of the chain of the readback
 //!   slots it writes; the counts of the device's epochs and readback slots the batch uses. Nothing
-//!   is allocated, and no shared count is touched, per batch.
+//!   is allocated, and no shared count is touched, per batch. A spent batch that dies anywhere but
+//!   in a `recycle` to its pool sends its parts home by the pool's box of one place: a pool has one
+//!   set of parts, at home, out, or in that box.
 //! - Under Metal 4, the allocator is reset only while its parts are in hand, so while no batch of
 //!   them is open, and once the GPU reached the value their last submission signals, noted at that
 //!   submission (P38). Parts given back to another pool are refused (`gpu.pool_mismatch`).
@@ -21,7 +23,9 @@
 
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+use crossbeam_queue::ArrayQueue;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -193,24 +197,26 @@ struct BatchNative {
 // them by reference, so no `Sync`.
 unsafe impl Send for BatchNative {}
 
-/// What a pool shares with the parts of its batches: whether its parts are out, and the event of
-/// its queue.
+/// Fixed (structure): the sets of parts of a pool, and so the places of its box: one.
+const PARTS_PER_POOL: usize = 1;
+
+/// What a pool shares with the parts of its batches: whether its parts are out, the event of its
+/// queue, and the box its parts come home by. The parts hold it by a weak reference: no cycle.
 #[derive(Debug)]
 struct PoolShared {
     /// Whether the parts of the pool are out, in a batch open or submitted and not given back yet:
     /// raised by the opening of a batch, lowered by their return to the pool, by the pool's owner
-    /// alone, or by their death, on any thread.
+    /// alone, or, on any thread, by their push into `returned` or the death of their open batch.
     parts_out: AtomicBool,
     /// The shared event of the pool's queue; `objc2-metal` marks it `Send` and `Sync`.
     event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
-}
-
-impl PoolShared {
-    /// Whether the GPU reached `value` on the pool's queue: one message to its event.
-    #[inline]
-    fn reached(&self, value: u64) -> bool {
-        self.event.signaledValue() >= value
-    }
+    /// The parts of a spent batch that died anywhere but in a `recycle` to this pool, until the
+    /// pool, with no parts at home, takes them. Reserved at the pool's creation; never full, since
+    /// the pool has one set of parts.
+    returned: ArrayQueue<Box<BatchParts>>,
+    /// The sets of parts made for the pool, for the tests.
+    #[cfg(test)]
+    sets_made: core::sync::atomic::AtomicUsize,
 }
 
 /// The parts of one batch: made once per pool, moved pool → batch → submission → pool.
@@ -220,8 +226,12 @@ struct BatchParts {
     native: BatchNative,
     /// The chain of the readback slots the batch writes, and the device's slots.
     readbacks: ReadChain,
-    /// What the pool that made the parts shares with them: the parts are of that pool alone.
-    lease: Arc<PoolShared>,
+    /// What the pool that made the parts shares with them: the parts are of that pool alone, and
+    /// go home by its box. Weak: a pool dead before its parts lets them die alone.
+    lease: Weak<PoolShared>,
+    /// The shared event of the parts' queue, which they signal and read their value on;
+    /// `objc2-metal` marks it `Send` and `Sync`.
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
     /// The device's epochs, lent to the guard of the open batch and given back at its closing.
     epochs: Option<Arc<Epochs>>,
     /// Whether the command buffer is begun and not committed: a batch of these parts is open.
@@ -332,7 +342,14 @@ impl BatchParts {
 
     /// The event the batch signals: its queue's.
     fn event(&self) -> &ProtocolObject<dyn MTLEvent> {
-        ProtocolObject::from_ref(&*self.lease.event)
+        ProtocolObject::from_ref(&*self.event)
+    }
+
+    /// Whether the GPU reached the value of the last submission of these parts: one message to
+    /// their event.
+    #[inline]
+    fn reached(&self) -> bool {
+        self.event.signaledValue() >= self.value
     }
 
     /// The drawable the batch presents, and the time aimed at, if any.
@@ -400,19 +417,22 @@ impl BatchParts {
 }
 
 impl Drop for BatchParts {
-    /// The parts of a batch thrown away: it is ended, never committed. The parts of a batch the
-    /// GPU has not finished (a spent batch let go, or the pool that holds them destroyed, while
-    /// it runs): its command buffer and, under Metal 4, its allocator, which holds its commands,
-    /// are kept until the end of the process (P4), never given back under the GPU, and so is the
-    /// drawable they presented. The fence of Metal 3 is the queue's, owned by the device, which
-    /// keeps it while the GPU works (F3). One message to the queue's event. Their pool, whose
-    /// parts they were, may make new ones. `Release`: what was done with them happens before that
-    /// pool's next opening, which reads the flag with `Acquire`.
+    /// The parts of a batch open and let go (a fault): it is ended, never committed, and their
+    /// pool, if alive, may make new ones (the weak reference raised, one store). The parts of a
+    /// batch the GPU has not finished (a spent batch whose pool is dead, or the pool that holds
+    /// them destroyed, while it runs): its command buffer and, under Metal 4, its allocator, which
+    /// holds its commands, are kept until the end of the process (P4), never given back under the
+    /// GPU, and so is the drawable they presented. The fence of Metal 3 is the queue's, owned by
+    /// the device, which keeps it while the GPU works (F3). One message to the queue's event.
     fn drop(&mut self) {
-        self.lease.parts_out.store(false, Ordering::Release);
         if self.open {
             self.discard();
-        } else if !self.lease.reached(self.value) {
+            // `Release`: what was done with the parts happens before their pool's next opening,
+            // which reads the flag with `Acquire`.
+            if let Some(pool) = self.lease.upgrade() {
+                pool.parts_out.store(false, Ordering::Release);
+            }
+        } else if !self.reached() {
             match &self.native.parts {
                 Parts::Metal4 {
                     allocator, buffer, ..
@@ -460,15 +480,27 @@ impl CommandPool {
     }
 
     /// Whether a batch may open in it now (§3.10): its parts not out (in a batch open, or
-    /// submitted and not given back), and, when home, done on the GPU. One atomic read, and one
+    /// submitted and not given back), and, when home, done on the GPU. Its parts in its box come
+    /// home first. One atomic read; a take from its box when it has no parts at home; and one
     /// message to its event when its parts are home.
-    pub(crate) fn is_free(&self) -> bool {
-        // `Acquire`: pairs with the `Release` of the death of parts that were out.
-        !self.shared.parts_out.load(Ordering::Acquire)
-            && self
-                .spare
-                .as_ref()
-                .is_none_or(|parts| self.shared.reached(parts.value))
+    pub(crate) fn is_free(&mut self) -> bool {
+        // `Acquire`: pairs with the `Release` of the return or the death of parts that were out.
+        if self.shared.parts_out.load(Ordering::Acquire) {
+            return false;
+        }
+        self.take_returned();
+        self.spare.as_ref().is_none_or(|parts| parts.reached())
+    }
+
+    /// Takes its parts from its box when it has none at home. The caller saw the flag of its
+    /// parts down (`Acquire`), which drops after their push into the box: parts that came home
+    /// are in it. One take: two atomic reads, a compare-and-swap and a store when the box holds
+    /// them.
+    #[inline]
+    fn take_returned(&mut self) {
+        if self.spare.is_none() {
+            self.spare = self.shared.returned.pop();
+        }
     }
 
     /// The pool, moved out of `self`, which is left without parts: for the end of a pool of a
@@ -482,20 +514,20 @@ impl CommandPool {
         }
     }
 
-    /// Whether `parts` were made by this pool.
+    /// Whether `parts` were made by this pool: two addresses compared, nothing read through them.
     #[inline]
     fn owns(&self, parts: &BatchParts) -> bool {
-        Arc::ptr_eq(&parts.lease, &self.shared)
+        core::ptr::eq(parts.lease.as_ptr(), Arc::as_ptr(&self.shared))
     }
 
     /// Gives back the parts of a batch once submitted: the pool opens its next batch with them,
     /// once the GPU reached the value they signal. Refused for the parts of another pool
-    /// (`gpu.pool_mismatch`), which are then let go as a batch submitted is (P38).
-    pub fn recycle(&mut self, spent: SpentBatch) -> Result<(), BridgeError> {
-        if !self.owns(&spent.parts) {
+    /// (`gpu.pool_mismatch`): they go home to theirs, by its box, as the spent batch dies (P38).
+    pub fn recycle(&mut self, mut spent: SpentBatch) -> Result<(), BridgeError> {
+        let Some(parts) = spent.parts.take_if(|parts| self.owns(parts)) else {
             return Err(BridgeError::PoolMismatch);
-        }
-        self.spare = Some(spent.parts);
+        };
+        self.spare = Some(parts);
         // The pool's owner alone gives them back: `Relaxed`.
         self.shared.parts_out.store(false, Ordering::Relaxed);
         Ok(())
@@ -516,6 +548,21 @@ impl CommandPool {
         // The pool's owner alone gives them back: `Relaxed`.
         self.shared.parts_out.store(false, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl CommandPool {
+    /// The sets of parts made for the pool so far.
+    pub(crate) fn sets_made(&self) -> usize {
+        self.shared.sets_made.load(Ordering::Relaxed)
+    }
+
+    /// The address of the set of parts at home, if any, for the tests that follow it home.
+    pub(crate) fn parts_address(&self) -> Option<usize> {
+        self.spare
+            .as_deref()
+            .map(|parts| core::ptr::from_ref(parts).addr())
     }
 }
 
@@ -542,18 +589,61 @@ pub struct NativeBatch {
     parts: Box<BatchParts>,
 }
 
-/// The parts of a submitted batch, given back to its pool.
+/// The parts of a submitted batch, given back to its pool by [`CommandPool::recycle`]. Let go, or
+/// refused by another pool, it sends its parts home by its pool's box: never let go while the pool
+/// lives (`docs/design/gpu.md` §3.10).
 #[derive(Debug)]
 pub struct SpentBatch {
-    parts: Box<BatchParts>,
+    /// Its parts, taken by `recycle` or by its death alone.
+    parts: Option<Box<BatchParts>>,
+}
+
+impl Drop for SpentBatch {
+    /// Its parts go home by their pool's box, then the flag of the parts drops, last: `Release`,
+    /// so that the push happens before the pool, which reads the flag with `Acquire` before it
+    /// takes from the box, sees it down. The pool dead, they die alone (P4). On the thread that
+    /// lets it go, eight atomic operations, three of them read-modify-writes: the weak reference
+    /// raised (a read, a compare-and-swap), the push (two reads, a compare-and-swap, a store), the
+    /// flag (a store), the reference given back (a decrement). No allocation, no lock.
+    fn drop(&mut self) {
+        let Some(parts) = self.parts.take() else {
+            return;
+        };
+        let Some(pool) = parts.lease.upgrade() else {
+            return;
+        };
+        // Never full: the pool has one set of parts. Were it, the parts would die alone.
+        if let Err(parts) = pool.returned.push(parts) {
+            drop(parts);
+        }
+        pool.parts_out.store(false, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
 impl SpentBatch {
+    /// The parts of the batch, for its test helpers.
+    fn held(&self) -> &BatchParts {
+        match &self.parts {
+            Some(parts) => parts,
+            None => panic!("a spent batch holds its parts until it dies"),
+        }
+    }
+
+    /// The address of the set of parts of the batch, for the tests that follow it home.
+    pub(crate) fn parts_address(&self) -> usize {
+        core::ptr::from_ref(self.held()).addr()
+    }
+
+    /// Whether the pool of the batch's parts is alive.
+    pub(crate) fn pool_alive(&self) -> bool {
+        self.held().lease.strong_count() > 0
+    }
+
     /// Under Metal 3, whether the command buffer of the batch and, if any, the one of its waits
     /// retain what they name (`retainedReferences`); `None` under Metal 4.
     pub(crate) fn metal3_retains(&self) -> Option<(bool, Option<bool>)> {
-        match &self.parts.native.parts {
+        match &self.held().native.parts {
             Parts::Metal4 { .. } => None,
             Parts::Metal3 {
                 buffer,
@@ -573,7 +663,7 @@ impl SpentBatch {
     pub(crate) fn watch(&self) -> Vec<objc2::rc::Weak<objc2::runtime::AnyObject>> {
         use objc2::rc::Weak;
         use objc2::runtime::AnyObject;
-        match &self.parts.native.parts {
+        match &self.held().native.parts {
             Parts::Metal4 {
                 allocator, buffer, ..
             } => {
@@ -1544,6 +1634,9 @@ impl BridgeDevice {
             shared: Arc::new(PoolShared {
                 parts_out: AtomicBool::new(false),
                 event,
+                returned: ArrayQueue::new(PARTS_PER_POOL),
+                #[cfg(test)]
+                sets_made: core::sync::atomic::AtomicUsize::new(0),
             }),
             spare: None,
         })
@@ -1559,10 +1652,12 @@ impl BridgeDevice {
     }
 
     /// Opens a batch in `pool` (F15): refused while its parts are out (a batch of the pool open,
-    /// or submitted and its parts not given back by [`CommandPool::recycle`]), or while the GPU
-    /// has not reached the last value its parts signaled (P38: the allocator is reset only
-    /// then; the worker takes a spare pool instead, without waiting). No wait is given here: the
-    /// waits of a submission are given to [`BridgeDevice::submit`] (P74).
+    /// or submitted and its parts neither given back by [`CommandPool::recycle`] nor come home by
+    /// its box), or while the GPU has not reached the last value its parts signaled (P38: the
+    /// allocator is reset only then; the worker takes a spare pool instead, without waiting). The
+    /// flag is read first, then the box: a pool never makes a second set of parts while its own
+    /// come home. No wait is given here: the waits of a submission are given to
+    /// [`BridgeDevice::submit`] (P74).
     ///
     /// Cost on the path of an image: one atomic read of the pool, one message to its event, the
     /// guard's three atomic operations; under Metal 4, the allocator's reset and the command
@@ -1577,16 +1672,17 @@ impl BridgeDevice {
             if pool.device != self.id() {
                 return Err(BridgeError::WrongDevice);
             }
-            // `Acquire`: pairs with the `Release` of the death of parts that were out, on another
-            // thread.
+            // `Acquire`: pairs with the `Release` of the return or the death of parts that were
+            // out, on another thread.
             if pool.shared.parts_out.load(Ordering::Acquire) {
                 return Err(BridgeError::PoolBusy);
             }
+            pool.take_returned();
             let mut parts = match pool.spare.take() {
                 Some(parts) => parts,
                 None => self.new_batch_parts(pool)?,
             };
-            if !pool.shared.reached(parts.value) {
+            if !parts.reached() {
                 pool.spare = Some(parts);
                 return Err(BridgeError::PoolBusy);
             }
@@ -1607,13 +1703,15 @@ impl BridgeDevice {
         })
     }
 
-    /// The parts of the batches of `pool`, made at its first opening, or again once a batch took
-    /// them away for good (thrown away, or never given back). Off the image: it allocates. What
+    /// The parts of the batches of `pool`, made at its first opening, or again once a batch open
+    /// was let go with them (a fault). Off the image: it allocates. What
     /// Metal gives to be released later (the array of the attachments, the attachment) goes in
     /// the pool of the opening that makes them (P181). The command buffer of Metal 3 is made at
     /// each opening, not here.
     fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
         let parts = self.new_parts(pool.queue)?;
+        #[cfg(test)]
+        pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
             queue: pool.queue,
             native: BatchNative {
@@ -1629,7 +1727,8 @@ impl BridgeDevice {
                 refuse_next_encoder: false,
             },
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
-            lease: Arc::clone(&pool.shared),
+            lease: Arc::downgrade(&pool.shared),
+            event: Retained::clone(&pool.shared.event),
             epochs: Some(Arc::clone(self.epochs())),
             open: false,
             value: NOTHING_SUBMITTED,
@@ -1768,7 +1867,7 @@ impl BridgeDevice {
                 parts.submitted(signaled);
                 // The guard closes after the value is recorded (§3.12 point 3).
                 parts.epochs = guard.close();
-                spent.push(SpentBatch { parts });
+                spent.push(SpentBatch { parts: Some(parts) });
             }
             Ok(signaled)
         })
