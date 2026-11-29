@@ -413,7 +413,8 @@ A deadline already set keeps its step if the rate changes later; a deadline that
 steps a sleeping track skipped is served at the first step played. Under a variable step, whose
 steps are known only as they come, a span of simulated time is not turned into a step: its
 instant is kept, and the system runs at the first step whose start reaches it, neither before
-nor later.
+nor later. A run that asks both a step and a span of time is called back at the first of the
+two that comes.
 
 A system runs at least once, the first time.
 

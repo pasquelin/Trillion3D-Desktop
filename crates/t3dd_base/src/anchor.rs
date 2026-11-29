@@ -78,14 +78,19 @@ pub fn tick_at(anchor: RateAnchor, at: SimInstant) -> TickIndex {
 #[inline]
 pub fn tick_after_duration(anchor: RateAnchor, tick: TickIndex, duration_ns: u64) -> TickIndex {
     let at = tick_start(anchor, tick).0.saturating_add(duration_ns);
-    // The step after the last one that starts strictly before `at`; the anchor's own step when
-    // `at` is its instant (the start of `tick` is never before it).
-    let first = if at > anchor.instant.0 {
-        TickIndex(tick_at(anchor, SimInstant(at - 1)).0.saturating_add(1))
+    first_tick_from(anchor, SimInstant(at)).max(TickIndex(tick.0.saturating_add(1)))
+}
+
+/// The first step that starts at or after `at`: the step after the last one that starts
+/// strictly before it, the anchor's own step for an instant at or before the anchor's. In
+/// integers, exact.
+#[inline]
+pub fn first_tick_from(anchor: RateAnchor, at: SimInstant) -> TickIndex {
+    if at.0 > anchor.instant.0 {
+        TickIndex(tick_at(anchor, SimInstant(at.0 - 1)).0.saturating_add(1))
     } else {
         anchor.tick
-    };
-    first.max(TickIndex(tick.0.saturating_add(1)))
+    }
 }
 
 #[cfg(test)]

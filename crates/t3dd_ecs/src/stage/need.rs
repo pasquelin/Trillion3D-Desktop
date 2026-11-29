@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{SimInstant, TickIndex, tick_after_duration};
+use t3dd_base::{TickIndex, tick_after_duration};
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::step::RunVersions;
@@ -101,7 +101,7 @@ pub struct NeedBuild<'s> {
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
     pub(crate) readers: EventReaders,
-    pub(crate) deadline: Option<Arc<AtomicU64>>,
+    pub(crate) deadline: Option<Arc<DeadlineCell>>,
     /// Whether the node runs as one task over all its blocks.
     pub(crate) single_task: bool,
 }
@@ -540,11 +540,11 @@ impl<'w> SystemNeed for Random<'w> {
 /// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
 /// once. A system run alone reads the step of the last step its track opened. A run that does
-/// not ask again has no deadline; the earliest asked in a run holds, but for a step and a
-/// duration asked in one run under a variable step, which cannot be told apart before the
-/// steps are played: the step holds.
+/// not ask again has no deadline; the earliest asked in a run holds. Under a variable step a
+/// step and a duration asked in one run are both kept, and the system runs at the first of the
+/// two that comes.
 pub struct WakeAt<'w> {
-    cell: &'w AtomicU64,
+    cell: &'w DeadlineCell,
     versions: &'w RunVersions,
     now: TickIndex,
 }
@@ -555,10 +555,9 @@ impl WakeAt<'_> {
         self.now
     }
 
-    /// Calls the system back at the step `tick` (past 2⁶³ − 1, at that step).
+    /// Calls the system back at the step `tick`.
     pub fn at(&mut self, tick: TickIndex) {
-        self.cell
-            .fetch_min(tick.0.min(LATEST_TICK), Ordering::AcqRel);
+        self.cell.tick.fetch_min(tick.0, Ordering::AcqRel);
     }
 
     /// Calls the system back `ticks` steps from now. A count of steps changes its meaning with
@@ -574,14 +573,14 @@ impl WakeAt<'_> {
     /// step at every replay); the duration of n steps is `after(n)`, the same duration is the
     /// same instant at every rate, and a deadline set keeps its step if the rate changes after.
     /// At a variable step, whose steps are known only as they come, the instant itself is kept,
-    /// and each later step compares its own instant with it. A world no track ever stepped
-    /// knows no rate: the next step, so that the call back is never missed.
+    /// and each later step compares its own instant with it; the first fixed step turns it into
+    /// a step. A world no track ever stepped knows no rate: the next step, so that the call back
+    /// is never missed.
     pub fn after_duration(&mut self, duration_ns: u64) {
         if let Some(start) = self.versions.variable_start(self.now) {
             // Never at this step: one nanosecond past its start at least.
             let at = start.0.saturating_add(duration_ns.max(1));
-            self.cell
-                .fetch_min(instant_word(SimInstant(at)), Ordering::AcqRel);
+            self.cell.instant.fetch_min(at, Ordering::AcqRel);
             return;
         }
         let tick = match self.versions.anchor() {
@@ -592,69 +591,95 @@ impl WakeAt<'_> {
     }
 }
 
-/// Fixed (structure): no deadline, the cell of a system that asked nothing: a word no step
-/// and no instant reaches.
+/// Fixed (structure): no deadline, a word of a cell of deadline that asked nothing: a step and
+/// an instant no track reaches.
 pub(crate) const NO_DEADLINE: u64 = u64::MAX;
 
-/// Fixed (format): the bit of a word of deadline that says it holds an instant of simulated
-/// time, kept under a variable step, rather than a step: the highest. A word of a step is
-/// below it, so that the plan of a fixed step compares numbers as it always did.
-const INSTANT_BIT: u64 = 1 << (u64::BITS - 1);
+/// The cell of the deadline of a system, shared by its node, its parameter and the queue of the
+/// deadlines of its graph: the step asked, and the instant asked under a variable step, each in
+/// its word, `NO_DEADLINE` for none.
+#[derive(Debug)]
+pub struct DeadlineCell {
+    pub(crate) tick: AtomicU64,
+    pub(crate) instant: AtomicU64,
+}
 
-/// Fixed (format): the latest step a word of deadline holds, below the bit of an instant.
-const LATEST_TICK: u64 = INSTANT_BIT - 1;
-
-/// Fixed (format): the latest instant a word of deadline holds, so that the word is never
-/// `NO_DEADLINE`: 2⁶³ − 2 ns, about 292 years.
-const LATEST_INSTANT: u64 = LATEST_TICK - 1;
-
-/// What a cell of deadline holds, when a run asked one.
+/// What a cell of deadline holds, read at once: a step and an instant, `NO_DEADLINE` for none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Deadline {
-    /// A step of the track.
-    Tick(TickIndex),
-    /// An instant of simulated time, asked under a variable step: due at the first step that
-    /// starts at or after it.
-    Instant(SimInstant),
+pub(crate) struct DeadlineWords {
+    pub(crate) tick: u64,
+    pub(crate) instant: u64,
 }
 
-/// The word of deadline of the instant `at`.
-fn instant_word(at: SimInstant) -> u64 {
-    INSTANT_BIT | at.0.min(LATEST_INSTANT)
-}
+impl DeadlineWords {
+    /// No deadline.
+    pub(crate) const NONE: Self = Self {
+        tick: NO_DEADLINE,
+        instant: NO_DEADLINE,
+    };
 
-/// The deadline of the word `word`, if it holds one.
-fn decoded(word: u64) -> Option<Deadline> {
-    if word == NO_DEADLINE {
-        None
-    } else if word & INSTANT_BIT == 0 {
-        Some(Deadline::Tick(TickIndex(word)))
-    } else {
-        Some(Deadline::Instant(SimInstant(word & !INSTANT_BIT)))
+    /// The earliest of each word.
+    #[must_use]
+    pub(crate) fn min(self, other: Self) -> Self {
+        Self {
+            tick: self.tick.min(other.tick),
+            instant: self.instant.min(other.instant),
+        }
+    }
+
+    /// Whether they are reached at the step the world holds, the first of the two that comes:
+    /// the step is compared as a number; an instant, held only under a variable step or until
+    /// the first fixed step after one, is compared with the instant of that step. A world that
+    /// knows no instant calls back.
+    pub(crate) fn reached(self, versions: &RunVersions) -> bool {
+        let tick = versions.tick();
+        self.tick <= tick.0
+            || (self.instant != NO_DEADLINE
+                && versions
+                    .instant_of(tick)
+                    .is_none_or(|now| now.0 >= self.instant))
     }
 }
 
-/// The deadline a cell holds, if a run asked one.
-pub(crate) fn deadline_of(cell: &AtomicU64) -> Option<Deadline> {
-    decoded(cell.load(Ordering::Acquire))
-}
+impl DeadlineCell {
+    /// A cell that holds no deadline.
+    pub(crate) fn new() -> Self {
+        Self {
+            tick: AtomicU64::new(NO_DEADLINE),
+            instant: AtomicU64::new(NO_DEADLINE),
+        }
+    }
 
-/// Whether the word of deadline `word` is reached at the step the world holds. A step is
-/// compared as a number, the one test a fixed step pays; an instant (a variable step) is
-/// compared with the instant of that step. A world that knows no instant calls back.
-pub(crate) fn reached(word: u64, versions: &RunVersions) -> bool {
-    let tick = versions.tick();
-    if word <= tick.0 {
-        return true;
+    /// What it holds: two reads of one line.
+    pub(crate) fn load(&self) -> DeadlineWords {
+        DeadlineWords {
+            tick: self.tick.load(Ordering::Acquire),
+            instant: self.instant.load(Ordering::Acquire),
+        }
     }
-    match decoded(word) {
-        Some(Deadline::Instant(at)) => versions.instant_of(tick).is_none_or(|now| now >= at),
-        Some(Deadline::Tick(_)) | None => false,
+
+    /// It holds `words` now.
+    pub(crate) fn store(&self, words: DeadlineWords) {
+        self.tick.store(words.tick, Ordering::Release);
+        self.instant.store(words.instant, Ordering::Release);
     }
+
+    /// The step it holds, if a run asked one.
+    pub(crate) fn tick(&self) -> Option<TickIndex> {
+        Some(self.tick.load(Ordering::Acquire))
+            .filter(|&tick| tick != NO_DEADLINE)
+            .map(TickIndex)
+    }
+
+    /// Whether it holds an instant, asked under a variable step.
+    pub(crate) fn holds_instant(&self) -> bool {
+        self.instant.load(Ordering::Acquire) != NO_DEADLINE
+    }
+
 }
 
 impl<'w> SystemNeed for WakeAt<'w> {
-    type State = Arc<AtomicU64>;
+    type State = Arc<DeadlineCell>;
     type Item<'a, 'b>
         = WakeAt<'a>
     where
@@ -663,7 +688,7 @@ impl<'w> SystemNeed for WakeAt<'w> {
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
         let cell = need
             .deadline
-            .get_or_insert_with(|| Arc::new(AtomicU64::new(NO_DEADLINE)));
+            .get_or_insert_with(|| Arc::new(DeadlineCell::new()));
         let cell = Arc::clone(cell);
         need.accesses().has_deadline();
         Ok(cell)

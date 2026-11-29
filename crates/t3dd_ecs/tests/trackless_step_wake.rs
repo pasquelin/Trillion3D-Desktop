@@ -277,3 +277,73 @@ fn after_duration_is_exact_in_variable_step() -> Outcome {
     assert_eq!(*locked(&VARIABLE_RUN_TICKS), VARIABLE_RUNS);
     Ok(())
 }
+
+/// The duration of each step of the track of variable step of the test of the first of two
+/// deadlines: 10 ms, under the nominal step.
+const EVEN_STEP_MS: u64 = 10;
+
+/// The steps that track plays.
+const EVEN_STEPS: u64 = 10;
+
+/// The steps a system asks for beside a duration that comes first: far past the track.
+const FAR_STEPS: u32 = 600;
+
+/// The duration that comes before the far step: the step that starts at 50 ms, step 5.
+const NEAR_WAIT_NS: u64 = 50 * NS_PER_MS;
+
+/// The steps a system asks for beside a duration that comes after them.
+const NEAR_STEPS: u32 = 2;
+
+/// The duration that comes after the near step: past the track.
+const FAR_WAIT_NS: u64 = NS_PER_SECOND;
+
+/// The steps `duration_first` and `step_first` ran at.
+static DURATION_FIRST_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static STEP_FIRST_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At its first run, asks a far step, then a near duration.
+#[system(module = "trackless")]
+fn duration_first(mut wake: WakeAt<'_>) {
+    locked(&DURATION_FIRST_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after(FAR_STEPS);
+        wake.after_duration(NEAR_WAIT_NS);
+    }
+}
+
+/// At its first run, asks a far duration, then a near step.
+#[system(module = "trackless")]
+fn step_first(mut wake: WakeAt<'_>) {
+    locked(&STEP_FIRST_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(FAR_WAIT_NS);
+        wake.after(NEAR_STEPS);
+    }
+}
+
+/// Under a variable step, a system that asks a step and a duration in one run runs at the first
+/// of the two that comes, whichever it asked first: the duration before the step, the step
+/// before the duration.
+#[test]
+fn a_step_and_a_duration_wake_at_the_first_of_the_two() -> Outcome {
+    let mut world = test_world()?;
+    for tick in 0..=EVEN_STEPS {
+        let start = tick * EVEN_STEP_MS * NS_PER_MS;
+        let anchor = RateAnchor {
+            tick: TickIndex(tick),
+            instant: SimInstant(start),
+            rate: NOMINAL_RATE,
+        };
+        let time = StepTime {
+            tick: TickIndex(tick),
+            anchor,
+            variable_step: true,
+        };
+        track_step(&mut world, time)?;
+        world.run(&DURATION_FIRST)?;
+        world.run(&STEP_FIRST)?;
+    }
+    assert_eq!(*locked(&DURATION_FIRST_RUNS), [0, 5]);
+    assert_eq!(*locked(&STEP_FIRST_RUNS), [0, u64::from(NEAR_STEPS)]);
+    Ok(())
+}

@@ -36,7 +36,9 @@ mod timecode;
 mod units;
 mod wall;
 
-pub use anchor::{RateAnchor, SimInstant, tick_after_duration, tick_at, tick_start};
+pub use anchor::{
+    RateAnchor, SimInstant, first_tick_from, tick_after_duration, tick_at, tick_start,
+};
 pub use args::{
     ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS,
     EncodeArg, EncodedArgs, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,

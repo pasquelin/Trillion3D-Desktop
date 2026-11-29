@@ -23,7 +23,7 @@ use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
-use crate::stage::{Deadline, deadline_of};
+use crate::stage::{DeadlineCell, DeadlineWords};
 use crate::storage::Stores;
 
 /// The time of the step a world plays, given by its track when the step opens
@@ -142,7 +142,7 @@ impl<T: Default> PerGraph<T> {
 
 /// What a node of a graph brings to the tables of its world when the graph is prepared: its
 /// rank, the types it writes, and the cell of its deadline if it asks to be called back.
-pub(crate) type PreparedNode<'a> = (NodeRank, &'a [ComponentKey], Option<&'a Arc<AtomicU64>>);
+pub(crate) type PreparedNode<'a> = (NodeRank, &'a [ComponentKey], Option<&'a Arc<DeadlineCell>>);
 
 /// The types each node of each graph of the world writes, and the cells of the deadlines of
 /// its systems: one table per graph prepared.
@@ -204,7 +204,7 @@ struct GraphWrites {
     keys: Vec<ComponentKey>,
     /// The cell of the deadline of each system of the graph that asks to be called back, with
     /// its rank: the queue of the deadlines, one cell per such system, shared with its node.
-    deadlines: Vec<(usize, Arc<AtomicU64>)>,
+    deadlines: Vec<(usize, Arc<DeadlineCell>)>,
 }
 
 impl GraphWrites {
@@ -279,11 +279,11 @@ pub(crate) struct NodeRewind {
     /// Registered with its world, once.
     registered: AtomicBool,
     /// The cell of the deadline, for a node that asks to be called back.
-    deadline: Option<Arc<AtomicU64>>,
+    deadline: Option<Arc<DeadlineCell>>,
     /// The version of the last plan of a node with a deadline; `u64::MAX` before the first.
     planned: AtomicU64,
     /// The deadline before that plan: the one copy, given back by the world or by the node.
-    deadline_before: AtomicU64,
+    deadline_before: DeadlineCell,
     /// What each inbox of the node keeps of its reader at a run.
     readers: Box<[Arc<KeptReader>]>,
 }
@@ -291,7 +291,10 @@ pub(crate) struct NodeRewind {
 impl NodeRewind {
     /// The rewind of a node, with the cell of its deadline if it has one and what its
     /// inboxes keep of their readers.
-    pub(crate) fn new(deadline: Option<Arc<AtomicU64>>, readers: Box<[Arc<KeptReader>]>) -> Self {
+    pub(crate) fn new(
+        deadline: Option<Arc<DeadlineCell>>,
+        readers: Box<[Arc<KeptReader>]>,
+    ) -> Self {
         Self {
             pending: AtomicBool::new(false),
             start: AtomicU64::new(0),
@@ -299,7 +302,7 @@ impl NodeRewind {
             registered: AtomicBool::new(false),
             deadline,
             planned: AtomicU64::new(u64::MAX),
-            deadline_before: AtomicU64::new(0),
+            deadline_before: DeadlineCell::new(),
             readers,
         }
     }
@@ -319,8 +322,8 @@ impl NodeRewind {
 
     /// A plan of a node with a deadline at `version`, the deadline before it `before`: what
     /// the world takes back at once if the step is abandoned. Only for such a node.
-    pub(crate) fn planned_with_deadline(&self, version: u64, before: u64) {
-        self.deadline_before.store(before, Ordering::Release);
+    pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords) {
+        self.deadline_before.store(before);
         self.planned.store(version, Ordering::Release);
     }
 
@@ -332,10 +335,7 @@ impl NodeRewind {
             && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
         {
             self.planned.store(u64::MAX, Ordering::Release);
-            cell.store(
-                self.deadline_before.load(Ordering::Acquire),
-                Ordering::Release,
-            );
+            cell.store(self.deadline_before.load());
         }
         for reader in &self.readers {
             reader.give_back(step, events);
@@ -557,10 +557,13 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
-            .filter_map(|(_, cell)| deadline_of(cell))
-            .map(|deadline| match deadline {
-                Deadline::Tick(tick) => tick,
-                Deadline::Instant(_) => next,
+            .filter_map(|(_, cell)| {
+                let tick = cell.tick();
+                if cell.holds_instant() {
+                    Some(tick.map_or(next, |tick| tick.min(next)))
+                } else {
+                    tick
+                }
             })
             .min()
     }

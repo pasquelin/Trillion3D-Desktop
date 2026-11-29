@@ -4,7 +4,7 @@
 //! the tables of the types and resources each node writes, kept per graph, which the step's
 //! write summary reads, and the cells of the deadlines of its systems (`World::next_deadline`).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
@@ -19,6 +19,7 @@ use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
 use crate::stage::access::AccessKey;
 use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
+use crate::stage::need::DeadlineCell;
 use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
@@ -51,7 +52,7 @@ struct GraphEntry {
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
     readers: Vec<ReaderRequest>,
-    deadline: Option<Arc<AtomicU64>>,
+    deadline: Option<Arc<DeadlineCell>>,
 }
 
 /// The systems of one graph, gathered by its compiler without the world (`add` for each
@@ -238,7 +239,7 @@ impl GraphSystems {
 
 impl BuiltSystem {
     /// The cell of the deadline of a parallel system that asks to be called back.
-    fn deadline_cell(&self) -> Result<Arc<AtomicU64>, EcsError> {
+    fn deadline_cell(&self) -> Result<Arc<DeadlineCell>, EcsError> {
         match &self.node {
             StageNode::Parallel(node) => node.deadline_cell().ok_or(EcsError::NodeNotBound),
             StageNode::Exclusive(_) => Err(EcsError::NodeNotBound),
