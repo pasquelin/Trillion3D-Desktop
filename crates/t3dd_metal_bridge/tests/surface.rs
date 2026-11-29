@@ -36,7 +36,7 @@ mod apple {
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
     use objc2_app_kit::{NSScreen, NSView};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer, CATransaction};
+    use objc2_quartz_core::{CACurrentMediaTime, CAEDRMetadata, CAMetalLayer, CATransaction};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool, Cut,
@@ -136,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 24] = [
+    const TESTS: [Test; 25] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -176,6 +176,11 @@ mod apple {
             name: "image_of_a_reformatted_layer_is_presented",
             allocation: false,
             body: image_of_a_reformatted_layer_is_presented,
+        },
+        Test {
+            name: "late_present_thread_takes_the_newest_link_update",
+            allocation: false,
+            body: late_present_thread_takes_the_newest_link_update,
         },
         Test {
             name: "layer_frame_changes_without_animation",
@@ -1137,6 +1142,43 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
+    /// `late_present_thread_takes_the_newest_link_update` (§3.20, "le puits"): updates of the link
+    /// come while the thread of presentation reads none, more of them than the images in flight;
+    /// each replaced the one before, counted, and the one the thread then takes is the newest:
+    /// shown after now, where the oldest would have been shown already.
+    fn late_present_thread_takes_the_newest_link_update(main: MainThreadMarker) -> Ran {
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        // Past the images in flight, the oldest update is shown before now.
+        let late = u64::from(LINK.latency_frames) + 2;
+        run_until(
+            || {
+                made.surface
+                    .as_ref()
+                    .is_some_and(|surface| surface.counters().link_replaced >= late)
+            },
+            "updates replaced while none is read",
+        )?;
+        let now = CACurrentMediaTime();
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let update = some(surface.link_update(), "the newest update")?;
+        check(
+            update.target_display >= now,
+            "the update taken is the newest, shown after now",
+        )?;
+        must(control.set_paused(true, main), "the link paused")?;
+        Ok(Outcome::Passed)
+    }
+
     /// `layer_frame_changes_without_animation` (§3.20): a resize of the layer leaves no animation
     /// on it, and no transaction open: the next change of a property of a layer outside any
     /// transaction of its own is animated as before.
@@ -1346,7 +1388,7 @@ mod apple {
             || {
                 made.surface
                     .as_ref()
-                    .is_some_and(|surface| surface.counters().link_refused > 0)
+                    .is_some_and(|surface| surface.counters().link_replaced > 0)
             },
             "an image waiting in the sink",
         )?;
@@ -1621,7 +1663,7 @@ mod apple {
         let refused_more = |surface: &Option<BridgeSurface>, before: u64| {
             surface
                 .as_ref()
-                .is_some_and(|surface| surface.counters().link_refused > before)
+                .is_some_and(|surface| surface.counters().link_replaced > before)
         };
         // A link serves images only while few of them are out: counted from the first update of
         // a fresh link, a deposit, then a refusal with the sink full, then the deposit taken by

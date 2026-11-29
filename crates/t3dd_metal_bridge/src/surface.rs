@@ -96,8 +96,8 @@ const LAYER_FORMATS: [TextureFormat; 2] = [TextureFormat::Bgra8Unorm, TextureFor
 const RESIZE_WITH_PARENT: NSAutoresizingMaskOptions =
     NSAutoresizingMaskOptions::ViewWidthSizable.union(NSAutoresizingMaskOptions::ViewHeightSizable);
 
-/// Fixed (structure): the places of the sink of a display link: one, the image of the newest
-/// update (§3.20 demand 2, "le puits").
+/// Fixed (structure): the places of the sink of a display link: one, the newest alone (§3.20,
+/// "le puits"): an update replaces the one before, let go and counted.
 const SINK_PLACES: usize = 1;
 
 /// The marker of the main thread, or a refusal by its name off it (`gpu.not_main_thread`, P154):
@@ -250,9 +250,9 @@ pub struct SurfaceCounters {
     pub last_acquire_wait_ns: u64,
     /// Presentations aimed at a time already past, presented at once (P158).
     pub past_times: u64,
-    /// Images of the link let go without presentation: the sink's place taken, or a newer update
-    /// taken by `link_update` (P157).
-    pub link_refused: u64,
+    /// Images of the link let go without presentation, each replaced by a newer one: in the sink,
+    /// or held after `link_update` (P157).
+    pub link_replaced: u64,
     /// Calls of the delegate of the link off the main thread (P189).
     pub delegate_off_main: u64,
     /// Images presented and never shown, a later image shown first (P149, `Replaced`).
@@ -377,8 +377,8 @@ pub(crate) struct SurfaceShared {
     /// nothing more, and the end asked of the main queue, or a call of the boundary on the main
     /// thread before it, ends the entry (`Acquire`).
     finished: AtomicBool,
-    /// Images of the link let go without presentation.
-    refused: AtomicU64,
+    /// Images of the link let go without presentation, replaced by newer ones.
+    replaced: AtomicU64,
     /// Raised by `display_link`, never lowered while the surface lives (P158).
     linked: AtomicBool,
     /// The presentations aimed at a time accepted and not yet given to the API (P158): from
@@ -412,7 +412,7 @@ impl SurfaceShared {
     fn new(returns: usize, keep_presented: bool) -> Self {
         Self {
             finished: AtomicBool::new(false),
-            refused: AtomicU64::new(0),
+            replaced: AtomicU64::new(0),
             linked: AtomicBool::new(false),
             timed: AtomicU64::new(0),
             delegate_off_main: AtomicU64::new(0),
@@ -508,7 +508,7 @@ struct LinkImage {
 /// What the delegate of a link holds: `Sync` values alone (P189).
 struct LinkIvars {
     shared: Arc<SurfaceShared>,
-    sink: SyncSender<LinkImage>,
+    sink: Arc<ArrayQueue<LinkImage>>,
     /// The thread of presentation, woken after every update (§3.20).
     wake: Thread,
 }
@@ -555,13 +555,13 @@ impl LinkDelegate {
     }
 
     /// One update of the link (§3.20, "le délégué"): in a pool of its own (P181), the flag
-    /// "finished" read (raised: nothing more); the image and its two times given to the sink, or
-    /// the image counted and let go if its place is taken; then the thread of presentation woken,
-    /// in both cases (§3.20). No allocation (the place of the channel is reserved at
-    /// its making), no lock (the channel takes one only while a thread waits on it, which none
-    /// ever does here; `unpark` is an atomic swap, and a signal of a semaphore when the thread
-    /// sleeps: read in the source of the standard library, not a contract), no wait (`try_send`),
-    /// no touch of the table, no code of the caller.
+    /// "finished" read (raised: nothing more); the image and its two times put in the sink, where
+    /// they replace an update not taken, whose image is let go here, in the pool, and counted;
+    /// then the thread of presentation woken (§3.20). No allocation (the place of the sink is
+    /// reserved at its making), no lock (`force_push` is compare-and-swaps, read in the source of
+    /// `crossbeam-queue` 0.3.14, not a contract; `unpark` is an atomic swap, and a signal of a
+    /// semaphore when the thread sleeps: read in the source of the standard library, not a
+    /// contract), no wait, no touch of the table, no code of the caller.
     fn deliver(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
         crate::autorelease::per_call(|| {
             let ivars = self.ivars();
@@ -584,10 +584,11 @@ impl LinkDelegate {
                     target_display: update.targetPresentationTimestamp(),
                 },
             };
-            if ivars.sink.try_send(image).is_err() {
-                ivars.shared.refused.fetch_add(1, Ordering::Relaxed);
+            if let Some(older) = ivars.sink.force_push(image) {
+                drop(older);
+                ivars.shared.replaced.fetch_add(1, Ordering::Relaxed);
             }
-            // After the deposit: what `try_send` wrote is seen after the `park` this ends.
+            // After the deposit: what `force_push` wrote is seen after the `park` this ends.
             ivars.wake.unpark();
         });
     }
@@ -899,9 +900,9 @@ pub struct BridgeSurface {
     /// Where an image acquired and not presented comes back to, held (P150), with its generation.
     home: SyncSender<HeldImage>,
     held: Receiver<HeldImage>,
-    /// The receiving side of the sink of its link, if it has one: a live link, as long as the
+    /// The sink of its link, if it has one, shared with the delegate: a live link, as long as the
     /// surface lives (a second link ends the first one only).
-    sink: Option<Receiver<LinkImage>>,
+    sink: Option<Arc<ArrayQueue<LinkImage>>>,
     /// The image of the newest update taken by `link_update`, held for `acquire`, with the time
     /// the system expects it to show.
     link_image: Option<LinkImage>,
@@ -1196,7 +1197,7 @@ impl BridgeSurface {
             acquire_expired: self.acquisitions.expired,
             last_acquire_wait_ns: self.acquisitions.last_wait_ns,
             past_times: self.shared.past_times.load(Ordering::Relaxed),
-            link_refused: self.shared.refused.load(Ordering::Relaxed),
+            link_replaced: self.shared.replaced.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
             skipped: times.skipped,
             times_overwritten: times.overwritten,
@@ -1298,7 +1299,7 @@ impl BridgeSurface {
         self.link_image = None;
         while self.held.try_recv().is_ok() {}
         if let Some(sink) = &self.sink {
-            while sink.try_recv().is_ok() {}
+            while sink.pop().is_some() {}
         }
     }
 
@@ -1329,9 +1330,9 @@ impl BridgeSurface {
     /// Makes the display link of the layer, on the main thread (F21 `display_link`; P154 to
     /// P156): its description within the bounds of P155 (`gpu.surface.link_out_of_bounds`); the
     /// link made on this surface's layer, its delegate made once with it, its latency and range
-    /// set, posed on the run loop of the main thread in the common modes; the sink a channel of
-    /// one place, whose sending side the delegate holds with the thread of `sink` to wake, and
-    /// whose receiving side the surface holds. A second call ends the first link: the controls of
+    /// set, posed on the run loop of the main thread in the common modes; the sink a queue of one
+    /// place, where the newest update replaces the one before, shared by the delegate, which
+    /// holds the thread of `sink` to wake, and by the surface. A second call ends the first link: the controls of
     /// the first are refused after. In a pool of its own (P181). Off the image: it allocates.
     pub fn display_link(
         &mut self,
@@ -1362,12 +1363,12 @@ impl BridgeSurface {
             }
             return Err(BridgeError::TargetTimeWithLink);
         }
-        let (sending, receiving) = sync_channel(SINK_PLACES);
+        let shared_sink = Arc::new(ArrayQueue::new(SINK_PLACES));
         let delegate = LinkDelegate::made(
             main,
             LinkIvars {
                 shared: Arc::clone(&self.shared),
-                sink: sending,
+                sink: Arc::clone(&shared_sink),
                 wake: sink.wake,
             },
         );
@@ -1408,24 +1409,24 @@ impl BridgeSurface {
             before.end();
         }
 
-        self.sink = Some(receiving);
+        self.sink = Some(shared_sink);
         self.link_image = None;
         Ok(DisplayLinkControl { rank, generation })
     }
 
     /// The newest update of the link, on the thread of presentation (F21 `link_update`; §3.20):
     /// taken from the sink, never waiting; its image is held by the surface for `acquire`, and
-    /// replaces one held before, let go without presentation and counted (P157).
+    /// replaces one held before, let go without presentation and counted (`link_replaced`, P157).
     /// `None` without a link, or with no update since the last.
     ///
     /// Cost: the reading of the images presented (`read_presented`), one receive on the sink. No
     /// allocation.
     pub fn link_update(&mut self) -> Option<LinkUpdate> {
         self.read_presented();
-        let newest = self.sink.as_ref()?.try_recv().ok()?;
+        let newest = self.sink.as_ref()?.pop()?;
         let update = newest.update;
         if self.link_image.replace(newest).is_some() {
-            self.shared.refused.fetch_add(1, Ordering::Relaxed);
+            self.shared.replaced.fetch_add(1, Ordering::Relaxed);
         }
         Some(update)
     }
@@ -1457,7 +1458,7 @@ impl BridgeSurface {
                 Some(sink) => self
                     .link_image
                     .take()
-                    .or_else(|| sink.try_recv().ok())
+                    .or_else(|| sink.pop())
                     .map(|newest| (newest.image, Some(newest.update.target_display))),
                 None => {
                     let began = CACurrentMediaTime();
