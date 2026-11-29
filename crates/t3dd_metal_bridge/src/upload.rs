@@ -262,8 +262,8 @@ mod tests {
     /// `upload_slices_never_overlap` (P190): threads take slices of one region at once and fill
     /// each with their own byte; every slice is inside the region, aligned, and apart from every
     /// other; past the region, the slice is refused with what is left, and the
-    /// position does not move. A ring not marked, or of memory the processor does not see, is
-    /// refused. On each path.
+    /// position does not move. A ring not marked, or of memory the processor does not see or
+    /// write (`Device`, `Readback`), is refused. On each path.
     #[test]
     fn upload_slices_never_overlap() {
         for (adapter, api) in paths() {
@@ -277,6 +277,17 @@ mod tests {
                 device.create_upload_ring(&unmarked, REGIONS).err(),
                 Some(BridgeError::UsageMismatch)
             );
+            for unseen in [MemoryKind::Device, MemoryKind::Readback] {
+                let unseen = BufferDesc {
+                    kind: unseen,
+                    ..ring_desc()
+                };
+                assert_eq!(
+                    device.create_upload_ring(&unseen, REGIONS).err(),
+                    Some(BridgeError::UsageMismatch),
+                    "{api:?}: a ring the processor does not write is refused"
+                );
+            }
             let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
             let region = 1;
             let sizes = [3, 16, 40, 1];
