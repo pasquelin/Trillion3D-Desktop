@@ -311,9 +311,9 @@ impl SettingsRegistry {
         into.append(&mut self.pass.users_posed);
     }
 
-    /// Moves into `into` the values that began to wait or changed while they wait (`true`), or
-    /// ended to wait (`false`), for the reload of their target since the last call; a reload
-    /// that applies them says it apart.
+    /// Moves into `into` the values that began to wait, changed while they wait, or ended to
+    /// wait for the reload of their target (`WaitStep`) since the last call; a reload that
+    /// applies them says it apart.
     pub(crate) fn take_waits(&mut self, into: &mut Vec<Wait>) {
         into.append(&mut self.pass.waits);
     }

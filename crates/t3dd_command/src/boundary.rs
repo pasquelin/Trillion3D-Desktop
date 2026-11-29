@@ -2055,14 +2055,14 @@ impl<'w> ServicePass<'w> {
     /// Whether one more element may begin: never while its answer would find no place
     /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
     /// so that each pass moves on, and the others while the budget of the lot lasts. The end of
-    /// the budget is read from the first element begun: a pass where nothing begins reads no
-    /// clock.
+    /// the budget is read from the first element begun: a pass where nothing begins, or a pass
+    /// without a budget, reads no clock.
     fn may_begin(&mut self) -> bool {
         if !self.has_room() {
             return false;
         }
         if self.begun {
-            if self.registry.clock.now() >= self.deadline {
+            if self.budget.is_some() && self.registry.clock.now() >= self.deadline {
                 self.refused_by_room = false;
                 return false;
             }
