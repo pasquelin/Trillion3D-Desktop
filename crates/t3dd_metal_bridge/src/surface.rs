@@ -64,6 +64,7 @@ use objc2_metal::{MTL4CommandQueue, MTLDrawable, MTLTexture};
 use objc2_quartz_core::{
     CACurrentMediaTime, CAEDRMetadata, CAFrameRateRange, CAMetalDisplayLink,
     CAMetalDisplayLinkDelegate, CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
+    CATransaction,
 };
 #[cfg(not(target_os = "macos"))]
 use objc2_ui_kit::UIView;
@@ -647,10 +648,20 @@ impl Host {
     }
 
     /// Sets the frame of the host to the bounds of its parent, and gives the scale of the layer
-    /// for `width` pixels across (UIKit), on the main thread. AppKit: refused, nothing changed,
-    /// once the view received is gone (`gpu.surface.window_unavailable`, its weak reference no
-    /// longer loads).
+    /// for `width` pixels across (UIKit), on the main thread, in a transaction of Core Animation
+    /// without actions: the frame and the scale change at once, never animated (§3.20). AppKit:
+    /// refused, nothing changed, once the view received is gone
+    /// (`gpu.surface.window_unavailable`, its weak reference no longer loads).
     fn fit(&self, width: u32) -> Result<(), BridgeError> {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        let fitted = self.fit_now(width);
+        CATransaction::commit();
+        fitted
+    }
+
+    /// [`Host::fit`], inside its transaction.
+    fn fit_now(&self, width: u32) -> Result<(), BridgeError> {
         match self {
             #[cfg(target_os = "macos")]
             Self::ChildView { child, parent } => {

@@ -36,7 +36,7 @@ mod apple {
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
     use objc2_app_kit::{NSScreen, NSView};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer};
+    use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer, CATransaction};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool, Cut,
@@ -136,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 23] = [
+    const TESTS: [Test; 24] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -176,6 +176,11 @@ mod apple {
             name: "image_of_a_reformatted_layer_is_presented",
             allocation: false,
             body: image_of_a_reformatted_layer_is_presented,
+        },
+        Test {
+            name: "layer_frame_changes_without_animation",
+            allocation: false,
+            body: layer_frame_changes_without_animation,
         },
         Test {
             name: "color_space_change_clears_hdr_metadata",
@@ -1129,6 +1134,27 @@ mod apple {
                 )?;
             }
         }
+        Ok(Outcome::Passed)
+    }
+
+    /// `layer_frame_changes_without_animation` (§3.20): a resize of the layer leaves no animation
+    /// on it, and no transaction open: the next change of a property of a layer outside any
+    /// transaction of its own is animated as before.
+    fn layer_frame_changes_without_animation(main: MainThreadMarker) -> Ran {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        must(surface.resize_layer(LARGER, main), "the layer resized")?;
+        check(
+            layer.animationKeys().is_none(),
+            "no animation on the layer resized",
+        )?;
+        check(
+            !CATransaction::disableActions(),
+            "the transaction of the resize is closed",
+        )?;
         Ok(Outcome::Passed)
     }
 

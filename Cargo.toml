@@ -230,7 +230,9 @@ arc-swap = "1.9.5"
 # its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
 # extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
 # its rates (amendment 3, line 1); the clock of Core Animation (`CABase`, `CACurrentMediaTime`:
-# P158, and the wait of an acquisition; amendment 5, lines 7 and 8).
+# P158, and the wait of an acquisition; amendment 5, lines 7 and 8); the transaction without
+# actions in which the frame and the scale of the layer change (`CATransaction`; amendment 8,
+# line 11).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "std",
     "CALayer",
@@ -239,6 +241,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "CAMetalDisplayLink",
     "CAFrameRateRange",
     "CABase",
+    "CATransaction",
     "objc2-metal",
     "objc2-core-foundation",
 ] }
