@@ -1,13 +1,16 @@
 //! The host of the modules: the order of the start and of the stop, a start that fails, the
 //! switches asked by the commands, what a stop leaves, the trim.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    Fault, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present, scheduler, world,
+    Fault, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present, remove_nothing,
+    scheduler, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
+use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDefinition, ModuleHost, ModuleState, PresentModule, ServeLent,
     ServeReport, ServiceContext, Switch, codes,
@@ -18,21 +21,25 @@ static BASE: Witness = Witness {
     name: "base",
     log: &ORDER_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static NET: Witness = Witness {
     name: "net",
     log: &ORDER_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static AUDIO: Witness = Witness {
     name: "audio",
     log: &ORDER_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static VOICE: Witness = Witness {
     name: "voice",
     log: &ORDER_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static P_BASE: PresentModule = present("base", &[], &BASE);
 static P_NET: PresentModule = present("net", &["base"], &NET);
@@ -77,16 +84,19 @@ static FIRST: Witness = Witness {
     name: "first",
     log: &FAIL_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static SECOND: Witness = Witness {
     name: "second",
     log: &FAIL_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static BROKEN: Witness = Witness {
     name: "third",
     log: &FAIL_LOG,
     fault: Fault::Install,
+    remove: remove_nothing,
 };
 static P_FIRST: PresentModule = present("first", &[], &FIRST);
 static P_SECOND: PresentModule = present("second", &["first"], &SECOND);
@@ -129,6 +139,7 @@ static UNPREPARED: Witness = Witness {
     name: "unprepared",
     log: &PREPARE_LOG,
     fault: Fault::Prepare,
+    remove: remove_nothing,
 };
 static P_UNPREPARED: PresentModule = present("unprepared", &[], &UNPREPARED);
 
@@ -188,15 +199,32 @@ fn requirements_unknown_or_looping_refused() {
 }
 
 static RESTART_LOG: Log = Log::new();
+/// The resources of the pulse witness taken out of the world.
+static PULSE_REMOVED: AtomicUsize = AtomicUsize::new(0);
+/// The resources of the leaky witness taken out of the world.
+static LEAKY_REMOVED: AtomicUsize = AtomicUsize::new(0);
+
+fn remove_pulse(_world: &mut World) -> bool {
+    PULSE_REMOVED.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+fn remove_leaky(_world: &mut World) -> bool {
+    LEAKY_REMOVED.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
 static PULSE: Witness = Witness {
     name: "pulse",
     log: &RESTART_LOG,
     fault: Fault::None,
+    remove: remove_pulse,
 };
 static LEAKY: Witness = Witness {
     name: "leaky",
     log: &RESTART_LOG,
     fault: Fault::Leaves,
+    remove: remove_leaky,
 };
 static P_PULSE: PresentModule = present("pulse", &[], &PULSE);
 static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
@@ -266,6 +294,10 @@ fn module_restart_leaves_nothing() -> Outcome {
         }
     );
     assert_eq!(RESTART_LOG.of(Step::Stop).len(), 101);
+    // The pulse witness took its resource out itself at each stop; the host took the leaky
+    // one's.
+    assert_eq!(PULSE_REMOVED.load(Ordering::Relaxed), 100);
+    assert_eq!(LEAKY_REMOVED.load(Ordering::Relaxed), 1);
     scheduler.stop();
     Ok(())
 }
@@ -275,11 +307,13 @@ static ROOT: Witness = Witness {
     name: "root",
     log: &SWITCH_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static LEAF: Witness = Witness {
     name: "leaf",
     log: &SWITCH_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static P_ROOT: PresentModule = present("root", &[], &ROOT);
 static P_LEAF: PresentModule = present("leaf", &["root"], &LEAF);
@@ -385,6 +419,7 @@ static IDLE: Witness = Witness {
     name: "idle",
     log: &REST_LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static P_IDLE: PresentModule = present("idle", &[], &IDLE);
 

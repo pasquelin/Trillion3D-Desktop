@@ -2,7 +2,7 @@
 //! published, as a person or an agent calls them: what they read, the plans of the switches,
 //! and their refusals.
 
-use super::common::{Fault, Log, Outcome, Witness, present};
+use super::common::{Fault, Log, Outcome, Witness, present, remove_nothing};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, SessionSeed,
 };
@@ -18,11 +18,13 @@ static CORE: Witness = Witness {
     name: "core_part",
     log: &LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static TOP: Witness = Witness {
     name: "top_part",
     log: &LOG,
     fault: Fault::None,
+    remove: remove_nothing,
 };
 static P_CORE: PresentModule = present("core_part", &[], &CORE);
 static P_TOP: PresentModule = present("top_part", &["core_part"], &TOP);

@@ -96,6 +96,8 @@ pub struct Witness {
     pub name: &'static str,
     pub log: &'static Log,
     pub fault: Fault,
+    /// How the resource its installation registers is taken out of the world.
+    pub remove: fn(&mut World) -> bool,
 }
 
 /// The system every witness registers.
@@ -124,8 +126,9 @@ fn never_built(
     Err(t3dd_ecs::EcsError::Busy)
 }
 
-/// The resource of a witness, taken out: it holds nothing in the world of the tests.
-fn remove_witness_resource(_world: &mut World) -> bool {
+/// The removal of the resource of a witness whose removals are not counted: it holds nothing
+/// in the world of the tests.
+pub fn remove_nothing(_world: &mut World) -> bool {
     true
 }
 
@@ -165,6 +168,7 @@ impl ModuleDefinition for Witness {
                 name: self.name,
                 log: self.log,
                 fault: self.fault,
+                remove: self.remove,
             },
         }))
     }
@@ -184,7 +188,7 @@ impl PreparedModule for PreparedWitness {
         output.system(&WITNESS_SYSTEM);
         output.resource(HeldResource {
             name: self.witness.name,
-            remove: remove_witness_resource,
+            remove: self.witness.remove,
         });
         if self.witness.fault == Fault::Install {
             return Err(witness_failure());
