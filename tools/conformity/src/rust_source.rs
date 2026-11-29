@@ -447,15 +447,17 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
 
 /// Whether `items`, the arguments of an expectation, name a lint of the lists of the web
 /// ([`WEB_LIST_LINTS`]) or a group that holds one ([`WEB_LIST_GROUPS`]): each word of its path
-/// that word of the lint, compared without a text of its own.
+/// that word of the lint, read as written and raw (`clippy::r#all` is `clippy::all` to the
+/// compiler).
 fn names_a_web_list(items: &Punctuated<Meta, Comma>) -> bool {
     items.iter().any(|item| match item {
         Meta::Path(path) => WEB_LIST_LINTS.iter().chain(WEB_LIST_GROUPS).any(|lint| {
             let mut words = lint.split(LINT_PATH_SEPARATOR);
-            path.segments
-                .iter()
-                .all(|segment| words.next().is_some_and(|word| segment.ident == word))
-                && words.next().is_none()
+            path.segments.iter().all(|segment| {
+                words
+                    .next()
+                    .is_some_and(|word| written(&segment.ident) == word)
+            }) && words.next().is_none()
         }),
         Meta::List(_) | Meta::NameValue(_) => false,
     })
