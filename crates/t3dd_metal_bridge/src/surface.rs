@@ -1913,6 +1913,23 @@ mod tests {
         );
     }
 
+    /// `window_handle_of_another_kind_is_refused` (§12), its part under UIKit (§3.20, P170): an
+    /// object that is no view is refused by its class, before any message to it, and the layer is
+    /// added to nothing. The part of a handle of another kind needs the marker of the main thread
+    /// and a borrowed handle, which the test binary of the surface makes under macOS for the same
+    /// arm of `attach`. Compiled for iOS; not run where no device of those systems is at hand.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn window_handle_of_another_kind_is_refused() {
+        let object = NSObject::new();
+        let layer = CAMetalLayer::new();
+        assert!(matches!(
+            attach_uikit(&object, &layer),
+            Err(BridgeError::WindowKindUnsupported)
+        ));
+        assert!(layer.superlayer().is_none(), "the layer is added to nothing");
+    }
+
     /// `presented_times_read_once_per_turn` (§12): with a link, `link_update` reads and the
     /// `acquire` of its turn does not; without one, or with no `link_update` since the last
     /// `acquire`, each `acquire` reads; a second `link_update` begins a turn of its own. The
