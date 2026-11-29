@@ -264,10 +264,9 @@ pub struct SurfaceCounters {
     pub skipped: u64,
     /// Times of the history replaced by newer ones, the history full (P149).
     pub times_overwritten: u64,
-    /// Images presented let go without a time from Metal (P149): more of them kept than the layer
-    /// has images, each entered `Estimated`; or lost on their way back, more of them done between
-    /// two readings than the way back holds, counted without an entry (the thread that ends their
-    /// batch does not hold the history, which the thread of presentation alone writes).
+    /// Images presented let go without a time from Metal (P149), each entered `Estimated`: more of
+    /// them kept than the layer has images, or more of them done between two readings than the
+    /// way back holds.
     pub without_time: u64,
 }
 
@@ -404,7 +403,13 @@ pub(crate) struct SurfaceShared {
     /// on their way back to the thread of presentation (P149, P177): a queue without a lock of
     /// `maximumDrawableCount` places, reserved at the making of the surface; one owner at a time.
     returned: ArrayQueue<Returned>,
-    /// What found the way back full: the oldest on it let go without a time, and without an entry.
+    /// The entries of what found the way back full, the oldest on it, to enter `Estimated` at the
+    /// next reading: identity and time, of as many places as the way back, reserved at the making
+    /// of the surface. Full too (twice as many images done between two readings as the way back
+    /// holds), its oldest entry is lost, the image still counted.
+    spilled: ArrayQueue<(usize, f64)>,
+    /// What found the way back full, counted (`Release`, after its entry is spilled): the reading
+    /// takes the spilled entries only when it moved.
     lost_returns: AtomicU64,
 }
 
@@ -420,6 +425,7 @@ impl SurfaceShared {
             keep_presented,
             // `ArrayQueue` takes no capacity of zero; a layer has at least two images.
             returned: ArrayQueue::new(returns.max(1)),
+            spilled: ArrayQueue::new(returns.max(1)),
             lost_returns: AtomicU64::new(0),
         }
     }
@@ -439,11 +445,37 @@ enum Returned {
 }
 
 impl SurfaceShared {
-    /// Puts `back` on the way back: one push without a lock; the way back full, the oldest on it
-    /// is let go, counted.
+    /// Puts `back` on the way back: one push without a lock. The way back full, the oldest on it
+    /// is let go without a time from Metal (P149): its identity (one message, on the thread that
+    /// holds it now, P177) and the time it was aimed at, or now, are spilled, then counted.
     fn send_back(&self, back: Returned) {
-        if self.returned.force_push(back).is_some() {
-            self.lost_returns.fetch_add(1, Ordering::Relaxed);
+        let Some(lost) = self.returned.force_push(back) else {
+            return;
+        };
+        let entry = match lost {
+            Returned::Image { image, expected } => {
+                (image.0.drawableID(), expected.unwrap_or_else(media_time))
+            }
+            Returned::Estimated {
+                drawable_id,
+                seconds,
+            } => (drawable_id, seconds),
+        };
+        let _ = self.spilled.force_push(entry);
+        self.lost_returns.fetch_add(1, Ordering::Release);
+    }
+
+    /// Enters the spilled entries in `times`, oldest first, `Estimated`, once the count of what
+    /// found the way back full moved past `seen`: one atomic read when it did not.
+    fn take_spilled<T>(&self, seen: &mut u64, times: &mut TimeKeeper<T>) {
+        // `Acquire`: pairs with the `Release` of the count, after the entry was spilled.
+        let lost = self.lost_returns.load(Ordering::Acquire);
+        if lost == *seen {
+            return;
+        }
+        *seen = lost;
+        while let Some((drawable_id, seconds)) = self.spilled.pop() {
+            times.estimate(drawable_id, seconds);
         }
     }
 }
@@ -459,8 +491,8 @@ pub(crate) struct PresentedImage {
 
 impl PresentedImage {
     /// Its batch is done: back to its surface, if the surface keeps its images (one push without
-    /// a lock; the way back full, the oldest on it is let go without a time and without an entry,
-    /// counted); else let go.
+    /// a lock; the way back full, the oldest on it is let go without a time, entered `Estimated`
+    /// at the next reading, counted); else let go.
     pub(crate) fn done(self) {
         if self.shared.keep_presented {
             self.shared.send_back(Returned::Image {
@@ -895,6 +927,8 @@ pub struct BridgeSurface {
     mode: PresentedTimesMode,
     /// The images presented kept until their time, and the history of the times (P149).
     times: TimeKeeper<LayerImage>,
+    /// The count of what found the way back full, as the last reading saw it.
+    lost_seen: u64,
 }
 
 /// An image held by its surface: acquired, not presented.
@@ -988,6 +1022,7 @@ pub fn create_surface(
             acquisitions: AcquireCounts::default(),
             mode: times.mode,
             times: TimeKeeper::new(images, times.history_images.get()),
+            lost_seen: 0,
         })
     })
 }
@@ -1196,9 +1231,13 @@ impl BridgeSurface {
     ///
     /// Cost: one pop per image back, and one more that finds none; one message per image back for
     /// its identity and one per image kept (`presentedTime`); one read of the clock only when one
-    /// is let go without a time. Under `Estimate`, one pop per image submitted and no message. No
-    /// allocation, no lock.
+    /// is let go without a time. Under `Estimate`, one pop per image submitted and no message. One
+    /// atomic read of the count of what found the way back full, and one pop per entry spilled
+    /// once it moved. No allocation, no lock.
     pub(crate) fn read_presented(&mut self) {
+        // What found the way back full is older than what is on it.
+        self.shared
+            .take_spilled(&mut self.lost_seen, &mut self.times);
         while let Some(back) = self.shared.returned.pop() {
             match back {
                 Returned::Image { image, expected } => {
@@ -1782,6 +1821,7 @@ impl DisplayLinkControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::times::PresentedKind;
 
     /// `dropped_surface_pauses_its_link_in_the_delegate` (§12): the body of the
     /// delegate, called by the test, leaves the link of a live surface running, and pauses the
@@ -1799,6 +1839,44 @@ mod tests {
         assert!(pause_if_finished(&shared, &link));
         assert!(link.isPaused(), "the link of a dead surface is paused");
         link.invalidate();
+    }
+
+    /// A way back full (P149): the oldest on it is let go and counted, and its entry is entered
+    /// `Estimated` at the next reading, before what stays on the way back; a reading with nothing
+    /// lost enters nothing.
+    #[test]
+    fn a_full_way_back_enters_its_oldest_estimated() {
+        let shared = SurfaceShared::new(1, true);
+        let mut times = TimeKeeper::<LayerImage>::new(1, 4);
+        let mut seen = 0;
+        shared.send_back(Returned::Estimated {
+            drawable_id: 1,
+            seconds: 1.0,
+        });
+        shared.take_spilled(&mut seen, &mut times);
+        assert!(times.history().concat().is_empty(), "nothing lost");
+        shared.send_back(Returned::Estimated {
+            drawable_id: 2,
+            seconds: 2.0,
+        });
+        assert_eq!(shared.lost_returns.load(Ordering::Relaxed), 1);
+        shared.take_spilled(&mut seen, &mut times);
+        let entries = times.history().concat();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.drawable_id, entry.seconds, entry.kind))
+                .collect::<Vec<_>>(),
+            [(1, 1.0, PresentedKind::Estimated)],
+            "the oldest entered, estimated"
+        );
+        assert!(
+            matches!(
+                shared.returned.pop(),
+                Some(Returned::Estimated { drawable_id: 2, .. })
+            ),
+            "the newest stays on the way back"
+        );
     }
 
     /// `expired_acquisition_is_counted` (§12): an acquisition whose `nextDrawable`
