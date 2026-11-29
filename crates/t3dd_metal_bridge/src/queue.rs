@@ -307,14 +307,11 @@ impl QueueTimelines {
     #[cfg(test)]
     pub(crate) fn array_capacity(&self, queue: NativeQueue) -> usize {
         self.queues.get(queue.0).map_or(0, |timeline| {
-            timeline
-                .token
-                .pop()
-                .map_or(0, |array| {
-                    let capacity = array.capacity();
-                    let _ = timeline.token.push(array);
-                    capacity
-                })
+            timeline.token.pop().map_or(0, |array| {
+                let capacity = array.capacity();
+                let _ = timeline.token.push(array);
+                capacity
+            })
         })
     }
 }
@@ -387,10 +384,7 @@ impl Drop for SubmitToken<'_> {
     /// and has one place: the push holds.
     fn drop(&mut self) {
         self.array.clear();
-        let _ = self
-            .timeline
-            .token
-            .push(core::mem::take(&mut self.array));
+        let _ = self.timeline.token.push(core::mem::take(&mut self.array));
     }
 }
 

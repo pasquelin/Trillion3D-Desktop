@@ -218,8 +218,8 @@ impl TextureFormat {
     };
 
     /// The least common multiple of `bytes` and of the bytes of a texel of every format admitted:
-    /// an offset that is a multiple of it is a multiple of `bytes` and suits a copy from a buffer to
-    /// a texture of any format. No power of two is assumed. `bytes` is not zero.
+    /// an offset that is a multiple of it is a multiple of `bytes` and suits a copy from a buffer
+    /// to a texture of any format. No power of two is assumed. `bytes` is not zero.
     pub(crate) const fn texel_multiple(bytes: u64) -> u64 {
         /// The greatest common divisor of `a` and `b`, by Euclid's algorithm.
         const fn divisor(mut a: u64, mut b: u64) -> u64 {
@@ -615,7 +615,7 @@ pub(crate) fn new_neutral_texture(
 
 /// The neutral buffer of `bytes` bytes (`gpu.bind.neutral_buffer_bytes`), whose address the case
 /// of a view of a buffer holds once emptied (§3.7, §3.8: a shader that reads a stale index reads
-/// it, never a resource given back). Its creation fills it with zeros (fiche
+/// it, never a resource given back). Its creation fills it with zeros (Apple's page of
 /// `makeBuffer(length:options:)`); nothing writes it after, but a view a shader writes through.
 /// Private to the GPU; held under the mark P171 (`SharedBuffer`), as the neutral texture.
 fn new_neutral_buffer(
@@ -1091,9 +1091,10 @@ impl BindTable {
 /// Makes the view of `desc` on `object` (F7): refused if a shader would write memory the
 /// processor sees (P17, `gpu.view_not_allowed`), which every buffer marked as an upload ring is
 /// (its kind is checked at its creation), or if the resource lacks the use (P13). Takes its case
-/// (P15) before the native view is made, so that a case held by another view costs no native call,
-/// and gives it back if Metal makes no view; gives the view, the index of its case and the value to write in it: the caller writes
-/// it at once, or has it wait for the residency of the resource (P180).
+/// (P15) before the native view is made, so that a case held by another view costs no native
+/// call, and gives it back if Metal makes no view. Gives the view, the index of its case and the
+/// value to write in it: the caller writes it at once, or has it wait for the residency of the
+/// resource (P180).
 pub(crate) fn new_view(
     object: &NativeObject,
     desc: &ViewDesc,

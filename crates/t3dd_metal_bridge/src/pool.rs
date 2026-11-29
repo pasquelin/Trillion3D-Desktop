@@ -104,7 +104,10 @@ struct Family {
 
 impl Family {
     /// The reservoir `which`, the pools it made and its refusals since the last service point.
-    fn reservoir(&self, which: Reservoir) -> (&ArrayQueue<CommandPool>, &AtomicUsize, &AtomicUsize) {
+    fn reservoir(
+        &self,
+        which: Reservoir,
+    ) -> (&ArrayQueue<CommandPool>, &AtomicUsize, &AtomicUsize) {
         match which {
             Reservoir::Spare => (&self.spare, &self.spare_made, &self.spare_refused),
             Reservoir::Background => (
@@ -671,7 +674,11 @@ mod tests {
                 0,
                 "the pool made waits out of its reservoir"
             );
-            assert_eq!(device.timelines().array_capacity(queue), places, "its place owed");
+            assert_eq!(
+                device.timelines().array_capacity(queue),
+                places,
+                "its place owed"
+            );
         }
         opened.service.service(&opened.device).must();
         let device = &opened.device;

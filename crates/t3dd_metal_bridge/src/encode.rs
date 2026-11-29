@@ -1434,18 +1434,19 @@ impl NativeBatch {
     /// asserts on a presentation at a time with the link); accepted, no link is accepted until the
     /// image is given to the API or its batch thrown away, so that no order of calls in safe code
     /// presents at a time with a link. The images presented before are not read here: they were
-    /// read at the beginning of the turn (`link_update` or `acquire`, P149). The image is presented by the submission of the batch, after its
-    /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
-    /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
-    /// time of the clock of Core Animation in seconds, is when it is to show; a time already past
-    /// presents at once, counted (`SurfaceCounters::past_times`, P158).
+    /// read at the beginning of the turn (`link_update` or `acquire`, P149). The image is presented
+    /// by the submission of the batch, after its commands: Metal 4, the queue waits for the
+    /// drawable before the command buffer, signals it after, then the drawable is presented;
+    /// Metal 3, the command buffer presents it. `at`, a time of the clock of Core Animation in
+    /// seconds, is when it is to show; a time already past presents at once, counted
+    /// (`SurfaceCounters::past_times`, P158).
     ///
     /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
     ///
-    /// Cost: one read of the table; four messages (the texture of the drawable, its two sides and its
-    /// format); with a time, two atomic operations; the copy (one message, and one more if no pass
-    /// of copy is open); for a surface set to estimate, one message for the identity of the
+    /// Cost: one read of the table; four messages (the texture of the drawable, its two sides and
+    /// its format); with a time, two atomic operations; the copy (one message, and one more if no
+    /// pass of copy is open); for a surface set to estimate, one message for the identity of the
     /// drawable, and one push at the submission; at the submission, one message under Metal 3,
     /// three under Metal 4. No allocation.
     pub fn present(
@@ -1701,8 +1702,7 @@ impl BridgeDevice {
     /// batch that presents, with its wait, its signal and its presentation) and one signal;
     /// Metal 3: for a submission that waits, one command buffer more (its pool, one message per
     /// wait, one commit), then one commit per batch and the signal encoded; one store of the value,
-    /// one read of the link and one swap per readback slot of a chain, one store per pool's flag,
-    /// one closing per guard. No allocation when `spent` has room for the batches.
+    /// one read of the link and one swap per readback slot of a chain, one closing per guard. No allocation when `spent` has room for the batches.
     pub fn submit(
         &self,
         batches: &mut Vec<NativeBatch>,
@@ -1752,7 +1752,9 @@ impl BridgeDevice {
                 _ => {
                     let last = batches.len() - 1;
                     for (index, batch) in batches.iter().enumerate() {
-                        batch.parts.commit_metal3((index == last).then_some(signaled));
+                        batch
+                            .parts
+                            .commit_metal3((index == last).then_some(signaled));
                     }
                 }
             }

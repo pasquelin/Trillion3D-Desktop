@@ -540,12 +540,8 @@ impl ReadbackSlots {
         let named = self.places.get(place).ok_or(BridgeError::OutOfBounds)?;
         named.taken.store(true, Ordering::Relaxed);
         let generation = named.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut ring = ReadbackRing::new(
-            count,
-            Some(memory),
-            generation,
-            Arc::clone(&self.dropped),
-        );
+        let mut ring =
+            ReadbackRing::new(count, Some(memory), generation, Arc::clone(&self.dropped));
         ring.resident_from = resident_from;
         named.ring.store(Some(Arc::new(ring)));
         Ok(generation)
@@ -617,10 +613,8 @@ impl ReadbackSlots {
             return &[];
         };
         let copied = slot.bytes.load(Ordering::Relaxed).min(memory.slot_bytes);
-        let (Ok(step), Ok(length)) = (
-            usize::try_from(memory.slot_bytes),
-            usize::try_from(copied),
-        ) else {
+        let (Ok(step), Ok(length)) = (usize::try_from(memory.slot_bytes), usize::try_from(copied))
+        else {
             return &[];
         };
         // The buffer was made of the slots of the ring, one after the other: its length, known

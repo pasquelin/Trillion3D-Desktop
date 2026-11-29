@@ -491,9 +491,7 @@ impl ServiceCore {
         }
         self.release_returned_heaps(device);
         if added || self.removed {
-            self.residency.0.commit();
-            self.commits += 1;
-            self.removed = false;
+            self.commit_now();
         }
         // The heaps out of the committed set are given back (P82).
         let counts = device.object_counts();
@@ -573,9 +571,9 @@ impl ServiceCore {
         }
     }
 
-    /// Commits the set now, off the service point: counted as the service point's commits are, so
-    /// that a resource waiting for the next commit is given back after this one, and what left the
-    /// set before is committed with it.
+    /// Commits the set now, at the service point or off it, and counts the commit, so that a
+    /// resource waiting for the next commit is given back after this one, and what left the set
+    /// before is committed with it.
     fn commit_now(&mut self) {
         self.residency.0.commit();
         self.commits += 1;

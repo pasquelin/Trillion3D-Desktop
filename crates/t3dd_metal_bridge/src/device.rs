@@ -1074,8 +1074,8 @@ mod tests {
         BufferCopy, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
     };
     use crate::epoch::{BatchKind, KeptVerifyError};
-    use crate::pool::{BackgroundPool, FramePool};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
+    use crate::pool::{BackgroundPool, FramePool};
     use crate::queue::NativeWait;
     use crate::readback::ReadOutcome;
     use crate::table::{NotYet, ReleaseRefusal};
@@ -1264,7 +1264,9 @@ mod tests {
     fn system_below_its_floor_is_refused_before_metal() {
         let below = system_verdict(THIS_SYSTEM, major_version(0));
         assert_eq!(
-            super::open_on(below, u64::MAX, &options(ApiPath::Metal3)).map(|_| ()).err(),
+            super::open_on(below, u64::MAX, &options(ApiPath::Metal3))
+                .map(|_| ())
+                .err(),
             Some(BridgeError::BelowFloor)
         );
     }
@@ -1536,7 +1538,8 @@ mod tests {
         };
         let mut opened = open(adapter.registry_id, &two_rings).must();
         let device = &opened.device;
-        let objects = [MemoryKind::Device; 4].map(|kind| buffer(device, kind, BufferUsage::COPY_SOURCE));
+        let objects =
+            [MemoryKind::Device; 4].map(|kind| buffer(device, kind, BufferUsage::COPY_SOURCE));
         let ring = device.create_readback_ring(2, BUFFER_BYTES).must();
         assert_eq!(ring.place, 1);
         assert!(ring.buffer_slot().rank() >= objects.len());
@@ -2150,7 +2153,11 @@ mod tests {
                 ApiPath::Metal4 => 0,
                 ApiPath::Metal3 => 1,
             };
-            assert_eq!(batch.cut_messages(), passed, "{api:?}: the copy took the cut");
+            assert_eq!(
+                batch.cut_messages(),
+                passed,
+                "{api:?}: the copy took the cut"
+            );
             batch.clear(device, x, [0.0, 1.0, 1.0, 1.0]).must();
             // Metal 3: the update by the pass of the second copy, the wait of the clear.
             let waited = match api {
@@ -3416,7 +3423,11 @@ mod tests {
         assert_eq!(opened.service.commits(), commits + 1);
         opened.service.release(&opened.device, slot).must();
         opened.service.service(&opened.device).must();
-        assert_eq!(opened.service.commits(), commits + 1, "nothing left to commit");
+        assert_eq!(
+            opened.service.commits(),
+            commits + 1,
+            "nothing left to commit"
+        );
         // The heap goes back by the way back of the service point.
         drop(creator);
     }
@@ -3481,7 +3492,10 @@ mod tests {
         opened.watcher.bind_to_this_thread().must();
         std::thread::current().unpark();
         let began = std::time::Instant::now();
-        assert_eq!(opened.watcher.wait(DELAY), Ok(crate::event::WakeOutcome::TimedOut));
+        assert_eq!(
+            opened.watcher.wait(DELAY),
+            Ok(crate::event::WakeOutcome::TimedOut)
+        );
         assert!(began.elapsed() >= DELAY, "timed out before its delay");
     }
 
@@ -3900,7 +3914,8 @@ mod tests {
         };
         let device = &opened.device;
         let queue = device.queue(0).must();
-        let mut pools: Vec<CommandPool> = (0..3).map(|_| device.create_pool(queue).must()).collect();
+        let mut pools: Vec<CommandPool> =
+            (0..3).map(|_| device.create_pool(queue).must()).collect();
         let mut batches: Vec<NativeBatch> = pools
             .iter_mut()
             .map(|pool| device.open_batch(pool, BatchKind::Frame).must())

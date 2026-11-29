@@ -1296,7 +1296,8 @@ impl BridgeSurface {
         check_desc(desc)?;
         crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc))?;
         // Metadata of extended range describe one space: none stays on another (P112).
-        if desc.color_space != self.desc.color_space || desc.extended_range != self.desc.extended_range
+        if desc.color_space != self.desc.color_space
+            || desc.extended_range != self.desc.extended_range
         {
             self.layer.0.setEDRMetadata(None);
         }
@@ -1358,8 +1359,9 @@ impl BridgeSurface {
     /// link made on this surface's layer, its delegate made once with it, its latency and range
     /// set, posed on the run loop of the main thread in the common modes; the sink a queue of one
     /// place, where the newest update replaces the one before, shared by the delegate, which
-    /// holds the thread of `sink` to wake, and by the surface. A second call ends the first link: the controls of
-    /// the first are refused after. In a pool of its own (P181). Off the image: it allocates.
+    /// holds the thread of `sink` to wake, and by the surface. A second call ends the first link:
+    /// the controls of the first are refused after. In a pool of its own (P181). Off the image: it
+    /// allocates.
     pub fn display_link(
         &mut self,
         desc: &DisplayLinkDesc,
@@ -1927,7 +1929,10 @@ mod tests {
             attach_uikit(&object, &layer),
             Err(BridgeError::WindowKindUnsupported)
         ));
-        assert!(layer.superlayer().is_none(), "the layer is added to nothing");
+        assert!(
+            layer.superlayer().is_none(),
+            "the layer is added to nothing"
+        );
     }
 
     /// `presented_times_read_once_per_turn` (§12): with a link, `link_update` reads and the

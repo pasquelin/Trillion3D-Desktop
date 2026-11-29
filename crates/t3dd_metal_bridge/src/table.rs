@@ -626,7 +626,8 @@ impl<T> NativeTable<T> {
         }
         loop {
             // The ready bit stays: a view still names the object, and its case waits for it.
-            let marked = word(slot.generation, Status::Retiring, two_steps(live)) | (live & READY_BIT);
+            let marked =
+                word(slot.generation, Status::Retiring, two_steps(live)) | (live & READY_BIT);
             match target
                 .state
                 .compare_exchange(live, marked, Ordering::SeqCst, Ordering::SeqCst)
