@@ -2,45 +2,24 @@
 //! switches asked by the commands, what a stop leaves, the trim.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 use super::common::{
-    Fault, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present, remove_nothing,
-    scheduler, world,
+    DIRECTORY, Fault, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present,
+    scheduler, unbounded, values, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
 use t3dd_ecs::World;
 use t3dd_module::{
-    ChangeCause, LeftOver, ModuleDefinition, ModuleHost, ModuleState, PresentModule, ServeLent,
-    ServeReport, ServiceContext, Switch, codes,
+    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
+    PresentModule, ServeReport, ServiceContext, Switch, codes,
 };
 
 static ORDER_LOG: Log = Log::new();
-static BASE: Witness = Witness {
-    name: "base",
-    log: &ORDER_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
-static NET: Witness = Witness {
-    name: "net",
-    log: &ORDER_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
-static AUDIO: Witness = Witness {
-    name: "audio",
-    log: &ORDER_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
-static VOICE: Witness = Witness {
-    name: "voice",
-    log: &ORDER_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
+static BASE: Witness = witness("base", &ORDER_LOG);
+static NET: Witness = witness("net", &ORDER_LOG);
+static AUDIO: Witness = witness("audio", &ORDER_LOG);
+static VOICE: Witness = witness("voice", &ORDER_LOG);
 static P_BASE: PresentModule = present("base", &[], &BASE);
 static P_NET: PresentModule = present("net", &["base"], &NET);
 static P_AUDIO: PresentModule = present("audio", &[], &AUDIO);
@@ -56,7 +35,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
     let commands = commands()?;
     for launch in 0..100 {
         ORDER_LOG.restart(launch);
-        let mut host = prepared_host(&ORDER_SET, &scheduler, &commands)?;
+        let mut host = prepared_host(&ORDER_SET, true, &scheduler, &commands)?;
         let mut world = world()?;
         let mut ctx = ServiceContext {
             track: TRACK,
@@ -80,23 +59,11 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
 }
 
 static FAIL_LOG: Log = Log::new();
-static FIRST: Witness = Witness {
-    name: "first",
-    log: &FAIL_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
-static SECOND: Witness = Witness {
-    name: "second",
-    log: &FAIL_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
+static FIRST: Witness = witness("first", &FAIL_LOG);
+static SECOND: Witness = witness("second", &FAIL_LOG);
 static BROKEN: Witness = Witness {
-    name: "third",
-    log: &FAIL_LOG,
     fault: Fault::Install,
-    remove: remove_nothing,
+    ..witness("third", &FAIL_LOG)
 };
 static P_FIRST: PresentModule = present("first", &[], &FIRST);
 static P_SECOND: PresentModule = present("second", &["first"], &SECOND);
@@ -110,7 +77,7 @@ fn failed_start_stops_what_started() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     FAIL_LOG.restart(1);
-    let mut host = prepared_host(&FAIL_SET, &scheduler, &commands)?;
+    let mut host = prepared_host(&FAIL_SET, true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -136,10 +103,8 @@ fn failed_start_stops_what_started() -> Outcome {
 
 static PREPARE_LOG: Log = Log::new();
 static UNPREPARED: Witness = Witness {
-    name: "unprepared",
-    log: &PREPARE_LOG,
     fault: Fault::Prepare,
-    remove: remove_nothing,
+    ..witness("unprepared", &PREPARE_LOG)
 };
 static P_UNPREPARED: PresentModule = present("unprepared", &[], &UNPREPARED);
 
@@ -149,7 +114,7 @@ fn failed_preparation_installs_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     PREPARE_LOG.restart(2);
-    let Err(error) = prepared_host(&[&P_UNPREPARED], &scheduler, &commands) else {
+    let Err(error) = prepared_host(&[&P_UNPREPARED], true, &scheduler, &commands) else {
         return Err("a start whose preparation fails succeeded".into());
     };
     assert_eq!(error.code, codes::STEP_FAILED);
@@ -165,7 +130,7 @@ fn declare_replays_identically() -> Outcome {
     let first = BASE.declare()?;
     let again = BASE.declare()?;
     assert!(first.same_as(&again));
-    assert!(!first.same_as(&t3dd_module::ModuleDeclarations::new()));
+    assert!(!first.same_as(&ModuleDeclarations::new()));
     Ok(())
 }
 
@@ -177,20 +142,15 @@ fn requirements_unknown_or_looping_refused() {
     static P_ALONE: PresentModule = present("alone", &["missing"], &AUDIO);
     let looping = ModuleHost::declare(
         &[&P_LOOP_A, &P_LOOP_B],
-        super::common::DIRECTORY,
-        super::common::values(),
+        DIRECTORY,
+        values(),
         MonotonicClock::start(),
     );
     assert_eq!(
         looping.err().map(|error| error.code),
         Some(codes::REQUIRES_CYCLE)
     );
-    let unknown = ModuleHost::declare(
-        &[&P_ALONE],
-        super::common::DIRECTORY,
-        super::common::values(),
-        MonotonicClock::start(),
-    );
+    let unknown = ModuleHost::declare(&[&P_ALONE], DIRECTORY, values(), MonotonicClock::start());
     let text = unknown
         .err()
         .map(|error| error.to_string())
@@ -215,16 +175,13 @@ fn remove_leaky(_world: &mut World) -> bool {
 }
 
 static PULSE: Witness = Witness {
-    name: "pulse",
-    log: &RESTART_LOG,
-    fault: Fault::None,
     remove: remove_pulse,
+    ..witness("pulse", &RESTART_LOG)
 };
 static LEAKY: Witness = Witness {
-    name: "leaky",
-    log: &RESTART_LOG,
     fault: Fault::Leaves,
     remove: remove_leaky,
+    ..witness("leaky", &RESTART_LOG)
 };
 static P_PULSE: PresentModule = present("pulse", &[], &PULSE);
 static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
@@ -251,11 +208,7 @@ fn switch_and_serve(
     };
     let mut left = LeftOver::default();
     while host.state_of(name) != Some(wanted) {
-        let lent = ServeLent {
-            settings: None,
-            deadline: None,
-        };
-        left = left.with(host.serve(ctx, lent).left_over);
+        left = left.with(host.serve(ctx, unbounded()).left_over);
         std::thread::yield_now();
     }
     Ok(left)
@@ -269,7 +222,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     RESTART_LOG.restart(3);
-    let mut host = prepared_host(&[&P_PULSE, &P_LEAKY], &scheduler, &commands)?;
+    let mut host = prepared_host(&[&P_PULSE, &P_LEAKY], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -279,8 +232,9 @@ fn module_restart_leaves_nothing() -> Outcome {
     for _ in 0..100 {
         let left = switch_and_serve(&mut host, &mut ctx, "pulse", false)?;
         assert!(left.is_empty(), "{left:?}");
-        assert!(
-            host.step_systems().len() == 1,
+        assert_eq!(
+            host.step_systems().len(),
+            1,
             "only the leaky witness keeps a system"
         );
         switch_and_serve(&mut host, &mut ctx, "pulse", true)?;
@@ -303,18 +257,8 @@ fn module_restart_leaves_nothing() -> Outcome {
 }
 
 static SWITCH_LOG: Log = Log::new();
-static ROOT: Witness = Witness {
-    name: "root",
-    log: &SWITCH_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
-static LEAF: Witness = Witness {
-    name: "leaf",
-    log: &SWITCH_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
+static ROOT: Witness = witness("root", &SWITCH_LOG);
+static LEAF: Witness = witness("leaf", &SWITCH_LOG);
 static P_ROOT: PresentModule = present("root", &[], &ROOT);
 static P_LEAF: PresentModule = present("leaf", &["root"], &LEAF);
 
@@ -326,16 +270,7 @@ fn switches_follow_requirements() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     SWITCH_LOG.restart(4);
-    let mut host = ModuleHost::declare(
-        &[&P_ROOT, &P_LEAF],
-        super::common::DIRECTORY,
-        super::common::values(),
-        MonotonicClock::start(),
-    )?;
-    host.prepare_all(&scheduler.job_spawner(), &|_| false, &mut |_| {
-        t3dd_module::PrepareInputs::new(Arc::clone(&commands), t3dd_settings::FactSet::default())
-    })?;
-    host.attach_commands(Arc::clone(&commands));
+    let mut host = prepared_host(&[&P_ROOT, &P_LEAF], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -390,11 +325,7 @@ fn switches_follow_requirements() -> Outcome {
             invocation: 10,
         },
     )?;
-    let lent = ServeLent {
-        settings: None,
-        deadline: None,
-    };
-    let served = host.serve(&mut ctx, lent);
+    let served = host.serve(&mut ctx, unbounded());
     assert_eq!(served.stopped, 2);
     assert_eq!(SWITCH_LOG.of(Step::Stop), ["leaf", "root"]);
     host.trim(TrimScope::All, &mut report);
@@ -415,12 +346,7 @@ fn switches_follow_requirements() -> Outcome {
 }
 
 static REST_LOG: Log = Log::new();
-static IDLE: Witness = Witness {
-    name: "idle",
-    log: &REST_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
+static IDLE: Witness = witness("idle", &REST_LOG);
 static P_IDLE: PresentModule = present("idle", &[], &IDLE);
 
 /// Node S3 with nothing asked, no preparation ended and no settings service: no allocation, a
@@ -430,7 +356,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     REST_LOG.restart(5);
-    let mut host = prepared_host(&[&P_IDLE], &scheduler, &commands)?;
+    let mut host = prepared_host(&[&P_IDLE], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -440,13 +366,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     let mut served = ServeReport::default();
     let counted = allocation_counter::measure(|| {
         for _ in 0..1_000 {
-            served = host.serve(
-                &mut ctx,
-                ServeLent {
-                    settings: None,
-                    deadline: None,
-                },
-            );
+            served = host.serve(&mut ctx, unbounded());
         }
     });
     assert_eq!(counted.count_total, 0);
@@ -457,17 +377,10 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
 
 static BRITTLE_LOG: Log = Log::new();
 static BRITTLE: Witness = Witness {
-    name: "brittle",
-    log: &BRITTLE_LOG,
     fault: Fault::Prepare,
-    remove: remove_nothing,
+    ..witness("brittle", &BRITTLE_LOG)
 };
-static CHILD: Witness = Witness {
-    name: "child",
-    log: &BRITTLE_LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
+static CHILD: Witness = witness("child", &BRITTLE_LOG);
 static P_BRITTLE: PresentModule = present("brittle", &[], &BRITTLE);
 static P_CHILD: PresentModule = present("child", &["brittle"], &CHILD);
 
@@ -482,16 +395,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     BRITTLE_LOG.restart(6);
-    let mut host = ModuleHost::declare(
-        &[&P_BRITTLE, &P_CHILD],
-        super::common::DIRECTORY,
-        super::common::values(),
-        MonotonicClock::start(),
-    )?;
-    host.prepare_all(&scheduler.job_spawner(), &|_| false, &mut |_| {
-        t3dd_module::PrepareInputs::new(Arc::clone(&commands), t3dd_settings::FactSet::default())
-    })?;
-    host.attach_commands(Arc::clone(&commands));
+    let mut host = prepared_host(&[&P_BRITTLE, &P_CHILD], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -513,13 +417,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
         if served > MOST_SERVICE_POINTS {
             return Err("the dependent waits for a requirement that failed".into());
         }
-        host.serve(
-            &mut ctx,
-            ServeLent {
-                settings: None,
-                deadline: None,
-            },
-        );
+        host.serve(&mut ctx, unbounded());
         std::thread::yield_now();
     }
     assert!(BRITTLE_LOG.of(Step::Install).is_empty());

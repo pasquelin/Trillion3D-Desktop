@@ -65,7 +65,7 @@ impl ExclusiveTask for ModuleServiceNode {
             share_end(
                 load.budget.started,
                 load.budget.duration,
-                host.install_share(),
+                host.values.install_budget_fraction,
             )
         });
         let settings = main.and_then(|load| load.settings.as_deref_mut());
@@ -131,11 +131,6 @@ impl ExclusiveTask for ModuleTrimNode {
 }
 
 impl ModuleHost {
-    /// The share of the service lot node S3 takes: `module.install_budget_fraction`.
-    pub(crate) fn install_share(&self) -> f64 {
-        self.values.install_budget_fraction
-    }
-
     /// The graphs of a track compiled for the modules installed, off the frame: the graph of
     /// its steps, assembled from `template` with the families of the modules and their systems
     /// in the order of the project, for `target`; and its graph of service. With `authority`,

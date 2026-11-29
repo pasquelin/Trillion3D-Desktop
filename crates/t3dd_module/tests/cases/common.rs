@@ -17,7 +17,7 @@ use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_module::{
     HeldResource, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
     ModuleHostValues, PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule,
-    ServiceContext, StartOutput, StopContext,
+    ServeLent, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::FactSet;
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
@@ -91,13 +91,24 @@ pub enum Fault {
 
 /// A module of the tests: it writes each of its steps in its log; its preparation lasts a
 /// length drawn from the seed of the log; its installation registers one system and one
-/// resource.
+/// resource. The same value is its definition, its prepared value and its running module.
+#[derive(Clone, Copy)]
 pub struct Witness {
     pub name: &'static str,
     pub log: &'static Log,
     pub fault: Fault,
     /// How the resource its installation registers is taken out of the world.
     pub remove: fn(&mut World) -> bool,
+}
+
+/// A witness `name` writing in `log`, without fault, whose resource holds nothing.
+pub const fn witness(name: &'static str, log: &'static Log) -> Witness {
+    Witness {
+        name,
+        log,
+        fault: Fault::None,
+        remove: remove_nothing,
+    }
 }
 
 /// The system every witness registers.
@@ -163,55 +174,38 @@ impl ModuleDefinition for Witness {
         if self.fault == Fault::Prepare {
             return Err(witness_failure());
         }
-        Ok(Box::new(PreparedWitness {
-            witness: Witness {
-                name: self.name,
-                log: self.log,
-                fault: self.fault,
-                remove: self.remove,
-            },
-        }))
+        Ok(Box::new(*self))
     }
 }
 
-struct PreparedWitness {
-    witness: Witness,
-}
-
-impl PreparedModule for PreparedWitness {
+impl PreparedModule for Witness {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        self.witness.log.write(Step::Install, self.witness.name);
+        self.log.write(Step::Install, self.name);
         output.system(&WITNESS_SYSTEM);
         output.resource(HeldResource {
-            name: self.witness.name,
-            remove: self.witness.remove,
+            name: self.name,
+            remove: self.remove,
         });
-        if self.witness.fault == Fault::Install {
+        if self.fault == Fault::Install {
             return Err(witness_failure());
         }
-        Ok(Box::new(RunningWitness {
-            witness: self.witness,
-        }))
+        Ok(self)
     }
 }
 
-struct RunningWitness {
-    witness: Witness,
-}
-
-impl RunningModule for RunningWitness {
+impl RunningModule for Witness {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        self.witness.log.write(Step::Trim, self.witness.name);
+        self.log.write(Step::Trim, self.name);
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        self.witness.log.write(Step::Stop, self.witness.name);
-        if self.witness.fault != Fault::Leaves {
-            context.remove_resource(self.witness.name);
+        self.log.write(Step::Stop, self.name);
+        if self.fault != Fault::Leaves {
+            context.remove_resource(self.name);
             context.remove_systems();
         }
     }
@@ -287,10 +281,14 @@ pub fn world() -> Outcome<World> {
     Ok(World::new(&types, &rules)?)
 }
 
-/// The frozen registry of the commands of the tests: no command.
-pub fn commands() -> Outcome<Arc<Registry>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let host = HostFacts {
+/// The settings of the registries of the commands of the tests.
+pub fn command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, 1 << 30)
+}
+
+/// The host the registries of the commands of the tests serve.
+pub fn host_facts() -> HostFacts {
+    HostFacts {
         kind: HostKind::Game,
         profile: HostProfile::Development,
         output: ShippedOutput::Development,
@@ -299,24 +297,39 @@ pub fn commands() -> Outcome<Arc<Registry>> {
         session_seed: SessionSeed(0x5e),
         steps_per_second: 120,
         project_fingerprint: 0x5e7,
-    };
+    }
+}
+
+/// The frozen registry of the commands of the tests: no command.
+pub fn commands() -> Outcome<Arc<Registry>> {
+    let settings = command_settings();
     Ok(Arc::new(
-        RegistryBuilder::new(DIRECTORY, &settings, host).freeze()?,
+        RegistryBuilder::new(DIRECTORY, &settings, host_facts()).freeze()?,
     ))
 }
 
-/// A host of `present`, declared and prepared on `scheduler`, every module asked on.
+/// A host of `present`, declared and prepared on `scheduler`: every module asked on under
+/// `all_on`, none otherwise.
 pub fn prepared_host(
     present: &[&'static PresentModule],
+    all_on: bool,
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
     let mut host = ModuleHost::declare(present, DIRECTORY, values(), MonotonicClock::start())?;
-    host.prepare_all(&scheduler.job_spawner(), &|_| true, &mut |_| {
+    host.prepare_all(&scheduler.job_spawner(), &|_| all_on, &mut |_| {
         PrepareInputs::new(Arc::clone(commands), FactSet::default())
     })?;
     host.attach_commands(Arc::clone(commands));
     Ok(host)
+}
+
+/// What a service point of the tests is lent: no settings service, no deadline.
+pub fn unbounded() -> ServeLent<'static> {
+    ServeLent {
+        settings: None,
+        deadline: None,
+    }
 }
 
 /// The track of the tests.

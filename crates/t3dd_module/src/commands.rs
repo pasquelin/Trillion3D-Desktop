@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
-use t3dd_base::TickIndex;
-use t3dd_base::{EngineError, ModuleName};
+use t3dd_base::{ModuleName, TickIndex};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
 
-use crate::host::{ModuleBoard, ModuleChange, RecordedState};
+use crate::host::{ChangeCause, ModuleBoard, ModuleChange, RecordedState};
 use crate::output::LeftOver;
 
 pub use set::{
@@ -38,6 +37,14 @@ fn invocation_number(invocation: InvocationId) -> u64 {
     (u64::from(invocation.source.number) << u32::BITS) | u64::from(invocation.seq)
 }
 
+/// The number of the command that caused a change, as the history keeps it; 0 for none.
+fn invocation_of(cause: ChangeCause) -> u64 {
+    match cause {
+        ChangeCause::Command { invocation } => invocation,
+        ChangeCause::HostStart | ChangeCause::Failure | ChangeCause::HostStop => 0,
+    }
+}
+
 /// The first eight bytes of the hash of `text`: how a name travels in an event.
 fn name_head(text: &str) -> u64 {
     let hash = ContentHash::of(text.as_bytes());
@@ -48,10 +55,9 @@ fn name_head(text: &str) -> u64 {
 
 /// Emits `topic` for the module `name` at `place`, with `more` after its place and the head of
 /// its name: a lookup of the topic, at a change of state only.
-fn emit(registry: &Registry, topic: &str, place: usize, name: ModuleName, more: (u64, u64)) {
+fn emit(registry: &Registry, topic: &str, place: u64, name: ModuleName, more: (u64, u64)) {
     if let Some(topic) = registry.topic(topic) {
         let mut words = [0; EVENT_PAYLOAD_WORDS];
-        let place = u64::try_from(place).unwrap_or(u64::MAX);
         for (slot, word) in words
             .iter_mut()
             .zip([place, name_head(name.0), more.0, more.1])
@@ -75,16 +81,18 @@ pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleC
         RecordedState::On => STARTED.name,
         RecordedState::Off => STOPPED.name,
     };
-    let invocation = match change.cause {
-        crate::host::ChangeCause::Command { invocation } => invocation,
-        _ => 0,
-    };
-    let place = usize::try_from(change.place).unwrap_or(usize::MAX);
-    emit(registry, topic, place, name, (invocation, change.at.0));
+    emit(
+        registry,
+        topic,
+        u64::from(change.place),
+        name,
+        (invocation_of(change.cause), change.at.0),
+    );
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
 pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName, left: LeftOver) {
+    let place = u64::try_from(place).unwrap_or(u64::MAX);
     for (kind, count) in left.kinds() {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
         emit(
@@ -97,18 +105,16 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
     }
 }
 
-/// A refusal of the board, as the command answers it.
-fn refused(error: EngineError) -> CommandError {
-    CommandError(error)
-}
-
 #[t3dd_command::command_set]
 mod set {
+    use core::fmt::Write as _;
+
+    use t3dd_base::ModuleName;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
-    use super::{board_of, invocation_number, refused};
+    use super::{board_of, invocation_number, invocation_of};
     use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
     use crate::host::{ModuleBoard, Switch};
     use crate::state::ModuleState;
@@ -287,11 +293,11 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<ModuleDescription, CommandError> {
         let board = board_of(ctx.registry())?;
-        let place = board.present_place(&args.name).map_err(refused)?;
+        let place = board.present_place(&args.name)?;
         let entry = board
             .entries
             .get(place)
-            .ok_or_else(|| refused(board.not_present(&args.name)))?;
+            .ok_or_else(|| board.not_present(&args.name))?;
         let names = |places: &[usize]| -> Vec<String> {
             places
                 .iter()
@@ -329,7 +335,13 @@ mod set {
                 fingerprint.api_catalog,
             ]
             .iter()
-            .map(|part| part.iter().map(|byte| format!("{byte:02x}")).collect())
+            .map(|part| {
+                part.iter()
+                    .fold(String::with_capacity(2 * part.len()), |mut text, byte| {
+                        let _ = write!(text, "{byte:02x}");
+                        text
+                    })
+            })
             .collect(),
         })
     }
@@ -401,7 +413,7 @@ mod set {
     ) -> Result<ChangeList, CommandError> {
         let board = board_of(ctx.registry())?;
         let only = match &args.name {
-            Some(name) => Some(board.present_place(name).map_err(refused)?),
+            Some(name) => Some(board.present_place(name)?),
             None => None,
         };
         let mut changes = Vec::new();
@@ -410,10 +422,6 @@ mod set {
             if only.is_some_and(|only| only != place) {
                 return;
             }
-            let invocation = match change.cause {
-                crate::host::ChangeCause::Command { invocation } => invocation,
-                _ => 0,
-            };
             changes.push(ChangeEntry {
                 sequence,
                 module: board
@@ -422,7 +430,7 @@ mod set {
                     .map_or_else(String::new, |entry| entry.name.0.to_owned()),
                 state: change.state.state().as_str().to_owned(),
                 cause: change.cause.as_str().to_owned(),
-                invocation,
+                invocation: invocation_of(change.cause),
                 at_ns: change.at.0,
             });
         });
@@ -444,8 +452,18 @@ mod set {
     }
 
     /// The names of `modules`.
-    fn texts_of(modules: &[t3dd_base::ModuleName]) -> Vec<String> {
+    fn texts_of(modules: &[ModuleName]) -> Vec<String> {
         modules.iter().map(|name| name.0.to_owned()).collect()
+    }
+
+    /// Writes in `result` the modules a switch asked: done when there are some.
+    fn answer(modules: &[ModuleName], result: &mut Switched) -> Applied {
+        result.modules = texts_of(modules);
+        if modules.is_empty() {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        }
     }
 
     /// Switch a module on, with the modules it requires that are off.
@@ -473,13 +491,7 @@ mod set {
             dry_run: false,
             invocation,
         };
-        let modules = board.request(&args.name, switch).map_err(refused)?;
-        result.modules = texts_of(&modules);
-        Ok(if modules.is_empty() {
-            Applied::Unchanged
-        } else {
-            Applied::Done
-        })
+        Ok(answer(&board.request(&args.name, switch)?, result))
     }
 
     /// The modules `module.enable` would switch on, in order.
@@ -492,7 +504,7 @@ mod set {
             dry_run: true,
             invocation: 0,
         };
-        let modules = board.request(&args.name, switch).map_err(refused)?;
+        let modules = board.request(&args.name, switch)?;
         Ok(Plan {
             summary: format!("{} modules would be switched on", modules.len()),
             changes: texts_of(&modules),
@@ -539,13 +551,7 @@ mod set {
             dry_run: false,
             invocation,
         };
-        let modules = board.request(&args.name, switch).map_err(refused)?;
-        result.modules = texts_of(&modules);
-        Ok(if modules.is_empty() {
-            Applied::Unchanged
-        } else {
-            Applied::Done
-        })
+        Ok(answer(&board.request(&args.name, switch)?, result))
     }
 
     /// The modules `module.disable` would switch off, in order.
@@ -558,7 +564,7 @@ mod set {
             dry_run: true,
             invocation: 0,
         };
-        let modules = board.request(&args.name, switch).map_err(refused)?;
+        let modules = board.request(&args.name, switch)?;
         Ok(Plan {
             summary: format!("{} modules would be switched off", modules.len()),
             changes: texts_of(&modules),

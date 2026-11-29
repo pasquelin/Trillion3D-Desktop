@@ -2,30 +2,20 @@
 //! published, as a person or an agent calls them: what they read, the plans of the switches,
 //! and their refusals.
 
-use super::common::{Fault, Log, Outcome, Witness, present, remove_nothing};
-use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, SessionSeed,
+use super::common::{
+    Log, Outcome, Witness, command_settings, host_facts, present, values, witness,
 };
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
-    Grants, HostFacts, Registry, RegistryBuilder, ShippedOutput, Status,
+    AuthorKind, CallOrigin, CallRequest, CallSource, Envelope, Grants, Registry, RegistryBuilder,
+    Status,
 };
 use t3dd_module::commands::{ChangeList, ModuleDescription, ModuleList};
 use t3dd_module::{ModuleHost, PresentModule, codes};
 
 static LOG: Log = Log::new();
-static CORE: Witness = Witness {
-    name: "core_part",
-    log: &LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
-static TOP: Witness = Witness {
-    name: "top_part",
-    log: &LOG,
-    fault: Fault::None,
-    remove: remove_nothing,
-};
+static CORE: Witness = witness("core_part", &LOG);
+static TOP: Witness = witness("top_part", &LOG);
 static P_CORE: PresentModule = present("core_part", &[], &CORE);
 static P_TOP: PresentModule = present("top_part", &["core_part"], &TOP);
 
@@ -53,21 +43,11 @@ fn registry() -> Outcome<(Registry, ModuleHost)> {
     let host = ModuleHost::declare(
         &[&P_TOP, &P_CORE],
         DIRECTORY,
-        super::common::values(),
+        values(),
         MonotonicClock::start(),
     )?;
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let facts = HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
-        project_fingerprint: 0x5e7,
-    };
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, facts);
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
     builder.add_set(&t3dd_module::commands::SET)?;
     builder.publish(Box::new(host.board()))?;
     Ok((builder.freeze()?, host))

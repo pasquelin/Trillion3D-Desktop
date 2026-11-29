@@ -212,11 +212,7 @@ impl ModuleBoard {
     pub fn state_of(&self, name: &str) -> Option<ModuleState> {
         match self.place_of(name) {
             Some(place) => self.entries.get(place).map(|entry| entry.byte().state()),
-            None => self
-                .directory
-                .iter()
-                .any(|known| known.name.0 == name)
-                .then_some(ModuleState::Absent),
+            None => self.knows(name).then_some(ModuleState::Absent),
         }
     }
 
@@ -265,17 +261,7 @@ impl ModuleBoard {
 
     /// The module at `place` and every module it requires, off, in the order of the start.
     fn to_switch_on(&self, place: usize) -> Vec<usize> {
-        let mut wanted = vec![false; self.entries.len()];
-        let mut stack = vec![place];
-        while let Some(at) = stack.pop() {
-            if wanted.get(at).copied().unwrap_or(true) {
-                continue;
-            }
-            wanted[at] = true;
-            if let Some(entry) = self.entries.get(at) {
-                stack.extend(entry.requires.iter().copied());
-            }
-        }
+        let wanted = self.reach(place, |entry| entry.requires.as_slice());
         (0..self.entries.len())
             .filter(|&at| {
                 wanted[at]
@@ -290,17 +276,7 @@ impl ModuleBoard {
     /// The module at `place` and every module switched on that requires it, in the reverse
     /// order of the start.
     fn to_switch_off(&self, place: usize, cascade: bool) -> Result<Vec<usize>, EngineError> {
-        let mut wanted = vec![false; self.entries.len()];
-        let mut stack = vec![place];
-        while let Some(at) = stack.pop() {
-            if wanted.get(at).copied().unwrap_or(true) {
-                continue;
-            }
-            wanted[at] = true;
-            if let Some(entry) = self.entries.get(at) {
-                stack.extend(entry.required_by.iter().copied());
-            }
-        }
+        let wanted = self.reach(place, |entry| entry.required_by.as_slice());
         let on = |at: usize| {
             self.entries
                 .get(at)
@@ -330,6 +306,28 @@ impl ModuleBoard {
             .collect())
     }
 
+    /// The places reached from `place` by the links `next` gives, `place` included: one flag
+    /// per place.
+    fn reach(&self, place: usize, next: fn(&BoardEntry) -> &[usize]) -> Vec<bool> {
+        let mut reached = vec![false; self.entries.len()];
+        let mut stack = vec![place];
+        while let Some(at) = stack.pop() {
+            if reached.get(at).copied().unwrap_or(true) {
+                continue;
+            }
+            reached[at] = true;
+            if let Some(entry) = self.entries.get(at) {
+                stack.extend(next(entry).iter().copied());
+            }
+        }
+        reached
+    }
+
+    /// Whether a module of the engine is named `name`.
+    fn knows(&self, name: &str) -> bool {
+        self.directory.iter().any(|known| known.name.0 == name)
+    }
+
     /// The place of the module present `name`.
     ///
     /// # Errors
@@ -342,7 +340,7 @@ impl ModuleBoard {
     /// The error of a module not present: absent when the directory knows it, unknown
     /// otherwise.
     pub(crate) fn not_present(&self, name: &str) -> EngineError {
-        if self.directory.iter().any(|known| known.name.0 == name) {
+        if self.knows(name) {
             EngineError::new(
                 codes::ABSENT,
                 t3dd_base::message!(

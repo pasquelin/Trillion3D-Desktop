@@ -40,7 +40,6 @@ use crate::declarations::{ModuleDeclarations, declared_twice};
 use crate::order::place;
 use crate::output::StartOutput;
 use board::{BoardEntry, DeclaredNames, StateByte};
-use history::ModuleChange as Change;
 use prepare_job::Outcomes;
 
 /// The values the host runs with, resolved by the registry of the settings and handed by the
@@ -83,7 +82,7 @@ pub struct ModuleHost {
     modules: Vec<Hosted>,
     board: Arc<ModuleBoard>,
     outcomes: Arc<Outcomes>,
-    history: SequencedRing<Change>,
+    history: SequencedRing<ModuleChange>,
     pub(crate) values: ModuleHostValues,
     clock: MonotonicClock,
     /// What posts the preparations, given at the start.
@@ -261,7 +260,7 @@ impl ModuleHost {
         if let Some(entry) = self.board.entries.get(place) {
             entry.set_byte(byte);
         }
-        let change = Change {
+        let change = ModuleChange {
             place: u32::try_from(place).unwrap_or(u32::MAX),
             state,
             cause,

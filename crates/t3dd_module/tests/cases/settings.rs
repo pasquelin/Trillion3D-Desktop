@@ -2,20 +2,20 @@
 //! told of each of its sets once, every field marked, with the values its world reads; the
 //! families of the modules and the budget each module gives its family by default.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
-use super::common::{Outcome, TRACK, commands, scheduler, world};
+use super::common::{
+    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, values, world,
+};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::{
-    FactSet, FieldBits, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder,
-};
+use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder};
 
 /// The settings of the tuned module of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -101,7 +101,7 @@ impl RunningModule for Tuned {
 }
 
 static TUNED: Tuned = Tuned;
-static P_TUNED: PresentModule = super::common::present("tuned", &[], &TUNED);
+static P_TUNED: PresentModule = present("tuned", &[], &TUNED);
 
 /// A module installed is told of its set once, every field marked, from the copy its world
 /// reads.
@@ -114,15 +114,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let (mut registry, _) = builder.freeze()?;
     let mut world = world()?;
     world.install_settings(registry.track_born(TRACK, None, None))?;
-    let mut host = ModuleHost::declare(
-        &[&P_TUNED],
-        super::common::DIRECTORY,
-        super::common::values(),
-        MonotonicClock::start(),
-    )?;
-    host.prepare_all(&scheduler.job_spawner(), &|_| true, &mut |_| {
-        PrepareInputs::new(Arc::clone(&commands), FactSet::default())
-    })?;
+    let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
     host.install_all(&mut ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -145,12 +137,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
 /// key of `frame.family.*.budget_permille` carries the budget its module gives by default.
 #[test]
 fn families_and_their_budget_keys_come_from_the_modules() -> Outcome {
-    let host = ModuleHost::declare(
-        &[&P_TUNED],
-        super::common::DIRECTORY,
-        super::common::values(),
-        MonotonicClock::start(),
-    )?;
+    let host = ModuleHost::declare(&[&P_TUNED], DIRECTORY, values(), MonotonicClock::start())?;
     let families = host.families()?;
     assert!(families.get("tuned_family").is_some());
     let keys = host.family_budget_keys();

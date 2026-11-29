@@ -58,19 +58,12 @@ pub(crate) fn place(present: &[&'static PresentModule]) -> Result<Vec<Placed>, E
         needed.push(indices);
     }
     let mut walk = vec![Walk::Unseen; present.len()];
+    let mut ranks = Vec::with_capacity(present.len());
     for start in 0..present.len() {
-        rank_of(start, present, &needed, &mut walk)?;
+        ranks.push(rank_of(start, present, &needed, &mut walk)?);
     }
     let mut order: Vec<usize> = (0..present.len()).collect();
-    order.sort_by(|&one, &two| {
-        let rank = |at: usize| match walk.get(at) {
-            Some(Walk::Ranked(rank)) => *rank,
-            _ => u32::MAX,
-        };
-        rank(one)
-            .cmp(&rank(two))
-            .then_with(|| present[one].name.0.cmp(present[two].name.0))
-    });
+    order.sort_by_key(|&at| (ranks[at], present[at].name.0));
     // The place of each module in the order, by its place in `present`.
     let mut place_of = vec![0; present.len()];
     for (place, &at) in order.iter().enumerate() {
@@ -85,10 +78,7 @@ pub(crate) fn place(present: &[&'static PresentModule]) -> Result<Vec<Placed>, E
             requires.dedup();
             Placed {
                 present: present[at],
-                rank: match walk[at] {
-                    Walk::Ranked(rank) => rank,
-                    Walk::Unseen | Walk::OnPath => 0,
-                },
+                rank: ranks[at],
                 requires,
             }
         })
