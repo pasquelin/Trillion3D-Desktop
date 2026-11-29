@@ -24,13 +24,17 @@ use t3dd_frame::settings::{
     FrameVariableStepSettings,
 };
 use t3dd_frame::track::TrackState;
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, TrackName};
-use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
+use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
 use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
 use super::commands::{project_write, project_writes};
-use super::service::{home_service, pause, served, two_tracks_of, two_tracks_with};
+use super::service::{
+    home_service, pause, served, service_held, service_with_node, two_tracks_of, two_tracks_served,
+    two_tracks_with,
+};
 use super::trial::{
     SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
 };
@@ -38,7 +42,7 @@ use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    Excl, ImageProbe, ImageSeen, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, locked, lot,
+    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, image_graph, locked, lot,
     settle_but_held, wait_for, within,
 };
 
@@ -685,7 +689,7 @@ fn stage_added_while_a_ring_reload_is_out() {
         |_| {},
         None,
         &[core(&AWAKE)],
-        |rig| service_held(rig, &hold),
+        |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
     );
     let first = Arc::new(ImageProbe::default());
     let second = Arc::new(ImageProbe::default());
@@ -742,50 +746,16 @@ fn stage_added_while_a_ring_reload_is_out() {
     assert!(taken(&first) > before[0] && taken(&second) > before[1]);
 }
 
-/// The graph of service of a track, the frame's, after a node `run` plays first.
-fn service_after(
-    rig: &Rig,
-    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
-    + Send
-    + Sync
-    + 'static,
-) -> ServiceGraph {
-    let mut spec = ServiceTemplate::track().assemble();
-    let node = NodeSpec::new(
-        "test.before_service",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-    );
-    spec.nodes.insert(0, node);
-    let compiled = match rig.scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("the graph of service compiles: {error}"),
-    };
-    match compiled.bind(&mut ()) {
-        Ok(graph) => ServiceGraph { graph, main: false },
-        Err(refused) => panic!("the graph of service is bound: {}", refused.node),
-    }
-}
-
-/// The graph of service of a track, the frame's, whose lot waits at its start while `hold`
-/// holds: its lot stays out while the main track serves.
-fn service_held(rig: &Rig, hold: &Arc<AtomicBool>) -> ServiceGraph {
-    let hold = Arc::clone(hold);
-    service_after(rig, move |_, _| {
-        while hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        Ok(ExclusiveOutcome::Continue)
-    })
-}
-
 /// The graph of service of a track, the frame's, after a node that, while `open` holds, opens
 /// a step on the world of the lot, and otherwise leaves the step it opened: node S6 then finds
 /// the world inside a step, and the world refuses the facts of the step.
 fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
     let open = Arc::clone(open);
-    service_after(
+    service_with_node(
         rig,
+        ServiceTemplate::track(),
+        0,
+        false,
         move |ctx: &TaskContext<'_>, input: &mut dyn RunInput| {
             let world = &mut lot(input).world;
             if !open.load(Ordering::Acquire) {
@@ -843,7 +813,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
         |_| {},
         None,
         &[core(&SECOND)],
-        |rig| service_held(rig, &hold),
+        |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
     );
     let start = rig.conductor.time();
     play(&mut rig, start, 0..2);
@@ -896,11 +866,100 @@ fn a_pending_clock_value_changed_reloads_the_last() {
     within(|| {
         let written = written_while_out([4, 6]);
         // The value that waits changed: the first reload takes the last one, which then runs.
-        let wanted = clock_with(|clock| clock.backlog_lots = 6).catchup_limits(Rate::whole(120));
+        let wanted = with_lots(6);
         assert_ne!(written.before, Some(wanted));
         assert_eq!(written.first, Some(wanted));
         assert_eq!(written.last, Some(wanted));
         assert_eq!(written.running, 6);
+    });
+}
+
+/// Writes `value` to `frame.sim.backlog_lots` in the `made`-th file of the project, in the
+/// settings service of `rig`, at home.
+fn write_lots(rig: &mut Rig, value: u32, made: u64) {
+    let service = home_service(rig);
+    let index = service.registry().decl_index();
+    let value = SettingValue::Unsigned(u64::from(value));
+    let entry = project_write(index, "frame.sim.backlog_lots", value, made);
+    assert!(service.push(entry).is_ok());
+}
+
+/// The bounds of catching up of a track of 120 steps a second whose `frame.sim.backlog_lots` is
+/// `lots`.
+fn with_lots(lots: u32) -> CatchupLimits {
+    clock_with(|clock| clock.backlog_lots = lots).catchup_limits(Rate::whole(120))
+}
+
+#[test]
+fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
+    within(|| {
+        let main_hold = Arc::new(AtomicBool::new(false));
+        let track_hold = Arc::new(AtomicBool::new(false));
+        let _main_lift = Lift::new(&main_hold, false);
+        let _track_lift = Lift::new(&track_hold, false);
+        let (mut rig, main, track) = two_tracks_served(
+            &SETS,
+            (|_: &mut SettingsService| {}, None),
+            &[core(&SECOND)],
+            |rig, template| service_held(rig, template, true, &main_hold),
+            |rig| service_held(rig, ServiceTemplate::track(), false, &track_hold),
+        );
+        let start = rig.conductor.time();
+        play(&mut rig, start, 0..2);
+        let at = Nanos(start.0 + 2 * STEP_120);
+        // 4 waits: the lot of service of the track leaves with its reload, held.
+        write_lots(&mut rig, 4, 1);
+        let track_lots = service_lots(&rig, track);
+        track_hold.store(true, Ordering::Release);
+        serve_main(&mut rig, main, at);
+        wait_for("the reload of 4 out", || {
+            rig.cycle(at);
+            service_lots(&rig, track) > track_lots && rig.conductor.in_flight_of(track)
+        });
+        // 6 is written; the lot of service of the main track that reads it leaves, held.
+        write_lots(&mut rig, 6, 2);
+        let main_lots = service_lots(&rig, main);
+        main_hold.store(true, Ordering::Release);
+        rig.ask_service(main);
+        wait_for("the lot of the main track out", || {
+            rig.cycle(at);
+            service_lots(&rig, main) > main_lots
+        });
+        // The reload of 4 comes back: the clock runs 4, said reloaded while the lot that changes
+        // the value that waits is out.
+        track_hold.store(false, Ordering::Release);
+        wait_for("the reload of 4 taken", || {
+            rig.cycle(at);
+            limits(&rig, track) == Some(with_lots(4)) && !rig.conductor.in_flight_of(track)
+        });
+        // That lot comes back, then a lot of service of the main track pushes what was said:
+        // the reload of 6, which the track asks then, held.
+        track_hold.store(true, Ordering::Release);
+        main_hold.store(false, Ordering::Release);
+        wait_for("the lot of the main track back", || {
+            rig.cycle(at);
+            !rig.conductor.in_flight_of(main)
+        });
+        let main_lots = service_lots(&rig, main);
+        rig.ask_service(main);
+        let name = "frame.sim.backlog_lots";
+        let six = Some(SettingValue::Unsigned(6));
+        wait_for("one more lot of the main track, or 6 in force", || {
+            rig.cycle(at);
+            (service_lots(&rig, main) > main_lots && !rig.conductor.in_flight_of(main))
+                || running(&mut rig, track, name) == six
+        });
+        // 6 is not in force while the clock runs 4.
+        assert_eq!(limits(&rig, track), Some(with_lots(4)));
+        assert_ne!(running(&mut rig, track, name), six);
+        // Released, the track reloads 6, which then runs.
+        track_hold.store(false, Ordering::Release);
+        served(&mut rig, &[main, track], start, 3..8);
+        assert_eq!(limits(&rig, track), Some(with_lots(6)));
+        assert_eq!(
+            running(&mut rig, track, name),
+            Some(SettingValue::Unsigned(6))
+        );
     });
 }
 

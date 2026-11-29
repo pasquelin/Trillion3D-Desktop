@@ -155,17 +155,17 @@ impl ClockWaits {
         self.lockstep_substeps.value().is_some()
     }
 
-    /// The values of the ring said reloaded: none waits for it any more.
-    pub(crate) fn clear_slots(&mut self) {
-        *self = Self {
-            lockstep_substeps: self.lockstep_substeps,
-            ..Self::default()
-        };
-    }
-
-    /// The value of the clock said reloaded.
-    pub(crate) fn clear_clock(&mut self) {
-        self.lockstep_substeps = Waiting::Nothing;
+    /// The values of `target`, the ring (`FRAME_SLOTS`) or the clock (`TRACK_CLOCK`), said
+    /// reloaded: none waits for it any more.
+    pub(crate) fn clear(&mut self, target: ReloadTarget) {
+        if target == FRAME_SLOTS {
+            *self = Self {
+                lockstep_substeps: self.lockstep_substeps,
+                ..Self::default()
+            };
+        } else if target == TRACK_CLOCK {
+            self.lockstep_substeps = Waiting::Nothing;
+        }
     }
 }
 

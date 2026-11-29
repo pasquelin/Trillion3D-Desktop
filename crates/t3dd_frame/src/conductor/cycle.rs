@@ -11,7 +11,7 @@ use t3dd_base::{
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishTarget, PublishedCopies, Reloaded, SettingsEntry};
+use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, SettingsEntry};
 use t3dd_tasks::{
     AttachedThread, Band, BoundGraph, GraphError, GraphSlot, PortId, RunInput, RunOutcome,
     RunReport, Scheduler, TaskError, VersionBase,
@@ -2377,10 +2377,17 @@ impl FrameConductor {
     /// by track: each track keeps the values that wait in place of those it kept, forgets those
     /// whose wait ended, and, when that changed what it keeps, follows them at its next cycle
     /// at home (`follow_clock_waits`). The end of a wait already said reloaded changes nothing:
-    /// the copies of its world, which may not hold the value yet, are not read for it. The list
-    /// is emptied, its room kept.
+    /// the copies of its world, which may not hold the value yet, are not read for it. A value
+    /// told for a target said reloaded and not yet pushed takes back what was said: the
+    /// registry would put that value in force, which the clock did not reload. The list is
+    /// emptied, its room kept.
     fn follow_told_waits(&mut self, told: &mut Vec<(TrackId, ClockWaits)>) {
         for (waiting, waits) in told.drain(..) {
+            for (target, told) in [(TRACK_CLOCK, waits.clock()), (FRAME_SLOTS, waits.slots())] {
+                if told {
+                    self.reloaded.retain(|said| !is_said(said, waiting, target));
+                }
+            }
             if let Some(entry) = entry_in(&mut self.entries, waiting) {
                 let kept = entry.clock_waits;
                 entry.clock_waits.follow(&waits);
@@ -2859,8 +2866,20 @@ impl FrameConductor {
         };
         if let Some(load) = main.as_deref_mut() {
             services.settings_entries(track, &mut load.entries);
-            // The rings and clocks reloaded with values that waited: node S1 says it.
-            load.entries.append(&mut self.reloaded);
+            // The rings and clocks reloaded with values that waited: node S1 says it, before any
+            // other entry, which may change what waits. The values said leave the waits.
+            for said in &self.reloaded {
+                if let SettingsEntry::Reloaded(Reloaded {
+                    target,
+                    track: Some(reloaded),
+                    ..
+                }) = *said
+                    && let Some(entry) = entry_in(&mut self.entries, reloaded)
+                {
+                    entry.clock_waits.clear(target);
+                }
+            }
+            load.entries.splice(0..0, self.reloaded.drain(..));
         }
         // The places of the tracks to be born, reserved now: S2 knows the identity it makes.
         if is_main {
@@ -3728,27 +3747,34 @@ fn reloaded_due(reloaded: &[SettingsEntry], due: &mut Option<Nanos>, now: Nanos)
 /// The values of the settings of the clock of `track` that waited, now running: the clock's
 /// said reloaded (`TRACK_CLOCK`), and the ring's (`FRAME_SLOTS`) once no ring reserved waits to
 /// take the place of the one before; into `reloaded`, for node S1 of the main track to push.
-/// Nothing while newer values wait for a reload of their own: the
-/// value said running would be theirs. No allocation when nothing waited.
-fn say_reloaded(track: TrackId, entry: &mut TrackEntry, reloaded: &mut Vec<SettingsEntry>) {
+/// Said once until pushed; they stay in the waits until then, and leave them when pushed.
+/// Nothing while newer values wait for a reload of their own: the value said running would be
+/// theirs. No allocation when nothing waited.
+fn say_reloaded(track: TrackId, entry: &TrackEntry, reloaded: &mut Vec<SettingsEntry>) {
     if entry.clock_fresh {
         return;
     }
     let mut say = |target| {
-        reloaded.push(SettingsEntry::Reloaded(Reloaded {
-            target,
-            module: None,
-            track: Some(track),
-        }));
+        if !reloaded.iter().any(|said| is_said(said, track, target)) {
+            reloaded.push(SettingsEntry::Reloaded(Reloaded {
+                target,
+                module: None,
+                track: Some(track),
+            }));
+        }
     };
     if entry.clock_waits.clock() {
-        entry.clock_waits.clear_clock();
         say(TRACK_CLOCK);
     }
     if entry.clock_waits.slots() && entry.pending_raise.is_none() {
-        entry.clock_waits.clear_slots();
         say(FRAME_SLOTS);
     }
+}
+
+/// Whether `said` says `target` of `track` reloaded.
+fn is_said(said: &SettingsEntry, track: TrackId, target: ReloadTarget) -> bool {
+    matches!(said, SettingsEntry::Reloaded(reloaded)
+        if reloaded.track == Some(track) && reloaded.target == target)
 }
 
 /// The settings of the clock of a track, as node 1 read them in its copies, on the return of

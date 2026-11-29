@@ -21,7 +21,7 @@ use t3dd_settings::{
     CombinationError, FactSet, FactValue, FactView, SettingSetDecl, SettingSetValue, SettingValue,
     Settings, SettingsEntry, SettingsVersion,
 };
-use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext};
+use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
 
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
@@ -78,10 +78,26 @@ pub(crate) fn two_tracks_with(
     systems: &[StepSystem],
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
+    let main = |rig: &Rig, template| service_graph(rig, template);
+    two_tracks_served(sets, (prepare, fanout), systems, main, other)
+}
+
+/// `two_tracks_with`, the main graph of service the one `main` makes of the main template of the
+/// commands of the tests.
+pub(crate) fn two_tracks_served(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    (prepare, fanout): (
+        impl FnOnce(&mut SettingsService),
+        Option<Box<dyn SettingsFanout>>,
+    ),
+    systems: &[StepSystem],
+    main: impl FnOnce(&Rig, ServiceTemplate) -> ServiceGraph,
+    other: impl FnOnce(&Rig) -> ServiceGraph,
+) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let registry = Arc::new(test_commands());
     let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
-    let service = service_graph(&rig, main_service);
+    let service = main(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
     let service = other(&rig);
     let (other, _) = add_served_track(&mut rig, "l3b.other", systems, false, service);
@@ -336,6 +352,52 @@ fn service_lot_without_graphs_allocates_nothing() {
     });
 }
 
+/// The graph of service `template` assembles, a node of the test that runs `run` inserted at
+/// `at` among its nodes: the main one when `main`.
+pub(crate) fn service_with_node(
+    rig: &Rig,
+    template: ServiceTemplate,
+    at: usize,
+    main: bool,
+    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+    + Send
+    + Sync
+    + 'static,
+) -> ServiceGraph {
+    let mut spec = template.assemble();
+    let node = NodeSpec::new(
+        "test.inserted",
+        MODULE,
+        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
+    );
+    spec.nodes.insert(at, node);
+    let compiled = match rig.scheduler.compile_graph(spec) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("the graph of service compiles: {error}"),
+    };
+    match compiled.bind(&mut ()) {
+        Ok(graph) => ServiceGraph { graph, main },
+        Err(refused) => panic!("the graph of service is bound: {}", refused.node),
+    }
+}
+
+/// The graph of service `template` assembles, whose lot waits at its start while `hold` holds:
+/// the main one when `main`.
+pub(crate) fn service_held(
+    rig: &Rig,
+    template: ServiceTemplate,
+    main: bool,
+    hold: &Arc<AtomicBool>,
+) -> ServiceGraph {
+    let hold = Arc::clone(hold);
+    service_with_node(rig, template, 0, main, move |_, _| {
+        while hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        Ok(ExclusiveOutcome::Continue)
+    })
+}
+
 /// The main graph of service, with a node after its intake that, once `overrun` is set, waits
 /// until the clock of the lot passes the end of its budget: one lot that overruns, by a fact.
 fn main_service_overrunning(
@@ -345,7 +407,7 @@ fn main_service_overrunning(
 ) -> ServiceGraph {
     let clock = rig.scheduler.clock();
     let overrun = Arc::clone(overrun);
-    let mut spec = ServiceTemplate::main(Arc::clone(registry), clock).assemble();
+    let template = ServiceTemplate::main(Arc::clone(registry), clock);
     let run = move |_: &TaskContext<'_>, input: &mut dyn RunInput| {
         if overrun.swap(false, Ordering::AcqRel)
             && let Some(end) = lot(input)
@@ -360,20 +422,7 @@ fn main_service_overrunning(
         }
         Ok(ExclusiveOutcome::Continue)
     };
-    let node = NodeSpec::new(
-        "test.overrun",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
-    );
-    spec.nodes.insert(1, node);
-    let compiled = match rig.scheduler.compile_graph(spec) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("the main graph of service compiles: {error}"),
-    };
-    match compiled.bind(&mut ()) {
-        Ok(graph) => ServiceGraph { graph, main: true },
-        Err(refused) => panic!("the main graph of service is bound: {}", refused.node),
-    }
+    service_with_node(rig, template, 1, true, run)
 }
 
 #[test]
