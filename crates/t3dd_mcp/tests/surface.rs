@@ -17,11 +17,11 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use common::{
-    ChannelOutput, FACT_WAIT, MODULES, Outcome, PLANT_NAME, PlanBThread, RegistryHost, Served,
-    Step, answer_of, answer_to, approve_every_waiting, asleep_at_rest, bytes_then_closed, cancel,
-    catalogue_of, done, every_tool, input_of, least_unsigned, lines_of, list_page, meta_latest,
-    plan_b_exchange, registry, request, session, session_unwaited, steps, unsigned_bounds, until,
-    written_bytes, written_then_closed,
+    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, MODULES, Outcome, PLANT_NAME, PlanBThread,
+    RegistryHost, Served, Step, answer_of, answer_to, approve_every_waiting, asleep_at_rest,
+    bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of, least_unsigned, lines_of,
+    list_page, meta_latest, plan_b_exchange, registry, request, session, session_unwaited, steps,
+    unsigned_bounds, until, written_bytes, written_then_closed,
 };
 #[cfg(feature = "rmcp")]
 use common::{PIPE, line_of, on_rmcp};
@@ -4503,9 +4503,6 @@ fn the_manual_table_matches_the_declarations() -> Outcome {
 
 // A host that serves MCP itself holds a wait until its answer of end (`GateHost`).
 
-/// A wait asked of a gate, as long as no test lasts: bounded by `event.read_wait_max_ms`.
-const HELD_WAIT_MS: u64 = 600_000;
-
 /// A gate over a registry of the foundation and of `garden`, as a host that serves MCP itself
 /// holds it, and how many calls are in it now.
 #[derive(Clone)]
@@ -4589,7 +4586,7 @@ fn held_read(id: u64) -> Value {
     call_latest(
         id,
         "event.read",
-        json!({"topics": ["job.finished"], "wait_ms": HELD_WAIT_MS}),
+        json!({"topics": ["job.finished"], "wait_ms": LONG_WAIT_MS}),
     )
 }
 

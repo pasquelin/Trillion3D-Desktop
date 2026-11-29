@@ -32,8 +32,8 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 mod lines;
 
 use lines::{
-    ChannelOutput, FACT_WAIT, asleep_at_rest, cancel, catalogue_of, done, least_unsigned,
-    meta_latest, request, until,
+    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, asleep_at_rest, cancel, catalogue_of, done,
+    least_unsigned, meta_latest, request, until,
 };
 
 /// A value carried by a call and given back by it.
@@ -797,9 +797,6 @@ fn cancel_held(gate: &GateHost, cancelled: &AtomicBool) {
     cancelled.store(true, Ordering::Release);
     gate.call_cancelled(cancelled);
 }
-
-/// A wait no test outlives.
-const LONG_WAIT_MS: u64 = 600_000;
 
 #[test]
 fn held_waits_keep_their_bound_and_give_their_places_back() -> Outcome {

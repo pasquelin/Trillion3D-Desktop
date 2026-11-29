@@ -2,8 +2,8 @@
 //! messages and lines of MCP they write and read (a request, the `_meta` of the revision
 //! `2026-07-28`, a cancellation, an output that hands each line written to the test), the
 //! catalogue of a host of the tests and its envelope of a command done, the least value a
-//! setting of `mcp.*` admits, how long a test waits for a fact, and how it looks for one (the
-//! router of a gate asleep at rest among them).
+//! setting of `mcp.*` admits, how long a test waits for a fact and how long a wait it asks
+//! lasts, and how it looks for a fact (the router of a gate asleep at rest among them).
 
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -17,6 +17,12 @@ use t3dd_settings::SettingRef;
 /// fails: wide, it never decides a success (that is the fact seen); a fault that keeps the fact
 /// from coming fails the test instead of holding it, and a core with it.
 pub const FACT_WAIT: Duration = Duration::from_secs(30);
+
+/// A wait a test asks (`job.wait`, `event.read`) and never sees end at its deadline: ten
+/// minutes, above every default bound of the waits. The settings cut it to their bound
+/// (`job.wait_max_ms`, `event.read_wait_max_ms`, 50 s by default), which still outlasts
+/// [`FACT_WAIT`]: a test that waits for a fact fails before such a wait ends.
+pub const LONG_WAIT_MS: u64 = 600_000;
 
 /// The pause between two looks at a fact no event tells: it leaves the core to the threads the
 /// test waits for, and never decides anything (the fact does).

@@ -22,8 +22,8 @@ mod lines;
 
 pub use lines::ChannelOutput;
 pub use lines::{
-    FACT_WAIT, asleep_at_rest, cancel, catalogue_of, done, least_unsigned, meta_latest, request,
-    unsigned_bounds, until,
+    FACT_WAIT, LONG_WAIT_MS, asleep_at_rest, cancel, catalogue_of, done, least_unsigned,
+    meta_latest, request, unsigned_bounds, until,
 };
 
 /// The arguments of a move.
