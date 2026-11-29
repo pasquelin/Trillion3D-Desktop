@@ -243,9 +243,11 @@ fn a_worker_added_at_run_time_is_primed_before_its_first_task() {
         let priming = enlist(&scheduler, &RECORD, at);
         assert!(played(&priming));
         with_holds(|| {
-            // The two workers there held, one after the other: the new ones take the checks.
+            // The two workers there held, one after the other: the new ones take the checks. The
+            // worker of service first, by a task of service only it takes — it may help the frame
+            // too —, then the worker of frame.
             let other = tag();
-            for (band, holding) in [(Band::Frame, 1), (Band::Service, 2)] {
+            for (band, holding) in [(Band::Service, 1), (Band::Frame, 2)] {
                 scheduler
                     .spawn_fixed(&HOLD_THEN_CHECK, TaskPayload([other, 0, 0, 0]), band)
                     .unwrap_or_else(|error| panic!("{error}"));
