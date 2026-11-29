@@ -31,23 +31,26 @@ use crate::registry::types::{
     ClearWhat, Note, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
-use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
+use crate::registry::{
+    NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into,
+};
 use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
 /// The command that writes the file of the player or of one of its profiles.
 const USER_SAVE: &str = "setting.user.save";
 
-/// A value of a world that waits for the reload of its target (`SettingsService::pending_reloads`):
-/// the world, the setting, and the value resolved that waits.
+/// A wait of a value of a world for the reload of its target (`SettingsService::pending_reloads`):
+/// the world, the setting, and the value resolved that waits, or the end of the wait.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PendingReload {
     /// The world that waits, by its track.
     pub track: TrackId,
     /// The setting.
     pub key: SettingKey,
-    /// The value that waits to become the running one.
-    pub value: SettingValue,
+    /// The value that waits to become the running one, when its wait begins or the value that
+    /// waits changes; `None` when the wait ends without a reload: nothing waits any more.
+    pub value: Option<SettingValue>,
 }
 
 /// A file of the player to write: the file of the user (`profile` empty) or that of one user
@@ -103,12 +106,12 @@ pub struct SettingsService {
     users: Vec<UserSave>,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
-    /// The values that began or ended to wait, taken from the registry at the end of each
-    /// entry.
+    /// The values that began to wait, changed while they wait, or ended to wait, taken from the
+    /// registry at the end of each entry.
     waits: Vec<crate::registry::Wait>,
-    /// The values of a world that began to wait for the reload of their target since the start
-    /// of the lot, grouped by target (`pending_reloads`); the start of the next lot releases
-    /// them.
+    /// The waits of the values of a world for the reload of their target that began, changed
+    /// or ended since the start of the lot, grouped by target (`pending_reloads`); the start of
+    /// the next lot releases them.
     reloads: Vec<PendingReload>,
     /// The target each of `reloads` waits for, at the same rank.
     reload_targets: Vec<ReloadTarget>,
@@ -406,12 +409,12 @@ impl SettingsService {
         }
     }
 
-    /// The values of a world that began to wait for the reload of `target` in a series closed
-    /// since the start of the lot, each with its world and its setting: what the loop reloads
-    /// its resource with before it says the target reloaded (`Reloaded`), so that the value
-    /// becomes the running one at the lot where it takes effect, never before. A value whose
-    /// wait ended in the series is not among them. A read, nothing allocated; the start of the
-    /// next lot releases them.
+    /// The waits of the values of a world for the reload of `target` that began, changed or
+    /// ended in a series closed since the start of the lot, the last of each world and setting,
+    /// in the order of the writes: what the loop reloads its resource with before it says the
+    /// target reloaded (`Reloaded`), so that the value becomes the running one at the lot
+    /// where it takes effect, never before; a wait that ended (`value` `None`) leaves nothing
+    /// to reload. A read, nothing allocated; the start of the next lot releases them.
     pub fn pending_reloads(&self, target: ReloadTarget) -> &[PendingReload] {
         let Some(first) = self.reload_targets.iter().position(|held| *held == target) else {
             return &[];
@@ -424,22 +427,25 @@ impl SettingsService {
     }
 
     /// The start of a lot: the values of `pending_reloads` of a lot before go with what the lot
-    /// frees. Nothing allocated when there are none.
+    /// frees, those that hold memory only. Nothing allocated when there are none.
     fn release_former_reloads(&mut self) {
         self.reload_targets.clear();
         for reload in self.reloads.drain(..) {
-            self.out.released_values.push(reload.value);
+            if let Some(value) = reload.value {
+                release_into(value, &mut self.out.released_values);
+            }
         }
     }
 
-    /// The value of `key` for the world `track` began to wait for `target` (`begins`), or its
-    /// wait ended: kept for `pending_reloads`, after the values of its target, or taken out.
+    /// The value of `key` for the world `track` began to wait for `target`, or changed while it
+    /// waits (`waits`), or its wait ended: kept for `pending_reloads`, after the waits of its
+    /// target, in place of what the lot said of it before.
     fn follow_reload(
         &mut self,
         track: TrackId,
         key: SettingKey,
         target: ReloadTarget,
-        begins: bool,
+        waits: bool,
     ) {
         if let Some(at) = self
             .reloads
@@ -448,17 +454,21 @@ impl SettingsService {
         {
             let gone = self.reloads.remove(at);
             self.reload_targets.remove(at);
-            self.out.released_values.push(gone.value);
+            if let Some(value) = gone.value {
+                release_into(value, &mut self.out.released_values);
+            }
         }
-        if !begins {
-            return;
-        }
-        let Some(value) = self
-            .registry
-            .effective(key, Address::Track(TrackName::Id(track)))
-            .cloned()
-        else {
-            return;
+        let value = if waits {
+            let Some(value) = self
+                .registry
+                .effective(key, Address::Track(TrackName::Id(track)))
+                .cloned()
+            else {
+                return;
+            };
+            Some(value)
+        } else {
+            None
         };
         let at = self
             .reload_targets
@@ -854,20 +864,23 @@ impl SettingsService {
         self.posed.clear();
     }
 
-    /// The values that began or ended to wait: `setting.pending.changed`, once each, with the
-    /// call that made each begin or end (none for an authority or a context removed).
+    /// The values that began to wait, changed while they wait, or ended to wait: each followed
+    /// for `pending_reloads`; `setting.pending.changed` once for a beginning and once for an
+    /// end, with the call that made it (none for an authority or a context removed), never for
+    /// a value that changed while it waits.
     fn take_waits(&mut self) {
         self.registry.take_waits(&mut self.waits);
         let topic = self.listened.pending;
         for at in 0..self.waits.len() {
             let wait = self.waits[at];
             if let Some(PublishTarget::Track(track)) = wait.place {
-                self.follow_reload(track, wait.key, wait.target, wait.begins);
+                let waits = wait.step != WaitStep::Ends;
+                self.follow_reload(track, wait.key, wait.target, waits);
             }
-            let state = if wait.begins {
-                PendingState::Waiting
-            } else {
-                PendingState::Ended
+            let state = match wait.step {
+                WaitStep::Begins => PendingState::Waiting,
+                WaitStep::Ends => PendingState::Ended,
+                WaitStep::Changes => continue,
             };
             let word = place_word(&mut self.last_place, wait.place);
             self.note(
@@ -1093,13 +1106,13 @@ mod tests {
         })
     }
 
-    /// `reglages.md` amendment 20 point 10 (b): the values of a world that began to wait for a
-    /// target in the series are read by target after it, with their world, their setting and
-    /// the value that waits; a wait that ended is not among them; the next lot releases them.
-    #[test]
-    fn the_pending_values_of_a_target_are_read_after_the_series() {
-        use crate::ReloadTarget::Resource;
+    /// The worlds of the tests of the waits.
+    const ONE: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(1);
+    const TWO: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(2);
 
+    /// A service of the settings of `ProbeReloads`, in which the worlds `ONE` and `TWO` are
+    /// born under their names.
+    fn probe_service() -> SettingsService {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         assert!(
             builder
@@ -1111,37 +1124,70 @@ mod tests {
         };
         let compiler = registry.profile_compiler();
         let mut service = SettingsService::new(registry, compiler, SourceId::live(1));
-        let (one, two) = (
-            t3dd_base::TrackId::from_raw(1),
-            t3dd_base::TrackId::from_raw(2),
-        );
-        for (track, name) in [(one, "one"), (two, "two")] {
+        for (track, name) in [(ONE, "one"), (TWO, "two")] {
             let name = t3dd_base::NameKey::new(name).ok();
             let _copies = service.registry_mut().track_born(track, name, None);
         }
         service.now = Nanos(1);
-        for (name, value) in [
-            ("probe.ring@one", 5),
-            ("probe.steps@two", 7),
-            ("probe.ring@two", 9),
-            // Written back to its running value: its wait ends in the series.
-            ("probe.ring@two", 2),
-        ] {
+        service
+    }
+
+    /// A lot of `service` whose series writes `writes` in the session, in their order: the
+    /// waits of the lot before released first, as `begin_lot` does, and the series closed, as
+    /// `close_pass` closes it, without a registry of commands.
+    fn series(service: &mut SettingsService, writes: &[(&str, u64)]) {
+        service.release_former_reloads();
+        for &(name, value) in writes {
             assert!(service.push(session(name, value)).is_ok());
         }
         service.apply_waiting();
         let _ = service.registry.close_pass(&mut service.out);
         service.open = false;
-        let read = |service: &SettingsService, target| {
-            service
-                .pending_reloads(target)
-                .iter()
-                .map(|reload| (reload.track, reload.value.as_unsigned()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(read(&service, Resource("probe_ring")), [(one, Some(5))]);
-        assert_eq!(read(&service, Resource("probe_clock")), [(two, Some(7))]);
-        let ring = service.pending_reloads(Resource("probe_ring"));
+    }
+
+    /// The waits of `target` the last series said: each world and the value that waits.
+    fn waits_of(
+        service: &SettingsService,
+        target: crate::ReloadTarget,
+    ) -> Vec<(t3dd_base::TrackId, Option<u64>)> {
+        service
+            .pending_reloads(target)
+            .iter()
+            .map(|reload| {
+                (
+                    reload.track,
+                    reload
+                        .value
+                        .as_ref()
+                        .and_then(crate::SettingValue::as_unsigned),
+                )
+            })
+            .collect()
+    }
+
+    /// The resource of the ring of `ProbeReloads`.
+    const RING: crate::ReloadTarget = crate::ReloadTarget::Resource("probe_ring");
+
+    /// The values of a world whose wait for a target began in the series are read by target
+    /// after it, with their world, their setting and the value that waits; a wait that began
+    /// and ended in the series is said ended; the next lot releases them.
+    #[test]
+    fn the_pending_values_of_a_target_are_read_after_the_series() {
+        let mut service = probe_service();
+        series(
+            &mut service,
+            &[
+                ("probe.ring@one", 5),
+                ("probe.steps@two", 7),
+                ("probe.ring@two", 9),
+                // Written back to its running value: its wait ends in the series.
+                ("probe.ring@two", 2),
+            ],
+        );
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(5)), (TWO, None)]);
+        let clock = crate::ReloadTarget::Resource("probe_clock");
+        assert_eq!(waits_of(&service, clock), [(TWO, Some(7))]);
+        let ring = service.pending_reloads(RING);
         assert_eq!(
             ring.first()
                 .map(|reload| service.registry().decl_index().name(reload.key)),
@@ -1149,7 +1195,36 @@ mod tests {
         );
         // The next lot begins: nothing to read again.
         service.release_former_reloads();
-        assert!(service.pending_reloads(Resource("probe_ring")).is_empty());
-        assert!(service.pending_reloads(Resource("probe_clock")).is_empty());
+        assert!(service.pending_reloads(RING).is_empty());
+        assert!(service.pending_reloads(clock).is_empty());
+    }
+
+    /// A value that waits, written back to the running one in a later lot: its wait ends
+    /// there, and that lot says it, so that the reader of the waits reloads nothing with the
+    /// value it was told before.
+    #[test]
+    fn a_value_written_then_put_back_ends_its_pending_reload() {
+        let mut service = probe_service();
+        series(&mut service, &[("probe.ring@one", 5)]);
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(5))]);
+        series(&mut service, &[("probe.ring@one", 2)]);
+        assert_eq!(waits_of(&service, RING), [(ONE, None)]);
+    }
+
+    /// A value that waits, written again while it waits, in the same lot or in a later one:
+    /// the lot says the last value that waits.
+    #[test]
+    fn a_value_written_twice_tells_its_last_pending_value() {
+        let mut service = probe_service();
+        series(
+            &mut service,
+            &[("probe.ring@one", 5), ("probe.ring@one", 6)],
+        );
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(6))]);
+        series(&mut service, &[("probe.ring@one", 7)]);
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(7))]);
+        // A lot without a write of it says nothing of it.
+        series(&mut service, &[("probe.steps@two", 4)]);
+        assert!(waits_of(&service, RING).is_empty());
     }
 }

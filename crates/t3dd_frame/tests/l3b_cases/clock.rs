@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_frame::clock::SimSpeed;
+use t3dd_frame::clock::{CatchupLimits, SimSpeed};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
@@ -34,7 +34,7 @@ use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{
     Excl, ImageProbe, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, lot, settle_but_held,
-    within,
+    wait_for, within,
 };
 
 /// The five sets of the clock of a track, and one set beside them.
@@ -371,31 +371,17 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
 /// them, the value never ran.
 const CATCH_STEPS: u64 = 16;
 
-/// The graph of service of a track, the frame's, after a node that, while `open` holds, opens
-/// a step on the world of the lot, and otherwise leaves the step it opened: node S6 then finds
-/// the world inside a step, and the world refuses the facts of the step.
-fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
-    let open = Arc::clone(open);
+/// The graph of service of a track, the frame's, after a node `run` plays first.
+fn service_after(
+    rig: &Rig,
+    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+    + Send
+    + Sync
+    + 'static,
+) -> ServiceGraph {
     let mut spec = ServiceTemplate::track().assemble();
-    let run = move |ctx: &TaskContext<'_>, input: &mut dyn RunInput| {
-        let world = &mut lot(input).world;
-        if !open.load(Ordering::Acquire) {
-            world.abandon_step();
-        } else if world.step().is_none() {
-            // As node 1 opens a step: one version past the boundary.
-            let version = ctx.version();
-            let step = VersionRange {
-                start: WorldVersion(version.saturating_add(1)),
-                end: WorldVersion(version.saturating_add(2)),
-            };
-            world
-                .open_step(step)
-                .map_err(|error| TaskFault { code: error.code() })?;
-        }
-        Ok(ExclusiveOutcome::Continue)
-    };
     let node = NodeSpec::new(
-        "test.open_step",
+        "test.before_service",
         MODULE,
         NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
     );
@@ -408,6 +394,156 @@ fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
         Ok(graph) => ServiceGraph { graph, main: false },
         Err(refused) => panic!("the graph of service is bound: {}", refused.node),
     }
+}
+
+/// The graph of service of a track, the frame's, whose lot waits at its start while `hold`
+/// holds: its lot stays out while the main track serves.
+fn service_held(rig: &Rig, hold: &Arc<AtomicBool>) -> ServiceGraph {
+    let hold = Arc::clone(hold);
+    service_after(rig, move |_, _| {
+        while hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        Ok(ExclusiveOutcome::Continue)
+    })
+}
+
+/// The graph of service of a track, the frame's, after a node that, while `open` holds, opens
+/// a step on the world of the lot, and otherwise leaves the step it opened: node S6 then finds
+/// the world inside a step, and the world refuses the facts of the step.
+fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
+    let open = Arc::clone(open);
+    service_after(
+        rig,
+        move |ctx: &TaskContext<'_>, input: &mut dyn RunInput| {
+            let world = &mut lot(input).world;
+            if !open.load(Ordering::Acquire) {
+                world.abandon_step();
+            } else if world.step().is_none() {
+                // As node 1 opens a step: one version past the boundary.
+                let version = ctx.version();
+                let step = VersionRange {
+                    start: WorldVersion(version.saturating_add(1)),
+                    end: WorldVersion(version.saturating_add(2)),
+                };
+                world
+                    .open_step(step)
+                    .map_err(|error| TaskFault { code: error.code() })?;
+            }
+            Ok(ExclusiveOutcome::Continue)
+        },
+    )
+}
+
+/// Cycles at `at` until the main track of `rig` played one more lot of service and is home
+/// again, asked for whenever it is home.
+fn serve_main(rig: &mut Rig, main: TrackId, at: Nanos) {
+    let wanted = service_lots(rig, main) + 1;
+    wait_for("a lot of service of the main track", || {
+        if service_lots(rig, main) >= wanted && !rig.conductor.in_flight_of(main) {
+            return true;
+        }
+        rig.ask_service(main);
+        rig.cycle(at);
+        false
+    });
+}
+
+/// The setting the tests of the waits write: reloaded with the ring of the track.
+const LOTS: &str = "frame.sim.backlog_lots@other";
+
+/// The bounds of catching up of a track: before the writes, once its first lot of service
+/// after them came back, and once it played and was served after that; and the value of the
+/// setting the settings service says runs then.
+struct Written {
+    before: Option<CatchupLimits>,
+    first: Option<CatchupLimits>,
+    last: Option<CatchupLimits>,
+    running: u64,
+}
+
+/// Two lots of service of the main track write `values` in turn to `frame.sim.backlog_lots` of
+/// the second track while the lot of service of that track is out, held; then the track comes
+/// home and plays, served.
+fn written_while_out(values: [u32; 2]) -> Written {
+    let hold = Arc::new(AtomicBool::new(false));
+    let (mut rig, main, other) = two_tracks_with(
+        &SETS,
+        |_| {},
+        None,
+        &[core(&SECOND)],
+        |rig| service_held(rig, &hold),
+    );
+    let limits = |rig: &Rig| {
+        rig.conductor
+            .tracks()
+            .get(other)
+            .map(|sim| sim.clock.limits())
+    };
+    let start = rig.conductor.time();
+    play(&mut rig, start, 0..2);
+    let before = limits(&rig);
+    let at = Nanos(start.0 + 2 * STEP_120);
+    {
+        let _held = Lift::holding(&hold);
+        rig.ask_service(other);
+        wait_for("the lot of service of the second track out", || {
+            rig.cycle(at);
+            rig.conductor.in_flight_of(other)
+        });
+        for value in values {
+            let write = session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
+            match rig
+                .conductor
+                .main_service_load()
+                .and_then(|load| load.settings.as_deref_mut())
+            {
+                Some(service) => assert!(service.push(write).is_ok()),
+                None => panic!("the settings service of the main track is home"),
+            }
+            serve_main(&mut rig, main, at);
+            assert!(rig.conductor.in_flight_of(other), "still out");
+        }
+    }
+    // Home: the lot of service that follows takes what waits, if anything does.
+    rig.settle(at);
+    let first = limits(&rig);
+    served(&mut rig, &[main, other], start, 3..8);
+    let running = running(&mut rig, other, "frame.sim.backlog_lots")
+        .and_then(|value| value.as_unsigned())
+        .unwrap_or(0);
+    Written {
+        before,
+        first,
+        last: limits(&rig),
+        running,
+    }
+}
+
+#[test]
+fn a_pending_clock_value_put_back_reloads_nothing() {
+    within(|| {
+        let declared = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
+        let written = written_while_out([4, declared]);
+        // The wait began, then ended when the value came back: the ring and the bounds stay,
+        // never reloaded with the value that waited.
+        assert_eq!(written.first, written.before);
+        assert_eq!(written.last, written.before);
+        assert_eq!(written.running, u64::from(declared));
+    });
+}
+
+#[test]
+fn a_pending_clock_value_changed_reloads_the_last() {
+    within(|| {
+        let written = written_while_out([4, 6]);
+        // The value that waits changed: the first reload takes the last one, which then runs.
+        let wanted = clock_with(|clock| clock.backlog_lots = 6).catchup_limits(Rate::whole(120));
+        assert_ne!(written.before, Some(wanted));
+        assert_eq!(written.first, Some(wanted));
+        assert_eq!(written.last, Some(wanted));
+        assert_eq!(written.running, 6);
+    });
 }
 
 #[test]

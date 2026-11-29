@@ -24,3 +24,19 @@ pub use idle::FrameIdleSettings;
 pub use service::{
     FrameFamilyBudgets, FrameFamilySettings, FrameReloadSettings, FrameServiceSettings,
 };
+
+use t3dd_ecs::World;
+use t3dd_settings::{SettingSetDecl, SettingSetValue};
+
+/// What `read` gives of the copy of `set` in `world`; `None` where the world holds no copy of
+/// it, or `read` finds nothing it takes. One borrow of the copy, nothing allocated: the one
+/// way the loop reads a setting in the copies of a world.
+pub(crate) fn read_copy<T>(
+    world: &World,
+    set: &'static SettingSetDecl,
+    read: impl Fn(&dyn SettingSetValue) -> Option<T>,
+) -> Option<T> {
+    let mut value = None;
+    let _ = world.with_settings(set, &mut |copy, _| value = read(copy));
+    value
+}

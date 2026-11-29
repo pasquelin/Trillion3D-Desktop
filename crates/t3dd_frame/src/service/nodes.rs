@@ -9,8 +9,8 @@ use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, TickIndex, TrackId};
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
+use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::{PendingReload, SettingsService};
-use t3dd_settings::{PublishTarget, SettingValue};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use super::birth::{CompiledTrackGraphs, give_birth, give_costs};
@@ -19,7 +19,7 @@ use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
 use crate::ring::FrameRing;
-use crate::settings::FrameServiceSettings;
+use crate::settings::{FrameServiceSettings, read_copy};
 use crate::step::{ClockWaits, FRAME_SLOTS, StepBindRefused, TRACK_CLOCK, lot_of};
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
@@ -266,9 +266,9 @@ fn say_notes(service: &SettingsService) {
     }
 }
 
-/// The values of the settings of the clock that began to wait for the reload of the ring or of
-/// the clock of a track in the series, track by track, into `waits` for the conductor
-/// (amendment 13 point 98 (b)): two reads of empty lists when none waits.
+/// The waits of the settings of the clock for the reload of the ring or of the clock of a track
+/// that began, changed or ended in the series, track by track, into `waits` for the conductor:
+/// two reads of empty lists when none moved.
 fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWaits)>) {
     let index = service.registry().decl_index();
     for target in [FRAME_SLOTS, TRACK_CLOCK] {
@@ -284,7 +284,7 @@ fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWa
                 }
             };
             if let Some((_, held)) = waits.get_mut(at) {
-                held.take(location, value);
+                held.tell(location, value.as_ref());
             }
         }
     }
@@ -294,13 +294,11 @@ fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWa
 /// step divided by `frame.service.budget_fraction`, read in the copies of `world`, its declared
 /// default where it holds none.
 fn lot_budget(world: &World, step_ns: u64) -> NanoDuration {
-    let mut fraction = u64::from(FrameServiceSettings::default().budget_fraction);
-    let _ = world.with_settings(FrameServiceSettings::DECL, &mut |copy, _| {
-        if let SettingValue::Unsigned(read) = copy.read(FrameServiceSettings::BUDGET_FRACTION.field)
-        {
-            fraction = read;
-        }
-    });
+    let fraction = read_copy(world, FrameServiceSettings::DECL, |copy| {
+        copy.read(FrameServiceSettings::BUDGET_FRACTION.field)
+            .as_unsigned()
+    })
+    .unwrap_or(u64::from(FrameServiceSettings::default().budget_fraction));
     // The copy holds a value within the bounds of the setting: never zero.
     NanoDuration(step_ns.checked_div(fraction).unwrap_or(step_ns))
 }

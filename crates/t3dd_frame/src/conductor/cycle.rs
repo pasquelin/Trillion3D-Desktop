@@ -106,9 +106,10 @@ struct TrackEntry {
     /// was added, off the steady state: it takes the place of the ring once every slot of
     /// that one is home.
     pending_raise: Option<(u32, FrameRing)>,
-    /// The ring it replaced, kept until the next change off the frame drops it: no memory is
-    /// given back during a frame.
-    old_ring: Option<FrameRing>,
+    /// The rings it replaced, the one it ran and those reserved that waited, kept until the
+    /// next change off the frame drops them: no memory is given back during a frame. The list
+    /// keeps its room once it held some.
+    old_rings: Vec<FrameRing>,
     /// After a lot of steps refused, when it is tried again at the latest: the conductor
     /// never spins on a full queue.
     retry_at: Option<Retry>,
@@ -1104,7 +1105,7 @@ impl FrameConductor {
             blocked: Blocked::No,
             left_over_half: false,
             pending_raise: None,
-            old_ring: None,
+            old_rings: Vec::with_capacity(RINGS_A_RELOAD_RETIRES),
             retry_at: None,
             served_last: false,
             lots: [0; LotKind::TRACK_KINDS],
@@ -1246,7 +1247,7 @@ impl FrameConductor {
     fn reserve_owners(&mut self) {
         // The rings replaced since the last change are dropped here, off the frame.
         for entry in self.entries.iter_mut().flatten() {
-            entry.old_ring = None;
+            entry.old_rings.clear();
         }
         self.owners_target = self.tracks.capacity().saturating_add(self.stages.len());
         // The spare lists of returns, and those gathered from the master: never grown when a
@@ -1362,7 +1363,7 @@ impl FrameConductor {
                 entry.pending_raise = Some((substeps, ring));
                 take_raised_ring(track, entry);
                 // Replaced here, off the frame: the old ring goes at once.
-                entry.old_ring = None;
+                entry.old_rings.clear();
                 journal_raise(pending, substeps, entry.pending_raise.is_none());
             }
         }
@@ -1568,7 +1569,7 @@ impl FrameConductor {
         }
         first = first.and(once_free(|| scheduler.unregister_port(self.port_id)));
         for entry in self.entries.iter_mut().flatten() {
-            entry.old_ring = None;
+            entry.old_rings.clear();
             for slot in entry.slots.all() {
                 first = first.and(once_free(|| scheduler.release_graph_slot(slot)));
             }
@@ -1937,10 +1938,17 @@ impl FrameConductor {
         let stages = self.stages.len();
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
-        let master = self.master_rate();
         let (mode, order, now) = (self.settings.clock_mode, self.ring_order, self.last_now);
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
+        };
+        // The settings of the clock node 1 read again, at the boundary of a version that moved
+        // them; the rate of the phase master is looked for only then.
+        let clock = lot.boundary.take_clock();
+        let master = if clock.is_some() {
+            self.master_rate()
+        } else {
+            None
         };
         // A run ended with steps left to play ended inside an open step: paused as a failure
         // (amendment 13 point 81 (b)).
@@ -1957,18 +1965,22 @@ impl FrameConductor {
         };
         let played = steps_played(&flight.plan, &back.report, back.outcome);
         sim.clock.complete_lot(&flight.plan, played);
-        // The settings of the clock node 1 read again, at the boundary of a version that moved
-        // them: what takes effect at the next boundary now, the rest at the next lot of service.
-        let waits = entry.clock_waits;
-        if let Some(clock) = lot.boundary.take_clock()
-            && follow_clock(
+        // What takes effect at the next boundary now, the rest at the next lot of service; a
+        // reload the clock no longer asks for leaves the values that waited for it running,
+        // said reloaded.
+        if let Some(clock) = clock {
+            let waits = entry.clock_waits;
+            if follow_clock(
                 (sim, entry, &mut self.rest),
                 waits.over(clock),
                 (mode, master, order),
                 now,
-            )
-        {
-            lot.wants_service = true;
+            ) {
+                lot.wants_service = true;
+            } else {
+                say_reloaded(track, entry, &mut self.reloaded);
+                reloaded_due(&self.reloaded, &mut self.service_due, now);
+            }
         }
         core::mem::swap(&mut sim.queue, &mut lot.queue);
         if let Some(slot) = lot.slot.take() {
@@ -2051,7 +2063,12 @@ impl FrameConductor {
         let mut bundle = lot.service.bundle.take();
         let step_graph = lot.service.next_step_graph.take();
         let graph = lot.service.next_service_graph.take();
-        let main = lot.service.main.take();
+        let mut main = lot.service.main.take();
+        if let Some(load) = main.as_deref_mut() {
+            // Before the reload of the lot is taken: a wait it ended or changed leaves nothing
+            // said reloaded with a value no longer waiting.
+            self.follow_told_waits(&mut load.clock_waits);
+        }
         let reload = lot.service.clock_reload.take();
         let new_ring = lot.service.new_ring.take();
         let authority = lot.service.authority_waiting.take();
@@ -2193,17 +2210,6 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own (amendment 9, point 30).
             load.exchange_room(&mut self.spare_owner_lists);
-            // The values that began to wait for the reload of a ring or of a clock in its
-            // series: kept by each track for its next lot of service.
-            for (waiting, waits) in load.clock_waits.drain(..) {
-                if let Some(entry) = entry_in(&mut self.entries, waiting) {
-                    entry.clock_waits.merge(&waits);
-                    if !entry.clock_fresh {
-                        entry.clock_fresh = true;
-                        self.clock_fresh = self.clock_fresh.saturating_add(1);
-                    }
-                }
-            }
             home_main_load(
                 &mut self.main_load,
                 &mut self.kept_service_hook,
@@ -2286,10 +2292,22 @@ impl FrameConductor {
         }
         entry.clock_reload = None;
         let mut limits = reload.limits;
-        if let Some(ring) = ring {
+        let running = sim.clock.limits().max_pending_ticks;
+        let wanted = reload.limits.max_pending_ticks;
+        let replaced = match ring {
+            // A ring for the steps pending wanted: it waits to take the place of the ring.
+            Some(ring) => entry.pending_raise.replace((wanted, ring)),
+            // The steps pending the ring runs: a ring that waited is no longer wanted.
+            None if wanted == running => entry.pending_raise.take(),
+            // Those of the ring that waits already.
+            None => None,
+        };
+        if let Some((_, replaced)) = replaced {
+            retire_ring(entry, replaced);
+        }
+        if entry.pending_raise.is_some() {
             // The steps pending stay those the ring before holds until it is replaced.
-            limits.max_pending_ticks = sim.clock.limits().max_pending_ticks;
-            entry.pending_raise = Some((reload.limits.max_pending_ticks, ring));
+            limits.max_pending_ticks = running;
         }
         sim.clock.reload_limits(limits);
         if reload.substeps != sim.clock.lockstep_substeps() {
@@ -2300,6 +2318,25 @@ impl FrameConductor {
         sim.clock.set_lockstep_substeps(reload.substeps);
         take_raised_ring(sim, entry);
         say_reloaded(track, entry, reloaded);
+    }
+
+    /// The waits of the settings of the clocks a lot of service of the main track told, track
+    /// by track: each track keeps the values that wait in place of those it kept, forgets those
+    /// whose wait ended, and, when that changed what it keeps, follows them at its next cycle
+    /// at home (`follow_clock_waits`). The end of a wait already said reloaded changes nothing:
+    /// the copies of its world, which may not hold the value yet, are not read for it. The list
+    /// is emptied, its room kept.
+    fn follow_told_waits(&mut self, told: &mut Vec<(TrackId, ClockWaits)>) {
+        for (waiting, waits) in told.drain(..) {
+            if let Some(entry) = entry_in(&mut self.entries, waiting) {
+                let kept = entry.clock_waits;
+                entry.clock_waits.follow(&waits);
+                if entry.clock_waits != kept && !entry.clock_fresh {
+                    entry.clock_fresh = true;
+                    self.clock_fresh = self.clock_fresh.saturating_add(1);
+                }
+            }
+        }
     }
 
     /// The values of the settings of a clock that wait for its reload, back with the last lot of
@@ -3563,12 +3600,22 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     let Some((raised, ring)) = entry.pending_raise.take() else {
         return false;
     };
-    // The ring replaced is kept: dropped off the frame, at the next change.
-    entry.old_ring = Some(core::mem::replace(&mut entry.ring, ring));
+    let replaced = core::mem::replace(&mut entry.ring, ring);
+    retire_ring(entry, replaced);
     let mut limits = sim.clock.limits();
     limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
     true
+}
+
+/// Fixed (structure): the rings one reload retires at most, so the room each track keeps for
+/// them: the ring it ran, and the one reserved that waited to take its place.
+const RINGS_A_RELOAD_RETIRES: usize = 2;
+
+/// A ring `entry` no longer runs nor waits for, kept with the rings to give back: dropped off
+/// the frame, at the next change. Within the room the track keeps for them, nothing allocated.
+fn retire_ring(entry: &mut TrackEntry, ring: FrameRing) {
+    entry.old_rings.push(ring);
 }
 
 /// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
@@ -3588,6 +3635,7 @@ fn say_reloaded(track: TrackId, entry: &mut TrackEntry, reloaded: &mut Vec<Setti
     if entry.clock_fresh {
         return;
     }
+
     let mut say = |target| {
         reloaded.push(SettingsEntry::Reloaded(Reloaded {
             target,
@@ -3626,17 +3674,26 @@ fn follow_clock(
         sim.clock.set_speed(wanted.speed, now);
     }
     sim.clock.set_variable_bounds(wanted.variable);
-    let limits = sim.clock.limits();
+    // The steps pending the track will run: those of the ring reserved that waits to take the
+    // place of its ring, when one waits.
+    let running = sim.clock.limits().max_pending_ticks;
+    let mut limits = sim.clock.limits();
+    if let Some((raised, _)) = &entry.pending_raise {
+        limits.max_pending_ticks = *raised;
+    }
     if wanted.limits == limits && wanted.lockstep_substeps == sim.clock.lockstep_substeps() {
         entry.clock_reload = None;
         return false;
     }
+    let pending = wanted.limits.max_pending_ticks;
     entry.clock_reload = Some(ClockReload {
         limits: wanted.limits,
         substeps: wanted.lockstep_substeps,
         step: NanoDuration(sim.clock.step().duration_ns),
         facts: wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
-        ring: (wanted.limits.max_pending_ticks != limits.max_pending_ticks)
+        // A ring of another size than the one it runs and the one that waits: the same size is
+        // never asked again.
+        ring: (pending != running && pending != limits.max_pending_ticks)
             .then_some((entry.ring.slots(), order)),
         done: false,
     });

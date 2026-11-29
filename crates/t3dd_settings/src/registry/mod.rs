@@ -37,7 +37,7 @@ use crate::source::{
 use crate::value::SettingValue;
 
 pub use build::{CommandLineSetting, FreezeReport, KeySetFault, SettingsBuilder, SettingsError};
-pub(crate) use engine::Wait;
+pub(crate) use engine::{Wait, WaitStep};
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
@@ -1209,8 +1209,9 @@ pub(crate) fn put_at(
 
 /// A value done with, into `released`, when it holds the heap (a text, a list): freed off the
 /// frame, never in it; a scalar holds nothing to free. The one writing of this rule, for the
-/// registry and its modules, which see it here; nothing outside the registry does.
-fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
+/// registry, its modules and the service of the settings, which see it here; nothing outside
+/// the crate does.
+pub(crate) fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
     if !value.is_scalar() {
         released.push(value);
     }

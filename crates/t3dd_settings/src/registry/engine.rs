@@ -73,20 +73,32 @@ pub(crate) struct Pass {
     entry_changed: bool,
 }
 
-/// A value that began or ended to wait for the reload of its target: `setting.pending.changed`.
+/// A value that began to wait for the reload of its target, that changed while it waits, or
+/// whose wait ended: `setting.pending.changed` for a beginning and an end.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Wait {
     /// The setting.
     pub(crate) key: SettingKey,
     /// The world, output or profile that waits; `None` for the common value.
     pub(crate) place: Option<PublishTarget>,
-    /// Whether the wait begins (`false`: it ends).
-    pub(crate) begins: bool,
+    /// What became of the wait.
+    pub(crate) step: WaitStep,
     /// The moment the value waits for.
     pub(crate) target: ReloadTarget,
-    /// The call that made it begin or end: 0 for none (a value an authority imposed or
+    /// The call that made it begin, change or end: 0 for none (a value an authority imposed or
     /// released, a context removed), never the call of a later entry.
     pub(crate) invocation: u64,
+}
+
+/// What became of the wait of a value for the reload of its target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WaitStep {
+    /// The wait begins.
+    Begins,
+    /// The value that waits changed; it still waits, for the same target.
+    Changes,
+    /// The wait ends.
+    Ends,
 }
 
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
@@ -299,8 +311,9 @@ impl SettingsRegistry {
         into.append(&mut self.pass.users_posed);
     }
 
-    /// Moves into `into` the values that began (`true`) or ended (`false`) to wait for the
-    /// reload of their target since the last call; a reload that applies them says it apart.
+    /// Moves into `into` the values that began to wait or changed while they wait (`true`), or
+    /// ended to wait (`false`), for the reload of their target since the last call; a reload
+    /// that applies them says it apart.
     pub(crate) fn take_waits(&mut self, into: &mut Vec<Wait>) {
         into.append(&mut self.pass.waits);
     }
@@ -3131,7 +3144,7 @@ impl SettingsRegistry {
                 self.pass.waits.push(Wait {
                     key: pending.key,
                     place,
-                    begins: false,
+                    step: WaitStep::Ends,
                     target: pending.target,
                     invocation,
                 });
@@ -3453,7 +3466,7 @@ impl SettingsRegistry {
                 self.pass.waits.push(Wait {
                     key,
                     place,
-                    begins: false,
+                    step: WaitStep::Ends,
                     target: pending.target,
                     invocation,
                 });
@@ -3468,7 +3481,7 @@ impl SettingsRegistry {
                 self.pass.waits.push(Wait {
                     key,
                     place,
-                    begins: true,
+                    step: WaitStep::Begins,
                     target,
                     invocation,
                 });
@@ -3479,7 +3492,24 @@ impl SettingsRegistry {
                     target,
                 });
             }
-            (WaitAfter::Keeps, _) => release_into(previous, &mut out.released_values),
+            (WaitAfter::Keeps, _) => {
+                // The value that waits changed: said, so that what reads the waits takes the
+                // new one, never the one it replaced.
+                if let Some(target) = held
+                    .and_then(|at| self.pending.get(at))
+                    .map(|pending| pending.target)
+                {
+                    let place = self.target_of(ctx);
+                    self.pass.waits.push(Wait {
+                        key,
+                        place,
+                        step: WaitStep::Changes,
+                        target,
+                        invocation,
+                    });
+                }
+                release_into(previous, &mut out.released_values);
+            }
             (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => {
                 release_into(previous, &mut out.released_values);
                 self.touch(key, ctx);
@@ -4240,7 +4270,7 @@ impl SettingsRegistry {
                 waits.push(Wait {
                     key: pending.key,
                     place: Some(place),
-                    begins: false,
+                    step: WaitStep::Ends,
                     target: pending.target,
                     invocation: 0,
                 });

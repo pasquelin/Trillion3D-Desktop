@@ -1,8 +1,8 @@
-//! The settings of the clock a track reads in its own copies (`docs/design/frame.md`
-//! amendment 12 point 64): the nine settings `frame.*` of scope `track`, in five sets. Node 1
-//! reads them only at a boundary whose step 1c applied a version that changed one of the five
-//! sets; node S2 reads them for a track being born. Where the world holds no copy, the value
-//! every track reads stays.
+//! The settings of the clock a track reads in its own copies (`docs/design/frame.md` §3.5,
+//! §3.8): the nine settings `frame.*` of scope `track`, in five sets. Node 1 reads them only at
+//! a boundary whose step 1c applied a version that changed one of the five sets; node S2 reads
+//! them for a track being born. Where the world holds no copy, the value every track reads
+//! stays.
 
 use core::num::NonZeroU32;
 
@@ -13,7 +13,7 @@ use crate::clock::SimSpeed;
 use crate::conductor::TrackClockSettings;
 use crate::settings::{
     FrameLockstepSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
-    FrameVariableStepSettings,
+    FrameVariableStepSettings, read_copy,
 };
 
 /// Fixed (structure): the five sets the settings of the clock of a track live in, by their
@@ -26,100 +26,133 @@ const CLOCK_SETS: [&SettingSetDecl; 5] = [
     FrameLockstepSettings::DECL,
 ];
 
-/// Fixed (name): the resource whose reload takes the bounds of catching up and the ring of a
+/// Fixed (format): the resource whose reload takes the bounds of catching up and the ring of a
 /// track (five settings of `frame.sim.*` and `frame.pipeline.*`), as their declarations name it.
 pub(crate) const FRAME_SLOTS: ReloadTarget = ReloadTarget::Resource("frame_slots");
 
-/// Fixed (name): the resource whose reload takes the steps per image of a track in lockstep
+/// Fixed (format): the resource whose reload takes the steps per image of a track in lockstep
 /// (`frame.lockstep.substeps`), with a new anchor of its clock, as its declaration names it.
 pub(crate) const TRACK_CLOCK: ReloadTarget = ReloadTarget::Resource("track_clock");
 
-/// The values of the six settings of the clock of a track that wait for the reload of their
-/// resource (amendment 13 point 98 (b)): read at node S2 of the main track
-/// (`SettingsService::pending_reloads`), kept by the conductor over what node 1 reads in the
-/// copies until the reload of the track takes them, then said reloaded. Empty, it changes
-/// nothing.
+/// What is known of the wait of one setting of the clock: nothing waits (or, in what a lot of
+/// service tells, nothing changed), the value that waits, or, in what a lot of service tells
+/// only, the end of the wait.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Waiting<T> {
+    #[default]
+    Nothing,
+    Value(T),
+    Ended,
+}
+
+impl<T: Copy> Waiting<T> {
+    /// What a lot of service tells of the setting: the value that waits, read by `read`, when
+    /// one is told (a value no setting of the build gives changes nothing), or the end of the
+    /// wait.
+    fn tell(&mut self, told: Option<&SettingValue>, read: fn(&SettingValue) -> Option<T>) {
+        match told {
+            Some(value) => {
+                if let Some(value) = read(value) {
+                    *self = Self::Value(value);
+                }
+            }
+            None => *self = Self::Ended,
+        }
+    }
+
+    /// What `newer`, told by a later lot of service, makes of the wait kept: replaced by its
+    /// value, emptied by its end, kept when it tells nothing.
+    fn follow(&mut self, newer: Self) {
+        match newer {
+            Self::Nothing => {}
+            Self::Value(value) => *self = Self::Value(value),
+            Self::Ended => *self = Self::Nothing,
+        }
+    }
+
+    /// The value that waits.
+    fn value(self) -> Option<T> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Nothing | Self::Ended => None,
+        }
+    }
+}
+
+/// The waits of the six settings of the clock of a track for the reload of their resource:
+/// what node S2 of the main track reads of them in a series (`SettingsService::pending_reloads`),
+/// then what the conductor keeps over what node 1 reads in the copies until the reload of the
+/// track takes them, then says them reloaded. Empty, it changes nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ClockWaits {
-    catchup_span_ms: Option<u32>,
-    max_ticks_per_job: Option<Option<u32>>,
-    max_backlog_ticks: Option<Option<u32>>,
-    backlog_lots: Option<u32>,
-    max_pending_ticks: Option<Option<u32>>,
-    lockstep_substeps: Option<Option<u32>>,
+    catchup_span_ms: Waiting<u32>,
+    max_ticks_per_job: Waiting<Option<u32>>,
+    max_backlog_ticks: Waiting<Option<u32>>,
+    backlog_lots: Waiting<u32>,
+    max_pending_ticks: Waiting<Option<u32>>,
+    lockstep_substeps: Waiting<Option<u32>>,
 }
 
 impl ClockWaits {
-    /// Takes `value` for the setting at `location` (its set and its field), when it is one of
-    /// the six and the value is one the setting holds.
-    pub(crate) fn take(
+    /// Takes what a series told of the setting at `location` (its set and its field), when it
+    /// is one of the six: `Some` value that waits, or `None` for the end of its wait.
+    pub(crate) fn tell(
         &mut self,
         location: (&'static SettingSetDecl, FieldIndex),
-        value: &SettingValue,
+        told: Option<&SettingValue>,
     ) {
         let is = |setting: SettingRef| {
             core::ptr::eq(setting.set, location.0) && setting.field == location.1
         };
         if is(FrameSimSettings::CATCHUP_SPAN_MS) {
-            self.catchup_span_ms = whole(value).or(self.catchup_span_ms);
+            self.catchup_span_ms.tell(told, whole);
         } else if is(FrameSimSettings::MAX_TICKS_PER_JOB) {
-            self.max_ticks_per_job = optional(value).or(self.max_ticks_per_job);
+            self.max_ticks_per_job.tell(told, optional);
         } else if is(FrameSimSettings::MAX_BACKLOG_TICKS) {
-            self.max_backlog_ticks = optional(value).or(self.max_backlog_ticks);
+            self.max_backlog_ticks.tell(told, optional);
         } else if is(FrameSimSettings::BACKLOG_LOTS) {
-            self.backlog_lots = whole(value).or(self.backlog_lots);
+            self.backlog_lots.tell(told, whole);
         } else if is(FramePipelineSettings::MAX_PENDING_TICKS) {
-            self.max_pending_ticks = optional(value).or(self.max_pending_ticks);
+            self.max_pending_ticks.tell(told, optional);
         } else if is(FrameLockstepSettings::SUBSTEPS) {
-            self.lockstep_substeps = optional(value).or(self.lockstep_substeps);
+            self.lockstep_substeps.tell(told, optional);
         }
     }
 
-    /// The values of `newer` where it holds one, these elsewhere.
-    pub(crate) fn merge(&mut self, newer: &Self) {
-        self.catchup_span_ms = newer.catchup_span_ms.or(self.catchup_span_ms);
-        self.max_ticks_per_job = newer.max_ticks_per_job.or(self.max_ticks_per_job);
-        self.max_backlog_ticks = newer.max_backlog_ticks.or(self.max_backlog_ticks);
-        self.backlog_lots = newer.backlog_lots.or(self.backlog_lots);
-        self.max_pending_ticks = newer.max_pending_ticks.or(self.max_pending_ticks);
-        self.lockstep_substeps = newer.lockstep_substeps.or(self.lockstep_substeps);
+    /// The waits kept, followed by what a later lot of service told (`newer`): a value told
+    /// replaces the one kept, an end told empties it.
+    pub(crate) fn follow(&mut self, newer: &Self) {
+        self.catchup_span_ms.follow(newer.catchup_span_ms);
+        self.max_ticks_per_job.follow(newer.max_ticks_per_job);
+        self.max_backlog_ticks.follow(newer.max_backlog_ticks);
+        self.backlog_lots.follow(newer.backlog_lots);
+        self.max_pending_ticks.follow(newer.max_pending_ticks);
+        self.lockstep_substeps.follow(newer.lockstep_substeps);
     }
 
     /// `clock` with the values that wait in place of its own.
     pub(crate) fn over(&self, mut clock: TrackClockSettings) -> TrackClockSettings {
-        if let Some(span) = self.catchup_span_ms {
-            clock.catchup_span_ms = span;
-        }
-        if let Some(job) = self.max_ticks_per_job {
-            clock.max_ticks_per_job = job;
-        }
-        if let Some(backlog) = self.max_backlog_ticks {
-            clock.max_backlog_ticks = backlog;
-        }
-        if let Some(lots) = self.backlog_lots {
-            clock.backlog_lots = lots;
-        }
-        if let Some(pending) = self.max_pending_ticks {
-            clock.max_pending_ticks = pending;
-        }
-        if let Some(substeps) = self.lockstep_substeps {
-            clock.lockstep_substeps = substeps;
-        }
+        put(&mut clock.catchup_span_ms, self.catchup_span_ms.value());
+        put(&mut clock.max_ticks_per_job, self.max_ticks_per_job.value());
+        put(&mut clock.max_backlog_ticks, self.max_backlog_ticks.value());
+        put(&mut clock.backlog_lots, self.backlog_lots.value());
+        put(&mut clock.max_pending_ticks, self.max_pending_ticks.value());
+        put(&mut clock.lockstep_substeps, self.lockstep_substeps.value());
         clock
     }
 
     /// Whether a value waits for the reload of the ring (`FRAME_SLOTS`).
     pub(crate) fn slots(&self) -> bool {
-        self.catchup_span_ms.is_some()
-            || self.max_ticks_per_job.is_some()
-            || self.max_backlog_ticks.is_some()
-            || self.backlog_lots.is_some()
-            || self.max_pending_ticks.is_some()
+        self.catchup_span_ms.value().is_some()
+            || self.max_ticks_per_job.value().is_some()
+            || self.max_backlog_ticks.value().is_some()
+            || self.backlog_lots.value().is_some()
+            || self.max_pending_ticks.value().is_some()
     }
 
     /// Whether a value waits for the reload of the clock (`TRACK_CLOCK`).
     pub(crate) fn clock(&self) -> bool {
-        self.lockstep_substeps.is_some()
+        self.lockstep_substeps.value().is_some()
     }
 
     /// The values of the ring said reloaded: none waits for it any more.
@@ -132,7 +165,7 @@ impl ClockWaits {
 
     /// The value of the clock said reloaded.
     pub(crate) fn clear_clock(&mut self) {
-        self.lockstep_substeps = None;
+        self.lockstep_substeps = Waiting::Nothing;
     }
 }
 
@@ -147,13 +180,12 @@ pub(crate) fn clock_moved(world: &World) -> bool {
     })
 }
 
-/// The value of `setting` in the copies of `world`, when it holds one.
-fn value_of(world: &World, setting: SettingRef) -> Option<SettingValue> {
-    let mut value = None;
-    let _ = world.with_settings(setting.set, &mut |copy, _| {
-        value = Some(copy.read(setting.field));
-    });
-    value
+/// `field` takes `read`, when there is one.
+#[inline]
+fn put<T>(field: &mut T, read: Option<T>) {
+    if let Some(read) = read {
+        *field = read;
+    }
 }
 
 /// A whole number of 32 bits, as a setting holds it.
@@ -171,65 +203,60 @@ fn optional(value: &SettingValue) -> Option<Option<u32>> {
     }
 }
 
+/// The value of `setting` in the copies of `world`, read by `read`, when it holds one.
+fn read_in<T>(
+    world: &World,
+    setting: SettingRef,
+    read: impl Fn(&SettingValue) -> Option<T>,
+) -> Option<T> {
+    read_copy(world, setting.set, |copy| read(&copy.read(setting.field)))
+}
+
 /// The nine settings of the clock in the copies of `world`, the value of `base` where it holds
 /// no copy, or a value no setting of the build gives. Off the steady state: a read per setting.
 pub(crate) fn read_clock(world: &World, base: TrackClockSettings) -> TrackClockSettings {
     let mut read = base;
-    let take = |setting: SettingRef| value_of(world, setting);
-    if let Some(speed) = take(FrameTimeSettings::TIME_SCALE)
-        .and_then(|value| value.as_float())
-        .and_then(SimSpeed::new)
-    {
-        read.time_scale = speed;
-    }
-    if let Some(span) = take(FrameSimSettings::CATCHUP_SPAN_MS)
-        .as_ref()
-        .and_then(whole)
-    {
-        read.catchup_span_ms = span;
-    }
-    if let Some(job) = take(FrameSimSettings::MAX_TICKS_PER_JOB)
-        .as_ref()
-        .and_then(optional)
-    {
-        read.max_ticks_per_job = job;
-    }
-    if let Some(backlog) = take(FrameSimSettings::MAX_BACKLOG_TICKS)
-        .as_ref()
-        .and_then(optional)
-    {
-        read.max_backlog_ticks = backlog;
-    }
-    if let Some(lots) = take(FrameSimSettings::BACKLOG_LOTS)
-        .as_ref()
-        .and_then(whole)
-    {
-        read.backlog_lots = lots;
-    }
-    if let Some(pending) = take(FramePipelineSettings::MAX_PENDING_TICKS)
-        .as_ref()
-        .and_then(optional)
-    {
-        read.max_pending_ticks = pending;
-    }
-    if let Some(fraction) = take(FrameVariableStepSettings::MIN_STEP_FRACTION)
-        .as_ref()
-        .and_then(whole)
-        .and_then(NonZeroU32::new)
-    {
-        read.min_step_fraction = fraction;
-    }
-    if let Some(most) = take(FrameVariableStepSettings::MAX_STEP_TICKS)
-        .as_ref()
-        .and_then(optional)
-    {
-        read.max_step_ticks = most;
-    }
-    if let Some(substeps) = take(FrameLockstepSettings::SUBSTEPS)
-        .as_ref()
-        .and_then(optional)
-    {
-        read.lockstep_substeps = substeps;
-    }
+    let speed = |value: &SettingValue| value.as_float().and_then(SimSpeed::new);
+    let fraction = |value: &SettingValue| whole(value).and_then(NonZeroU32::new);
+    put(
+        &mut read.time_scale,
+        read_in(world, FrameTimeSettings::TIME_SCALE, speed),
+    );
+    put(
+        &mut read.catchup_span_ms,
+        read_in(world, FrameSimSettings::CATCHUP_SPAN_MS, whole),
+    );
+    put(
+        &mut read.max_ticks_per_job,
+        read_in(world, FrameSimSettings::MAX_TICKS_PER_JOB, optional),
+    );
+    put(
+        &mut read.max_backlog_ticks,
+        read_in(world, FrameSimSettings::MAX_BACKLOG_TICKS, optional),
+    );
+    put(
+        &mut read.backlog_lots,
+        read_in(world, FrameSimSettings::BACKLOG_LOTS, whole),
+    );
+    put(
+        &mut read.max_pending_ticks,
+        read_in(world, FramePipelineSettings::MAX_PENDING_TICKS, optional),
+    );
+    put(
+        &mut read.min_step_fraction,
+        read_in(
+            world,
+            FrameVariableStepSettings::MIN_STEP_FRACTION,
+            fraction,
+        ),
+    );
+    put(
+        &mut read.max_step_ticks,
+        read_in(world, FrameVariableStepSettings::MAX_STEP_TICKS, optional),
+    );
+    put(
+        &mut read.lockstep_substeps,
+        read_in(world, FrameLockstepSettings::SUBSTEPS, optional),
+    );
     read
 }

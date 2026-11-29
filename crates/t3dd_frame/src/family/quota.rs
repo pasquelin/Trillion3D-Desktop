@@ -19,14 +19,14 @@ use t3dd_ecs::{
     AccessKey, EcsError, EntityHandle, NeedBuild, NeedPlan, ResourceKey, ResourceRead, RunCtx,
     SystemNeed, World,
 };
-use t3dd_settings::{SettingSetDecl, SettingSetValue, SettingValue};
+use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses,
     SystemFamily,
 };
 use crate::clock::SimClock;
-use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
+use crate::settings::{FrameFamilyBudgets, FrameFamilySettings, read_copy};
 
 /// Fixed (structure): the least quota of a step for each node of the family that plays in it,
 /// one unit: every pass of a family moves on, and the duration of its units is measured again,
@@ -672,17 +672,6 @@ fn read_budget(world: &World, at: usize) -> Option<u32> {
             _ => None,
         }
     })
-}
-
-/// What `read` gives of the copy of `set` in `world`.
-fn read_copy<T>(
-    world: &World,
-    set: &'static SettingSetDecl,
-    read: impl Fn(&dyn SettingSetValue) -> Option<T>,
-) -> Option<T> {
-    let mut value = None;
-    let _ = world.with_settings(set, &mut |copy, _| value = read(copy));
-    value
 }
 
 /// What the parameter `StepQuota` keeps of its node: its pass and its rank, by which the state
