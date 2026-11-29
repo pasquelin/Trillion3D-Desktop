@@ -812,7 +812,10 @@ pub fn serve_lines(
 /// notification gets nothing), and the calls in flight end as before: answered, or, cancelled
 /// by their client, not answered and their job cancelled; a job to cancel whose thread does not
 /// start waits for one of the threads the group has. The error returned is that of the first
-/// thread that did not start. When the output fails, the server stops at the end of the input.
+/// thread that did not start. When the output fails, the server stops at the end of the input,
+/// and the lines it had not written are dropped; when the input fails, every answer made is
+/// written already (each is written in the turn it is made). Either way the calls in flight are
+/// cancelled, answered by no line, and no job is cancelled for them.
 pub fn serve_lines_on(
     server: &mut McpServer,
     input: Box<dyn BufRead + Send>,

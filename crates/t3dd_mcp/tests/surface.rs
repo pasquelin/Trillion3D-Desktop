@@ -4682,3 +4682,197 @@ fn a_lost_connection_lets_its_held_waits_go() -> Outcome {
     }
     Ok(())
 }
+
+// What becomes of the lines queued for the output when a connection ends on an error.
+
+/// An input that gives `bytes`, then fails: a client whose connection breaks after it wrote.
+struct FailingAfter {
+    bytes: std::io::Cursor<Vec<u8>>,
+}
+
+impl FailingAfter {
+    /// The input of `messages`, one line each, then a failure.
+    fn new(messages: &[Value]) -> Self {
+        Self {
+            bytes: std::io::Cursor::new(input_of(messages)),
+        }
+    }
+
+    /// The bytes left, copied into `out`; the failure once none are left.
+    fn give(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match std::io::Read::read(&mut self.bytes, out)? {
+            0 if !out.is_empty() => Err(std::io::ErrorKind::ConnectionReset.into()),
+            given => Ok(given),
+        }
+    }
+}
+
+impl std::io::Read for FailingAfter {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        self.give(out)
+    }
+}
+
+#[cfg(feature = "rmcp")]
+impl tokio::io::AsyncRead for FailingAfter {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _context: &mut std::task::Context<'_>,
+        out: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let given = self.get_mut().give(out.initialize_unfilled());
+        std::task::Poll::Ready(given.map(|given| out.advance(given)))
+    }
+}
+
+/// Fixed (test): the bytes the pipe of the output holds before its writer waits, fewer than a
+/// line: the writer of the server on `rmcp` is held in the middle of its first line until the
+/// test reads, after the server returned.
+#[cfg(feature = "rmcp")]
+const NARROW_PIPE: usize = 16;
+
+/// Two lists asked, then the input fails: what `served` returns, and every line it wrote, read
+/// once it returned.
+fn queued_then_unreadable(
+    served: Served,
+) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+    let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
+    let lists = [
+        request(1, "tools/list", json!({})),
+        request(2, "tools/list", json!({})),
+    ];
+    match served {
+        Served::PlanB => {
+            let mut server = server;
+            let mut written = Vec::new();
+            let input = std::io::BufReader::new(FailingAfter::new(&lists));
+            let returned = serve_lines(&mut server, Box::new(input), &mut written);
+            Ok((returned, lines_of(&written)?))
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
+            use tokio::io::AsyncBufReadExt;
+            let (server_out, from_server) = tokio::io::duplex(NARROW_PIPE);
+            // Both answers queued, the first held in the middle of its line: the server
+            // returns on the failure of its input before the test reads anything.
+            let returned = tokio::time::timeout(
+                FACT_WAIT,
+                t3dd_mcp::serve_rmcp(
+                    server,
+                    Box::new(FailingAfter::new(&lists)),
+                    Box::new(server_out),
+                ),
+            )
+            .await?;
+            let mut lines = tokio::io::BufReader::new(from_server).lines();
+            let mut got = Vec::new();
+            while let Some(line) = tokio::time::timeout(FACT_WAIT, lines.next_line()).await?? {
+                got.push(serde_json::from_str(&line)?);
+            }
+            Ok((returned, got))
+        }),
+    }
+}
+
+#[test]
+fn the_lines_queued_when_the_input_fails_are_written_whole() -> Outcome {
+    for served in BOTH {
+        let (returned, written) = queued_then_unreadable(served)?;
+        assert!(returned.is_err(), "{served:?}: {returned:?}");
+        // Every answer made before the failure, each whole; nothing after.
+        let ids: Vec<&Value> = written.iter().map(|line| &line["id"]).collect();
+        assert_eq!(ids, [&json!(1), &json!(2)], "{served:?}: {written:?}");
+        for line in &written {
+            assert!(line["result"]["tools"].is_array(), "{served:?}: {line}");
+        }
+    }
+    Ok(())
+}
+
+/// A list answered, then the output fails, and more lists come: what `served` returns once it
+/// stopped, and the lines the client read.
+fn answered_then_broken(
+    served: Served,
+) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+    let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
+    let broken = Arc::new(AtomicBool::new(false));
+    match served {
+        Served::PlanB => {
+            let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
+            let output = BreakingLines {
+                inner: ChannelOutput {
+                    lines,
+                    line: Vec::new(),
+                },
+                broken: Arc::clone(&broken),
+            };
+            let serving = PlanBThread::start(server, output);
+            serving.send(&request(1, "tools/list", json!({})))?;
+            let first = written.recv_timeout(FACT_WAIT)?;
+            broken.store(true, Ordering::Release);
+            serving.send(&request(2, "tools/list", json!({})))?;
+            serving.send(&request(3, "tools/list", json!({})))?;
+            // The reader of the plan B ends with its input.
+            let returned = serving.end()?.map_err(std::io::Error::other);
+            let mut got = vec![serde_json::from_slice(&first)?];
+            for line in written.try_iter() {
+                got.push(serde_json::from_slice(&line)?);
+            }
+            Ok((returned, got))
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+            let (server_out, from_server) = tokio::io::duplex(PIPE);
+            let output = Breaking {
+                inner: server_out,
+                broken: Arc::clone(&broken),
+            };
+            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                server,
+                Box::new(server_in),
+                Box::new(output),
+            ));
+            let mut from_server = tokio::io::BufReader::new(from_server).lines();
+            to_server
+                .write_all(&line_of(&request(1, "tools/list", json!({}))))
+                .await?;
+            let first = tokio::time::timeout(FACT_WAIT, from_server.next_line())
+                .await??
+                .ok_or("the first answer")?;
+            broken.store(true, Ordering::Release);
+            // The service ends on the failure of its output, its input still open.
+            let list = line_of(&request(2, "tools/list", json!({})));
+            let returned = tokio::time::timeout(FACT_WAIT, async {
+                loop {
+                    if serving.is_finished() || to_server.write_all(&list).await.is_err() {
+                        return (&mut serving).await;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await??;
+            drop(to_server);
+            let mut got = vec![serde_json::from_str(&first)?];
+            while let Some(line) =
+                tokio::time::timeout(FACT_WAIT, from_server.next_line()).await??
+            {
+                got.push(serde_json::from_str(&line)?);
+            }
+            Ok((returned, got))
+        }),
+    }
+}
+
+#[test]
+fn the_lines_queued_when_the_output_fails_are_dropped() -> Outcome {
+    for served in BOTH {
+        let (returned, read) = answered_then_broken(served)?;
+        // The server stops on the failure, and nothing reaches the client after it.
+        assert!(returned.is_err(), "{served:?}: {returned:?}");
+        let ids: Vec<&Value> = read.iter().map(|line| &line["id"]).collect();
+        assert_eq!(ids, [&json!(1)], "{served:?}: {read:?}");
+    }
+    Ok(())
+}
