@@ -679,7 +679,7 @@ impl StatusReader {
     }
 
     /// The newest record of every track that exists, in the order of their numbers.
-    pub fn tracks(&self, mut visit: impl FnMut(TrackRecord)) {
+    pub(crate) fn tracks(&self, mut visit: impl FnMut(TrackRecord)) {
         self.shared.tracks.newest(|record| {
             if record.live {
                 visit(record);
@@ -688,7 +688,7 @@ impl StatusReader {
     }
 
     /// The newest record of the track `track`, if it exists.
-    pub fn track(&self, track: TrackId) -> Option<TrackRecord> {
+    pub(crate) fn track(&self, track: TrackId) -> Option<TrackRecord> {
         self.shared
             .tracks
             .place(usize::from(track.to_raw()))
@@ -698,7 +698,7 @@ impl StatusReader {
     }
 
     /// The newest record of every output stage, in the order of their numbers.
-    pub fn outputs(&self, visit: impl FnMut(OutputRecord)) {
+    pub(crate) fn outputs(&self, visit: impl FnMut(OutputRecord)) {
         self.shared.outputs.newest(visit);
     }
 }

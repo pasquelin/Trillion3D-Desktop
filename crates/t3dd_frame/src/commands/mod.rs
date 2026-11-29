@@ -9,10 +9,7 @@
 mod board;
 mod declared;
 
-pub use board::{
-    ConductorRecord, DueWord, OutputRecord, RoleWord, StateWord, StatusBoard, StatusReader,
-    TrackRecord,
-};
+pub use board::{ConductorRecord, StatusBoard, StatusReader};
 pub use declared::{
     ConductorEntry, FrameStatus, OutputEntry, SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs,
     TrackEntry, TrackList, TrackListEntry,
