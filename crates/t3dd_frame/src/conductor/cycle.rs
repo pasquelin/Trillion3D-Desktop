@@ -2376,22 +2376,25 @@ impl FrameConductor {
     /// by track: each track keeps the values that wait in place of those it kept, forgets those
     /// whose wait ended, and, when that changed what it keeps, follows them at its next cycle
     /// at home (`follow_clock_waits`). The end of a wait already said reloaded changes nothing:
-    /// the copies of its world, which may not hold the value yet, are not read for it. A value
-    /// told for a target said reloaded and not yet pushed takes back what was said: the
-    /// registry would put that value in force, which the clock did not reload. The list is
-    /// emptied, its room kept.
+    /// the copies of its world, which may not hold the value yet, are not read for it. A new
+    /// value told for a target said reloaded and not yet pushed takes back what was said: the
+    /// registry would put that value in force, which the clock did not reload; the clock,
+    /// read again, reloads it and says it again. A value told again unchanged keeps what was
+    /// said: the clock runs it. The list is emptied, its room kept.
     fn follow_told_waits(&mut self, told: &mut Vec<(TrackId, ClockWaits)>) {
         for (waiting, waits) in told.drain(..) {
-            for (target, told) in [(TRACK_CLOCK, waits.clock()), (FRAME_SLOTS, waits.slots())] {
-                if told {
-                    self.reloaded.retain(|said| !is_said(said, waiting, target));
-                }
+            let Some(entry) = entry_in(&mut self.entries, waiting) else {
+                continue;
+            };
+            let kept = entry.clock_waits;
+            entry.clock_waits.follow(&waits);
+            if entry.clock_waits == kept {
+                continue;
             }
-            if let Some(entry) = entry_in(&mut self.entries, waiting) {
-                let kept = entry.clock_waits;
-                entry.clock_waits.follow(&waits);
-                if entry.clock_waits != kept {
-                    mark_clock_fresh(entry, &mut self.clock_fresh);
+            mark_clock_fresh(entry, &mut self.clock_fresh);
+            for (target, valued) in [(TRACK_CLOCK, waits.clock()), (FRAME_SLOTS, waits.slots())] {
+                if valued && entry.clock_waits.moved_from(&kept, target) {
+                    self.reloaded.retain(|said| !is_said(said, waiting, target));
                 }
             }
         }

@@ -157,6 +157,20 @@ impl ClockWaits {
         self.lockstep_substeps.value().is_some()
     }
 
+    /// Whether the waits of `target`, the ring (`FRAME_SLOTS`) or the clock (`TRACK_CLOCK`),
+    /// differ from those of `before`.
+    pub(crate) fn moved_from(&self, before: &Self, target: ReloadTarget) -> bool {
+        if target == FRAME_SLOTS {
+            self.catchup_span_ms != before.catchup_span_ms
+                || self.max_ticks_per_job != before.max_ticks_per_job
+                || self.max_backlog_ticks != before.max_backlog_ticks
+                || self.backlog_lots != before.backlog_lots
+                || self.max_pending_ticks != before.max_pending_ticks
+        } else {
+            target == TRACK_CLOCK && self.lockstep_substeps != before.lockstep_substeps
+        }
+    }
+
     /// The values of `target`, the ring (`FRAME_SLOTS`) or the clock (`TRACK_CLOCK`), said
     /// reloaded: none waits for it any more.
     pub(crate) fn clear(&mut self, target: ReloadTarget) {
