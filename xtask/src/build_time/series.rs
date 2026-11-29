@@ -93,10 +93,14 @@ pub struct SeriesOptions {
 }
 
 /// The settings of the machine side a series does not read: the pause after the builds of a
-/// bench, which a series does not make (no build comes before its wait), and the changes of the
-/// clock read for its step, which a series does not read.
-const NOT_READ_BY_A_SERIES: &[bench_runner::SettingName] =
-    &[bench_runner::COOLDOWN, bench_runner::CLOCK_STEP_CHANGES];
+/// bench, which a series does not make (no build comes before its wait), the changes of the
+/// clock read for its step, which a series does not read, and the factor of the noise rule,
+/// which gives no verdict of a series.
+const NOT_READ_BY_A_SERIES: &[bench_runner::SettingName] = &[
+    bench_runner::COOLDOWN,
+    bench_runner::CLOCK_STEP_CHANGES,
+    bench_runner::NOISE_IQR,
+];
 
 /// The settings of the machine side a series reads: all but [`NOT_READ_BY_A_SERIES`]. Each is an
 /// argument of `dev.build_time.run_series`, named by its key.

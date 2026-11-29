@@ -50,6 +50,7 @@
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
 //! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, 0 to 100, where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
 //! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`]), at least 1; read by the benches, in each process of a run ([`clock_step_changes`]), never by a series |
+//! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), at least 1; read once by each process of a bench, never by a series |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
@@ -75,8 +76,9 @@ pub use load_limit::{
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
-    noise_rule_text_with_the_clock, noise_threshold,
+    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, Gap, IN_THE_NOISE, LEAST_NOISE_IQR_PERMILLE,
+    noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text, noise_rule_text_with_the_clock,
+    noise_threshold,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -95,6 +97,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -423,6 +426,25 @@ pub const CLOCK_STEP_CHANGES: SettingName = SettingName {
     key: "clock_step_changes",
     default: MachineDefault::Whole(DEFAULT_CLOCK_STEP_CHANGES),
 };
+/// The factor of the noise rule, in thousandths of the larger interquartile range
+/// ([`noise_iqrs`], [`DEFAULT_NOISE_IQR_PERMILLE`] by default): read once by each process of a
+/// bench, never by a series, which gives no verdict of the rule.
+pub const NOISE_IQR: SettingName = SettingName {
+    variable: "T3DD_BENCH_NOISE_IQR_PERMILLE",
+    key: "noise_iqr_permille",
+    default: MachineDefault::Whole(DEFAULT_NOISE_IQR_PERMILLE),
+};
+
+/// The default of the whole-number setting `setting`, read in a constant: a setting whose
+/// default is a text does not compile where it is read as a whole number.
+const fn whole_default(setting: SettingName) -> u64 {
+    match setting.default {
+        MachineDefault::Whole(value) => value,
+        MachineDefault::Text(_) => {
+            panic!("a whole-number setting of the machine side has a whole number for default")
+        }
+    }
+}
 
 /// Every setting of the machine side.
 pub const SETTINGS: &[SettingName] = &[
@@ -437,6 +459,7 @@ pub const SETTINGS: &[SettingName] = &[
     THERMAL_LIMIT,
     SAME_LEVEL,
     CLOCK_STEP_CHANGES,
+    NOISE_IQR,
 ];
 
 /// The changes of the clock a bench reads for its step: the setting [`CLOCK_STEP_CHANGES`], from
@@ -449,6 +472,22 @@ pub fn clock_step_changes() -> Result<u64, String> {
         LEAST_CLOCK_STEP_CHANGES,
     )
     .map_err(|stop| stop.message().to_owned())
+}
+
+/// The factor of the noise rule in thousandths: the setting [`NOISE_IQR`], from the variable
+/// the process holds, or its default, read once by the process, so that every verdict it gives
+/// reads one value; a value its variable holds wrongly is said, never replaced.
+pub fn noise_iqr_permille() -> Result<u64, String> {
+    static READ: OnceLock<Result<u64, String>> = OnceLock::new();
+    READ.get_or_init(|| {
+        whole_setting(
+            NOISE_IQR.variable,
+            const { whole_default(NOISE_IQR) },
+            LEAST_NOISE_IQR_PERMILLE,
+        )
+        .map_err(|stop| stop.message().to_owned())
+    })
+    .clone()
 }
 
 /// The value of [`ALLOW_COMPILERS`] that allows them.
@@ -483,6 +522,7 @@ pub struct MachineSettings {
     thermal_limit: u64,
     same_level: u64,
     clock_step_changes: u64,
+    noise_iqr_permille: u64,
 }
 
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
@@ -574,13 +614,18 @@ impl MachineSettings {
 
     /// [`MachineSettings::read`], the levels of cores read by `levels` when they are needed.
     fn read_on(lookup: Lookup, levels: &dyn Fn(u64) -> CoreLevels) -> Result<Self, Stop> {
-        let whole_of = |setting: SettingName, least: u64| -> Result<u64, Stop> {
-            let default = match setting.default {
-                MachineDefault::Whole(value) => value,
-                MachineDefault::Text(text) => whole(setting.variable, text)?,
+        // Each default read in a constant: a setting whose default is a text does not compile
+        // here.
+        macro_rules! whole_of {
+            ($setting:expr, $least:expr) => {
+                whole_setting_in(
+                    lookup,
+                    $setting.variable,
+                    const { whole_default($setting) },
+                    $least,
+                )
             };
-            whole_setting_in(lookup, setting.variable, default, least)
-        };
+        }
         let load_text = text_of(lookup, LOAD_LIMIT)?;
         let load_limit = LoadLimit::parse(&load_text).ok_or_else(|| {
             Stop::Usage(format!(
@@ -601,7 +646,7 @@ impl MachineSettings {
         };
         let same_level = at_most(
             SAME_LEVEL,
-            whole_of(SAME_LEVEL, 0)?,
+            whole_of!(SAME_LEVEL, 0)?,
             MOST_SAME_LEVEL_PERCENT,
         )?;
         Ok(MachineSettings {
@@ -610,19 +655,20 @@ impl MachineSettings {
                 LoadLimit::Given(_) => CoreLevels::default(),
             },
             same_level,
-            clock_step_changes: whole_of(CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES)?,
+            clock_step_changes: whole_of!(CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES)?,
+            noise_iqr_permille: whole_of!(NOISE_IQR, LEAST_NOISE_IQR_PERMILLE)?,
             load_limit,
-            wait_limit: whole_of(WAIT_LIMIT, 0)?,
-            poll: whole_of(POLL, LEAST_POLL_SECONDS)?,
-            cooldown: whole_of(COOLDOWN, 0)?,
+            wait_limit: whole_of!(WAIT_LIMIT, 0)?,
+            poll: whole_of!(POLL, LEAST_POLL_SECONDS)?,
+            cooldown: whole_of!(COOLDOWN, 0)?,
             allow_compilers,
             compilers: list_setting(lookup, COMPILERS)?,
             tools: list_setting(lookup, TOOLS)?,
-            listed: usize::try_from(whole_of(LISTED, LEAST_LISTED_PROCESSES)?)
+            listed: usize::try_from(whole_of!(LISTED, LEAST_LISTED_PROCESSES)?)
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
             thermal_limit: at_most(
                 THERMAL_LIMIT,
-                whole_of(THERMAL_LIMIT, 0)?,
+                whole_of!(THERMAL_LIMIT, 0)?,
                 MOST_THERMAL_PRESSURE_LIMIT,
             )?,
         })
@@ -653,6 +699,7 @@ impl MachineSettings {
                 THERMAL_LIMIT => self.thermal_limit.to_string(),
                 SAME_LEVEL => self.same_level.to_string(),
                 CLOCK_STEP_CHANGES => self.clock_step_changes.to_string(),
+                NOISE_IQR => self.noise_iqr_permille.to_string(),
                 // Every setting is named above; a test reads each one back.
                 other => other.default.written(),
             }
@@ -702,6 +749,7 @@ impl MachineSettings {
             "thermal_pressure_limit": self.thermal_limit,
             "same_level_percent": self.same_level,
             "clock_step_changes": self.clock_step_changes,
+            "noise_iqr_permille": self.noise_iqr_permille,
         })
     }
 }
@@ -3088,6 +3136,8 @@ mod tests {
             ("T3DD_BENCH_POLL_SECONDS", "0"),
             ("T3DD_BENCH_SAME_LEVEL_PERCENT", "101"),
             ("T3DD_BENCH_CLOCK_STEP_CHANGES", "0"),
+            ("T3DD_BENCH_NOISE_IQR_PERMILLE", "0"),
+            ("T3DD_BENCH_NOISE_IQR_PERMILLE", "2.5"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "-1"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "0"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "Auto"),
@@ -3143,6 +3193,7 @@ mod tests {
             (THERMAL_LIMIT, "2"),
             (SAME_LEVEL, "20"),
             (CLOCK_STEP_CHANGES, "50"),
+            (NOISE_IQR, "2500"),
         ];
         let given_names: HashSet<&str> = given.iter().map(|(s, _)| s.variable).collect();
         assert_eq!(

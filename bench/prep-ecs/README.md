@@ -914,7 +914,7 @@ la règle du bruit :
 
 | Constante | Valeur | Question | Ce que dit la demande |
 |-----------|--------|----------|-----------------------|
-| `NOISE_IQRS`, `ONE_STEP_FACTOR` (de `bench/shared`, la règle commune) | 2 ; 1,5 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) ; les deux écarts nuls et les médianes à moins de 1,5 pas de l'horloge : sous sa résolution |
+| `noise_iqrs()` (le réglage `dev.bench.noise_iqr_permille`, en millièmes), `ONE_STEP_FACTOR` (de `bench/shared`, la règle commune) | 2 par défaut ; 1,5 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) ; les deux écarts nuls et les médianes à moins de 1,5 pas de l'horloge : sous sa résolution |
 | (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, en essai seulement (`--trial` : une mesure la refuse, sortie 2), et ne joue, dans la décision, que du côté de `hecs` (`noise_against_the_margin`, publié à part, garde le sens d'un seuil) |
 | `Q_ECS1_FIRST_ROUND_MARGINS` | 0,10 ; 0,25 | Q-ECS1 | le premier tour : T1 à 10 % de la meilleure bibliothèque sur chaque opération courante (DEC-114), 25 % sur la structure (lecture de l'architecte) ; ne décide plus (`first_round_margin`) |
 | `Q_ECS2_TRAVERSAL_FACTOR` | 1,05 | Q-ECS2 | A1 et A2 à 5 % du meilleur temps |

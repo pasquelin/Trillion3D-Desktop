@@ -37,7 +37,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
   réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
-  interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
+  interquartile, ne se départagent qu'au-delà de `noise_iqrs()` (2 par défaut : le réglage
+  `dev.bench.noise_iqr_permille`, en millièmes, lu une fois par processus) fois le plus grand des deux
   écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
   - **deux médianes** (`noise_gap`) : en plus, jamais quand les deux écarts sont nuls et que
     les médianes s'écartent de moins de 1,5 pas de l'horloge (`ONE_STEP_FACTOR`, le facteur du
@@ -75,7 +76,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
   seuls, avec une marge pour l'horloge appliquée même quand les écarts ne sont pas nuls) ; elle lit
-  les facteurs communs (`NOISE_IQRS`, `ONE_STEP_FACTOR`) et le seuil commun (`noise_threshold`).
+  les facteurs communs (`noise_iqrs()`, `ONE_STEP_FACTOR`) et le seuil commun (`noise_threshold`).
   `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de la règle,
   le banc nomme la valeur plus basse.
 
@@ -89,7 +90,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     départage pas est toujours « in the noise »). Les phrases de `prep-ordonnanceur` qui
     commencent par ces mots et disent ensuite la règle de repli (« in the noise: fallback, … »)
     sont des phrases à lui : elles restent écrites dans le banc ;
-  - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
+  - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `noise_iqrs()` fois
     le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
     `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`,
     nommé `twice_the_larger_iqr` avant le 2026-11-19), `prep-temps-rationnel` (`src/rules.rs`, à
@@ -111,7 +112,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
     règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
-    leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
+    leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `noise_iqrs()`, qui
     ne peut donc pas dériver : la règle du Q-ECS1 de `prep-ecs` (`src/stats.rs`), la note de Q-W4
     de `prep-frame-attente` (`src/rules.rs`), cinq règles de `prep-ordonnanceur` (`src/rules.rs` :
     `dec_130_queue_rule`, `dec_130_calibration_rule`, `dec_130_bar_rule`, et les lectures de
@@ -516,6 +517,7 @@ refuser aussi.
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
 | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | écart, en %, sous lequel la valeur lue pour un cœur (capacité, fréquence la plus haute) le range dans le niveau de la plus haute ; 0 à 100 ; sert à la règle de la limite de charge, là où le système donne une valeur par cœur plutôt que son niveau (Linux, Android) |
 | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changements de l'horloge lus pour son pas (`clock_step_ns`) ; au moins 1 ; lu par les bancs, jamais par une série |
+| `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | facteur de la règle du bruit (`noise_iqrs`), en millièmes du plus grand écart interquartile ; au moins 1 ; lu une fois par processus d'un banc, jamais par une série |
 | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone dont un point `passive` a un appareil de refroidissement rattaché atteint le plus bas de ses points `passive`) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une telle zone ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans telle zone) est dite non lue, et ne compte pas |
 
 Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la

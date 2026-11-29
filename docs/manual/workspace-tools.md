@@ -125,6 +125,7 @@ format = "t3dd.settings.v1"
 | `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
 | `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Not read by a series | `60` | `0` to `4294967295` | project, session |
 | `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `1000` | `1` to `4294967295` | project, session |
+| `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `2000` | `1` to `4294967295` | project, session |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
@@ -543,8 +544,9 @@ What a series does, in order:
      arguments only. The message names the argument that replaces each one (`poll_seconds`
      for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
      `T3DD_BENCH_COOLDOWN_SECONDS`, the pause after the builds of a bench, which a series
-     does not make, and `T3DD_BENCH_CLOCK_STEP_CHANGES`, the changes of the clock a bench reads
-     for its step, which a series does not read, are left alone.
+     does not make, `T3DD_BENCH_CLOCK_STEP_CHANGES`, the changes of the clock a bench reads
+     for its step, which a series does not read, and `T3DD_BENCH_NOISE_IQR_PERMILLE`, the
+     factor of the noise rule, which gives no verdict of a series, are left alone.
 2. It refuses (status `3`) a file of the series that exists already, and a results folder
    that git sees: the measure copies the tree as git sees it, and would copy the results.
 3. It takes the **lock of the machine**, shared by every bench: the file `t3dd-bench.flock`
