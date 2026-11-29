@@ -179,10 +179,10 @@ fn user_save_never_spins_the_service() {
             |service| {
                 // The file of the player changed: its save is due after the delay.
                 service.mark_user_changed(None);
-                due = service
-                    .user_saves()
-                    .first()
-                    .map_or(Nanos(0), |save| save.due);
+                due = match service.user_saves().first() {
+                    Some(save) => save.due,
+                    None => panic!("a save of the file of the player is due"),
+                };
             },
             None,
         );

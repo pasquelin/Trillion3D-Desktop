@@ -1,7 +1,7 @@
 //! The systems the world brings itself for its types, in the graph of a step
-//! (`docs/design/frame.md` amendment 12 point 71, amendment 13 point 93; `ecs.md` amendment 31
-//! point 17): the propagation of the placement enters the graph of a world whose types hold the
-//! module `spatial`, once, first among the systems of its phase; a world without them has none.
+//! (`docs/design/frame.md` §3.7): the propagation of the placement enters the graph of a world
+//! whose types hold the module `spatial`, once, first among the systems of its phase; a world
+//! without them has none.
 
 use t3dd_ecs::TypeRegistry;
 use t3dd_ecs::spatial::{PROPAGATE, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -37,8 +37,13 @@ fn foundation_systems_lead_their_phase() {
             "{nodes:?}"
         );
         // After the phase before it, before the systems of the modules of its own phase.
-        assert!(at(SECOND.name) < at(propagate), "{nodes:?}");
-        assert!(at(propagate) < at(THIRD.name), "{nodes:?}");
+        let (Some(second), Some(propagation), Some(third)) =
+            (at(SECOND.name), at(propagate), at(THIRD.name))
+        else {
+            panic!("the three systems are in the graph: {nodes:?}");
+        };
+        assert!(second < propagation, "{nodes:?}");
+        assert!(propagation < third, "{nodes:?}");
         // A world without the types of the placement: no propagation.
         let nodes = names(&assemble(&trial_world(), &systems, StepVariant::default()));
         assert!(!nodes.contains(&propagate), "{nodes:?}");

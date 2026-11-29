@@ -269,7 +269,9 @@ fn system_commands_order_is_total() {
             .collect();
         // The commands of the systems first, at ranks that follow each other, then the call of
         // the surface.
-        let sent = of_tick.len() - 1;
+        let Some(sent) = of_tick.len().checked_sub(1) else {
+            panic!("nothing recorded at the step {tick}");
+        };
         let ranks: Vec<u32> = of_tick.iter().map(|&(rank, _)| rank).collect();
         assert_eq!(
             ranks,
@@ -462,10 +464,12 @@ fn track_without_commands_skips_the_boundary() {
             track: Some(track),
             ..CallRequest::json("tally.digit.add", r#"{"digit": 1}"#)
         };
-        assert!(matches!(
-            bench.registry.call(&mut bench.source, request),
-            CallTicket::Ready(_)
-        ));
+        let CallTicket::Ready(refused) = bench.registry.call(&mut bench.source, request) else {
+            panic!("refused at the gate");
+        };
+        assert_eq!(refused.status, Status::Failed);
+        // No table opened for the track: the gate finds no track to queue the call for.
+        assert_eq!(refused.error_code(), Some(t3dd_command::codes::NOT_FOUND));
         for _ in 0..5 {
             bench.step();
         }
@@ -899,12 +903,13 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         // A value the round before did not hold: a version each round.
         let value = SettingValue::Unsigned(u64::from(round) + 1);
         let write = session_write("trial.track.weight@main", value);
-        if let Some(service) = rig
+        match rig
             .conductor
             .main_service_load()
             .and_then(|load| load.settings.as_deref_mut())
         {
-            assert!(service.push(write).is_ok());
+            Some(service) => assert!(service.push(write).is_ok()),
+            None => panic!("the settings service of the main track is home"),
         }
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
