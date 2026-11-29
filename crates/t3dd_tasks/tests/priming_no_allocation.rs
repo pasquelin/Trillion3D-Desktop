@@ -142,16 +142,17 @@ fn warm() -> Result<Scheduler, TaskError> {
 fn an_ordinary_task_allocates_nothing_after_priming() {
     let (primed, enlisting, witness, once) = within(|| {
         let scheduler = warm()?;
+        // The first enlistment of the scheduler — its first lock, its first wakes —, its plays
+        // everywhere and its withdrawal, the task allocating nothing itself.
+        let enlisting = counted(|| {
+            let first = scheduler.enlist_priming(enlistment(&NOTHING))?;
+            assert!(until(|| first.state() == PrimingState::Played));
+            first.withdraw();
+            Ok(())
+        })?;
         let priming = scheduler.enlist_priming(enlistment(&MAKE_KEPT))?;
         assert!(until(|| priming.state() == PrimingState::Played));
         let primed = counted(|| burst(&scheduler, &USE_KEPT))?;
-        // An enlistment, its plays everywhere and its withdrawal.
-        let enlisting = counted(|| {
-            let other = scheduler.enlist_priming(enlistment(&NOTHING))?;
-            assert!(until(|| other.state() == PrimingState::Played));
-            other.withdraw();
-            Ok(())
-        })?;
         drop(priming);
         scheduler.stop();
         // The witness: no priming; each thread makes its value at its first task.
@@ -162,7 +163,7 @@ fn an_ordinary_task_allocates_nothing_after_priming() {
     })
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(primed, 0, "bytes allocated by ordinary tasks after priming");
-    assert_eq!(enlisting, 0, "bytes allocated by an enlistment");
+    assert_eq!(enlisting, 0, "bytes allocated by the first enlistment");
     let threads = usize::try_from(FRAME + SERVICE).unwrap_or(usize::MAX);
     assert!(
         witness >= once && witness <= once * threads,

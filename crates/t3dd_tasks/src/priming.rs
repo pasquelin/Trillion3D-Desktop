@@ -460,6 +460,10 @@ pub(crate) struct PrimingTable {
 impl PrimingTable {
     /// The table of `max_entries` cases, at start; none at 0.
     pub(crate) fn new(max_entries: u32) -> Self {
+        let enlisting = Mutex::new(0);
+        // The lock of some systems is made at its first take: taken once here, at start, so
+        // that no enlistment allocates.
+        drop(lock(&enlisting));
         Self {
             cases: (0..max_entries)
                 .map(|_| PrimingCase {
@@ -468,7 +472,7 @@ impl PrimingTable {
                     overlong_said: AtomicBool::new(false),
                 })
                 .collect(),
-            enlisting: Mutex::new(0),
+            enlisting,
             published: AtomicU64::new(0),
             untold: AtomicU32::new(0),
             #[cfg(test)]
