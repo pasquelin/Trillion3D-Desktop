@@ -1179,6 +1179,7 @@ impl BridgeSurface {
 
     /// Its counts: acquisitions that found no image.
     pub fn counters(&self) -> SurfaceCounters {
+        let times = self.times.counts();
         SurfaceCounters {
             missed: self.missed,
             acquire_expired: self.acquisitions.expired,
@@ -1186,10 +1187,9 @@ impl BridgeSurface {
             past_times: self.shared.past_times.load(Ordering::Relaxed),
             link_refused: self.shared.refused.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
-            skipped: self.times.counts().skipped,
-            times_overwritten: self.times.counts().overwritten,
-            without_time: self.times.counts().without_time
-                + self.shared.lost_returns.load(Ordering::Relaxed),
+            skipped: times.skipped,
+            times_overwritten: times.overwritten,
+            without_time: times.without_time + self.shared.lost_returns.load(Ordering::Relaxed),
         }
     }
 

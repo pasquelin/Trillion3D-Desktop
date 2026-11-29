@@ -39,8 +39,8 @@ mod apple {
     use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
-        AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor,
-        CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
+        ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool,
+        Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
         FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker,
         MemoryKind, NativeBatch, NativeSlot, OpenedDevice, PassStages, PresentedKind,
         PresentedTimesMode, SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat,
@@ -69,7 +69,6 @@ mod apple {
         color_space: LayerColorSpace::Srgb,
     };
 
-    /// The size of the images of the tests.
     /// The times of the surfaces of the tests: a history of four places, the images presented
     /// kept until their time.
     const TIMES: SurfaceTimes = SurfaceTimes {
@@ -80,6 +79,7 @@ mod apple {
         mode: PresentedTimesMode::Keep,
     };
 
+    /// The size of the images of the tests.
     const EXTENT: LayerExtent = LayerExtent {
         width: PIXELS,
         height: PIXELS,
@@ -372,11 +372,6 @@ mod apple {
         NSScreen::screens(main).is_empty()
     }
 
-    /// The adapter of the machine that meets the floor, if any.
-    fn adapter() -> Option<AdapterInfo> {
-        floor_adapter()
-    }
-
     /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
     fn device(api: ApiPath) -> Result<Option<OpenedDevice>, String> {
         let Some((adapter, _)) = paths().into_iter().find(|&(_, path)| path == api) else {
@@ -388,7 +383,7 @@ mod apple {
     /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
     /// name, on a line of its own; a failure on one fails the test, with the path's name.
     fn each_path(main: MainThreadMarker, body: fn(MainThreadMarker, ApiPath) -> Ran) -> Ran {
-        let Some(adapter) = adapter() else {
+        let Some(adapter) = floor_adapter() else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         for api in [ApiPath::Metal4, ApiPath::Metal3] {
@@ -824,15 +819,12 @@ mod apple {
         )?;
         must(second.set_paused(true, main), "the second link is live")?;
         made.surface = None;
-        let ended: [&DisplayLinkControl; 1] = [&second];
-        for control in ended {
-            check(
-                control.set_paused(false, main) == Err(BridgeError::LinkEnded)
-                    && control.set_latency(1, main) == Err(BridgeError::LinkEnded)
-                    && control.set_rate_range(LINK.rate, main) == Err(BridgeError::LinkEnded),
-                "every setting is refused once the surface is destroyed",
-            )?;
-        }
+        check(
+            second.set_paused(false, main) == Err(BridgeError::LinkEnded)
+                && second.set_latency(1, main) == Err(BridgeError::LinkEnded)
+                && second.set_rate_range(LINK.rate, main) == Err(BridgeError::LinkEnded),
+            "every setting is refused once the surface is destroyed",
+        )?;
         Ok(Outcome::Passed)
     }
 
@@ -845,13 +837,9 @@ mod apple {
         };
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        let larger = LayerExtent {
-            width: PIXELS * 2,
-            height: PIXELS * 2,
-        };
-        must(surface.resize_layer(larger, main), "the layer resized")?;
+        must(surface.resize_layer(LARGER, main), "the layer resized")?;
         surface.recreate();
-        check(surface.extent() == larger, "the chain takes the new size")?;
+        check(surface.extent() == LARGER, "the chain takes the new size")?;
         must(control.set_paused(true, main), "the control is still live")?;
         Ok(Outcome::Passed)
     }
@@ -863,8 +851,7 @@ mod apple {
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
         };
-        let surface = some(made.surface.take(), "the surface")?;
-        let mut surface = surface;
+        let mut surface = some(made.surface.take(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
         let off = std::thread::spawn(move || drop(surface));
         must(
@@ -965,7 +952,6 @@ mod apple {
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(&made.opened.device, surface, image, None)?;
         check(presented == Ok(()), "the image is presented")
     }
