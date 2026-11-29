@@ -132,21 +132,32 @@ pub struct DeviceDescription {
     pub name: NameId,
 }
 
+/// Fixed (format): the byte of the word of a description where the name starts; the kind,
+/// the path and the producer take the bytes 0, 1 and 2 before it.
+const NAME_AT: usize = 4;
+
+/// Fixed (math): the bytes of a word of description.
+const DESCRIPTION_BYTES: usize = core::mem::size_of::<u64>();
+
 impl DeviceDescription {
     fn to_word(self) -> u64 {
-        u64::from(self.kind as u8)
-            | (u64::from(self.path as u8) << 8)
-            | (u64::from(self.producer as u8) << 16)
-            | (u64::from(self.name.raw()) << 32)
+        let mut bytes = [0; DESCRIPTION_BYTES];
+        bytes[0] = self.kind as u8;
+        bytes[1] = self.path as u8;
+        bytes[2] = self.producer as u8;
+        bytes[NAME_AT..].copy_from_slice(&self.name.raw().to_le_bytes());
+        u64::from_le_bytes(bytes)
     }
 
     fn from_word(word: u64) -> Option<Self> {
         let bytes = word.to_le_bytes();
+        let mut name = [0; DESCRIPTION_BYTES - NAME_AT];
+        name.copy_from_slice(&bytes[NAME_AT..]);
         Some(Self {
             kind: DeviceKind::from_number(bytes[0])?,
             path: InputPath::from_number(bytes[1])?,
             producer: ProducerKind::from_number(bytes[2])?,
-            name: NameId::from_raw(u32::try_from(word >> 32).ok()?)?,
+            name: NameId::from_raw(u32::from_le_bytes(name))?,
         })
     }
 }
