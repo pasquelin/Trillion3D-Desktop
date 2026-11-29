@@ -1,8 +1,8 @@
-//! The models of the protocol of the priming tasks (§3.11), explored by
-//! the model checker (`loom`) as the protocols of rest and of the timers are. Each calls the code
-//! the engine runs — the operations of the word of a departure, the birth of a participant, the
-//! announce of an enlistment, the word of a case — over the model checker's atomics; the content
-//! of a case is a word of the model, written only while the protocol says no reader takes it.
+//! The models of the protocol of the priming tasks (§3.11), explored by the model checker
+//! (`loom`) as the protocols of rest and of the timers are. Each calls the code the engine runs
+//! — the operations of the word of a departure, the birth of a participant, the announce of an
+//! enlistment, the word of a case — over the model checker's atomics; the content of a case is
+//! a word of the model, written only while the protocol says no reader takes it.
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -319,9 +319,9 @@ fn a_fault_after_played_is_told_too() {
 /// The word of a case moves by number and phase: (a) a reader that copied the enlistment 1
 /// fails it while the enlistment is withdrawn and its case taken again by the enlistment 2 —
 /// the fault never lands on the enlistment 2, nor the duration of its play, and a reader never
-/// plays the content of another enlistment as its own; (b) two readers play a live case while a third fails it — nothing
-/// writes the content while it is live, so each reader that saw it live played it, once, and
-/// the fault is written once, for the enlistment 1.
+/// plays the content of another enlistment as its own; (b) two readers play a live case while
+/// a third fails it — nothing writes the content while it is live, so each reader that saw it
+/// live played it, once, and the fault is written once, for the enlistment 1.
 #[test]
 fn the_case_word_never_fails_another_enlistment() {
     checker().check(|| {

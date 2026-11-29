@@ -1,8 +1,8 @@
-//! No allocation after the start for the priming tasks (docs/design/ordonnanceur.md
-//! §3.11): an ordinary task that touches what the priming task made on its
-//! thread allocates nothing once the enlistment is played everywhere, where the same tasks on a
-//! scheduler without priming allocate it once per thread at most; the enlistment, its plays and
-//! its withdrawal allocate nothing. One test in this program, so that no other test allocates
+//! No allocation after the start for the priming tasks (docs/design/ordonnanceur.md §3.11): an
+//! ordinary task that touches what the priming task made on its thread allocates nothing once
+//! the enlistment is played everywhere, where the same tasks on a scheduler without priming
+//! allocate it once per thread at most; the enlistment, its plays and its withdrawal allocate
+//! nothing. One test in this program, so that no other test allocates
 //! while its windows are open.
 
 mod l4_common;

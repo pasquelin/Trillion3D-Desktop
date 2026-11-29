@@ -1,7 +1,7 @@
-//! The priming tasks (§3.11): a task of preparation a module enlists
-//! once, played once and only once on each thread that runs tasks, never inside the run of an
-//! image — what a thread must have done once before it enters its steady state, and that would
-//! allocate in an image otherwise.
+//! The priming tasks (§3.11): a task of preparation a module enlists once, played once and only
+//! once on each thread that runs tasks, never inside the run of an image — what a thread must
+//! have done once before it enters its steady state, and that would allocate in an image
+//! otherwise.
 //!
 //! The table is a fixed row of cases, made at start (`task.priming.max_entries`). The word of a
 //! case holds the number of its enlistment and its phase, each change of phase a
@@ -30,7 +30,7 @@ use crate::diagnostics::wide;
 use crate::fixed::TaskPayload;
 use crate::participant::{
     LEAVING, Occupant, ParticipantIndex, ParticipantSlot, Scheduler, Shared, TaskError,
-    ask_priming_in, codes, copy_cell, departure_of, lock, priming_asked, put_cell,
+    ask_priming_in, codes, copy_cell, departure_of, lock, priming_asked, put_cell, read_cell,
     take_priming_request_in, unpark_participant,
 };
 
@@ -711,13 +711,9 @@ fn note_under_borrow(
     place: usize,
     over: bool,
 ) -> bool {
-    let mut wait = Backoff::default();
-    loop {
-        if let Ok(_held) = case.content.try_borrow() {
-            return case.words.note_play(number, nanos, place, over);
-        }
-        wait.snooze();
-    }
+    read_cell(&case.content, |_| {
+        case.words.note_play(number, nanos, place, over)
+    })
 }
 
 /// Plays the enlistment `number` of case `at` on participant `place`: its panic caught, its

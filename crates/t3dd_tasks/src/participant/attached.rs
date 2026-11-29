@@ -318,8 +318,8 @@ impl AttachedThread {
         }
     }
 
-    /// Plays the priming tasks asked of it (§3.11): at the entry of its waits and
-    /// pumps, one read of its own word, never per task.
+    /// Plays the priming tasks asked of it (§3.11): at the entry of its waits and pumps, one
+    /// read of its own word, never per task.
     fn refresh_priming(&self) {
         if let Some(place) = self.place
             && super::priming_asked(

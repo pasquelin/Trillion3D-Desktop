@@ -216,7 +216,8 @@ pub(crate) const fn priming_asked(word: u32) -> bool {
 /// Changes the word of a departure by `change` of what it holds, by compare-and-swap, until it
 /// is written or `change` declines: what it held when written, or when declined. Each access
 /// to the word goes through it but the plain reads, so that a change of the departure never
-/// writes over the request of priming, nor the request over the departure (§3.11). Written once over the atomics, for the engine and for its model.
+/// writes over the request of priming, nor the request over the departure (§3.11). Written
+/// once over the atomics, for the engine and for its model.
 #[inline]
 fn change_word<A: Atomics>(
     word: &A::U32,
@@ -538,10 +539,16 @@ pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) -> 
 
 /// A copy of what `cell` holds, waiting out a writer: writers hold it for one write.
 pub(crate) fn copy_cell<T: Copy>(cell: &AtomicRefCell<T>) -> T {
+    read_cell(cell, |held| *held)
+}
+
+/// `read` of what `cell` holds, under a read borrow kept until it returns, waiting out a
+/// writer: writers hold it for one write.
+pub(crate) fn read_cell<T, R>(cell: &AtomicRefCell<T>, read: impl FnOnce(&T) -> R) -> R {
     let mut wait = Backoff::default();
     loop {
         if let Ok(held) = cell.try_borrow() {
-            return *held;
+            return read(&*held);
         }
         wait.snooze();
     }
