@@ -296,8 +296,9 @@ impl LotBudget {
 }
 
 impl MainServiceLoad {
-    /// An empty state, its containers reserved for `owners` tracks and stages.
-    pub(crate) fn new(owners: usize) -> Self {
+    /// An empty state, its containers reserved for `owners` tracks and stages, of which `tracks`
+    /// tracks.
+    pub(crate) fn new(owners: usize, tracks: usize) -> Self {
         Self {
             settings: None,
             global_record: None,
@@ -314,23 +315,24 @@ impl MainServiceLoad {
             swaps_overran: 0,
             entries: Vec::new(),
             entries_spare: Vec::new(),
-            reloaded: Vec::with_capacity(reloads_for(owners)),
+            reloaded: Vec::with_capacity(reloads_for(tracks)),
             budget: LotBudget::default(),
             s2_ns: 0,
             overran: 0,
             budget_reads: 0,
             budget_step_ns: 0,
-            clock_waits: Vec::with_capacity(owners),
+            clock_waits: Vec::with_capacity(tracks),
         }
     }
 
-    /// Room for `owners` tracks and stages, when the table grows: off the steady state.
-    pub(crate) fn reserve_for(&mut self, owners: usize) {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks, when the table grows: off
+    /// the steady state.
+    pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
         reserve_total(&mut self.returned, owners);
         reserve_total(&mut self.first_unplanned, owners);
-        reserve_total(&mut self.reloaded, reloads_for(owners));
-        reserve_total(&mut self.clock_waits, owners);
+        reserve_total(&mut self.reloaded, reloads_for(tracks));
+        reserve_total(&mut self.clock_waits, tracks);
     }
 
     /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
@@ -344,10 +346,10 @@ impl MainServiceLoad {
     }
 }
 
-/// The room of a list of the rings and clocks said reloaded, for `owners` tracks and stages:
-/// each of the reloads of the clock of each.
-pub(crate) fn reloads_for(owners: usize) -> usize {
-    owners.saturating_mul(CLOCK_RELOADS.len())
+/// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
+/// reloads of the clock of each; a stage is never reloaded.
+pub(crate) fn reloads_for(tracks: usize) -> usize {
+    tracks.saturating_mul(CLOCK_RELOADS.len())
 }
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
@@ -363,14 +365,14 @@ pub(crate) struct SpareOwnerLists {
 }
 
 impl SpareOwnerLists {
-    /// Room for `owners` tracks and stages: off the steady state. A list left smaller from an
-    /// exchange (always empty) is replaced here.
-    pub(crate) fn reserve_for(&mut self, owners: usize) {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks: off the steady state. A
+    /// list left smaller from an exchange (always empty) is replaced here.
+    pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
         reserve_total(&mut self.returned, owners);
         reserve_total(&mut self.first_unplanned, owners);
-        reserve_total(&mut self.reloaded, reloads_for(owners));
-        reserve_total(&mut self.clock_waits, owners);
+        reserve_total(&mut self.reloaded, reloads_for(tracks));
+        reserve_total(&mut self.clock_waits, tracks);
     }
 }
 

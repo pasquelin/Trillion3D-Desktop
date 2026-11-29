@@ -53,7 +53,7 @@ fn counted_service(
         SimStep::of_rate(rate),
         8,
     );
-    let mut load = MainServiceLoad::new(2);
+    let mut load = MainServiceLoad::new(2, 1);
     MainSettings {
         service: Box::new(settings),
         global_record,

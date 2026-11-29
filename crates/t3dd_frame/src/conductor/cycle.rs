@@ -590,7 +590,10 @@ impl FrameConductor {
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
-            main_load: Some(Box::new(MainServiceLoad::new(owners))),
+            main_load: Some(Box::new(MainServiceLoad::new(
+                owners,
+                settings.tracks_initial,
+            ))),
             kept_service_hook: None,
             kept_settings: None,
             service_due: None,
@@ -616,7 +619,7 @@ impl FrameConductor {
             costs_measure: 0,
             costs_owed: 0,
             clock_fresh: 0,
-            reloaded: Vec::with_capacity(reloads_for(owners)),
+            reloaded: Vec::with_capacity(reloads_for(settings.tracks_initial)),
             rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
@@ -1255,15 +1258,17 @@ impl FrameConductor {
         // lot of service brings its lists back.
         reserve_total(&mut self.spare_returns, self.owners_target);
         reserve_total(&mut self.gathered_returns, self.owners_target);
-        reserve_total(&mut self.reloaded, reloads_for(self.owners_target));
+        let tracks = self.tracks.capacity();
+        reserve_total(&mut self.reloaded, reloads_for(tracks));
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
-            load.reserve_for(self.owners_target);
+            load.reserve_for(self.owners_target, tracks);
             // Home: the lists left from an exchange are dropped now, off the frame.
             self.spare_owner_lists = SpareOwnerLists::default();
         } else {
             // Out in a lot of service: the lists it takes in exchange when it comes back.
-            self.spare_owner_lists.reserve_for(self.owners_target);
+            self.spare_owner_lists
+                .reserve_for(self.owners_target, tracks);
         }
         let slots = self.slots_target;
         for stage in &mut self.stages {
