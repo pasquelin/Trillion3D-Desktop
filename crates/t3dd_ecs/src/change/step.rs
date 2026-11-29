@@ -339,21 +339,21 @@ impl NodeRewind {
     }
 
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
-    /// deadline it had before, its due step found again for the step mode and the anchor of
-    /// `versions` (never behind a change of either), and the cursor of each reader it took (its
-    /// losses stay counted). Once: what is given back is forgotten.
+    /// deadline it had before, its due step found again for the step mode of the world `mode`
+    /// (`RunVersions::mode`: never behind a change of the anchor or of the mode), and the cursor
+    /// of each reader it took (its losses stay counted). Once: what is given back is forgotten.
     pub(crate) fn give_back(
         &self,
         step: VersionRange,
         events: &EventCells,
-        versions: &RunVersions,
+        mode: Option<StepMode>,
     ) {
         if let Some(cell) = &self.deadline
             && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
         {
             self.planned.store(u64::MAX, Ordering::Release);
             cell.store(self.deadline_before.load());
-            if let Some(mode) = versions.mode() {
+            if let Some(mode) = mode {
                 cell.settle(mode);
             }
         }
@@ -363,14 +363,14 @@ impl NodeRewind {
     }
 
     /// The step `step` is abandoned: marked, the versions widened to it, and what a run in it
-    /// changed outside the node given back, for the time of `versions`.
-    fn abandon(&self, step: VersionRange, events: &EventCells, versions: &RunVersions) {
+    /// changed outside the node given back, for the step mode of the world `mode`.
+    fn abandon(&self, step: VersionRange, events: &EventCells, mode: Option<StepMode>) {
         if !self.pending.load(Ordering::Acquire) {
             self.start.store(step.start.0, Ordering::Release);
         }
         self.end.store(step.end.0, Ordering::Release);
         self.pending.store(true, Ordering::Release);
-        self.give_back(step, events, versions);
+        self.give_back(step, events, mode);
     }
 }
 
@@ -439,14 +439,15 @@ impl RunVersions {
 
     /// Tells every node bound that the versions `step` of the step abandoned are dropped
     /// (from its last point of application applied to its end): each compares its last plan
-    /// with them at its next one; its deadline and its readers are given back now. Nothing
-    /// allocated.
+    /// with them at its next one; its deadline and its readers are given back now, the step
+    /// mode of the world read once for them all. Nothing allocated.
     fn rewind_in(&self, step: VersionRange, events: &EventCells) {
         let Ok(rewinds) = self.rewinds.try_borrow() else {
             return;
         };
+        let mode = self.mode();
         for rewind in rewinds.iter().filter_map(Weak::upgrade) {
-            rewind.abandon(step, events, self);
+            rewind.abandon(step, events, mode);
         }
     }
 

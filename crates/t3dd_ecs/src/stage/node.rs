@@ -487,7 +487,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             self.rewind.give_back(
                 one_version(state.seen.version.0),
                 &share.cells.events,
-                &share.cells.run_versions,
+                share.cells.run_versions.mode(),
             );
         }
         Self::take_back(&mut state);
