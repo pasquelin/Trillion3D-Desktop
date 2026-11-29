@@ -371,13 +371,6 @@ impl FramePool {
         self.origin != Origin::Background && self.pool.is_free()
     }
 
-    /// Takes `pool` of `origin`, the one it held waiting for the end of the reservation.
-    fn exchange(&mut self, pool: CommandPool, origin: Origin) {
-        let held = core::mem::replace(&mut self.pool, pool);
-        let held_origin = core::mem::replace(&mut self.origin, origin);
-        self.displaced = Some((held, held_origin));
-    }
-
     /// Undoes an exchange: the pool taken goes back to its reservoir, the one held comes back.
     fn undo(&mut self) {
         if let Some((held, origin)) = self.displaced.take() {
@@ -416,7 +409,8 @@ impl BridgeDevice {
     /// as it was.
     ///
     /// Cost per pool: one atomic read and, for a pool whose parts are home, one message to its
-    /// event; per exchange, a take and a push on queues without a lock. No allocation, no wait.
+    /// event; per exchange, a take and a push on queues without a lock, and no count of the
+    /// reservoirs taken. No allocation, no wait.
     pub fn reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(), PoolExhausted> {
         for index in 0..pools.len() {
             if let Err(refused) = Self::reserve_one(&mut pools[index]) {
@@ -432,28 +426,35 @@ impl BridgeDevice {
         Ok(())
     }
 
-    /// The reservation of one pool: kept, or exchanged.
+    /// The reservation of one pool: kept, or exchanged for a pool of its family, the one it held
+    /// waiting for the end of the reservation. The fields borrowed apart: the reservoirs are read
+    /// through the pool's own count of them, never counted again.
     fn reserve_one(slot: &mut FramePool) -> Result<(), PoolExhausted> {
         if slot.keeps() {
             return Ok(());
         }
-        let home = Arc::clone(&slot.home);
-        let Some(family) = home.family(slot.pool.queue()) else {
+        let FramePool {
+            pool,
+            origin,
+            displaced,
+            home,
+        } = slot;
+        let Some(family) = home.family(pool.queue()) else {
             return Ok(());
         };
-        if let Some(spare) = family.spare.pop() {
-            slot.exchange(spare, Origin::Spare);
-            return Ok(());
-        }
-        // No spare: a borrowed pool that is free stays for this image.
-        if slot.origin == Origin::Background && slot.pool.is_free() {
-            return Ok(());
-        }
-        if let Some(borrowed) = family.background.pop() {
-            slot.exchange(borrowed, Origin::Background);
-            return Ok(());
-        }
-        Err(home.refuse(family, Reservoir::Spare))
+        let (taken, taken_origin) = match family.spare.pop() {
+            Some(spare) => (spare, Origin::Spare),
+            // No spare: a borrowed pool that is free stays for this image.
+            None if *origin == Origin::Background && pool.is_free() => return Ok(()),
+            None => match family.background.pop() {
+                Some(borrowed) => (borrowed, Origin::Background),
+                None => return Err(home.refuse(family, Reservoir::Spare)),
+            },
+        };
+        let held = core::mem::replace(pool, taken);
+        let held_origin = core::mem::replace(origin, taken_origin);
+        *displaced = Some((held, held_origin));
+        Ok(())
     }
 
     /// A pool of the background reservoir of the family of `queue` (F15, P114): refused, counted,
