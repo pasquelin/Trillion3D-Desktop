@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, 
 use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
 use t3dd_base::Nanos;
 
-use crate::record::{InputKind, PAIR};
+use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, PAIR};
 
 /// Fixed (format): the bits of the fraction of the sums of motion. A step of a sum is 2⁻¹⁶ of
 /// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
@@ -88,18 +88,30 @@ pub fn from_sum_steps(steps: i64) -> f64 {
     steps as f64 / MOTION_SUM_SCALE
 }
 
-/// The shape of a board: what each slot reserves.
+/// The shape of a board: what each slot reserves. The module gives the two codes of the
+/// format (`BUTTON_CODES`, `AXIS_CODES`); a trial may give fewer, never more.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BoardShape {
     /// The slots, one per device (`input.devices.max`).
     pub slots: NonZeroU16,
-    /// The codes of buttons and keys a slot holds a bit for: a code at or past it is unknown.
+    /// The codes of buttons and keys a slot holds a bit for, at most `BUTTON_CODES`: a code
+    /// at or past it is unknown.
     pub button_codes: NonZeroU16,
-    /// The absolute axes of a slot: an axis at or past it is unknown.
+    /// The absolute axes of a slot, at most `AXIS_CODES`: an axis at or past it is unknown.
     pub axes: NonZeroU16,
 }
 
 impl BoardShape {
+    /// This shape, its codes within those of the format of a record.
+    fn within_format(self) -> Self {
+        Self {
+            slots: self.slots,
+            button_codes: NonZeroU16::new(self.button_codes.get().min(BUTTON_CODES))
+                .unwrap_or(self.button_codes),
+            axes: NonZeroU16::new(self.axes.get().min(AXIS_CODES)).unwrap_or(self.axes),
+        }
+    }
+
     /// The lines of held buttons of a slot.
     fn held_lines(self) -> usize {
         usize::from(self.button_codes.get())
@@ -237,8 +249,10 @@ pub struct InputStateBoard {
 }
 
 impl InputStateBoard {
-    /// A board of `shape`, every slot at rest.
+    /// A board of `shape`, every slot at rest; its codes past those of the format of a
+    /// record are cut to them.
     pub fn new(shape: BoardShape) -> Self {
+        let shape = shape.within_format();
         let slots = usize::from(shape.slots.get());
         let held_words = usize::from(shape.button_codes.get()).div_ceil(BITS_PER_WORD);
         let axes = usize::from(shape.axes.get());
@@ -569,6 +583,21 @@ mod tests {
             );
         }
         assert!(board.held.word(0, 5).is_none());
+    }
+
+    #[test]
+    fn a_shape_never_passes_the_codes_of_the_format() {
+        let wide = BoardShape {
+            slots: NonZeroU16::MIN,
+            button_codes: NonZeroU16::MAX,
+            axes: NonZeroU16::MAX,
+        };
+        let board = InputStateBoard::new(wide);
+        assert!(board.knows_button(super::BUTTON_CODES - 1));
+        assert!(!board.knows_button(super::BUTTON_CODES));
+        assert!(board.knows_axis(super::AXIS_CODES - 1));
+        assert!(!board.knows_axis(super::AXIS_CODES));
+        assert_eq!(InputStateBoard::new(shape()).shape(), shape());
     }
 
     #[test]

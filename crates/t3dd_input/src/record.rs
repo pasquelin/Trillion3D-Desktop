@@ -13,6 +13,20 @@ pub const RECORD_BYTES: usize = 64;
 /// are written.
 pub const PAYLOAD_BYTES: usize = 36;
 
+/// Fixed (format): the codes of the buttons and the keys of a record, common to every kind of
+/// device: an injected device plays every kind, so a key and a button of a mouse never share a
+/// code. The physical keys of a full keyboard (the keyboard page of HID ends at 0xE7, its
+/// eight modifiers included), the buttons of a mouse and of a gamepad named by position, and
+/// the margin of adapted peripherals; 512 held bits are eight words, 64 bytes a slot. Not a
+/// setting: a project could not lower it under the codes a real keyboard sends. A code at or
+/// past it is refused and counted.
+pub const BUTTON_CODES: u16 = 512;
+
+/// Fixed (format): the codes of the absolute axes of a record: two sticks and two triggers,
+/// the eight axes of a flight stick of HID, and a margin. An axis at or past it is refused and
+/// counted.
+pub const AXIS_CODES: u16 = 16;
+
 /// Fixed (format): the bytes of text one record carries: the payload less the byte of their
 /// count. A longer text is cut, at the bounds of its characters, into several records.
 pub const TEXT_PIECE_BYTES: usize = PAYLOAD_BYTES - 1;

@@ -29,7 +29,10 @@ pub use devices::{
 };
 pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
 pub use producer::{InputProducer, ProducerKind};
-pub use record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase};
+pub use record::{
+    AXIS_CODES, BUTTON_CODES, InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES,
+    TouchPhase,
+};
 pub use ring::{
     DrainReport, EventTime, InputRings, InputShared, ProducerRing, ProducerStatus, Released,
     RingSizes, StampRules, Written,
