@@ -76,13 +76,14 @@ pub enum Written {
     TouchPointsFull,
 }
 
-/// What a release of every held button wrote: at a loss of focus.
+/// What a release of every held button and every finger down wrote: at a loss of focus.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Released {
-    /// The synthetic releases pushed.
+    /// The synthetic releases of buttons and cancels of fingers pushed.
     pub released: u32,
-    /// The synthetic releases that did not fit, counted as overflows: the next boundary
-    /// writes them by its resynchronisation.
+    /// The synthetic releases and cancels that did not fit, counted as overflows: the next
+    /// boundary writes the releases of the buttons by its resynchronisation; the place of a
+    /// finger is given back all the same.
     pub overflowed: u32,
 }
 
@@ -94,6 +95,12 @@ impl Released {
         } else {
             self.overflowed += 1;
         }
+    }
+
+    /// Adds what another release wrote.
+    fn add(&mut self, other: Self) {
+        self.released += other.released;
+        self.overflowed += other.overflowed;
     }
 }
 
@@ -428,9 +435,10 @@ impl ProducerRing {
 
     /// A finger of a touch surface: `finger` is the system's id, which a new finger may take
     /// again once the one before it ended. The ring gives it a place, from 0 to
-    /// `input.touch.max_points` − 1, at its start, and takes it back at its end or its
-    /// cancel: the place is the code of the record. A finger more than the places is refused
-    /// and counted. At most `input.touch.max_points` comparisons, in lines of this ring.
+    /// `input.touch.max_points` − 1, at its start, and takes it back when it receives its end
+    /// or its cancel, whether the record fits the ring or not: the place is the code of the
+    /// record. A finger more than the places is refused and counted. At most
+    /// `input.touch.max_points` comparisons, in lines of this ring.
     #[inline]
     #[expect(
         clippy::too_many_arguments,
@@ -522,9 +530,10 @@ impl ProducerRing {
         written
     }
 
-    /// A device seen leaving: a synthetic release for each held button, its axes at rest,
-    /// the slot marked detached, then its detach record, all for `NO_WINDOW`: the device
-    /// leaves every window. The boundary that reads it frees the slot.
+    /// A device seen leaving: a synthetic release for each held button, a synthetic cancel
+    /// for each of its fingers down (their places given back), its axes at rest, the slot
+    /// marked detached, then its detach record, all for `NO_WINDOW`: the device leaves every
+    /// window. The boundary that reads it frees the slot.
     pub fn detach(
         &mut self,
         device: InputDeviceId,
@@ -545,6 +554,7 @@ impl ProducerRing {
             at,
             synthetic,
         );
+        self.cancel_fingers(Some(device.compact()), NO_WINDOW, at, synthetic);
         self.shared.board.rest_axes(slot, at);
         if self.shared.devices.mark_detached(device).is_err() {
             return self.refused(Written::StaleDevice);
@@ -560,7 +570,8 @@ impl ProducerRing {
     }
 
     /// The window `window` lost the focus: a synthetic release, for `window`, of every button
-    /// a device of this ring holds, its bit cleared on the board. Nothing when
+    /// a device of this ring holds, its bit cleared on the board, and a synthetic cancel of
+    /// every finger down on this ring, its place given back. Nothing when
     /// `input.focus_loss.release` is false. The system gives the keyboard to one window at a
     /// time, so what the devices of this ring hold is what that window held. Called before
     /// any other record of that window; costs nothing on the path of an event.
@@ -571,8 +582,9 @@ impl ProducerRing {
         self.release_held(window, time)
     }
 
-    /// A synthetic release of every button a device of this ring holds, for `window`: a scan
-    /// of the slots this ring attached, and, per held button, an atomic « and » and a write.
+    /// A synthetic release of every button a device of this ring holds, and a cancel of every
+    /// finger down, for `window`: a scan of the slots this ring attached and of its places of
+    /// fingers, and, per held button, an atomic « and » and a write; per finger, a write.
     pub(crate) fn release_held(&mut self, window: u32, time: EventTime) -> Released {
         let (at, stamped) = self.stamp(time);
         let synthetic = stamped.with(RecordFlags::SYNTHETIC);
@@ -586,13 +598,48 @@ impl ProducerRing {
             if view.state == DeviceState::Attached && view.description.producer == self.kind {
                 let front = front_kind(view.description.kind);
                 let compact = view.id.compact();
-                let of_slot = self.release_slot(slot, compact, front, window, at, synthetic);
-                released.released += of_slot.released;
-                released.overflowed += of_slot.overflowed;
+                released.add(self.release_slot(slot, compact, front, window, at, synthetic));
             }
         }
         self.attached = attached;
+        released.add(self.cancel_fingers(None, window, at, synthetic));
         released
+    }
+
+    /// A cancel of every finger still down, of the device `compact` or, `None`, of every
+    /// device of this ring, for `window` at `at` with `flags`; its place is given back
+    /// whether its record fits or not. A scan of the `input.touch.max_points` places of this
+    /// ring. The system gives no position with the cancel: the record carries the origin.
+    fn cancel_fingers(
+        &mut self,
+        compact: Option<u32>,
+        window: u32,
+        at: Nanos,
+        flags: RecordFlags,
+    ) -> Released {
+        let mut cancelled = Released::default();
+        for place in 0..self.fingers.len() {
+            let Some(Some(down)) = self.fingers.get(place).copied() else {
+                continue;
+            };
+            if compact.is_some_and(|device| device != down.device) {
+                continue;
+            }
+            let (Ok(code), Some(kept)) = (u16::try_from(place), self.fingers.get_mut(place)) else {
+                continue;
+            };
+            *kept = None;
+            let record = InputRecord::touch(
+                down.device,
+                window,
+                code,
+                TouchPhase::Cancel,
+                [0.0; PAIR],
+                None,
+            );
+            cancelled.note(self.push_at(record, at, flags));
+        }
+        cancelled
     }
 
     /// A release of every button the device `compact` holds on `slot`, each a front of
