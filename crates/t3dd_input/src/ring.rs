@@ -1270,11 +1270,33 @@ mod tests {
             .map_err(|refusal| format!("{refusal:?}"))?;
         let port = InjectionPort::open(Arc::clone(rings.shared()), intern("agent")?)
             .map_err(|error| format!("{error:?}"))?;
+        let mut pads = rings
+            .open_producer(ProducerKind::Pads, false)
+            .ok_or("open")?;
+        let pad_name = intern("pad")?;
         let mut seen = 0_u32;
         let mut written = Vec::with_capacity(16);
+        let mut resynchronised = 0;
         for round in 0..4_u64 {
             let now = 10 * (round + 1);
             let counted = allocation_counter::measure(|| {
+                // A pad arrives, moves an axis, presses more buttons than its ring holds (the
+                // boundary resynchronises them), then leaves.
+                if let Ok(pad) = pads.attach(
+                    DeviceKind::Gamepad,
+                    InputPath::Gilrs,
+                    pad_name,
+                    NO_WINDOW,
+                    at(now),
+                ) {
+                    pads.axis(pad, NO_WINDOW, 1, 0.5, at(now));
+                    for code in 0..80 {
+                        pads.front(pad, NO_WINDOW, InputKind::Button, code, true, at(now));
+                    }
+                    let report = rings.drain(Nanos(now), &mut |_, _| seen += 1);
+                    resynchronised += report.resynchronised;
+                    pads.detach(pad, NO_WINDOW, InputKind::Button, at(now));
+                }
                 written.push(key(&mut ring, keys, 7, true, now));
                 written.push(ring.motion(keys, 1, InputKind::Wheel, [0.0, 1.0], at(now)));
                 written.push(ring.text(keys, 1, "a", at(now)));
@@ -1294,6 +1316,9 @@ mod tests {
         }
         assert!(written.iter().all(|written| *written == Written::Pushed));
         assert!(seen > 0);
+        assert!(resynchronised > 0);
+        // Every pad left and was freed: only the keyboard and the injected device are left.
+        assert_eq!(rings.shared().devices().present(), 2);
         Ok(())
     }
 }
