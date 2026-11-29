@@ -9,10 +9,7 @@ use t3dd_base::{TickIndex, TrackId};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{
-    Component, ComponentSet, EcsError, EcsRules, EntityHandle, Query, ReflectedValues,
-    TypeRegistry, World, component_set, system,
-};
+use t3dd_ecs::{Component, EcsError, EcsRules, EntityHandle, ReflectedValues, TypeRegistry, World};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
 use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
@@ -39,30 +36,11 @@ mod settings;
 
 use settings::TrialSettings;
 
-/// How far an entity that drifts moves at each step.
-#[derive(Clone, Copy, Default, t3dd_reflect::Reflect, Component)]
-#[reflect(name = "publish_test.drift")]
-struct Drift {
-    metres: f64,
-}
+/// The motion of the tests, shared with the tests of integration.
+#[path = "drift.rs"]
+mod drift;
 
-/// The types of the tests.
-static DRIFT_TYPES: ComponentSet = component_set!(publish_test: Drift);
-
-/// Moves each entity that drifts by its distance on the first axis, at every step.
-#[system(module = "publish_test", always)]
-fn drift(mut rows: Query<'_, (&Drift, &mut Placement)>) -> Result<(), EcsError> {
-    rows.for_each_chunk(|view| {
-        let (drifts, mut placements) = view.split();
-        placements.write_tracked_with(drifts, |placement, drift| {
-            let [x, y, z] = placement.position.to_array();
-            Placement {
-                position: WorldPosition::from_array([x + drift.metres, y, z]),
-                ..*placement
-            }
-        });
-    })
-}
+use drift::{DRIFT, DRIFT_TYPES, Drift};
 
 /// The track of the lot of the tests (`step_lot`).
 const TRACK: TrackId = TrackId::from_raw(0);

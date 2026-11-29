@@ -12,6 +12,9 @@
 )]
 #[path = "l3_cases/commands.rs"]
 mod commands;
+/// The motion of the tests of the publication, shared with those of the crate.
+#[path = "../src/publish/node/drift.rs"]
+mod drift;
 #[expect(
     dead_code,
     reason = "the helpers of the conductor's tests, shared whole: this program uses their worlds, their stages and their registry of settings only"
@@ -31,9 +34,7 @@ use t3dd_alloc::{FrameBuffer, declare_account};
 use t3dd_base::{Nanos, Rate, RateAnchor, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{
-    Component, ComponentSet, EcsError, Query, ReflectedValues, TypeRegistry, component_set, system,
-};
+use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::{RealAnchor, SimClock, SimInstant};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::publish::{
@@ -47,6 +48,7 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
 use t3dd_tasks::ExclusiveOutcome;
 
+use drift::{DRIFT, DRIFT_TYPES, Drift};
 use l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, TrialSettings, key};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
 
@@ -327,31 +329,6 @@ fn copy_saturation_is_the_first_count_without_gain() {
         (probe.bytes, probe.rounds, probe.min_gain_permille),
         (64 << 20, 5, 50)
     );
-}
-
-/// How far each entity of the views drifts at each step.
-#[derive(Clone, Copy, Default, t3dd_reflect::Reflect, Component)]
-#[reflect(name = "l4.drift")]
-struct Drift {
-    metres: f64,
-}
-
-/// The types of the views.
-static DRIFT_TYPES: ComponentSet = component_set!(l4: Drift);
-
-/// Moves each entity that drifts by its distance on the first axis, at every step.
-#[system(module = "l4", always)]
-fn drift(mut rows: Query<'_, (&Drift, &mut Placement)>) -> Result<(), EcsError> {
-    rows.for_each_chunk(|view| {
-        let (drifts, mut placements) = view.split();
-        placements.write_tracked_with(drifts, |placement, drift| {
-            let [x, y, z] = placement.position.to_array();
-            Placement {
-                position: WorldPosition::from_array([x + drift.metres, y, z]),
-                ..*placement
-            }
-        });
-    })
 }
 
 /// What a view saw of one step: the step, the real anchor of its lot, where each lane of its
