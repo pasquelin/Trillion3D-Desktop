@@ -159,6 +159,19 @@ fn two_steps(word: u64) -> bool {
     word & TWO_STEPS_BIT != 0
 }
 
+/// Whether `word` is the word of a live object of `generation`: refused as stale if of another
+/// generation, as not live if not published or retiring.
+#[inline]
+fn check_live(word: u64, generation: u32) -> Result<(), BridgeError> {
+    if generation_of(word) != generation {
+        return Err(BridgeError::StaleHandle);
+    }
+    if Status::of(word) != Status::Live {
+        return Err(BridgeError::NotLive);
+    }
+    Ok(())
+}
+
 /// One word of two halves of 32 bits, `high` in the high half: the word of the free stack (a tag
 /// that changes at every change of the top, so that a rank taken and given back between a read
 /// and a swap fails the swap, and the rank on top), a packed slot (its generation and its rank),
@@ -403,15 +416,7 @@ impl<T> NativeTable<T> {
     fn hold(&self, slot: NativeSlot) -> Result<u32, BridgeError> {
         let target = self.slot_of(slot)?;
         target.dependants.fetch_add(1, Ordering::SeqCst);
-        let word = target.state.load(Ordering::SeqCst);
-        let refusal = if generation_of(word) != slot.generation {
-            Some(BridgeError::StaleHandle)
-        } else if Status::of(word) != Status::Live {
-            Some(BridgeError::NotLive)
-        } else {
-            None
-        };
-        if let Some(refusal) = refusal {
+        if let Err(refusal) = check_live(target.state.load(Ordering::SeqCst), slot.generation) {
             self.let_go(slot.rank);
             return Err(refusal);
         }
@@ -462,12 +467,7 @@ impl<T> NativeTable<T> {
             return Err(BridgeError::WrongDevice);
         }
         let word = self.slot_of(slot)?.state.load(Ordering::SeqCst);
-        if generation_of(word) != slot.generation {
-            return Err(BridgeError::StaleHandle);
-        }
-        if Status::of(word) != Status::Live {
-            return Err(BridgeError::NotLive);
-        }
+        check_live(word, slot.generation)?;
         Ok((slot.rank(), word))
     }
 
@@ -516,12 +516,7 @@ impl<T> NativeTable<T> {
     /// generation, and resident. One atomic read.
     pub(crate) fn is_ready(&self, slot: NativeSlot) -> Result<bool, BridgeError> {
         let word = self.slot_of(slot)?.state.load(Ordering::Acquire);
-        if generation_of(word) != slot.generation {
-            return Err(BridgeError::StaleHandle);
-        }
-        if Status::of(word) != Status::Live {
-            return Err(BridgeError::NotLive);
-        }
+        check_live(word, slot.generation)?;
         Ok(word & READY_BIT != 0)
     }
 
@@ -624,7 +619,7 @@ impl<T> NativeTable<T> {
     /// The first step of a retirement: the mark.
     pub(crate) fn retire_mark(&self, slot: NativeSlot) -> Result<(), BridgeError> {
         let target = self.slot_of(slot)?;
-        let live = target.state.load(Ordering::SeqCst);
+        let mut live = target.state.load(Ordering::SeqCst);
         if generation_of(live) != slot.generation {
             return Err(BridgeError::StaleHandle);
         }
@@ -634,7 +629,6 @@ impl<T> NativeTable<T> {
                 _ => BridgeError::AlreadyRetiring,
             });
         }
-        let mut live = live;
         loop {
             let marked = word(slot.generation, Status::Retiring, two_steps(live));
             match target
@@ -869,11 +863,7 @@ impl<T> Reservation<'_, T> {
         if resident {
             self.table.push_published(self.rank);
         }
-        NativeSlot {
-            rank: self.rank,
-            generation: self.generation,
-            device: self.table.device.tag(),
-        }
+        self.slot()
     }
 }
 

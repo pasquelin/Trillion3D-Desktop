@@ -38,7 +38,7 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 
 /// Fixed (structure): the side, in texels, of the neutral texture whose identifier an empty case
 /// holds: the smallest texture there is.
-const NEUTRAL_TEXTURE_SIDE: usize = 1;
+const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
 /// texture.
@@ -343,6 +343,13 @@ pub(crate) struct OwnedHeap(pub(crate) Retained<ProtocolObject<dyn MTLHeap>>);
 // (not verified), and the boundary never does it.
 unsafe impl Send for OwnedHeap {}
 
+impl OwnedHeap {
+    /// The allocation of the heap, for the residency set.
+    pub(crate) fn allocation(&self) -> &ProtocolObject<dyn MTLAllocation> {
+        ProtocolObject::from_ref(&*self.0)
+    }
+}
+
 /// A buffer, with what the boundary checks against at each use.
 #[derive(Debug)]
 pub(crate) struct BufferObject {
@@ -552,12 +559,11 @@ pub(crate) fn new_neutral_texture(
     device: &ProtocolObject<dyn MTLDevice>,
     limits: &MemoryLimits,
 ) -> Result<TextureObject, BridgeError> {
-    let side = u32::try_from(NEUTRAL_TEXTURE_SIDE).map_err(|_| BridgeError::InvalidDescription)?;
     new_texture(
         device,
         &TextureDesc {
-            width: side,
-            height: side,
+            width: NEUTRAL_TEXTURE_SIDE,
+            height: NEUTRAL_TEXTURE_SIDE,
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SHADER_READ,
             kind: MemoryKind::Device,

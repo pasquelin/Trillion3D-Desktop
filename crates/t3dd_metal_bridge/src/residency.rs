@@ -26,7 +26,7 @@ use crossbeam_queue::{ArrayQueue, SegQueue};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLAllocation, MTLDevice, MTLResidencySet, MTLResidencySetDescriptor};
+use objc2_metal::{MTLDevice, MTLResidencySet, MTLResidencySetDescriptor};
 
 use crate::device::{BridgeDevice, DeviceId, ObjectKind};
 use crate::epoch::{Epochs, ServiceBusy, ServiceReport};
@@ -437,7 +437,7 @@ impl ServiceCore {
                 drop(anchor);
             });
             if released.is_ok() {
-                set.removeAllocation(ProtocolObject::from_ref(&*returning.heap.heap.0));
+                set.removeAllocation(returning.heap.heap.allocation());
                 returning.left_the_set = true;
                 self.removed = true;
             }
@@ -565,12 +565,10 @@ impl ServiceCore {
         heap: NewHeap,
     ) -> Result<HeapCreator, BridgeError> {
         self.check(device)?;
-        if heap.anchor_device() != device.id().tag() {
+        if heap.anchor.device() != device.id().tag() {
             return Err(BridgeError::WrongDevice);
         }
-        let allocation: &ProtocolObject<dyn MTLAllocation> =
-            ProtocolObject::from_ref(&*heap.heap.0);
-        self.residency.0.addAllocation(allocation);
+        self.residency.0.addAllocation(heap.heap.allocation());
         self.residency.0.commit();
         Ok(HeapCreator {
             heap: heap.heap,
@@ -583,7 +581,7 @@ impl ServiceCore {
     fn release_heap(
         &mut self,
         device: &BridgeDevice,
-        heap: HeapCreator,
+        mut heap: HeapCreator,
     ) -> Result<(), (ReleaseRefusal, HeapCreator)> {
         if let Err(error) = self.check(device) {
             return Err((ReleaseRefusal::Refused(error), heap));
@@ -596,13 +594,10 @@ impl ServiceCore {
         let reached = |_: u64| true;
         match table.release(heap.anchor, &reached, &mut |_, anchor| drop(anchor)) {
             Ok(_) => {
-                let allocation: &ProtocolObject<dyn MTLAllocation> =
-                    ProtocolObject::from_ref(&*heap.heap.0);
-                self.residency.0.removeAllocation(allocation);
+                self.residency.0.removeAllocation(heap.heap.allocation());
                 self.residency.0.commit();
                 // Given back here: nothing goes to the way back, which keeps its places for the
                 // heaps let go (P182).
-                let mut heap = heap;
                 heap.disarm();
                 drop(heap);
                 device.object_counts().give(ObjectKind::Heap);
@@ -620,10 +615,4 @@ pub enum ServiceError {
     Refused(BridgeError),
     /// Another caller is servicing the epochs.
     Busy,
-}
-
-impl NewHeap {
-    fn anchor_device(&self) -> crate::device::DeviceTag {
-        self.anchor.device()
-    }
 }

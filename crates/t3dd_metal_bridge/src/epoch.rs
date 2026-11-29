@@ -367,9 +367,11 @@ impl Epochs {
         }
         self.advance_reached(values);
         let blocked_since = self.note_blocked(advanced);
-        let holding = parity(self.current.load(Ordering::SeqCst) + 1);
+        // Only the holder of the right to service writes `E`: one reading is the value now.
+        let now = self.current.load(Ordering::SeqCst);
+        let holding = parity(now + 1);
         Ok(ServiceReport {
-            epoch: self.current.load(Ordering::SeqCst),
+            epoch: now,
             reached: self.reached(),
             advanced,
             snapshots_full: full,
