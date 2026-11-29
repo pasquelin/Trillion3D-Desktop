@@ -250,7 +250,7 @@ impl StepTemplate {
         let mut foreign: Vec<usize> = Vec::new();
         let mut written_ranks: Vec<u32> = Vec::new();
         let mut publication = Publication::of(target.types, id, publish)
-            .map_err(|error| errors::of_code(error.code(), "the account of the publication"))?;
+            .map_err(|error| errors::of_code(error.code(), "the publication"))?;
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();

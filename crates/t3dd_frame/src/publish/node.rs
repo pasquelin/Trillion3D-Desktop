@@ -518,15 +518,13 @@ impl Publication {
     ///
     /// # Errors
     ///
+    /// The refusal of its query by a world that has its types (said in the journal too);
     /// `ecs.no_memory_account` when the account of its cases cannot be declared.
     pub(crate) fn of(
         types: &FrozenTypes,
         world: WorldId,
         policy: PublishPolicy,
     ) -> Result<Option<Self>, EcsError> {
-        let Ok(query) = PublishQuery::new(types) else {
-            return Ok(None);
-        };
         let watched = [
             types.key_of::<GlobalPlacement>(),
             types.key_of::<LatePresented>(),
@@ -535,6 +533,17 @@ impl Publication {
         let [Some(global), Some(late), Some(cpu)] = watched else {
             return Ok(None);
         };
+        if types.key_of::<Placement>().is_none() {
+            return Ok(None);
+        }
+        let query = PublishQuery::new(types).inspect_err(|error| {
+            t3dd_journal::journal!(
+                error,
+                "frame",
+                "the publication of a world could not be made: its query was refused ({})",
+                error.code().as_str()
+            );
+        })?;
         let mut accesses = AccessList::new();
         query.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
         let account = declare_account(PUBLISH_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
