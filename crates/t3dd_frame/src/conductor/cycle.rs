@@ -2384,7 +2384,8 @@ impl FrameConductor {
     /// value told for a target said reloaded and not yet pushed takes back what was said: the
     /// registry would put that value in force, which the clock did not reload; the clock,
     /// read again, reloads it and says it again. A value told again unchanged keeps what was
-    /// said: the clock runs it. The list is emptied, its room kept.
+    /// said, beside a wait of the same target that ended: the clock runs it. The list is
+    /// emptied, its room kept.
     fn follow_told_waits(&mut self, told: &mut Vec<(TrackId, ClockWaits)>) {
         for (waiting, waits) in told.drain(..) {
             let Some(entry) = entry_in(&mut self.entries, waiting) else {
@@ -2396,8 +2397,8 @@ impl FrameConductor {
                 continue;
             }
             mark_clock_fresh(entry, &mut self.clock_fresh);
-            for (target, valued) in [(TRACK_CLOCK, waits.clock()), (FRAME_SLOTS, waits.slots())] {
-                if valued && entry.clock_waits.moved_from(&kept, target) {
+            for target in [TRACK_CLOCK, FRAME_SLOTS] {
+                if kept.told_anew(&waits, target) {
                     self.reloaded.retain(|said| !is_said(said, waiting, target));
                 }
             }
