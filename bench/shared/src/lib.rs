@@ -440,12 +440,25 @@ pub const NOISE_IQR: SettingName = SettingName {
 };
 
 /// The default of the whole-number setting `setting`, read in a constant: a setting whose
-/// default is a text does not compile where it is read as a whole number.
-const fn whole_default(setting: SettingName) -> u64 {
+/// default is a text does not compile where it is read as a whole number. The one reading of a
+/// whole default, for the benches and for the build-time tool.
+pub const fn whole_default(setting: SettingName) -> u64 {
     match setting.default {
         MachineDefault::Whole(value) => value,
         MachineDefault::Text(_) => {
             panic!("a whole-number setting of the machine side has a whole number for default")
+        }
+    }
+}
+
+/// The default of the setting `setting` written as a text, read in a constant: a setting whose
+/// default is a whole number does not compile where it is read as a text. The one reading of a
+/// text default, for the benches and for the build-time tool.
+pub const fn text_default(setting: SettingName) -> &'static str {
+    match setting.default {
+        MachineDefault::Text(text) => text,
+        MachineDefault::Whole(_) => {
+            panic!("a setting of the machine side written as a text has a text for default")
         }
     }
 }

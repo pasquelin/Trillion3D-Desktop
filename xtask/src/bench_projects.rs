@@ -25,7 +25,7 @@ use conformity_check::toml_document::{Document, Value};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
-use crate::process;
+use crate::process::{self, say};
 use crate::workspace::MANIFEST;
 
 /// The folder of the projects, relative to the root of the repository.
@@ -450,11 +450,6 @@ fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
 
 fn read(file: &Path) -> Result<String> {
     fs::read_to_string(file).map_err(Error::io("read", file))
-}
-
-/// Writes one line on `progress`.
-fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
 }
 
 /// The dependency of the licence exclusions a manifest declares, if any: a key of that name, in

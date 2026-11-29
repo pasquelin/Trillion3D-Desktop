@@ -234,26 +234,16 @@ fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
 }
 
 /// The whole number the machine side of the benches writes as the default of `setting`, in 32
-/// bits, read at compile time: a default that is no whole number stops the compilation, never a 0
-/// in silence.
+/// bits, read at compile time by `bench_runner::whole_default`: a default that is no whole
+/// number stops the compilation, never a 0 in silence.
 const fn machine_number(setting: &bench_runner::SettingName) -> u32 {
-    match setting.default {
-        bench_runner::MachineDefault::Whole(value) => machine_bound(value),
-        bench_runner::MachineDefault::Text(_) => {
-            panic!("a default of the machine side of the benches is no whole number")
-        }
-    }
+    machine_bound(bench_runner::whole_default(*setting))
 }
 
 /// The text the machine side of the benches writes as the default of `setting`, read at compile
-/// time: a default that is no text stops the compilation.
+/// time by `bench_runner::text_default`: a default that is no text stops the compilation.
 const fn machine_text(setting: &bench_runner::SettingName) -> &'static str {
-    match setting.default {
-        bench_runner::MachineDefault::Text(text) => text,
-        bench_runner::MachineDefault::Whole(_) => {
-            panic!("a default of the machine side of the benches is no text")
-        }
-    }
+    bench_runner::text_default(*setting)
 }
 
 /// The default of `dev.bench.wait_limit_seconds`, that of the machine side.

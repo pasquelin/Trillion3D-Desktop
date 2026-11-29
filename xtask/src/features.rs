@@ -12,9 +12,9 @@
 //!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
 //!   for the analysis, the calls it refused (file and line).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::path::Path;
-use std::process::{self, Stdio};
+use std::process;
 
 use serde_json::Value;
 
@@ -306,33 +306,15 @@ fn cargo_for_target(root: &Path, step: TargetStep, target: &str) -> process::Com
 /// `echo` as they come, and their JSON read for the crates and the calls they refuse. A
 /// command that fails, or a message that refuses (a warning among them), marks the step failed
 /// in `outcome`. When the messages cannot be read, Cargo is stopped and waited for before the
-/// error: it never runs on behind the tool, holding the lock of its build directory.
+/// error ([`tool_process::run_reading`]).
 fn run_step(
     step: TargetStep,
     command: &mut process::Command,
     outcome: &mut TargetOutcome,
     echo: &mut dyn Write,
 ) -> Result<()> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(tool_process::spawn_error(command))?;
-    let mut refused = false;
-    if let Some(stdout) = child.stdout.take() {
-        match read_messages(BufReader::new(stdout), outcome, echo) {
-            Ok(read) => refused = read,
-            Err(error) => {
-                // Stopped or already ended, Cargo is waited for; the error read is the one said.
-                let _stopped = child.kill().is_ok();
-                let _waited = child.wait().is_ok();
-                return Err(error);
-            }
-        }
-    }
-    let status = child
-        .wait()
-        .map_err(Error::io("wait for", tool_process::describe(command)))?;
+    let (refused, status) =
+        tool_process::run_reading(command, |messages| read_messages(messages, outcome, echo))?;
     if !status.success() || refused {
         outcome.failed_step = Some(step);
     }

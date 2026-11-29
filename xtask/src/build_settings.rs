@@ -16,15 +16,15 @@
 //! so that the build of the workspace is not compiled again after the check.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use crate::crate_graph::manifest::Package;
+use crate::crate_graph::manifest::{MemberFolders, Package};
 use crate::error::{Error, Result};
 use crate::features::features_argument;
 use crate::hardcoded::ListedBuildSetting;
-use crate::process;
+use crate::process::{self, say};
 
 /// The two bounds every build setting of a crate is set to in turn, as the words its variable
 /// takes.
@@ -83,18 +83,11 @@ pub fn readers(
     members: &[Package],
     listed: &[ListedBuildSetting],
 ) -> Result<Vec<Reader>> {
+    let folders = MemberFolders::of(root, members);
     let mut variables: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for declared in listed {
-        let file = root.join(&declared.file);
-        let package = members
-            .iter()
-            .filter_map(|member| {
-                let folder = member.manifest.parent()?;
-                file.starts_with(folder)
-                    .then_some((folder.components().count(), member.name.as_str()))
-            })
-            .max()
-            .map(|(_, name)| name)
+        let package = folders
+            .member_of(Path::new(&declared.file))
             .ok_or_else(|| Error::Failed {
                 message: format!(
                     "the build setting `{}` is declared in `{}`, outside every member of the \
@@ -223,24 +216,13 @@ impl std::fmt::Display for Said<'_> {
 
 /// Runs `command` to its end, what it writes on its standard output passed on to `echo` line by
 /// line as it comes, and read for the tests that failed; its error stream is the tool's. When
-/// the output cannot be read, Cargo is stopped and waited for before the error: it never runs on
-/// behind the tool, holding the lock of its build directory.
+/// the output cannot be read, Cargo is stopped and waited for before the error
+/// ([`process::run_reading`]).
 fn run_tests(command: &mut Command, bound: &'static str, echo: &mut dyn Write) -> Result<BoundRun> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(process::spawn_error(command))?;
     let mut failed_tests = Vec::new();
-    if let Some(stdout) = child.stdout.take()
-        && let Err(error) = read_tests(BufReader::new(stdout), &mut failed_tests, echo)
-    {
-        // Stopped or already ended, Cargo is waited for; the error read is the one said.
-        let _stopped = child.kill().is_ok();
-        let _waited = child.wait().is_ok();
-        return Err(error);
-    }
-    let status = child.wait().map_err(Error::io("wait for", "cargo test"))?;
+    let ((), status) = process::run_reading(command, |output| {
+        read_tests(output, &mut failed_tests, echo)
+    })?;
     Ok(BoundRun {
         bound,
         passed: status.success(),
@@ -267,11 +249,6 @@ fn failed_test(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix(TEST_LINE_OPENING)?
         .strip_suffix(FAILED_TEST_END)
-}
-
-/// Writes one line on `progress`.
-fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
 }
 
 #[cfg(test)]
