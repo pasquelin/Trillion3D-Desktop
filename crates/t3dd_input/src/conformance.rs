@@ -6,12 +6,13 @@
 //! (`ProducerHarness`); the suite runs the producer on a dedicated thread of the scheduler,
 //! as the module does, and checks, from the
 //! ring and the board only: a device attached is in the table, on this producer; each press
-//! and release comes in its order, and the slot holds what the records say; a ring that
-//! fills never makes the producer wait, its overflow is counted, and the next boundary
-//! leaves no key down; a device detached releases what it held, then frees its slot; the
-//! producer returns when the scheduler asks its thread to stop. No check depends on a delay: the suite
-//! waits for counts, never for a time, and gives up after the patience of the trial, a
-//! number of looks, with a failure that names what it waited for.
+//! and release comes in its order, and the slot holds what the records say; while the
+//! process has not the focus, no press is written and a release is; a ring that fills never
+//! makes the producer wait, its overflow is counted, and the next boundary leaves no key
+//! down; a device detached releases what it held, then frees its slot; the producer returns
+//! when the scheduler asks its thread to stop. No check depends on a delay: the suite waits
+//! for counts, never for a time, and gives up after the patience of the trial, a number of
+//! looks, with a failure that names what it waited for.
 
 use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -22,8 +23,10 @@ use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, 
 use crate::board::BoardShape;
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, ProducerKind};
-use crate::record::{InputKind, InputRecord};
-use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
+use crate::record::{InputKind, InputRecord, NO_WINDOW};
+use crate::ring::{
+    EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules,
+};
 use crate::settings::Background;
 
 /// What the suite asks the device of a realisation to do.
@@ -122,6 +125,15 @@ pub fn check_producer(
     let mut ring = rings
         .open_producer(setup.producer)
         .ok_or_else(|| failed("the ring of the producer opens", setup.producer))?;
+    // The ring of the main thread, which hears the focus of the process: another producer's.
+    let main = if setup.producer == ProducerKind::Window {
+        ProducerKind::GameController
+    } else {
+        ProducerKind::Window
+    };
+    let mut focus = rings
+        .open_producer(main)
+        .ok_or_else(|| failed("the ring of the main thread opens", main))?;
     let mut producer = harness.producer();
     let spec = DedicatedSpec {
         name: "t3dd-input-trial",
@@ -144,7 +156,7 @@ pub fn check_producer(
             )
         })?;
     let mut report = ConformanceReport::default();
-    let outcome = trial(harness, &shared, &mut rings, setup, &mut report);
+    let outcome = trial(harness, &shared, &mut rings, &mut focus, setup, &mut report);
     thread.request_stop();
     let returned = look(setup.patience, || thread.is_finished());
     outcome?;
@@ -184,6 +196,7 @@ fn trial(
     harness: &mut dyn ProducerHarness,
     shared: &InputShared,
     rings: &mut InputRings,
+    focus: &mut ProducerRing,
     setup: ConformanceSetup,
     report: &mut ConformanceReport,
 ) -> Result<(), ConformanceFailure> {
@@ -216,12 +229,48 @@ fn trial(
     settle(harness, shared, setup, played, written)?;
     seen.clear();
     drain_into(rings, &mut seen, report);
-    let fronts: Vec<(u16, Option<bool>)> = seen
-        .iter()
-        .map(|record| (record.code, record.pressed()))
-        .collect();
+    let fronts = fronts_of(&seen);
     if fronts != [(codes[0], Some(true)), (codes[0], Some(false))] {
         return Err(failed("a press then a release, in their order", fronts));
+    }
+    // The process loses the focus, with `input.background = ignore`: a press is not written
+    // until the focus comes back, a release always is; then presses are written again.
+    play(harness, &mut played, HarnessStep::Press(codes[0]));
+    written += 1;
+    settle(harness, shared, setup, played, written)?;
+    drain_into(rings, &mut seen, report);
+    let lost = focus.focus_lost(NO_WINDOW, EventTime::received(Nanos(0)));
+    if lost.accepts_presses {
+        return Err(failed("a loss of focus stops the presses", lost));
+    }
+    play(harness, &mut played, HarnessStep::Press(codes[1]));
+    play(harness, &mut played, HarnessStep::Release(codes[0]));
+    written += 1;
+    // What was written is read before it is counted: a press written is named.
+    taken(harness, setup, played)?;
+    seen.clear();
+    drain_into(rings, &mut seen, report);
+    let fronts = fronts_of(&seen);
+    if fronts != [(codes[0], Some(false))] {
+        return Err(failed(
+            "a press while the process has not the focus is not written, a release is",
+            fronts,
+        ));
+    }
+    settle(harness, shared, setup, played, written)?;
+    focus.focus_gained(NO_WINDOW);
+    play(harness, &mut played, HarnessStep::Press(codes[1]));
+    play(harness, &mut played, HarnessStep::Release(codes[1]));
+    written += 2;
+    settle(harness, shared, setup, played, written)?;
+    seen.clear();
+    drain_into(rings, &mut seen, report);
+    let fronts = fronts_of(&seen);
+    if fronts != [(codes[1], Some(true)), (codes[1], Some(false))] {
+        return Err(failed(
+            "presses are written again once the focus comes back",
+            fronts,
+        ));
     }
     // A ring that fills: the producer never waits, the overflow is counted, the next
     // boundary leaves the keys as the board holds them.
@@ -288,6 +337,13 @@ fn trial(
     Ok(())
 }
 
+/// The code and the front of each record of `seen`.
+fn fronts_of(seen: &[InputRecord]) -> Vec<(u16, Option<bool>)> {
+    seen.iter()
+        .map(|record| (record.code, record.pressed()))
+        .collect()
+}
+
 /// The codes the trial presses: distinct, within the board.
 fn button_codes(shape: BoardShape) -> Vec<u16> {
     (0..shape.button_codes.get()).collect()
@@ -316,12 +372,7 @@ fn settle(
     played: u64,
     written: u64,
 ) -> Result<(), ConformanceFailure> {
-    if !look(setup.patience, || harness.taken() >= played) {
-        return Err(failed(
-            "the producer takes every step played",
-            (played, harness.taken()),
-        ));
-    }
+    taken(harness, setup, played)?;
     let status = shared.producer_status(setup.producer);
     if status.pushed + status.overflowed == written {
         Ok(())
@@ -329,6 +380,23 @@ fn settle(
         Err(failed(
             "every record of a step taken is pushed or counted",
             (written, status),
+        ))
+    }
+}
+
+/// Waits until the producer has taken the `played` steps in, at most the patience of the
+/// trial.
+fn taken(
+    harness: &dyn ProducerHarness,
+    setup: ConformanceSetup,
+    played: u64,
+) -> Result<(), ConformanceFailure> {
+    if look(setup.patience, || harness.taken() >= played) {
+        Ok(())
+    } else {
+        Err(failed(
+            "the producer takes every step played",
+            (played, harness.taken()),
         ))
     }
 }
@@ -351,14 +419,24 @@ mod tests {
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
 
+    /// A fault a producer of trial is made with.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Fault {
+        /// None: the producer keeps every rule.
+        None,
+        /// The release is written as a press.
+        SwapRelease,
+        /// Presses are written while the process has not the focus.
+        IgnoreFocus,
+    }
+
     /// A producer of trial: it plays the steps of its queue, as a device would.
     struct StepProducer {
         steps: Arc<BoundedQueue<HarnessStep>>,
         taken: Arc<AtomicU64>,
         device: Option<InputDeviceId>,
         clock: u64,
-        /// A fault of trial: the release is written as a press.
-        swap_release: bool,
+        fault: Fault,
     }
 
     impl InputProducer for StepProducer {
@@ -380,10 +458,12 @@ mod tests {
                             .ok();
                     }
                     (HarnessStep::Press(code), Some(device)) => {
-                        out.front(device, NO_WINDOW, InputKind::Button, code, true, time);
+                        if out.accepts_presses() || self.fault == Fault::IgnoreFocus {
+                            out.front(device, NO_WINDOW, InputKind::Button, code, true, time);
+                        }
                     }
                     (HarnessStep::Release(code), Some(device)) => {
-                        let down = self.swap_release;
+                        let down = self.fault == Fault::SwapRelease;
                         out.front(device, NO_WINDOW, InputKind::Button, code, down, time);
                     }
                     (HarnessStep::Detach, Some(device)) => {
@@ -399,7 +479,7 @@ mod tests {
     struct StepHarness {
         steps: Arc<BoundedQueue<HarnessStep>>,
         taken: Arc<AtomicU64>,
-        swap_release: bool,
+        fault: Fault,
     }
 
     impl ProducerHarness for StepHarness {
@@ -409,7 +489,7 @@ mod tests {
                 taken: Arc::clone(&self.taken),
                 device: None,
                 clock: 0,
-                swap_release: self.swap_release,
+                fault: self.fault,
             })
         }
 
@@ -431,7 +511,6 @@ mod tests {
             producer: ProducerKind::Pads,
             ring_records: NonZeroUsize::new(8).ok_or("records")?,
             touch_points: NonZeroU16::new(2).ok_or("places")?,
-
             shape: BoardShape {
                 slots: NonZeroU16::new(2).ok_or("slots")?,
                 button_codes: NonZeroU16::new(64).ok_or("codes")?,
@@ -458,26 +537,41 @@ mod tests {
         Ok(Scheduler::start(&config, &topology)?)
     }
 
-    fn harness(swap_release: bool) -> Result<StepHarness, Box<dyn std::error::Error>> {
+    fn harness(fault: Fault) -> Result<StepHarness, Box<dyn std::error::Error>> {
         Ok(StepHarness {
             steps: Arc::new(BoundedQueue::new(NonZeroUsize::new(64).ok_or("steps")?)),
             taken: Arc::new(AtomicU64::new(0)),
-            swap_release,
+            fault,
         })
     }
 
     #[test]
     fn input_conformance() -> Result<(), Box<dyn std::error::Error>> {
         let scheduler = scheduler()?;
-        let report = check_producer(&mut harness(false)?, setup()?, &scheduler)
+        let report = check_producer(&mut harness(Fault::None)?, setup()?, &scheduler)
             .map_err(|failure| format!("{failure:?}"))?;
         assert!(report.overflowed > 0);
         assert!(report.records > 0);
         // A realisation at fault is told which check it failed.
-        let failure = check_producer(&mut harness(true)?, setup()?, &scheduler)
+        let failure = check_producer(&mut harness(Fault::SwapRelease)?, setup()?, &scheduler)
             .err()
             .ok_or("a release written as a press passes")?;
         assert_eq!(failure.check, "a press then a release, in their order");
+        Ok(())
+    }
+
+    #[test]
+    fn background_presses_dropped_releases_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let scheduler = scheduler()?;
+        // The producer that keeps the rule passes `input_conformance`; one that writes a
+        // press while the process has not the focus is caught, by name.
+        let failure = check_producer(&mut harness(Fault::IgnoreFocus)?, setup()?, &scheduler)
+            .err()
+            .ok_or("a press written without the focus passes")?;
+        assert_eq!(
+            failure.check,
+            "a press while the process has not the focus is not written, a release is"
+        );
         Ok(())
     }
 }

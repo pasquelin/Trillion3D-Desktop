@@ -66,6 +66,8 @@ pub trait InputProducer: Send {
     /// Writes into `out` until `stop` says so (`DedicatedContext::should_stop`, the stop
     /// request of its dedicated thread); never waits on the engine, only on the system. It
     /// writes the board only through `out`, and asks it which kinds are served natively
-    /// (`ProducerRing::served_natively`).
+    /// (`ProducerRing::served_natively`). While `out.accepts_presses()` is false (the process
+    /// has not the focus), it writes no press, axis, motion, wheel, touch nor text; a release
+    /// always.
     fn run(&mut self, out: &mut ProducerRing, stop: &DedicatedContext);
 }

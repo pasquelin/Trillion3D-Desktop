@@ -1103,14 +1103,16 @@ mod tests {
     use t3dd_collections::intern;
 
     use super::{
-        EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules,
-        Written,
+        EventTime, FocusRules, InputRings, InputShared, ProducerRing, Released, RingSizes,
+        StampRules, Written,
     };
-    use crate::board::BoardShape;
+    use crate::board::{AxisSnapshot, BoardShape};
     use crate::devices::{DeviceKind, DeviceState, InputDeviceId, InputPath};
     use crate::inject::{InjectedEvent, InjectionPort};
     use crate::producer::ProducerKind;
-    use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags};
+    use crate::record::{
+        InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES, TouchPhase,
+    };
     use crate::settings::Background;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -1157,6 +1159,281 @@ mod tests {
         ns: u64,
     ) -> Written {
         ring.front(device, 1, InputKind::Key, code, down, at(ns))
+    }
+
+    /// A device of `kind` attached by `ring`, for window 1.
+    fn device(
+        ring: &mut ProducerRing,
+        kind: DeviceKind,
+        path: InputPath,
+    ) -> Result<InputDeviceId, Box<dyn std::error::Error>> {
+        Ok(ring
+            .attach(kind, path, intern("trial device")?, 1, at(1))
+            .map_err(|refusal| format!("{refusal:?}"))?)
+    }
+
+    #[test]
+    fn focus_loss_releases_every_held_button() -> Outcome {
+        let mut rings = rings(16, 50)?;
+        let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let mut pads = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
+        let keys = device(&mut window, DeviceKind::Keyboard, InputPath::WindowEvents)?;
+        let mouse = device(&mut window, DeviceKind::Mouse, InputPath::WindowEvents)?;
+        let pad = device(&mut pads, DeviceKind::Gamepad, InputPath::Gilrs)?;
+        // Two keys, one past the first word of held bits, a button and an axis of the mouse;
+        // a button of a pad, on another ring.
+        key(&mut window, keys, 3, true, 2);
+        key(&mut window, keys, 70, true, 2);
+        window.front(mouse, 1, InputKind::Button, 1, true, at(2));
+        window.axis(mouse, 1, 0, 0.5, at(2));
+        pads.front(pad, NO_WINDOW, InputKind::Button, 4, true, at(2));
+        drained(&mut rings, 2);
+        let released = window.focus_lost(7, at(3));
+        assert_eq!(
+            released,
+            Released {
+                released: 3,
+                overflowed: 0,
+                accepts_presses: false
+            }
+        );
+        assert!(!window.accepts_presses());
+        let seen: Vec<(InputKind, u16, Option<bool>, u32, bool)> = drained(&mut rings, 3)
+            .iter()
+            .map(|record| {
+                (
+                    record.kind,
+                    record.code,
+                    record.pressed(),
+                    record.window,
+                    record.flags.contains(RecordFlags::SYNTHETIC),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (InputKind::Key, 3, Some(false), 7, true),
+                (InputKind::Key, 70, Some(false), 7, true),
+                (InputKind::Button, 1, Some(false), 7, true),
+            ]
+        );
+        let board = rings.shared().board();
+        assert!(!board.is_held(keys.slot(), 3) && !board.is_held(keys.slot(), 70));
+        assert!(!board.is_held(mouse.slot(), 1));
+        assert!(board.is_held(pad.slot(), 4));
+        let mut axes = AxisSnapshot::new(board.shape().axes);
+        board.read_axes(mouse.slot(), &mut axes, 0);
+        assert_eq!(axes.values()[0], 0.0);
+        window.focus_gained(7);
+        assert!(window.accepts_presses() && pads.accepts_presses());
+        // `input.focus_loss.release` false: nothing is written, but whether presses are
+        // written is still said; with `input.background = keep`, they are.
+        let shared = InputShared::new(
+            board.shape(),
+            StampRules::new(true, 50),
+            FocusRules {
+                release: false,
+                background: Background::Keep,
+            },
+            rings.sizes,
+        );
+        let mut rings = InputRings::new(Arc::new(shared), rings.sizes);
+        let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let keys = device(&mut window, DeviceKind::Keyboard, InputPath::WindowEvents)?;
+        key(&mut window, keys, 3, true, 2);
+        drained(&mut rings, 2);
+        assert_eq!(
+            window.focus_lost(7, at(3)),
+            Released {
+                released: 0,
+                overflowed: 0,
+                accepts_presses: true
+            }
+        );
+        assert!(drained(&mut rings, 3).is_empty());
+        assert!(rings.shared().board().is_held(keys.slot(), 3));
+        Ok(())
+    }
+
+    #[test]
+    fn producer_time_never_goes_back() -> Outcome {
+        let mut rings = rings(16, 50)?;
+        let mut raw = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
+        let mouse = device(&mut raw, DeviceKind::Mouse, InputPath::RawInput)?;
+        let ms = 1_000_000;
+        let dated = |received: u64, system: u64| EventTime {
+            received: Nanos(received * ms),
+            system: Some(Nanos(system * ms)),
+        };
+        let step = [1.0, 0.0];
+        // A time of the system later than its receipt: refused, the receipt's is taken.
+        raw.motion(mouse, 1, InputKind::Relative, step, dated(100, 120));
+        // Accepted, but earlier than the record before it: raised to its time.
+        raw.motion(mouse, 1, InputKind::Relative, step, dated(101, 60));
+        raw.motion(mouse, 1, InputKind::Relative, step, dated(102, 101));
+        let seen: Vec<(u64, bool)> = drained(&mut rings, 200 * ms)
+            .iter()
+            .filter(|record| record.kind == InputKind::Relative)
+            .map(|record| {
+                (
+                    record.at_ns,
+                    record.flags.contains(RecordFlags::SYSTEM_TIME),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [(100 * ms, false), (100 * ms, false), (101 * ms, true)]
+        );
+        let status = rings.shared().producer_status(ProducerKind::Raw);
+        assert_eq!((status.stamp_rejected, status.time_raised), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn text_cut_in_pieces_at_char_boundaries() -> Outcome {
+        let mut rings = rings(4, 50)?;
+        let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let keys = device(&mut ring, DeviceKind::Keyboard, InputPath::WindowEvents)?;
+        drained(&mut rings, 1);
+        // 61 bytes: one byte, then characters of three; byte 35 falls inside a character.
+        let text = format!("a{}", "€".repeat(20));
+        assert_eq!(ring.text(keys, 1, &text, at(2)), Written::Pushed);
+        let pieces = drained(&mut rings, 2);
+        let read: Vec<(usize, bool, u64)> = pieces
+            .iter()
+            .map(|record| {
+                (
+                    record.text().map_or(0, str::len),
+                    record.flags.contains(RecordFlags::TEXT_CONTINUES),
+                    record.at_ns,
+                )
+            })
+            .collect();
+        assert_eq!(read, [(34, true, 2), (27, false, 2)]);
+        assert!(read.iter().all(|(bytes, _, _)| *bytes <= TEXT_PIECE_BYTES));
+        let joined: String = pieces.iter().filter_map(InputRecord::text).collect();
+        assert_eq!(joined, text);
+        // A keystroke is one record, the last of its text.
+        assert_eq!(ring.text(keys, 1, "é", at(3)), Written::Pushed);
+        let stroke = drained(&mut rings, 3);
+        assert_eq!(stroke.len(), 1);
+        assert_eq!(stroke[0].text(), Some("é"));
+        assert!(!stroke[0].flags.contains(RecordFlags::TEXT_CONTINUES));
+        // Three places taken, one free: a text of two pieces is counted whole, none written.
+        for code in 0..3 {
+            key(&mut ring, keys, code, true, 4);
+        }
+        assert_eq!(ring.text(keys, 1, &text, at(4)), Written::Overflowed);
+        let status = rings.shared().producer_status(ProducerKind::Window);
+        assert_eq!(status.overflowed, 1);
+        assert!(
+            drained(&mut rings, 4)
+                .iter()
+                .all(|record| record.kind != InputKind::Text)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn touch_fingers_bounded_and_counted() -> Outcome {
+        let mut rings = rings(8, 50)?;
+        let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let first = device(&mut ring, DeviceKind::Touch, InputPath::WindowEvents)?;
+        let second = device(&mut ring, DeviceKind::Touch, InputPath::WindowEvents)?;
+        drained(&mut rings, 1);
+        let touch = |ring: &mut ProducerRing, device: InputDeviceId, finger: u64, phase, ns| {
+            ring.touch(device, 1, finger, phase, [1.0, 2.0], None, at(ns))
+        };
+        let fingers = |records: &[InputRecord]| -> Vec<(u32, u16, Option<TouchPhase>, u32)> {
+            records
+                .iter()
+                .filter(|record| record.kind == InputKind::Touch)
+                .map(|record| {
+                    let phase = record.touch_value().map(|(phase, _, _)| phase);
+                    (record.device, record.code, phase, record.window)
+                })
+                .collect()
+        };
+        // Two places: a third finger is refused, and so is the rest of it, each counted.
+        assert_eq!(
+            touch(&mut ring, first, 1000, TouchPhase::Start, 2),
+            Written::Pushed
+        );
+        assert_eq!(
+            touch(&mut ring, second, 2000, TouchPhase::Start, 2),
+            Written::Pushed
+        );
+        assert_eq!(
+            touch(&mut ring, first, 3000, TouchPhase::Start, 2),
+            Written::TouchPointsFull
+        );
+        assert_eq!(
+            touch(&mut ring, first, 3000, TouchPhase::Move, 2),
+            Written::TouchPointsFull
+        );
+        assert_eq!(
+            touch(&mut ring, first, 1000, TouchPhase::Move, 3),
+            Written::Pushed
+        );
+        let (a, b) = (first.compact(), second.compact());
+        assert_eq!(
+            fingers(&drained(&mut rings, 3)),
+            [
+                (a, 0, Some(TouchPhase::Start), 1),
+                (b, 1, Some(TouchPhase::Start), 1),
+                (a, 0, Some(TouchPhase::Move), 1),
+            ]
+        );
+        let status = rings.shared().producer_status(ProducerKind::Window);
+        assert_eq!(status.touch_points_full, 2);
+        // An end that does not fit the ring gives its place back all the same.
+        for _ in 0..8 {
+            touch(&mut ring, second, 2000, TouchPhase::Move, 4);
+        }
+        assert_eq!(
+            touch(&mut ring, first, 1000, TouchPhase::End, 4),
+            Written::Overflowed
+        );
+        drained(&mut rings, 4);
+        assert_eq!(
+            touch(&mut ring, first, 3000, TouchPhase::Start, 5),
+            Written::Pushed
+        );
+        // A detach cancels the fingers of the device that leaves, for no window.
+        ring.detach(first, InputKind::Button, at(6));
+        assert_eq!(
+            fingers(&drained(&mut rings, 6)),
+            [
+                (a, 0, Some(TouchPhase::Start), 1),
+                (a, 0, Some(TouchPhase::Cancel), NO_WINDOW),
+            ]
+        );
+        assert_eq!(
+            touch(&mut ring, second, 4000, TouchPhase::Start, 7),
+            Written::Pushed
+        );
+        drained(&mut rings, 7);
+        // A loss of focus cancels every finger of the ring, for the window that loses it.
+        let released = ring.focus_lost(9, at(8));
+        assert_eq!((released.released, released.overflowed), (2, 0));
+        assert_eq!(
+            fingers(&drained(&mut rings, 8)),
+            [
+                (b, 0, Some(TouchPhase::Cancel), 9),
+                (b, 1, Some(TouchPhase::Cancel), 9),
+            ]
+        );
+        assert_eq!(
+            touch(&mut ring, second, 5000, TouchPhase::Start, 9),
+            Written::Pushed
+        );
+        assert_eq!(
+            touch(&mut ring, second, 6000, TouchPhase::Start, 9),
+            Written::Pushed
+        );
+        Ok(())
     }
 
     #[test]
@@ -1493,8 +1770,10 @@ mod tests {
             .map_err(|error| format!("{error:?}"))?;
         let mut pads = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
         let pad_name = intern("pad")?;
+        let long_text = "€".repeat(30);
         let mut seen = 0_u32;
-        let mut written = Vec::with_capacity(16);
+        let mut written = Vec::with_capacity(32);
+        let mut released = Vec::with_capacity(4);
         let mut resynchronised = 0;
         for round in 0..4_u64 {
             let now = 10 * (round + 1);
@@ -1519,7 +1798,13 @@ mod tests {
                 written.push(key(&mut ring, keys, 7, true, now));
                 written.push(ring.motion(keys, 1, InputKind::Wheel, [0.0, 1.0], at(now)));
                 written.push(ring.text(keys, 1, "a", at(now)));
+                written.push(ring.text(keys, 1, &long_text, at(now)));
                 written.push(key(&mut ring, keys, 7, false, now));
+                // A finger down, a key held, then the focus lost: a cancel and a release.
+                written.push(ring.touch(keys, 1, 9, TouchPhase::Start, [0.0; 2], None, at(now)));
+                written.push(key(&mut ring, keys, 8, true, now));
+                released.push(ring.focus_lost(1, at(now)));
+                ring.focus_gained(1);
                 let injected = port.push(&InjectedEvent {
                     kind: InputKind::Relative,
                     code: 0,
@@ -1534,6 +1819,7 @@ mod tests {
             assert_eq!(counted.count_total, 0, "round {round}");
         }
         assert!(written.iter().all(|written| *written == Written::Pushed));
+        assert!(released.iter().all(|released| released.released == 2));
         assert!(seen > 0);
         assert!(resynchronised > 0);
         // Every pad left and was freed: only the keyboard and the injected device are left.
