@@ -21,7 +21,7 @@ pub struct PathId(u8);
 macro_rules! path_names {
     ($($constant:ident = $name:literal,)*) => {
         /// Fixed (format): the names of the paths, by rank; `off` is rank 0.
-        pub static PATH_NAMES: &[&str] = &[$($name,)*];
+        static PATH_NAMES: &[&str] = &[$($name,)*];
 
         impl PathId {
             $(
@@ -235,7 +235,7 @@ impl PathState {
 
 /// How a setting asks a capability to go.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum PathForce {
+pub(crate) enum PathForce {
     /// Follow what the device carries.
     #[default]
     Follow,
@@ -287,20 +287,20 @@ impl LinkSet {
 #[derive(Clone, Copy, Debug)]
 pub struct PathRow {
     /// The capability, as the commands and the key of `gpu.path.force` name it.
-    pub capability: &'static str,
+    pub(crate) capability: &'static str,
     /// The settings that force it; empty when nothing forces it.
-    pub forced_by: &'static str,
+    pub(crate) forced_by: &'static str,
     /// The chain of each column, in the order of `ApiFamily::COLUMNS`, most preferred first;
     /// empty where the family has no native path.
     pub cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
     /// Its fallback, when no link is carried.
-    pub fallback: Option<PathId>,
+    pub(crate) fallback: Option<PathId>,
     /// What forces its native chain, if a setting may.
     pub(crate) native_force: Option<ForceBy>,
     /// What forces its fallback, if a setting may.
     pub(crate) fallback_force: Option<ForceBy>,
     /// Whether a setting may turn it off.
-    pub may_turn_off: bool,
+    pub(crate) may_turn_off: bool,
     /// The refusal of a value of `gpu.path.force` outside the row, with the values it takes;
     /// empty for a row that key does not force.
     pub(crate) force_refusal: &'static str,
@@ -339,7 +339,7 @@ impl PathRow {
     }
 
     /// Whether a setting may ask `force` of this row.
-    pub fn takes(&self, force: PathForce) -> bool {
+    pub(crate) fn takes(&self, force: PathForce) -> bool {
         match force {
             PathForce::Follow => true,
             PathForce::Native => self.native_force.is_some(),
@@ -350,9 +350,9 @@ impl PathRow {
 }
 
 /// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub const PATH_FORCE_SETTING: &str = "gpu.path.force";
+pub(crate) const PATH_FORCE_SETTING: &str = "gpu.path.force";
 /// Fixed (format): the setting that bounds the levels of driving by the GPU.
-pub const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
+const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
 /// Fixed (format): the head of the refusal of a value of `gpu.path.force` outside its row.
 const REFUSAL_HEAD: &str = "gpu.path.force.";
 /// Fixed (format): what follows the capability in that refusal.
@@ -553,7 +553,7 @@ const NONE: &[Link] = &[];
 
 /// The table of paths, one row per `Technique`, in its order. Columns: Metal, Vulkan,
 /// Direct3D 12, console, WebGPU (simulated: the export's contract).
-pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
+static PATH_TABLE: [PathRow; Technique::COUNT] = [
     PathRow {
         capability: "binding",
         forced_by: "gpu.vulkan.binding, gpu.metal.api",
@@ -948,7 +948,7 @@ const _: () = {
 };
 
 /// Fixed (format): the three levels of driving by the GPU, in order.
-pub const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
+pub(crate) const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
 
 impl Technique {
     /// Fixed (structure): the number of capabilities.
@@ -1009,7 +1009,7 @@ impl Technique {
     }
 
     /// The level of driving by the GPU this capability is, if it is one.
-    pub const fn indirect_level(self) -> Option<u8> {
+    pub(crate) const fn indirect_level(self) -> Option<u8> {
         match self {
             Self::IndirectLevel1 => Some(INDIRECT_LEVELS[0]),
             Self::IndirectLevel2 => Some(INDIRECT_LEVELS[1]),
@@ -1048,16 +1048,20 @@ pub struct PathForces([PathForce; Technique::COUNT]);
 
 impl PathForces {
     /// Nothing forced: every capability follows what the device carries.
-    pub const FOLLOW: Self = Self([PathForce::Follow; Technique::COUNT]);
+    pub(crate) const FOLLOW: Self = Self([PathForce::Follow; Technique::COUNT]);
 
     /// What is forced for `technique`.
-    pub fn get(&self, technique: Technique) -> PathForce {
+    pub(crate) fn get(&self, technique: Technique) -> PathForce {
         self.0[technique.rank()]
     }
 
     /// Forces `technique`; refused, with the capability's name, when its row does not take
     /// `force`.
-    pub fn set(&mut self, technique: Technique, force: PathForce) -> Result<(), &'static str> {
+    pub(crate) fn set(
+        &mut self,
+        technique: Technique,
+        force: PathForce,
+    ) -> Result<(), &'static str> {
         if technique.row().takes(force) {
             self.0[technique.rank()] = force;
             Ok(())
@@ -1067,7 +1071,7 @@ impl PathForces {
     }
 
     /// Turns off the levels of driving by the GPU above `max_level`.
-    pub fn bound_indirect_level(&mut self, max_level: u8) {
+    pub(crate) fn bound_indirect_level(&mut self, max_level: u8) {
         for technique in Technique::ALL {
             if technique
                 .indirect_level()

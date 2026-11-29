@@ -29,7 +29,7 @@ pub struct AdapterChange {
 
 impl AdapterChange {
     /// What changed from `before` to `after`.
-    pub fn between(before: &[GpuAdapterInfo], after: &[GpuAdapterInfo]) -> Self {
+    pub(crate) fn between(before: &[GpuAdapterInfo], after: &[GpuAdapterInfo]) -> Self {
         let missing_from = |list: &[GpuAdapterInfo], id| list.iter().all(|other| other.id != id);
         Self {
             added: after

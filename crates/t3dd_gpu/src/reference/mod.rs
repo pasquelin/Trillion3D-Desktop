@@ -53,7 +53,7 @@ impl GpuBackend for ReferenceBackend {
 }
 
 /// Fixed (format): the name of every simulated adapter, and its family.
-pub const SIMULATED_NAME: &str = "reference";
+const SIMULATED_NAME: &str = "reference";
 
 /// Every link of every cell carried.
 pub const ALL_LINKS: [LinkSet; Technique::COUNT] = [LinkSet::ALL; Technique::COUNT];

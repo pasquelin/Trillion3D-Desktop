@@ -196,11 +196,6 @@ impl GpuCapabilities {
         self.path(technique).path() == Some(path)
     }
 
-    /// Every capability and its state, in the order of the table.
-    pub fn paths(&self) -> impl Iterator<Item = (Technique, PathState)> + '_ {
-        Technique::ALL.into_iter().zip(self.paths)
-    }
-
     /// The highest level of driving by the GPU in use, 0 for none: the fact
     /// `gpu.indirect_level`, one field read.
     pub fn indirect_level(&self) -> u8 {
@@ -399,7 +394,8 @@ mod tests {
             &adapter(ApiFamily::Console, GpuApiLevel::Reference, ALL_LINKS),
             &defaults,
         );
-        for (technique, state) in console.paths() {
+        for technique in Technique::ALL {
+            let state = console.path(technique);
             let expected = match technique {
                 Technique::AsyncCompute => Taken(PathId::MAIN_QUEUE),
                 Technique::IndirectLevel3 => Blocked(BlockReason::ModuleNotChosen),

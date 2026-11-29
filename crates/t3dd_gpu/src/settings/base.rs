@@ -142,7 +142,7 @@ pub enum PathForceChoice {
 impl PathForceChoice {
     /// The text form: the name the reflection publishes for the value, the one a row of the
     /// table of paths names its forces by.
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         <Self as Reflected>::TYPE_DESC.variants[self as usize].name
     }
 }
@@ -152,7 +152,7 @@ impl PathForceChoice {
 pub const PATH_FORCE_KEYS: &str = "gpu_path_capabilities";
 
 /// The capabilities `gpu.path.force` takes as keys, in the order of their ranks.
-pub fn path_force_keys() -> impl Iterator<Item = Technique> {
+pub(crate) fn path_force_keys() -> impl Iterator<Item = Technique> {
     Technique::ALL
         .into_iter()
         .filter(|technique| technique.row().forced_by == PATH_FORCE_SETTING)
@@ -205,7 +205,7 @@ pub struct GpuAdapterSettings {
 }
 
 /// Setting default (gpu.adapter.choice): the rule of the choice.
-pub const ADAPTER_CHOICE_AUTO: &str = "auto";
+pub(crate) const ADAPTER_CHOICE_AUTO: &str = "auto";
 
 /// The setting `gpu.metal.api`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -301,12 +301,12 @@ pub struct GpuRaysSettings {
 }
 
 /// Setting bound (gpu.indirect.max_level): level 1, carried everywhere.
-pub const INDIRECT_MAX_LEVEL_LOWEST: u8 = INDIRECT_LEVELS[0];
+pub(crate) const INDIRECT_MAX_LEVEL_LOWEST: u8 = INDIRECT_LEVELS[0];
 /// Setting bound (gpu.indirect.max_level): level 3, the work graphs.
-pub const INDIRECT_MAX_LEVEL_HIGHEST: u8 = INDIRECT_LEVELS[2];
+pub(crate) const INDIRECT_MAX_LEVEL_HIGHEST: u8 = INDIRECT_LEVELS[2];
 /// Setting default (gpu.indirect.max_level): the rule takes at most level 2; level 3 is the
 /// module `gpu_work_graphs`, off by default.
-pub const INDIRECT_MAX_LEVEL_RULE_CAP: u8 = INDIRECT_LEVELS[1];
+pub(crate) const INDIRECT_MAX_LEVEL_RULE_CAP: u8 = INDIRECT_LEVELS[1];
 
 /// The setting `gpu.indirect.max_level`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

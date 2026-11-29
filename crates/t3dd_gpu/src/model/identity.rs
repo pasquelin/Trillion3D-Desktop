@@ -82,7 +82,7 @@ pub enum ApiFamily {
 
 impl ApiFamily {
     /// Fixed (structure): the columns, in the order of the table.
-    pub const COLUMNS: [Self; 5] = [
+    pub(crate) const COLUMNS: [Self; 5] = [
         Self::Metal,
         Self::Vulkan,
         Self::D3d12,
@@ -91,7 +91,7 @@ impl ApiFamily {
     ];
 
     /// Its rank among the columns.
-    pub const fn column(self) -> usize {
+    pub(crate) const fn column(self) -> usize {
         self as usize
     }
 }
