@@ -1,7 +1,7 @@
-//! The stop of a host without a track (docs/design/core.md amendment 25 points 10 and 19 (b)):
-//! the server ended, its calls answered and its threads asked to stop, then the files of the
-//! player that wait written, `Scheduler::stop`, the registry of commands let go on the thread
-//! of the facade, and the file of the journal the host opened closed.
+//! The stop of a host without a track: the server ended, its calls answered and its threads
+//! asked to stop, then the files of the player that wait written, `Scheduler::stop`, the
+//! registry of commands let go on the thread of the facade, and the file of the journal the
+//! host opened closed after its last records.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -68,9 +68,8 @@ fn write_pending_user_files(
     report.user_files_failed = left.len();
 }
 
-/// Stops the host: what `serve_without_track` does once its server ended. In the order of
-/// docs/design/core.md amendment 25 points 10 and 19 (b): the threads of the server asked to
-/// stop, then the files of the player that wait written, the settings service let go,
+/// Stops the host: what `serve_without_track` does once its server ended. In this order: the
+/// threads of the server asked to stop, then the files of the player that wait written, the settings service let go,
 /// `Scheduler::stop`, the registry of commands let go here; a thread of the server is counted
 /// as left only when it still runs once all this is done.
 pub fn stop(
@@ -113,12 +112,21 @@ pub fn stop(
         .filter(|thread| !thread.is_finished())
         .count();
     if socle.holds_journal_file() {
-        // After the last record of the stop, drained into it: nothing the host opened stays
-        // open after it (docs/design/core.md amendment 25 point 21 (b)).
+        // The last records of the stop go into the file while it is open; then it is closed,
+        // by a second drain: nothing the host opened stays open after it.
+        said_if_busy(t3dd_journal::drain(), "the last records of the stop");
         t3dd_journal::set_journal_file(None);
-        let _drained = t3dd_journal::drain();
+        said_if_busy(t3dd_journal::drain(), "the closing of its file");
     }
     report
+}
+
+/// Says on the standard error, the one place left once the host stops, a drain of the journal
+/// that could not be made: another drain was at work.
+fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
+    if drained.busy {
+        eprintln!("warning: the journal could not be drained at the stop: {what} wait");
+    }
 }
 
 #[cfg(test)]

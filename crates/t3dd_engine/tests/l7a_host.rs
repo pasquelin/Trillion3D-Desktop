@@ -958,6 +958,42 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
     assert!(!written.contains("after the stop"), "{written}");
 }
 
+/// The last records of the stop reach the file of the journal before it is closed: the file of
+/// the player that could not be written at the stop is said there.
+#[test]
+fn the_last_records_of_the_stop_reach_the_file_of_the_journal() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    // A file where the folder of the player goes: its write fails.
+    let folder = project.user().join(DEV_USER_FOLDER);
+    let written = std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(folder.join("project"), b"not a folder"));
+    if let Err(error) = written {
+        panic!("the place of the player is blocked: {error}");
+    }
+    let mut host = project.launch(
+        &[
+            "--set",
+            &journal,
+            "--set",
+            "setting.user_save_delay_ms=60000",
+        ],
+        &[],
+    );
+    let set = call(
+        &mut host,
+        "setting.user.set",
+        r#"{"name":"setting.list_page_size","value":"42"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{:?}", set.error);
+    let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    assert_eq!(report.user_files_failed, 1, "{report:?}");
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(written.contains("was not written at the stop"), "{written}");
+}
+
 #[test]
 fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
     let _alone = alone();
