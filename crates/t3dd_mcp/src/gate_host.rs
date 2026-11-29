@@ -818,6 +818,14 @@ impl McpHost for GateHost {
             answers,
             rank: Some(rank),
         };
+        // A call cancelled while it waited for its place never passes the gate: its place goes
+        // back as `taken` goes, and nothing answers it. One read of its flag, once placed.
+        if call
+            .cancelled
+            .is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
+        {
+            return Vec::new();
+        }
         let mut source = self
             .gate
             .source

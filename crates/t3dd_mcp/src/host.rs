@@ -30,7 +30,9 @@ pub trait McpHost: Send + Sync {
     fn catalog(&self) -> Vec<u8>;
 
     /// One call through the gate: the envelope `t3dd.result.v1` it answers, as JSON. Never
-    /// fails: a broken link to the host is an envelope too (`link.interrupted`).
+    /// fails: a broken link to the host is an envelope too (`link.interrupted`). A call
+    /// cancelled ([`HostCall::cancelled`]) may be answered by nothing, an empty answer: before
+    /// it passes the gate, or while the host holds it; the server answers no cancelled call.
     fn call(&self, call: &HostCall<'_>) -> Vec<u8>;
 
     /// The call whose flag [`HostCall::cancelled`] is the one given is cancelled: its client

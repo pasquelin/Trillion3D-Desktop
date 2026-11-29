@@ -758,21 +758,30 @@ fn wait_on_a_thread(gate: &GateHost, job: &str, wait_ms: u64) -> std::thread::Jo
     std::thread::spawn(move || gate.call(&HostCall::new("job.wait", &args)))
 }
 
+/// A call of `name` with `args` through `gate`, on a thread of its own, as a server makes it:
+/// with its flag of cancellation, `cancelled`. What the gate answers it, once the thread ends.
+fn cancellable_call(
+    gate: &GateHost,
+    name: &'static str,
+    args: String,
+    cancelled: &Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    let (gate, cancelled) = (gate.clone(), Arc::clone(cancelled));
+    std::thread::spawn(move || {
+        let mut call = HostCall::new(name, &args);
+        call.cancelled = Some(&cancelled);
+        gate.call(&call)
+    })
+}
+
 /// A `job.wait` of `job`, as long as no test lasts, through `gate`, on a thread of its own, as a
-/// server makes it: with its flag of cancellation, `cancelled`. What the gate answers it, once
-/// the thread ends.
+/// server makes it: with its flag of cancellation, `cancelled`.
 fn cancellable_wait(
     gate: &GateHost,
     job: &str,
     cancelled: &Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<Vec<u8>> {
-    let (gate, args) = (gate.clone(), wait_args(job, LONG_WAIT_MS));
-    let cancelled = Arc::clone(cancelled);
-    std::thread::spawn(move || {
-        let mut call = HostCall::new("job.wait", &args);
-        call.cancelled = Some(&cancelled);
-        gate.call(&call)
-    })
+    cancellable_call(gate, "job.wait", wait_args(job, LONG_WAIT_MS), cancelled)
 }
 
 /// Cancels the call whose flag is `cancelled`, as a server does: the flag set, then the host
@@ -935,7 +944,7 @@ fn a_cancelled_held_wait_gives_its_place_back() -> Outcome {
 }
 
 #[test]
-fn a_wait_cancelled_before_it_is_held_leaves_once_it_is() -> Outcome {
+fn a_call_cancelled_before_its_place_never_passes_the_gate() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
     let job = launched(&gate)?;
@@ -947,22 +956,34 @@ fn a_wait_cancelled_before_it_is_held_leaves_once_it_is() -> Outcome {
     until("every place taken, a call waiting for one", || {
         gate.calls_waiting_for_a_place() == 1
     })?;
-    // A wait waits for a place too, and is cancelled there: no wait of the gate is found for it.
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let waiting = cancellable_wait(&gate, &job, &cancelled);
-    until("the wait waiting for a place", || {
-        gate.calls_waiting_for_a_place() == 2
+    // A wait and a change wait for a place too, and are cancelled there: no call of the gate is
+    // found for them.
+    let flags = [
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    ];
+    let cancelled = [
+        cancellable_call(&gate, "job.wait", wait_args(&job, LONG_WAIT_MS), &flags[0]),
+        cancellable_call(&gate, "relay.value.set", value_args(places + 1), &flags[1]),
+    ];
+    until("the two calls waiting for a place", || {
+        gate.calls_waiting_for_a_place() == 3
     })?;
-    cancel_held(&gate, &cancelled);
-    // The places come back as the boundary answers the queued calls: once the wait takes one
-    // and is held, it reads its flag and leaves at once, with no answer.
+    for flag in &flags {
+        cancel_held(&gate, flag);
+    }
+    // The places come back as the boundary answers the queued calls: each cancelled call, once
+    // it takes one, gives it back at once with no answer, and never reaches the boundary.
     boundary.apply(&registry, places + 1)?;
-    let left = joined(waiting, "the wait cancelled before it was held")?;
-    assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    for call in cancelled {
+        let left = joined(call, "a call cancelled before its place")?;
+        assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    }
     for queued in queued {
         let answer = json_of(&joined(queued, "the answer of a queued call")?)?;
         assert_eq!(answer["status"], "done", "{answer}");
     }
+    assert_eq!(boundary.step(&registry), 0);
     Ok(())
 }
 
