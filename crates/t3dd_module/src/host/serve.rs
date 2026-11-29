@@ -1,0 +1,535 @@
+//! The steps of the modules of a host: the preparations of the start, rank by rank; node S3
+//! of the service lot (stops, installations, settings); node S5 (the trim of the modules); the
+//! stop of the host.
+
+use std::sync::Arc;
+
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::{EngineError, ModuleName, Nanos};
+use t3dd_command::Registry;
+use t3dd_settings::FieldBits;
+use t3dd_settings::commands::SettingsService;
+use t3dd_tasks::{JobSpawner, JobTraits};
+
+use super::board::StateByte;
+use super::history::{ChangeCause, RecordedState};
+use super::prepare_job::{Outcome, PrepareJob};
+use super::{ModuleHost, Phase, step_failed};
+use crate::contract::ServiceContext;
+use crate::output::{LeftOver, StartOutput, StopContext};
+use crate::prepare::PrepareInputs;
+
+/// What node S3 did in one service lot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ServeReport {
+    /// The modules installed.
+    pub installed: u32,
+    /// The modules stopped.
+    pub stopped: u32,
+    /// The steps of modules that failed.
+    pub failed: u32,
+    /// The calls of `settings_changed` for a set that changed.
+    pub settings_told: u32,
+    /// What the modules stopped left, which the host removed itself.
+    pub left_over: LeftOver,
+    /// Whether the share of the lot ran out with work left, which the next service takes.
+    pub unfinished: bool,
+}
+
+/// What node S3 is lent besides the world: the registry of the commands (the frozen registry
+/// a preparation reads) and, in the lot of the main track, the settings service (the sets that
+/// changed, the facts a preparation reads).
+pub struct ServeLent<'a> {
+    /// The frozen registry of the commands.
+    pub commands: &'a Arc<Registry>,
+    /// The settings service, in the lot of the main track.
+    pub settings: Option<&'a mut SettingsService>,
+    /// The instant past which node S3 stops between two modules; `None`: no bound.
+    pub deadline: Option<Nanos>,
+}
+
+impl ModuleHost {
+    /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
+    /// require: the modules of a rank at once, as jobs of the background, each with the inputs
+    /// `inputs` gives it; the calling thread sleeps until the rank is prepared, woken by each
+    /// outcome. Once, at the start of the program, before the first service lot; the spawner
+    /// is kept for the preparations asked later.
+    ///
+    /// # Errors
+    ///
+    /// A preparation failed or could not be posted (`module.step_failed`, the module and its
+    /// code named): every prepared value is dropped, nothing is installed.
+    pub fn prepare_all(
+        &mut self,
+        spawner: &JobSpawner,
+        initially_on: &dyn Fn(ModuleName) -> bool,
+        inputs: &mut dyn FnMut(ModuleName) -> PrepareInputs,
+    ) -> Result<(), EngineError> {
+        self.spawner = Some(spawner.clone());
+        // Whoever waits is woken by each outcome; a host prepares once at its start.
+        let _ = self.outcomes.waiter.set(std::thread::current());
+        let wanted = self.with_requirements(initially_on);
+        let ranks = self.board.entries.iter().map(|entry| entry.rank).max();
+        for rank in 0..=ranks.unwrap_or(0) {
+            let mut posted = 0_usize;
+            for place in 0..self.modules.len() {
+                let in_rank = self
+                    .board
+                    .entries
+                    .get(place)
+                    .is_some_and(|entry| entry.rank == rank);
+                if !in_rank || !wanted.get(place).copied().unwrap_or(false) {
+                    continue;
+                }
+                let name = self.modules[place].present.name;
+                self.ask(place, true, 0);
+                if let Err(error) = self.post(place, inputs(name)) {
+                    self.drop_prepared();
+                    return Err(error);
+                }
+                posted += 1;
+            }
+            let mut failure = None;
+            while posted > 0 {
+                let Some(outcome) = self.outcomes.results.pop() else {
+                    std::thread::park();
+                    continue;
+                };
+                posted -= 1;
+                if let Err(error) = self.take_outcome(outcome) {
+                    failure.get_or_insert(error);
+                }
+            }
+            if let Some(error) = failure {
+                self.drop_prepared();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Installs, in the order of the sort, every module prepared, in the world of `ctx`: the
+    /// first service lot of the start.
+    ///
+    /// # Errors
+    ///
+    /// An installation failed (`module.step_failed`, the module and its code named): the
+    /// modules already installed stop, in the reverse order of the sort.
+    pub fn install_all(&mut self, ctx: &mut ServiceContext<'_>) -> Result<(), EngineError> {
+        for place in 0..self.modules.len() {
+            if !matches!(self.modules[place].phase, Phase::Prepared(_)) {
+                continue;
+            }
+            if let Err(error) = self.install_one(place, ctx, ChangeCause::HostStart) {
+                self.drop_prepared();
+                self.stop_all(ctx, ChangeCause::Failure);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Node S3 of the service lot: what the commands asked (`module.enable`,
+    /// `module.disable`) and the preparations that ended are taken; the modules asked off stop,
+    /// in the reverse order of the sort; those asked on are prepared in the background, and
+    /// installed, in the order of the sort, once prepared and once what they require runs;
+    /// then each module running is told of its sets of settings the last pass changed. Between
+    /// two modules, past `lent.deadline`, it stops: the rest goes on at the next service.
+    ///
+    /// A lot where nothing was asked, no preparation ended and no set changed pays one atomic
+    /// load and, in the lot of the main track, one look at the sets changed; the clock is not
+    /// read.
+    pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
+        let mut report = ServeReport::default();
+        let ServeLent {
+            commands,
+            settings,
+            deadline,
+        } = lent;
+        if self.board.pending() && self.board.take_waiting() {
+            while let Some(outcome) = self.outcomes.results.pop() {
+                if self.take_outcome(outcome).is_err() {
+                    report.failed += 1;
+                }
+            }
+            let facts = settings
+                .as_deref()
+                .map(|service| service.registry().facts());
+            self.switch(ctx, commands, facts, deadline, &mut report);
+        }
+        if let Some(service) = settings
+            && !service.take_changed_sets().is_empty()
+        {
+            for (set, changed, values) in service.registry().changed_sets() {
+                for module in &mut self.modules {
+                    let Phase::On(running) = &mut module.phase else {
+                        continue;
+                    };
+                    if module
+                        .declarations
+                        .setting_sets()
+                        .iter()
+                        .any(|declared| core::ptr::eq(*declared, set))
+                    {
+                        running.settings_changed(set, changed, values, ctx);
+                        report.settings_told += 1;
+                    }
+                }
+            }
+        }
+        report
+    }
+
+    /// The modules asked off stop, then those asked on are prepared or installed.
+    fn switch(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        commands: &Arc<Registry>,
+        facts: Option<&t3dd_settings::FactSet>,
+        deadline: Option<Nanos>,
+        report: &mut ServeReport,
+    ) {
+        let past = |host: &Self| deadline.is_some_and(|deadline| host.clock.now() > deadline);
+        for place in (0..self.modules.len()).rev() {
+            let (on, invocation) = self.asked(place);
+            if on || matches!(self.modules[place].phase, Phase::Off | Phase::Preparing) {
+                continue;
+            }
+            if past(self) {
+                report.unfinished = true;
+                self.board.wake();
+                return;
+            }
+            if let Some(left) = self.stop_one(place, ctx, cause_of(invocation)) {
+                report.stopped += 1;
+                report.left_over = report.left_over.with(left);
+            }
+        }
+        for place in 0..self.modules.len() {
+            let (on, invocation) = self.asked(place);
+            if !on {
+                continue;
+            }
+            match self.modules[place].phase {
+                Phase::Off => {
+                    let name = self.modules[place].present.name;
+                    let mut inputs = PrepareInputs::new(
+                        Arc::clone(commands),
+                        facts.cloned().unwrap_or_default(),
+                    );
+                    for set in self.modules[place].declarations.setting_sets() {
+                        if let Ok(Some(copy)) = copy_of(ctx, set) {
+                            inputs = inputs.with_settings(copy);
+                        }
+                    }
+                    if let Err(error) = self.post(place, inputs) {
+                        t3dd_journal::journal!(
+                            warn,
+                            "module",
+                            "the module {} could not be prepared ({}): it stays off",
+                            name.0,
+                            error.code.as_str()
+                        );
+                        self.ask(place, false, invocation);
+                        self.record_change(place, RecordedState::Off, ChangeCause::Failure);
+                        report.failed += 1;
+                    }
+                }
+                Phase::Prepared(_) if self.requirements_run(place) => {
+                    if past(self) {
+                        report.unfinished = true;
+                        self.board.wake();
+                        return;
+                    }
+                    match self.install_one(place, ctx, cause_of(invocation)) {
+                        Ok(()) => report.installed += 1,
+                        Err(_) => report.failed += 1,
+                    }
+                }
+                Phase::Prepared(_) | Phase::Preparing | Phase::On(_) => {}
+            }
+        }
+    }
+
+    /// Node S5: each module running whose flag says present gives back what it keeps beyond
+    /// `scope`, module after module; a module stopped by node S3 of the same lot is skipped.
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) {
+        for module in &mut self.modules {
+            if let Phase::On(running) = &mut module.phase
+                && module.presence.is_present()
+            {
+                running.trim(scope, report);
+            }
+        }
+    }
+
+    /// Stops every module running, in the reverse order of the sort, in the world of `ctx`:
+    /// the stop of the host, or a start that failed. Gives back what they left, which the host
+    /// removed itself.
+    pub fn stop_all(&mut self, ctx: &mut ServiceContext<'_>, cause: ChangeCause) -> LeftOver {
+        let mut left_over = LeftOver::default();
+        for place in (0..self.modules.len()).rev() {
+            if matches!(self.modules[place].phase, Phase::On(_)) {
+                self.ask(place, false, 0);
+                if let Some(left) = self.stop_one(place, ctx, cause) {
+                    left_over = left_over.with(left);
+                }
+            }
+        }
+        left_over
+    }
+
+    /// Whether the module at `place` is asked on, and by which invocation.
+    fn asked(&self, place: usize) -> (bool, u64) {
+        self.board
+            .entries
+            .get(place)
+            .map_or((false, 0), |entry| entry.asked())
+    }
+
+    /// Asks the module at `place` on or off.
+    fn ask(&self, place: usize, on: bool, invocation: u64) {
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.ask(on, invocation);
+            if on && entry.byte() == StateByte::Off {
+                entry.set_byte(StateByte::Starting);
+            }
+        }
+    }
+
+    /// Whether every module the module at `place` requires runs.
+    fn requirements_run(&self, place: usize) -> bool {
+        self.board.entries.get(place).is_some_and(|entry| {
+            entry.requires.iter().all(|&required| {
+                self.modules
+                    .get(required)
+                    .is_some_and(|module| matches!(module.phase, Phase::On(_)))
+            })
+        })
+    }
+
+    /// The modules `wanted` says to start, with every module they require.
+    fn with_requirements(&self, wanted: &dyn Fn(ModuleName) -> bool) -> Vec<bool> {
+        let mut on: Vec<bool> = self
+            .modules
+            .iter()
+            .map(|module| wanted(module.present.name))
+            .collect();
+        // The order of the sort puts what a module requires before it: one pass from the end
+        // reaches every requirement.
+        for place in (0..on.len()).rev() {
+            if on[place]
+                && let Some(entry) = self.board.entries.get(place)
+            {
+                for &required in &entry.requires {
+                    if let Some(flag) = on.get_mut(required) {
+                        *flag = true;
+                    }
+                }
+            }
+        }
+        on
+    }
+
+    /// Posts the preparation of the module at `place`, with `inputs`.
+    fn post(&mut self, place: usize, inputs: PrepareInputs) -> Result<(), EngineError> {
+        let module = &mut self.modules[place];
+        let name = module.present.name;
+        let Some(spawner) = &self.spawner else {
+            return Err(step_failed(
+                "prepare",
+                name,
+                &EngineError::new(
+                    t3dd_tasks::codes::STOPPING,
+                    t3dd_base::message!("no scheduler is given to the host of the modules"),
+                ),
+            ));
+        };
+        let job = PrepareJob {
+            place,
+            present: module.present,
+            inputs,
+            outcomes: Arc::clone(&self.outcomes),
+            clock: self.clock,
+        };
+        // A preparation may read its files: it blocks in the system.
+        let traits = JobTraits {
+            priority: t3dd_command::JobPriority::Normal,
+            blocking: true,
+        };
+        spawner.spawn_job(Box::new(job), traits).map_err(|error| {
+            let code = t3dd_base::HasErrorCode::code(&error);
+            step_failed(
+                "prepare",
+                name,
+                &EngineError::new(code, t3dd_base::message!("the job was refused")),
+            )
+        })?;
+        module.phase = Phase::Preparing;
+        Ok(())
+    }
+
+    /// Takes the outcome of a preparation: the prepared value kept for the installation, a
+    /// slow preparation said, a failure said and recorded.
+    fn take_outcome(&mut self, outcome: Outcome) -> Result<(), EngineError> {
+        let Outcome {
+            place,
+            prepared,
+            took,
+        } = outcome;
+        let Some(module) = self.modules.get_mut(place) else {
+            return Ok(());
+        };
+        let name = module.present.name;
+        if took > self.values.prepare_warn {
+            t3dd_journal::journal!(
+                warn,
+                "module",
+                "the preparation of the module {} took {} ns",
+                name.0,
+                took.0
+            );
+        }
+        match prepared {
+            Ok(prepared) => {
+                module.phase = Phase::Prepared(prepared);
+                Ok(())
+            }
+            Err(error) => {
+                module.phase = Phase::Off;
+                let failed = step_failed("prepare", name, &error);
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "the preparation of the module {} failed ({}): it stays off",
+                    name.0,
+                    error.code.as_str()
+                );
+                self.ask(place, false, 0);
+                self.record_change(place, RecordedState::Off, ChangeCause::Failure);
+                Err(failed)
+            }
+        }
+    }
+
+    /// Drops every value prepared and not installed: the modules go back off.
+    fn drop_prepared(&mut self) {
+        for place in 0..self.modules.len() {
+            if matches!(self.modules[place].phase, Phase::Prepared(_)) {
+                self.modules[place].phase = Phase::Off;
+                self.ask(place, false, 0);
+                if let Some(entry) = self.board.entries.get(place) {
+                    entry.set_byte(StateByte::Off);
+                }
+            }
+        }
+    }
+
+    /// Installs the module at `place`, prepared, in the world of `ctx`: what it registers is
+    /// kept, it is told of each of its sets with every field marked, its flag set present.
+    fn install_one(
+        &mut self,
+        place: usize,
+        ctx: &mut ServiceContext<'_>,
+        cause: ChangeCause,
+    ) -> Result<(), EngineError> {
+        let module = &mut self.modules[place];
+        let Phase::Prepared(prepared) = core::mem::replace(&mut module.phase, Phase::Off) else {
+            return Ok(());
+        };
+        let name = module.present.name;
+        let mut output = StartOutput::new();
+        match prepared.install(ctx, &mut output) {
+            Ok(mut running) => {
+                for &set in module.declarations.setting_sets() {
+                    if let Ok(Some(copy)) = copy_of(ctx, set) {
+                        let every = FieldBits::all(set.settings.len());
+                        running.settings_changed(set, &every, &*copy, ctx);
+                    }
+                }
+                module.record = output;
+                module.presence.set_present();
+                module.phase = Phase::On(running);
+                self.record_change(place, RecordedState::On, cause);
+                Ok(())
+            }
+            Err(error) => {
+                output.clear_left_over(ctx.world);
+                let failed = step_failed("install", name, &error);
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "the installation of the module {} failed ({}): it stays off",
+                    name.0,
+                    error.code.as_str()
+                );
+                self.ask(place, false, 0);
+                self.record_change(place, RecordedState::Off, ChangeCause::Failure);
+                Err(failed)
+            }
+        }
+    }
+
+    /// Stops the module at `place`: its flag set absent first, then its `stop`, then what it
+    /// left removed by the host and said; a value prepared and not installed is dropped. What a
+    /// running module left, `None` for a module that was not running.
+    fn stop_one(
+        &mut self,
+        place: usize,
+        ctx: &mut ServiceContext<'_>,
+        cause: ChangeCause,
+    ) -> Option<LeftOver> {
+        let module = &mut self.modules[place];
+        let name = module.present.name;
+        module.presence.set_absent();
+        let phase = core::mem::replace(&mut module.phase, Phase::Off);
+        let Phase::On(running) = phase else {
+            if let Some(entry) = self.board.entries.get(place) {
+                entry.set_byte(StateByte::Off);
+            }
+            return None;
+        };
+        {
+            let mut stop = StopContext::new(ctx.track, ctx.world, &mut module.record);
+            running.stop(&mut stop);
+        }
+        let left = module.record.clear_left_over(ctx.world);
+        say_left_over(name, left);
+        self.record_change(place, RecordedState::Off, cause);
+        Some(left)
+    }
+}
+
+/// The cause of a change asked by `invocation`: a command, or the start of the host for none.
+fn cause_of(invocation: u64) -> ChangeCause {
+    if invocation == 0 {
+        ChangeCause::HostStart
+    } else {
+        ChangeCause::Command { invocation }
+    }
+}
+
+/// A copy of the values of `set` in the world of `ctx`; `None` when the world does not read it.
+fn copy_of(
+    ctx: &ServiceContext<'_>,
+    set: &'static t3dd_settings::SettingSetDecl,
+) -> Result<Option<Box<dyn t3dd_settings::SettingSetValue>>, t3dd_ecs::EcsError> {
+    let mut copy = None;
+    ctx.world
+        .with_settings(set, &mut |values, _| copy = Some(values.clone_set()))?;
+    Ok(copy)
+}
+
+/// Says in the journal what a module left after its stop, kind by kind.
+fn say_left_over(module: ModuleName, left: LeftOver) {
+    for (kind, count) in left.kinds() {
+        t3dd_journal::journal!(
+            warn,
+            "module",
+            "module.stop_left_over: the module {} left {} {} after its stop; the host removed them",
+            module.0,
+            count,
+            kind
+        );
+    }
+}

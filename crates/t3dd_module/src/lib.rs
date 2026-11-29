@@ -1,0 +1,42 @@
+//! The contract of the engine's modules and the host that runs them.
+//!
+//! Work package P1. Design: `docs/design/core.md` (§3.6, §3.7, §4).
+//!
+//! Every feature of the engine is a module a project chooses: a module not chosen is not in
+//! the game; a module chosen and switched off costs nothing to an image. A module declares by
+//! data what it brings, prepares in the background what is long, is installed at a service
+//! point of the frame, and stops in the reverse order of its start.
+//!
+//! - [`contract`]: what a module implements, and the entry of the generated list that names
+//!   it ([`PresentModule`]).
+//! - [`declarations`]: what its step `declare` gives back.
+//! - [`prepare`]: what its step `prepare` reads.
+//! - [`output`]: what its installation registers, and what its stop gives back.
+//! - [`fingerprint`]: its load fingerprint, checked before a module is loaded in another's
+//!   place.
+//! - [`state`]: its state in a host.
+//! - [`host`]: the host of the modules of a program: their order, their declarations, their
+//!   steps, their states and history.
+
+pub mod codes;
+pub mod contract;
+pub mod declarations;
+pub mod fingerprint;
+pub mod host;
+mod order;
+pub mod output;
+pub mod prepare;
+pub mod state;
+
+pub use contract::{
+    BuildMark, ModuleDefinition, PreparedModule, PresentModule, RunningModule, ServiceContext,
+};
+pub use declarations::{DeclaredAccount, DeclaredChannel, ModuleDeclarations};
+pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
+pub use host::{
+    ChangeCause, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues, RecordedState, ServeLent,
+    ServeReport, Switch,
+};
+pub use output::{HeldResource, LeftOver, StartOutput, StopContext};
+pub use prepare::{PrepareContext, PrepareInputs};
+pub use state::ModuleState;

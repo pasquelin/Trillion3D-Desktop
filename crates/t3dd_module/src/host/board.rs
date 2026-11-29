@@ -1,0 +1,330 @@
+//! The board of the modules of a host: what the commands read and ask without a lock, made
+//! once when the host is built and shared with the registry of the commands.
+//!
+//! The state of each module is one atomic byte, read without a lock at each call of a command;
+//! what a command asks (switch a module on or off) is one atomic flag per module and one flag
+//! for the whole board, which the service point reads (`ModuleBoard::pending`) to know whether
+//! node S3 has work: one atomic load while nothing is asked.
+
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+use t3dd_base::{EngineError, KnownModule, ModuleName};
+use t3dd_collections::RingReader;
+
+use super::history::ModuleChange;
+use crate::codes;
+use crate::state::ModuleState;
+
+/// The state of a module, as one byte: its place in `StateByte::ALL`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum StateByte {
+    Off,
+    Starting,
+    On,
+    Stopping,
+}
+
+impl StateByte {
+    /// Fixed (structure): every state, at the place of its byte.
+    const ALL: [Self; 4] = [Self::Off, Self::Starting, Self::On, Self::Stopping];
+
+    /// The byte read back; a byte no state writes reads off.
+    fn of(byte: u8) -> Self {
+        Self::ALL
+            .get(usize::from(byte))
+            .copied()
+            .unwrap_or(Self::Off)
+    }
+
+    /// As a state of a module.
+    fn state(self) -> ModuleState {
+        match self {
+            Self::Off => ModuleState::Off,
+            Self::Starting => ModuleState::Starting,
+            Self::On => ModuleState::On,
+            Self::Stopping => ModuleState::Stopping,
+        }
+    }
+
+    /// Whether the module is on or switching on.
+    pub(crate) fn is_on_or_starting(self) -> bool {
+        matches!(self, Self::On | Self::Starting)
+    }
+}
+
+/// One module present, on the board.
+#[derive(Debug)]
+pub(crate) struct BoardEntry {
+    pub(crate) name: ModuleName,
+    pub(crate) rank: u32,
+    pub(crate) requires: Vec<usize>,
+    pub(crate) required_by: Vec<usize>,
+    state: AtomicU8,
+    asked_on: AtomicBool,
+    asked_by: AtomicU64,
+}
+
+impl BoardEntry {
+    /// A module off, asked off.
+    pub(crate) fn new(
+        name: ModuleName,
+        rank: u32,
+        requires: Vec<usize>,
+        required_by: Vec<usize>,
+    ) -> Self {
+        Self {
+            name,
+            rank,
+            requires,
+            required_by,
+            state: AtomicU8::new(StateByte::Off as u8),
+            asked_on: AtomicBool::new(false),
+            asked_by: AtomicU64::new(0),
+        }
+    }
+
+    /// Its state, one atomic load.
+    pub(crate) fn byte(&self) -> StateByte {
+        StateByte::of(self.state.load(Ordering::Acquire))
+    }
+
+    /// Sets its state.
+    pub(crate) fn set_byte(&self, byte: StateByte) {
+        self.state.store(byte as u8, Ordering::Release);
+    }
+
+    /// Whether it is asked on, and by which invocation (0 for none).
+    pub(crate) fn asked(&self) -> (bool, u64) {
+        (
+            self.asked_on.load(Ordering::Acquire),
+            self.asked_by.load(Ordering::Acquire),
+        )
+    }
+
+    /// Asks it on or off, by `invocation`.
+    pub(crate) fn ask(&self, on: bool, invocation: u64) {
+        self.asked_by.store(invocation, Ordering::Release);
+        self.asked_on.store(on, Ordering::Release);
+    }
+}
+
+/// The board of the modules of a host.
+#[derive(Debug)]
+pub struct ModuleBoard {
+    directory: &'static [KnownModule],
+    pub(crate) entries: Vec<BoardEntry>,
+    waiting: AtomicBool,
+    history: RingReader<ModuleChange>,
+}
+
+impl ModuleBoard {
+    /// The board of `entries`, in the order of the start, with the directory of every module of
+    /// the engine and the reader of the history.
+    pub(crate) fn new(
+        directory: &'static [KnownModule],
+        entries: Vec<BoardEntry>,
+        history: RingReader<ModuleChange>,
+    ) -> Self {
+        Self {
+            directory,
+            entries,
+            waiting: AtomicBool::new(false),
+            history,
+        }
+    }
+
+    /// Whether node S3 has work: a module asked on or off, or a preparation that ended. One
+    /// atomic load: what the service point of the facade reads.
+    #[inline]
+    pub fn pending(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
+
+    /// Says node S3 has work.
+    pub(crate) fn wake(&self) {
+        self.waiting.store(true, Ordering::Release);
+    }
+
+    /// Takes the flag of work: whether node S3 had some.
+    pub(crate) fn take_waiting(&self) -> bool {
+        self.waiting.swap(false, Ordering::AcqRel)
+    }
+
+    /// The directory of every module of the engine.
+    pub fn directory(&self) -> &'static [KnownModule] {
+        self.directory
+    }
+
+    /// The place of the module present `name` in the order of the start.
+    pub fn place_of(&self, name: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.name.0 == name)
+    }
+
+    /// The modules present, in the order of the start.
+    pub fn names(&self) -> impl Iterator<Item = ModuleName> + '_ {
+        self.entries.iter().map(|entry| entry.name)
+    }
+
+    /// The state of the module `name`: absent when the directory knows it and the program does
+    /// not hold it; `None` when no module of the engine has this name.
+    pub fn state_of(&self, name: &str) -> Option<ModuleState> {
+        match self.place_of(name) {
+            Some(place) => self.entries.get(place).map(|entry| entry.byte().state()),
+            None => self
+                .directory
+                .iter()
+                .any(|known| known.name.0 == name)
+                .then_some(ModuleState::Absent),
+        }
+    }
+
+    /// The reader of the history of the modules.
+    pub fn history(&self) -> &RingReader<ModuleChange> {
+        &self.history
+    }
+
+    /// Asks the module `name` on (with every module it requires that is off) or off (with,
+    /// under `cascade`, every module switched on that requires it), for the invocation
+    /// `invocation`: node S3 takes it at the next service point. Gives back the modules
+    /// switched, in the order they will be: the order of the start to switch on, its reverse to
+    /// switch off. Under `dry_run`, nothing is asked.
+    ///
+    /// # Errors
+    ///
+    /// `module.unknown` (no module of the engine has this name), `module.absent` (the program
+    /// does not hold it), `module.required` (modules switched on require it, and `cascade` is
+    /// not asked: the error names them).
+    pub fn request(&self, name: &str, switch: Switch) -> Result<Vec<ModuleName>, EngineError> {
+        let Some(place) = self.place_of(name) else {
+            return Err(self.not_present(name));
+        };
+        let places = if switch.on {
+            self.to_switch_on(place)
+        } else {
+            self.to_switch_off(place, switch.cascade)?
+        };
+        let names = places
+            .iter()
+            .filter_map(|&at| self.entries.get(at).map(|entry| entry.name))
+            .collect();
+        if !switch.dry_run && !places.is_empty() {
+            for &at in &places {
+                if let Some(entry) = self.entries.get(at) {
+                    entry.ask(switch.on, switch.invocation);
+                    entry.set_byte(if switch.on {
+                        StateByte::Starting
+                    } else {
+                        StateByte::Stopping
+                    });
+                }
+            }
+            self.wake();
+        }
+        Ok(names)
+    }
+
+    /// The module at `place` and every module it requires, off, in the order of the start.
+    fn to_switch_on(&self, place: usize) -> Vec<usize> {
+        let mut wanted = vec![false; self.entries.len()];
+        let mut stack = vec![place];
+        while let Some(at) = stack.pop() {
+            if wanted.get(at).copied().unwrap_or(true) {
+                continue;
+            }
+            wanted[at] = true;
+            if let Some(entry) = self.entries.get(at) {
+                stack.extend(entry.requires.iter().copied());
+            }
+        }
+        (0..self.entries.len())
+            .filter(|&at| {
+                wanted[at]
+                    && self
+                        .entries
+                        .get(at)
+                        .is_some_and(|entry| !entry.byte().is_on_or_starting())
+            })
+            .collect()
+    }
+
+    /// The module at `place` and every module switched on that requires it, in the reverse
+    /// order of the start.
+    fn to_switch_off(&self, place: usize, cascade: bool) -> Result<Vec<usize>, EngineError> {
+        let mut wanted = vec![false; self.entries.len()];
+        let mut stack = vec![place];
+        while let Some(at) = stack.pop() {
+            if wanted.get(at).copied().unwrap_or(true) {
+                continue;
+            }
+            wanted[at] = true;
+            if let Some(entry) = self.entries.get(at) {
+                stack.extend(entry.required_by.iter().copied());
+            }
+        }
+        let on = |at: usize| {
+            self.entries
+                .get(at)
+                .is_some_and(|entry| entry.byte().is_on_or_starting())
+        };
+        let dependents: Vec<usize> = (0..self.entries.len())
+            .filter(|&at| at != place && wanted[at] && on(at))
+            .collect();
+        if !cascade && !dependents.is_empty() {
+            let names: Vec<&str> = dependents
+                .iter()
+                .filter_map(|&at| self.entries.get(at).map(|entry| entry.name.0))
+                .collect();
+            return Err(EngineError::new(
+                codes::REQUIRED,
+                t3dd_base::message!(
+                    "the module {module} is required by modules switched on: {modules}",
+                    module = self.entries.get(place).map_or("", |entry| entry.name.0),
+                    modules = names.join(", ");
+                    hint = "switch them off first, or ask the cascade"
+                ),
+            ));
+        }
+        Ok((0..self.entries.len())
+            .rev()
+            .filter(|&at| wanted[at] && on(at))
+            .collect())
+    }
+
+    /// The error of a module not present: absent when the directory knows it, unknown
+    /// otherwise.
+    fn not_present(&self, name: &str) -> EngineError {
+        if self.directory.iter().any(|known| known.name.0 == name) {
+            EngineError::new(
+                codes::ABSENT,
+                t3dd_base::message!(
+                    "the module {module} is not in this program",
+                    module = name;
+                    hint = "take the module {module} in the project (project.module.add), then build the game again"
+                ),
+            )
+        } else {
+            EngineError::new(
+                codes::UNKNOWN,
+                t3dd_base::message!(
+                    "no module of the engine is named {module}",
+                    module = name;
+                    hint = "module.list gives the modules of the engine"
+                ),
+            )
+        }
+    }
+}
+
+/// What a switch of a module asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Switch {
+    /// On, or off.
+    pub on: bool,
+    /// To switch off: switch off as well the modules switched on that require it.
+    pub cascade: bool,
+    /// Say what would be switched, ask nothing.
+    pub dry_run: bool,
+    /// The invocation that asks, 0 for none.
+    pub invocation: u64,
+}

@@ -1,0 +1,127 @@
+//! The order of the modules present (`docs/design/core.md` §3.7): the rank of a module is the
+//! length of the longest path of `requires` up to it; the start goes by rank, then by name;
+//! the stop goes the reverse way. Never the order of a hash table, never the clock: the same
+//! at each launch.
+
+use t3dd_base::EngineError;
+
+use crate::codes;
+use crate::contract::PresentModule;
+
+/// A module present, at its place in the order.
+#[derive(Debug)]
+pub(crate) struct Placed {
+    /// The module.
+    pub(crate) present: &'static PresentModule,
+    /// The length of the longest path of `requires` up to it.
+    pub(crate) rank: u32,
+    /// The modules it requires, by their places in the order.
+    pub(crate) requires: Vec<usize>,
+}
+
+/// What the walk of the requirements knows of a module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Not reached yet.
+    Unseen,
+    /// On the path being walked: reaching it again is a loop.
+    OnPath,
+    /// Its rank is known.
+    Ranked(u32),
+}
+
+/// The modules `present` in the order of the start: rank, then name.
+///
+/// # Errors
+///
+/// A module requires a module not present (`module.requires_unknown`), or the modules
+/// require one another in a loop (`module.requires_cycle`); each names the modules.
+pub(crate) fn place(present: &[&'static PresentModule]) -> Result<Vec<Placed>, EngineError> {
+    // The requirements by the place of each module in `present`.
+    let mut needed: Vec<Vec<usize>> = Vec::with_capacity(present.len());
+    for module in present {
+        let mut indices = Vec::with_capacity(module.requires.len());
+        for name in module.requires {
+            let Some(at) = present.iter().position(|other| other.name.0 == *name) else {
+                return Err(EngineError::new(
+                    codes::REQUIRES_UNKNOWN,
+                    t3dd_base::message!(
+                        "the module {module} requires the module {required}, which this program does not hold",
+                        module = module.name.0,
+                        required = *name;
+                        hint = "take the module {required} in the project, or remove it from the requirements of {module}"
+                    ),
+                ));
+            };
+            indices.push(at);
+        }
+        needed.push(indices);
+    }
+    let mut walk = vec![Walk::Unseen; present.len()];
+    for start in 0..present.len() {
+        rank_of(start, present, &needed, &mut walk)?;
+    }
+    let mut order: Vec<usize> = (0..present.len()).collect();
+    order.sort_by(|&one, &two| {
+        let rank = |at: usize| match walk.get(at) {
+            Some(Walk::Ranked(rank)) => *rank,
+            _ => u32::MAX,
+        };
+        rank(one)
+            .cmp(&rank(two))
+            .then_with(|| present[one].name.0.cmp(present[two].name.0))
+    });
+    // The place of each module in the order, by its place in `present`.
+    let mut place_of = vec![0; present.len()];
+    for (place, &at) in order.iter().enumerate() {
+        place_of[at] = place;
+    }
+    Ok(order
+        .iter()
+        .map(|&at| {
+            let mut requires: Vec<usize> =
+                needed[at].iter().map(|&other| place_of[other]).collect();
+            requires.sort_unstable();
+            requires.dedup();
+            Placed {
+                present: present[at],
+                rank: match walk[at] {
+                    Walk::Ranked(rank) => rank,
+                    Walk::Unseen | Walk::OnPath => 0,
+                },
+                requires,
+            }
+        })
+        .collect())
+}
+
+/// The rank of the module at `at`, walked depth first: one more than the highest rank of what
+/// it requires, 0 when it requires nothing.
+fn rank_of(
+    at: usize,
+    present: &[&'static PresentModule],
+    needed: &[Vec<usize>],
+    walk: &mut [Walk],
+) -> Result<u32, EngineError> {
+    match walk[at] {
+        Walk::Ranked(rank) => return Ok(rank),
+        Walk::OnPath => {
+            return Err(EngineError::new(
+                codes::REQUIRES_CYCLE,
+                t3dd_base::message!(
+                    "the module {module} requires itself through the modules it requires",
+                    module = present[at].name.0;
+                    hint = "remove one requirement of the loop that goes through {module}"
+                ),
+            ));
+        }
+        Walk::Unseen => {}
+    }
+    walk[at] = Walk::OnPath;
+    let mut rank = 0;
+    for &required in &needed[at] {
+        rank = rank.max(rank_of(required, present, needed, walk)?.saturating_add(1));
+    }
+    walk[at] = Walk::Ranked(rank);
+    Ok(rank)
+}

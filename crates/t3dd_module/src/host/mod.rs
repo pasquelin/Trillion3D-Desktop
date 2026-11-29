@@ -1,0 +1,311 @@
+//! The host of the modules of a program (`docs/design/core.md` §3.6, §3.7): the modules
+//! present in the order of the start, their declarations merged, their flags of presence,
+//! their states and history, and their steps.
+//!
+//! - **Built once**, at the start of the program (`ModuleHost::declare`): the order, then the
+//!   `declare` of each module in that order, a name declared by two modules refused with both
+//!   named, a flag of presence per module made absent, kept for the life of the host.
+//! - **Prepared in the background** (`ModuleHost::prepare_all` at the start, node S3 later):
+//!   the modules of one rank at once, each giving back its own prepared value; none sees
+//!   another's.
+//! - **Installed, stopped, told of its settings at node S3** (`ModuleHost::serve`): stops in
+//!   the reverse order, installations in the order of the sort, then the sets of settings that
+//!   changed. The flag of presence of a module is set present when its installation succeeds,
+//!   absent at the start of its stop.
+//! - **Trimmed at node S5** (`ModuleHost::trim`), a module whose flag says absent skipped.
+
+mod board;
+mod history;
+mod prepare_job;
+mod serve;
+
+use std::num::NonZeroUsize;
+use std::sync::{Arc, OnceLock};
+
+use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
+use t3dd_frame::family::Families;
+use t3dd_frame::step::StepSystem;
+use t3dd_settings::DeclaredKey;
+use t3dd_tasks::{JobSpawner, ModulePresence};
+
+pub use board::{ModuleBoard, Switch};
+pub use history::{ChangeCause, ModuleChange, RecordedState};
+pub use serve::{ServeLent, ServeReport};
+
+use crate::codes;
+use crate::contract::{PreparedModule, PresentModule, RunningModule};
+use crate::declarations::{ModuleDeclarations, declared_twice};
+use crate::order::place;
+use crate::output::StartOutput;
+use board::{BoardEntry, StateByte};
+use history::ModuleChange as Change;
+use prepare_job::Outcomes;
+
+/// The values the host runs with, resolved by the registry of the settings and handed by the
+/// facade: `module.history_records`, `module.install_budget_fraction`,
+/// `engine.module_prepare_warn_ms`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ModuleHostValues {
+    /// The changes of state the history keeps.
+    pub history_records: NonZeroUsize,
+    /// The share of the service lot node S3 takes for its stops, installations and settings.
+    pub install_budget_fraction: f64,
+    /// Past this duration, a preparation is said slow in the journal; nothing is stopped.
+    pub prepare_warn: NanoDuration,
+}
+
+/// Where a module is in its steps.
+enum Phase {
+    /// Off: nothing prepared, nothing installed.
+    Off,
+    /// Its preparation runs in the background.
+    Preparing,
+    /// Prepared, waiting for its installation.
+    Prepared(Box<dyn PreparedModule>),
+    /// Installed and running.
+    On(Box<dyn RunningModule>),
+}
+
+/// One module present, as the host keeps it.
+struct Hosted {
+    present: &'static PresentModule,
+    declarations: ModuleDeclarations,
+    presence: ModulePresence,
+    phase: Phase,
+    /// What its installation registered, emptied by its stop.
+    record: StartOutput,
+}
+
+/// The host of the modules of a program.
+pub struct ModuleHost {
+    modules: Vec<Hosted>,
+    board: Arc<ModuleBoard>,
+    outcomes: Arc<Outcomes>,
+    history: SequencedRing<Change>,
+    values: ModuleHostValues,
+    clock: MonotonicClock,
+    /// What posts the preparations, given at the start.
+    spawner: Option<JobSpawner>,
+}
+
+impl core::fmt::Debug for ModuleHost {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ModuleHost")
+            .field("board", &self.board)
+            .field("values", &self.values)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ModuleHost {
+    /// The host of the modules `present`: placed in the order of the start, each declared in
+    /// that order, with the directory of every module of the engine.
+    ///
+    /// # Errors
+    ///
+    /// A requirement unknown or in a loop (`module.requires_unknown`,
+    /// `module.requires_cycle`); a `declare` that failed (`module.step_failed`, the module and
+    /// its code named); a name declared by two modules (`module.declared_twice`, both named).
+    pub fn declare(
+        present: &[&'static PresentModule],
+        directory: &'static [KnownModule],
+        values: ModuleHostValues,
+        clock: MonotonicClock,
+    ) -> Result<Self, EngineError> {
+        let placed = place(present)?;
+        let mut modules = Vec::with_capacity(placed.len());
+        for module in &placed {
+            let declarations = module
+                .present
+                .module
+                .declare()
+                .map_err(|error| step_failed("declare", module.present.name, &error))?;
+            modules.push(Hosted {
+                present: module.present,
+                declarations,
+                presence: ModulePresence::new_absent(),
+                phase: Phase::Off,
+                record: StartOutput::new(),
+            });
+        }
+        check_names(&modules)?;
+        let history = SequencedRing::new(values.history_records);
+        let entries = placed
+            .iter()
+            .enumerate()
+            .map(|(at, module)| {
+                let required_by = placed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.requires.contains(&at))
+                    .map(|(other, _)| other)
+                    .collect();
+                BoardEntry::new(
+                    module.present.name,
+                    module.rank,
+                    module.requires.clone(),
+                    required_by,
+                )
+            })
+            .collect();
+        let board = Arc::new(ModuleBoard::new(directory, entries, history.reader()));
+        // One place per module present: a module has one preparation at most in flight.
+        let capacity = NonZeroUsize::new(modules.len()).unwrap_or(NonZeroUsize::MIN);
+        let outcomes = Arc::new(Outcomes {
+            results: BoundedQueue::new(capacity),
+            waiter: OnceLock::new(),
+            board: Arc::clone(&board),
+        });
+        Ok(Self {
+            modules,
+            board,
+            outcomes,
+            history,
+            values,
+            clock,
+            spawner: None,
+        })
+    }
+
+    /// The board the commands read: published with the registry of the commands.
+    pub fn board(&self) -> Arc<ModuleBoard> {
+        Arc::clone(&self.board)
+    }
+
+    /// The modules present and their declarations, in the order of the start: what the facade
+    /// merges into the registries, in that order.
+    pub fn declarations(&self) -> impl Iterator<Item = (ModuleName, &ModuleDeclarations)> {
+        self.modules
+            .iter()
+            .map(|module| (module.present.name, &module.declarations))
+    }
+
+    /// The flag of presence of the module `name`: what each node of the module carries
+    /// (`NodeSpec::presence`).
+    pub fn presence(&self, name: &str) -> Option<&ModulePresence> {
+        self.modules
+            .iter()
+            .find(|module| module.present.name.0 == name)
+            .map(|module| &module.presence)
+    }
+
+    /// The systems of the modules installed, as the template of the step receives them: the
+    /// modules in the order of the project, the systems of each in the order of their
+    /// declaration, each with the flag of presence of its module.
+    pub fn step_systems(&self) -> Vec<StepSystem> {
+        self.modules
+            .iter()
+            .filter(|module| matches!(module.phase, Phase::On(_)))
+            .flat_map(|module| {
+                module.record.systems().iter().map(|&decl| StepSystem {
+                    decl,
+                    presence: Some(module.presence.clone()),
+                })
+            })
+            .collect()
+    }
+
+    /// The families of the systems of every module present, in the order of the start, then
+    /// of their declaration: what the template of the step is given.
+    ///
+    /// # Errors
+    ///
+    /// A family whose budget by default is not within its bounds (`setting.out_of_range`).
+    pub fn families(&self) -> Result<Families, EngineError> {
+        let mut families = Families::new();
+        for module in &self.modules {
+            for family in module.declarations.families() {
+                families.declare(family.clone())?;
+            }
+        }
+        Ok(families)
+    }
+
+    /// The keys of `frame.family.*.budget_permille`, one per family of the modules present,
+    /// each with the budget its module gives by default: what the facade gives the registry of
+    /// the settings at its freeze.
+    pub fn family_budget_keys(&self) -> Vec<DeclaredKey> {
+        self.modules
+            .iter()
+            .flat_map(|module| module.declarations.families())
+            .map(|family| DeclaredKey::with_default(family.name, family.default_budget.clone()))
+            .collect()
+    }
+
+    /// The state of the module `name`, as the commands read it.
+    pub fn state_of(&self, name: &str) -> Option<crate::state::ModuleState> {
+        self.board.state_of(name)
+    }
+
+    /// Writes a change of state of the module at `place` in the history, at the instant read
+    /// now: off the steady state, only when a state changes.
+    fn record_change(&mut self, place: usize, state: RecordedState, cause: ChangeCause) {
+        let byte = match state {
+            RecordedState::Off => StateByte::Off,
+            RecordedState::On => StateByte::On,
+        };
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.set_byte(byte);
+        }
+        self.history.push(Change {
+            place: u32::try_from(place).unwrap_or(u32::MAX),
+            state,
+            cause,
+            at: self.clock.now(),
+        });
+    }
+}
+
+/// The error of a step of `module` that failed: the module and the code of its failure named.
+pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -> EngineError {
+    EngineError::new(
+        codes::STEP_FAILED,
+        t3dd_base::message!(
+            "the step {step} of the module {module} failed: {code}",
+            step = step,
+            module = module.0,
+            code = error.code
+        ),
+    )
+}
+
+/// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
+/// channel, a memory account, a family of systems.
+fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
+    // At the start of the program only: the names are copied into the table.
+    let mut seen: FastMap<(&'static str, String), ModuleName> = FastMap::default();
+    let mut note = |what: &'static str, name: &str, module: ModuleName| match seen
+        .insert((what, name.to_owned()), module)
+    {
+        Some(first) if first != module => Err(declared_twice(what, name, first, module)),
+        _ => Ok(()),
+    };
+    for module in modules {
+        let name = module.present.name;
+        let declared = &module.declarations;
+        for set in declared.command_sets() {
+            for command in set.commands {
+                note("command", command.name, name)?;
+            }
+            for topic in set.topics {
+                note("topic", topic.name, name)?;
+            }
+        }
+        for set in declared.setting_sets() {
+            for setting in set.settings {
+                note("setting", setting.name, name)?;
+            }
+        }
+        for channel in declared.channels() {
+            note("journal channel", channel.name, name)?;
+        }
+        for account in declared.accounts() {
+            note("memory account", account.name, name)?;
+        }
+        for family in declared.families() {
+            note("family", family.name.as_str(), name)?;
+        }
+    }
+    Ok(())
+}
