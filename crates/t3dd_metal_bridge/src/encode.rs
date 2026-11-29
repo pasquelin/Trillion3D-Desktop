@@ -101,8 +101,9 @@ impl CopyEncoder {
     }
 }
 
-/// The render pass open in a batch: a clearing pass stays open until the next command, so that a
-/// cut after it is written in it (P139).
+/// The render pass open in a batch: a clearing pass stays open until the next command or the end of
+/// the batch, which ends it. No cut is ever written inside it: a cut after it is written at the
+/// start of the pass that follows (P139).
 #[derive(Debug)]
 enum RenderEncoder {
     Metal4(Retained<ProtocolObject<dyn MTL4RenderCommandEncoder>>),
@@ -1209,7 +1210,9 @@ impl NativeBatch {
     /// kept open; under Metal 3, the open pass ends and updates the fence of the queue, as every
     /// pass does as it ends, and the pass of that command waits for it, as does the first pass of
     /// each other work of `cut.after`. A cut before the first pass of a batch orders the batches
-    /// before it on the queue. Refused with an empty side (`gpu.invalid_description`).
+    /// before it on the queue. A cut with no command of `cut.after` after it in its batch is not
+    /// written: what follows in a later batch is ordered by a cut at the head of that batch.
+    /// Refused with an empty side (`gpu.invalid_description`).
     ///
     /// Cost: under Metal 3, the end of the open pass (its update of the fence is the one every pass
     /// pays) and one message at the start of a pass for each work of `cut.after`; under Metal 4,
@@ -1495,21 +1498,22 @@ impl NativeBatch {
             // P158: a time with a link is refused; a time already past, in the clock of Metal's
             // presentations, presents at once, counted; a time ahead keeps a link out until the
             // image is given to the API. One read of the clock per presentation at a time.
-            let at = match at {
+            let (at, past) = match at {
                 Some(_) if image.linked() => return Err(BridgeError::TargetTimeWithLink),
-                Some(time) if time <= crate::surface::media_time() => {
-                    image.count_past_time();
-                    None
-                }
+                Some(time) if time <= crate::surface::media_time() => (None, true),
                 Some(time) => {
                     image.aim_at_a_time()?;
-                    Some(time)
+                    (Some(time), false)
                 }
-                None => None,
+                None => (None, false),
             };
             self.parts
                 .native
                 .copy_into_drawable(&source.native.0, &drawn)?;
+            // Counted once the copy is written: a refused copy presents nothing.
+            if past {
+                image.count_past_time();
+            }
             surface.estimate_presented(&mut image, at);
             self.parts.presenting = Some((image, at));
 
