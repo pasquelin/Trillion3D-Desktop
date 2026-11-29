@@ -4,17 +4,18 @@
 use std::sync::Arc;
 
 use t3dd_base::{NameKey, Rate, TickIndex, TrackId};
+use t3dd_command::CallSource;
 use t3dd_ecs::World;
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
 use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta, UserProfileId};
 use t3dd_tasks::RunInput;
 
-use super::ServiceTemplate;
+use super::{MainSettings, ServiceTemplate};
 use crate::clock::{RateAnchor, SimStep};
 use crate::conductor::{LotKind, MainServiceLoad, TrackLot};
 use crate::settings::FrameReloadSettings;
 use crate::step::FRAME_MODULE;
-use crate::step::tests::commands::{test_commands, test_settings_service};
+use crate::step::tests::commands::{SAVES_SOURCE, test_commands, test_settings_service};
 use crate::step::tests::facts::{registry_of, session_write};
 use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
 
@@ -25,7 +26,9 @@ fn settings() -> SettingsService {
 
 /// Plays `rounds` lots of service of the main track whose world is `world` and whose settings
 /// service is `settings`, and asserts that the lots after the first two allocate nothing;
-/// `before` runs before each lot, `after` after it, both off the count.
+/// `before` runs before each lot, `after` after it, both off the count. The lots carry what a
+/// host gives (`MainSettings`): the global commands node S2 passes over, their record, and the
+/// source the due saves start by at node S1.
 fn counted_service(
     rounds: u32,
     world: World,
@@ -34,7 +37,13 @@ fn counted_service(
     after: &mut AroundLot<'_>,
 ) -> Outcome<Box<dyn RunInput>> {
     let mut test = scheduler()?;
-    let bound = ServiceTemplate::main(Arc::new(test_commands()), test.0.clock()).bound(&test.0)?;
+    let commands = Arc::new(test_commands());
+    let (Some(global_record), Some(global)) =
+        (commands.open_global_record(), commands.open_global())
+    else {
+        return Err("the global record and the state of node S2 open".into());
+    };
+    let bound = ServiceTemplate::main(Arc::clone(&commands), test.0.clock()).bound(&test.0)?;
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
         TrackId::from_raw(0),
@@ -45,7 +54,14 @@ fn counted_service(
         8,
     );
     let mut load = MainServiceLoad::new(2);
-    load.settings = Some(Box::new(settings));
+    MainSettings {
+        service: Box::new(settings),
+        global_record,
+        global,
+        saves: CallSource::interface(SAVES_SOURCE),
+        fanout: None,
+    }
+    .place(&mut load);
     lot.service.main = Some(Box::new(load));
     let mut armed = |lot: &mut TrackLot, round: u32| -> Outcome {
         lot.prepare(LotKind::Service, true);
