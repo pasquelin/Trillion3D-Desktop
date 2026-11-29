@@ -3007,7 +3007,10 @@ impl FrameConductor {
                         }
                         services.give_back(bundle);
                     }
-                    if let Some(load) = lot.service.main.take() {
+                    if let Some(mut load) = lot.service.main.take() {
+                        // What was said reloaded goes back to the conductor, which leaves it
+                        // with the next launch, first: the two lists take back their places.
+                        core::mem::swap(&mut self.reloaded, &mut load.reloaded);
                         home_main_load(
                             &mut self.main_load,
                             &mut self.kept_service_hook,

@@ -16,7 +16,7 @@ use t3dd_base::{HasErrorCode, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
 use t3dd_frame::conductor::{
-    FrameSettings, MAIN_OUTPUT, NoServices, ServiceBundle, ServiceDemand, ServiceSource,
+    FrameSettings, LotKind, MAIN_OUTPUT, NoServices, ServiceBundle, ServiceDemand, ServiceSource,
     TrackClockSettings,
 };
 use t3dd_frame::ring::FrameRing;
@@ -505,6 +505,72 @@ fn ring_reloads_allocate_nothing_on_the_conductor() {
                 "the conductor allocated while it reloaded its ring, reload {round}"
             );
         }
+    });
+}
+
+#[test]
+fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
+    within(|| {
+        let name = "frame.pipeline.max_pending_ticks";
+        let hold = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, other) = two_tracks_with(
+            &SETS,
+            |service| {
+                let entry = project_write(
+                    service.registry().decl_index(),
+                    name,
+                    SettingValue::Unsigned(5),
+                    1,
+                );
+                assert!(service.push(entry).is_ok());
+            },
+            None,
+            &[core(&SECOND)],
+            |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
+        );
+        let start = rig.conductor.time();
+        let five = Some(SettingValue::Unsigned(5));
+        let refused = |rig: &Rig| rig.conductor.status().run_refused[LotKind::Service.rank()];
+        let (slot, graph) = {
+            // The lot of service of the main track reads the value that waits; the lot of service
+            // of the track leaves with the reload of its ring, held.
+            let _held = Lift::holding(&hold);
+            rig.ask_service(main);
+            wait_for("the reload of the ring out", || {
+                rig.cycle(start);
+                rig.conductor.in_flight_of(other) && !rig.conductor.in_flight_of(main)
+            });
+            // The graph of service of the main track out of its slot: each launch of its lot of
+            // service is refused, by construction.
+            let Some(slot) = rig.conductor.track_slots(main).map(|slots| slots.service) else {
+                panic!("the slots of the main track");
+            };
+            let Ok(Some(graph)) = rig.scheduler.clear_graph(slot) else {
+                panic!("the graph of service of the main track taken out");
+            };
+            (slot, graph)
+        };
+        // The ring reloaded and put in place: the conductor says it reloaded, and the lot of the
+        // main track that would push it is refused.
+        let mut step = 0;
+        while !(five_pending(&rig, other) && refused(&rig) > 0) && step < CATCH_STEPS {
+            step += 1;
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert!(five_pending(&rig, other), "the ring took its place");
+        assert!(refused(&rig) > 0, "the lot of the main track was refused");
+        assert_ne!(running(&mut rig, other, name), five);
+        // The graph back in its slot: the first lot of the main track launched pushes what was
+        // said reloaded, and no lot follows it for that.
+        let lots = service_lots(&rig, main);
+        assert!(rig.scheduler.install_graph(slot, graph).is_ok());
+        rig.settle(Nanos(start.0 + (step + 1) * STEP_120));
+        assert_eq!(
+            service_lots(&rig, main),
+            lots + 1,
+            "one lot of the main track"
+        );
+        assert_eq!(running(&mut rig, other, name), five);
     });
 }
 
