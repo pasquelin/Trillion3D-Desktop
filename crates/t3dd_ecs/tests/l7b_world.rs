@@ -18,8 +18,9 @@ mod type_key;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, EntityPlace, FrozenTypes,
     GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
@@ -1074,7 +1075,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// Opens a step of base 10 and enters its node of rank 2: what is written there is marked at
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
-    world.open_step(t3dd_ecs::change::VersionRange {
+    world.open_step(VersionRange {
         start: WorldVersion(10),
         end: WorldVersion(14),
     })?;
@@ -1090,7 +1091,7 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
         lit.push(world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(at))]))?);
     }
     in_a_node(&mut world)?;
-    let mut state = t3dd_ecs::query::QueryState::<&mut Lamp>::new(world.types())?;
+    let mut state = QueryState::<&mut Lamp>::new(world.types())?;
     // Its switch as it is: no change, nothing marked.
     world
         .query(&mut state, WorldVersion(0))?
