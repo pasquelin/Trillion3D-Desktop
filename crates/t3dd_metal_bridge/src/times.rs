@@ -131,29 +131,27 @@ impl<T> TimeKeeper<T> {
         });
     }
 
-    /// Reads the time of every image kept, `time_of` called once for each, oldest first: an image
+    /// Reads the time of every image kept, `time_of` called once for each, newest first: an image
     /// with a time enters the history as `Shown`, and every older one without a time as
     /// `Replaced`, counted; all of them are let go. Images without a time and with no later one
-    /// that has one stay.
+    /// that has one stay. Newest first, since the times are written oldest first: a time written
+    /// during the reading is seen for an older image if it is for a newer one, so an image that
+    /// showed is never said skipped.
     pub(crate) fn read(&mut self, mut time_of: impl FnMut(&T) -> f64) {
         let mut last_shown = None;
-        for (index, kept) in self.kept.iter_mut().enumerate() {
+        // A skipped image takes the time of the first later image that showed.
+        let mut later = 0.0;
+        for (index, kept) in self.kept.iter_mut().enumerate().rev() {
             kept.seen = time_of(&kept.image);
             if kept.seen > 0.0 {
-                last_shown = Some(index);
+                later = kept.seen;
+                last_shown.get_or_insert(index);
             }
+            kept.replaced_at = later;
         }
         let Some(last) = last_shown else {
             return;
         };
-        // A skipped image takes the time of the first later image that showed: newest first.
-        let mut later = self.kept[last].seen;
-        for kept in self.kept[..=last].iter_mut().rev() {
-            if kept.seen > 0.0 {
-                later = kept.seen;
-            }
-            kept.replaced_at = later;
-        }
         for index in 0..=last {
             let kept = &self.kept[index];
             let entry = if kept.seen > 0.0 {
@@ -270,6 +268,37 @@ mod tests {
             (13, 9.0, PresentedKind::Estimated)
         );
         assert_eq!(entries[0].drawable_id, 11, "the oldest was replaced");
+    }
+
+    /// `a_time_written_during_a_reading_never_skips_an_image`: two images kept without a time;
+    /// both times are written while the keeper reads, after its first read: the image read after
+    /// the writing is `Shown`, the other stays for the next reading, and none is said skipped.
+    #[test]
+    fn a_time_written_during_a_reading_never_skips_an_image() {
+        let mut keeper = TimeKeeper::new(2, 4);
+        keeper.keep(0, 10, None, || 1.0);
+        keeper.keep(1, 11, None, || 1.0);
+        let mut reads = 0;
+        keeper.read(|image: &usize| {
+            reads += 1;
+            // The times are written between the first read and the second.
+            if reads == 1 { 0.0 } else { [2.0, 3.0][*image] }
+        });
+        assert_eq!(
+            keeper.counts().skipped,
+            0,
+            "no image that showed is skipped"
+        );
+        assert_eq!(keeper.kept(), 1, "the image read before the writing stays");
+        keeper.read(|image| [2.0, 3.0][*image]);
+        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.drawable_id, entry.kind))
+                .collect::<Vec<_>>(),
+            [(10, PresentedKind::Shown), (11, PresentedKind::Shown)]
+        );
     }
 
     /// A reading that settles several images into a full history keeps it oldest first.
