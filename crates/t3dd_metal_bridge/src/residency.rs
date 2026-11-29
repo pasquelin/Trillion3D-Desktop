@@ -317,6 +317,8 @@ impl ServicePoint {
             .service(device)?;
         // The ends of the surfaces whose epoch is reached now (P180, P194).
         self.home.serve_ends();
+        // The pools on the way back, and the growth of the reservoirs (§3.10).
+        device.pool_home().serve(device);
         Ok(report)
     }
 

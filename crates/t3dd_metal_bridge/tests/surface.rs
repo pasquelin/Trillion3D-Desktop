@@ -15,7 +15,7 @@
 
 /// The names the shared helpers of the tests take from their parent module.
 #[cfg(target_os = "macos")]
-use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, adapters};
+use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSizes, adapters};
 
 /// The helpers the tests of the crate share (`tests/common.rs`).
 #[cfg(target_os = "macos")]

@@ -1,0 +1,625 @@
+//! The reservoirs of command pools (`docs/design/gpu.md` §3.10; F15 of the audit: P114, P115,
+//! P152; amendment 5, line 3).
+//!
+//! - A worker of a frame holds a [`FramePool`]. At the start of each image,
+//!   [`crate::BridgeDevice::reserve_frame_pools`] looks at every one, without touching it: a pool
+//!   still busy (a batch open, its parts out, or its last value not reached) is exchanged for a
+//!   free pool of the **spare reservoir** (`gpu.pools.spare`), else of the **background
+//!   reservoir** (`gpu.pools.background`) of the same family, and goes to the way back of the
+//!   device; a take that fails undoes the exchanges made, in reverse order, and refuses the image
+//!   (`gpu.pool_exhausted`), the array as it was. No allocation, no lock, no wait.
+//! - A batch of loading or of background work takes a [`BackgroundPool`], never a spare one.
+//! - Under Metal, the family of a pool is the rank of its native queue: each queue has its two
+//!   reservoirs.
+//! - Each reservoir is an `ArrayQueue` of `crossbeam-queue`, reserved at the opening of the device
+//!   at its bound of growth (its starting size times `gpu.pools.max_growth_factor`); the way back
+//!   holds the sum of the bounds. A pool taken from a reservoir and let go (a thread that dies
+//!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
+//!   is free, and grows a reservoir by its refusals since the last service point, up to its
+//!   bound, off the image.
+
+use core::num::NonZeroUsize;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use crossbeam_queue::ArrayQueue;
+
+use crate::BridgeError;
+use crate::device::BridgeDevice;
+use crate::encode::CommandPool;
+use crate::queue::NativeQueue;
+
+/// A reservoir of command pools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservoir {
+    /// The spare pools of the workers of a frame (`gpu.pools.spare`).
+    Spare,
+    /// The pools of the batches of loading and of background work (`gpu.pools.background`).
+    Background,
+}
+
+/// Nothing free where a pool was needed (`gpu.pool_exhausted`): the image is skipped, or the
+/// background work waits for the next service point, which grows the reservoir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolExhausted {
+    /// The reservoir found empty last.
+    pub reservoir: Reservoir,
+    /// Its starting size, the value of its setting.
+    pub size: usize,
+}
+
+impl PoolExhausted {
+    /// The stable code of the refusal.
+    pub fn code(&self) -> &'static str {
+        "gpu.pool_exhausted"
+    }
+}
+
+/// The counts of the reservoirs, for `gpu.status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PoolCounts {
+    /// Refusals of the spare reservoirs (images skipped).
+    pub spare_refused: u64,
+    /// Refusals of the background reservoirs (background work put off).
+    pub background_refused: u64,
+    /// Pools added by the growth of a reservoir (`gpu.pools.grown`).
+    pub grown: u64,
+}
+
+/// Where a pool goes back once let go or replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The worker's own pool: replaced, it becomes a spare one.
+    Own,
+    Spare,
+    Background,
+}
+
+/// The two reservoirs of one family, its counts, and its bounds.
+#[derive(Debug)]
+struct Family {
+    spare: ArrayQueue<CommandPool>,
+    background: ArrayQueue<CommandPool>,
+    /// The pools of each reservoir made so far, starting size and growth: at most its bound.
+    spare_made: AtomicUsize,
+    background_made: AtomicUsize,
+    /// The refusals since the last service point, which grows the reservoir by them.
+    spare_refused: AtomicUsize,
+    background_refused: AtomicUsize,
+}
+
+/// The reservoirs of a device, shared by the device and every pool taken from them.
+#[derive(Debug)]
+pub(crate) struct PoolHome {
+    families: Box<[Family]>,
+    /// The pools replaced or let go, until the service point puts them back, free.
+    returning: ArrayQueue<(CommandPool, Origin)>,
+    spare_start: usize,
+    background_start: usize,
+    spare_bound: usize,
+    background_bound: usize,
+    spare_refused: AtomicU64,
+    background_refused: AtomicU64,
+    grown: AtomicU64,
+}
+
+/// The sizes of the reservoirs, from the settings (`gpu.pools.spare`, `gpu.pools.background`,
+/// `gpu.pools.max_growth_factor`), given at the opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSizes {
+    /// The starting size of the spare reservoir of each family.
+    pub spare: NonZeroUsize,
+    /// The starting size of the background reservoir of each family.
+    pub background: NonZeroUsize,
+    /// The bound of growth of a reservoir, times its starting size.
+    pub max_growth_factor: NonZeroUsize,
+}
+
+impl PoolHome {
+    /// The empty reservoirs of `queues` families, each queue reserved at its bound. Off the image:
+    /// it allocates, once.
+    pub(crate) fn new(queues: usize, sizes: PoolSizes) -> Result<Arc<Self>, BridgeError> {
+        let factor = sizes.max_growth_factor;
+        let spare_bound = sizes
+            .spare
+            .checked_mul(factor)
+            .ok_or(BridgeError::InvalidDescription)?;
+        let background_bound = sizes
+            .background
+            .checked_mul(factor)
+            .ok_or(BridgeError::InvalidDescription)?;
+        let returning = spare_bound
+            .checked_add(background_bound.get())
+            .and_then(|bounds| bounds.checked_mul(NonZeroUsize::new(queues)?))
+            .ok_or(BridgeError::InvalidDescription)?;
+        Ok(Arc::new(Self {
+            families: (0..queues)
+                .map(|_| Family {
+                    spare: ArrayQueue::new(spare_bound.get()),
+                    background: ArrayQueue::new(background_bound.get()),
+                    spare_made: AtomicUsize::new(0),
+                    background_made: AtomicUsize::new(0),
+                    spare_refused: AtomicUsize::new(0),
+                    background_refused: AtomicUsize::new(0),
+                })
+                .collect(),
+            returning: ArrayQueue::new(returning.get()),
+            spare_start: sizes.spare.get(),
+            background_start: sizes.background.get(),
+            spare_bound: spare_bound.get(),
+            background_bound: background_bound.get(),
+            spare_refused: AtomicU64::new(0),
+            background_refused: AtomicU64::new(0),
+            grown: AtomicU64::new(0),
+        }))
+    }
+
+    /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
+    /// made, so that its first batch allocates nothing. At the opening, off the image.
+    pub(crate) fn fill(&self, device: &BridgeDevice) -> Result<(), BridgeError> {
+        for (index, family) in self.families.iter().enumerate() {
+            let queue = NativeQueue::from_index(index);
+            for _ in 0..self.spare_start {
+                Self::add(&family.spare, &family.spare_made, device, queue)?;
+            }
+            for _ in 0..self.background_start {
+                Self::add(&family.background, &family.background_made, device, queue)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One more pool of `queue` in `reservoir`, counted; its parts made.
+    fn add(
+        reservoir: &ArrayQueue<CommandPool>,
+        made: &AtomicUsize,
+        device: &BridgeDevice,
+        queue: NativeQueue,
+    ) -> Result<(), BridgeError> {
+        let pool = device.ready_pool(queue)?;
+        if reservoir.push(pool).is_ok() {
+            made.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn family(&self, queue: NativeQueue) -> Option<&Family> {
+        self.families.get(queue.index())
+    }
+
+    /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool. A
+    /// reservoir full (impossible: a reservoir never holds more pools than it made) lets it go.
+    fn put_back(&self, pool: CommandPool, origin: Origin) {
+        if let Some(family) = self.family(pool.queue()) {
+            let reservoir = match origin {
+                Origin::Own | Origin::Spare => &family.spare,
+                Origin::Background => &family.background,
+            };
+            let _ = reservoir.push(pool);
+        }
+    }
+
+    /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
+    /// may make; full (impossible), the pool is let go: its parts keep what the GPU may still use
+    /// (P38).
+    fn send_back(&self, pool: CommandPool, origin: Origin) {
+        let _ = self.returning.push((pool, origin));
+    }
+
+    /// At a service point (§3.10): every pool on the way back that is free goes back to its
+    /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
+    /// since the last point, up to its bound. The growth allocates (off the image); the rest does
+    /// not.
+    pub(crate) fn serve(&self, device: &BridgeDevice) {
+        for _ in 0..self.returning.len() {
+            let Some((pool, origin)) = self.returning.pop() else {
+                break;
+            };
+            if pool.is_free() {
+                self.put_back(pool, origin);
+            } else {
+                self.send_back(pool, origin);
+            }
+        }
+        for (index, family) in self.families.iter().enumerate() {
+            let queue = NativeQueue::from_index(index);
+            self.grow(
+                &family.spare,
+                &family.spare_made,
+                &family.spare_refused,
+                self.spare_bound,
+                device,
+                queue,
+            );
+            self.grow(
+                &family.background,
+                &family.background_made,
+                &family.background_refused,
+                self.background_bound,
+                device,
+                queue,
+            );
+        }
+    }
+
+    /// Grows `reservoir` by its refusals since the last service point, up to `bound`.
+    fn grow(
+        &self,
+        reservoir: &ArrayQueue<CommandPool>,
+        made: &AtomicUsize,
+        refused: &AtomicUsize,
+        bound: usize,
+        device: &BridgeDevice,
+        queue: NativeQueue,
+    ) {
+        let asked = refused.swap(0, Ordering::Relaxed);
+        let room = bound.saturating_sub(made.load(Ordering::Relaxed));
+        for _ in 0..asked.min(room) {
+            if Self::add(reservoir, made, device, queue).is_err() {
+                return;
+            }
+            self.grown.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The counts of the reservoirs.
+    pub(crate) fn counts(&self) -> PoolCounts {
+        PoolCounts {
+            spare_refused: self.spare_refused.load(Ordering::Relaxed),
+            background_refused: self.background_refused.load(Ordering::Relaxed),
+            grown: self.grown.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A refusal of a reservoir of `family`, counted for the report and for the growth.
+    fn refuse(&self, family: &Family, reservoir: Reservoir) -> PoolExhausted {
+        match reservoir {
+            Reservoir::Spare => {
+                family.spare_refused.fetch_add(1, Ordering::Relaxed);
+                self.spare_refused.fetch_add(1, Ordering::Relaxed);
+                PoolExhausted {
+                    reservoir,
+                    size: self.spare_start,
+                }
+            }
+            Reservoir::Background => {
+                family.background_refused.fetch_add(1, Ordering::Relaxed);
+                self.background_refused.fetch_add(1, Ordering::Relaxed);
+                PoolExhausted {
+                    reservoir,
+                    size: self.background_start,
+                }
+            }
+        }
+    }
+}
+
+/// The pool of a worker of a frame (F15): a command pool, which [`crate::BridgeDevice::reserve_frame_pools`]
+/// may exchange, at the start of an image, for a free one. Let go, a pool taken from a
+/// reservoir goes back to it, once free.
+#[derive(Debug)]
+pub struct FramePool {
+    pool: CommandPool,
+    origin: Origin,
+    /// The pool it replaced during a reservation, until the reservation is done.
+    displaced: Option<(CommandPool, Origin)>,
+    home: Arc<PoolHome>,
+}
+
+/// The pool of a batch of loading or of background work (F15, P114): taken from the background
+/// reservoir of its family, back to it once let go and free.
+#[derive(Debug)]
+pub struct BackgroundPool {
+    pool: CommandPool,
+    home: Arc<PoolHome>,
+}
+
+impl Deref for FramePool {
+    type Target = CommandPool;
+
+    fn deref(&self) -> &CommandPool {
+        &self.pool
+    }
+}
+
+impl DerefMut for FramePool {
+    fn deref_mut(&mut self) -> &mut CommandPool {
+        &mut self.pool
+    }
+}
+
+impl Deref for BackgroundPool {
+    type Target = CommandPool;
+
+    fn deref(&self) -> &CommandPool {
+        &self.pool
+    }
+}
+
+impl DerefMut for BackgroundPool {
+    fn deref_mut(&mut self) -> &mut CommandPool {
+        &mut self.pool
+    }
+}
+
+impl Drop for FramePool {
+    /// A pool of a reservoir goes back by the way back (a thread that dies unwinds here); the
+    /// worker's own pool is let go, its parts keeping what the GPU may still use (P38).
+    fn drop(&mut self) {
+        if let Some((displaced, origin)) = self.displaced.take() {
+            self.home.send_back(displaced, origin);
+        }
+        if self.origin != Origin::Own {
+            self.home.send_back(self.pool.split_off(), self.origin);
+        }
+    }
+}
+
+impl Drop for BackgroundPool {
+    /// Back to its reservoir by the way back, once free.
+    fn drop(&mut self) {
+        self.home
+            .send_back(self.pool.split_off(), Origin::Background);
+    }
+}
+
+impl FramePool {
+    /// Whether it keeps its pool for this image: free, and not borrowed from the background
+    /// reservoir (a borrowed pool goes back to it as soon as a spare one replaces it).
+    fn keeps(&self) -> bool {
+        self.origin != Origin::Background && self.pool.is_free()
+    }
+
+    /// Takes `pool` of `origin`, the one it held waiting for the end of the reservation.
+    fn exchange(&mut self, pool: CommandPool, origin: Origin) {
+        let held = core::mem::replace(&mut self.pool, pool);
+        let held_origin = core::mem::replace(&mut self.origin, origin);
+        self.displaced = Some((held, held_origin));
+    }
+
+    /// Undoes an exchange: the pool taken goes back to its reservoir, the one held comes back.
+    fn undo(&mut self) {
+        if let Some((held, origin)) = self.displaced.take() {
+            let taken = core::mem::replace(&mut self.pool, held);
+            let taken_origin = core::mem::replace(&mut self.origin, origin);
+            self.home.put_back(taken, taken_origin);
+        }
+    }
+
+    /// The pool replaced, to the way back, once the reservation holds.
+    fn settle(&mut self) {
+        if let Some((held, origin)) = self.displaced.take() {
+            self.home.send_back(held, origin);
+        }
+    }
+}
+
+impl BridgeDevice {
+    /// The own pool of a worker of a frame, for batches of `queue`, its parts made (F15). Off the
+    /// image.
+    pub fn create_frame_pool(&self, queue: NativeQueue) -> Result<FramePool, BridgeError> {
+        Ok(FramePool {
+            pool: self.ready_pool(queue)?,
+            origin: Origin::Own,
+            displaced: None,
+            home: Arc::clone(self.pool_home()),
+        })
+    }
+
+    /// Takes the pools of an image, at its start, before any recording (F15, P115; §3.10): each
+    /// pool of `pools` still busy is exchanged for a free pool of its family, of the spare
+    /// reservoir, else of the background one, and goes to the way back of the device; a pool
+    /// borrowed from the background reservoir goes back as soon as a spare one replaces it. A
+    /// take that fails undoes the exchanges already made, in reverse order, and refuses the image
+    /// (`gpu.pool_exhausted`, counted, the reservoir grown at the next service point): `pools` is
+    /// as it was.
+    ///
+    /// Cost per pool: one atomic read and, for a pool whose parts are home, one message to its
+    /// event; per exchange, a take and a push on queues without a lock. No allocation, no wait.
+    pub fn reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(), PoolExhausted> {
+        for index in 0..pools.len() {
+            if let Err(refused) = Self::reserve_one(&mut pools[index]) {
+                for done in pools[..index].iter_mut().rev() {
+                    done.undo();
+                }
+                return Err(refused);
+            }
+        }
+        for pool in pools.iter_mut() {
+            pool.settle();
+        }
+        Ok(())
+    }
+
+    /// The reservation of one pool: kept, or exchanged.
+    fn reserve_one(slot: &mut FramePool) -> Result<(), PoolExhausted> {
+        if slot.keeps() {
+            return Ok(());
+        }
+        let home = Arc::clone(&slot.home);
+        let Some(family) = home.family(slot.pool.queue()) else {
+            return Ok(());
+        };
+        if let Some(spare) = family.spare.pop() {
+            slot.exchange(spare, Origin::Spare);
+            return Ok(());
+        }
+        // No spare: a borrowed pool that is free stays for this image.
+        if slot.origin == Origin::Background && slot.pool.is_free() {
+            return Ok(());
+        }
+        if let Some(borrowed) = family.background.pop() {
+            slot.exchange(borrowed, Origin::Background);
+            return Ok(());
+        }
+        Err(home.refuse(family, Reservoir::Spare))
+    }
+
+    /// A pool of the background reservoir of the family of `queue` (F15, P114): refused, counted,
+    /// when it is empty (`gpu.pool_exhausted`), the reservoir grown at the next service point.
+    /// One take on a queue without a lock; no allocation, no wait.
+    pub fn take_background_pool(
+        &self,
+        queue: NativeQueue,
+    ) -> Result<BackgroundPool, PoolExhausted> {
+        let home = self.pool_home();
+        let Some(family) = home.family(queue) else {
+            return Err(PoolExhausted {
+                reservoir: Reservoir::Background,
+                size: home.background_start,
+            });
+        };
+        match family.background.pop() {
+            Some(pool) => Ok(BackgroundPool {
+                pool,
+                home: Arc::clone(home),
+            }),
+            None => Err(home.refuse(family, Reservoir::Background)),
+        }
+    }
+
+    /// The counts of the reservoirs (`gpu.status`, `gpu.pools.grown`).
+    pub fn pool_counts(&self) -> PoolCounts {
+        self.pool_home().counts()
+    }
+}
+
+#[cfg(test)]
+impl PoolHome {
+    /// The pools in a reservoir of the family of `queue` now, for the tests.
+    pub(crate) fn len(&self, queue: NativeQueue, reservoir: Reservoir) -> usize {
+        self.family(queue).map_or(0, |family| match reservoir {
+            Reservoir::Spare => family.spare.len(),
+            Reservoir::Background => family.background.len(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{allocations, floor_adapter, options};
+    use crate::device::open;
+    use crate::epoch::BatchKind;
+    use crate::queue::ApiPath;
+    use crate::test_support::Must;
+
+    /// The adapter and the paths of the machine: Metal 3 always, Metal 4 where the adapter takes
+    /// it; none, said, without an adapter at the floor.
+    fn paths() -> Vec<(u64, ApiPath)> {
+        let Some(adapter) = floor_adapter() else {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+            return Vec::new();
+        };
+        let mut paths = vec![(adapter.registry_id, ApiPath::Metal3)];
+        if adapter.metal4 {
+            paths.push((adapter.registry_id, ApiPath::Metal4));
+        }
+        paths
+    }
+
+    /// `pools_are_reserved_without_allocation` (F15, P115; amendment 5, line 3): two workers whose
+    /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
+    /// reservoir of the family, without an allocation, and open their batches; the busy pools come
+    /// back as spares once free. A reservation that fails half way undoes what it took, the array
+    /// as it was, and is counted; the next service point grows the spare reservoir by the refusal,
+    /// and the reservation passes. On each path.
+    #[test]
+    fn pools_are_reserved_without_allocation() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut frames = [
+                device.create_frame_pool(queue).must(),
+                device.create_frame_pool(queue).must(),
+            ];
+            let first = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+            let second = device.open_batch(&mut frames[1], BatchKind::Frame).must();
+            crate::prime_this_thread();
+            let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
+            assert_eq!(reserved, Ok(()), "{api:?}");
+            assert_eq!(counted, 0, "{api:?}: the reservation allocated");
+            let home = device.pool_home();
+            assert_eq!(home.len(queue, Reservoir::Spare), 0, "{api:?}");
+            assert_eq!(home.len(queue, Reservoir::Background), 0, "{api:?}");
+            let third = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+            let fourth = device.open_batch(&mut frames[1], BatchKind::Frame).must();
+            drop((first, second));
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let home = device.pool_home();
+            assert_eq!(
+                home.len(queue, Reservoir::Spare),
+                2,
+                "{api:?}: the pools replaced, free, are spares"
+            );
+            // Another worker takes one spare: the next reservation fails half way.
+            let mut other = [device.create_frame_pool(queue).must()];
+            let fifth = device.open_batch(&mut other[0], BatchKind::Frame).must();
+            device.reserve_frame_pools(&mut other).must();
+            let refused = device.pool_counts().spare_refused;
+            assert_eq!(
+                device.reserve_frame_pools(&mut frames),
+                Err(PoolExhausted {
+                    reservoir: Reservoir::Spare,
+                    size: 1,
+                }),
+                "{api:?}"
+            );
+            assert_eq!(device.pool_counts().spare_refused, refused + 1, "{api:?}");
+            assert_eq!(
+                home.len(queue, Reservoir::Spare),
+                1,
+                "{api:?}: the exchange undone, the spare back"
+            );
+            assert!(
+                frames.iter().all(|frame| !frame.is_free()),
+                "{api:?}: the pools as they were"
+            );
+            drop((third, fourth, fifth));
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            assert_eq!(
+                device.pool_counts().grown,
+                1,
+                "{api:?}: grown by the refusal"
+            );
+            assert_eq!(device.reserve_frame_pools(&mut frames), Ok(()), "{api:?}");
+        }
+    }
+
+    /// `pool_of_a_dead_thread_returns_to_its_reservoir` (amendment 5, line 3): a thread that dies
+    /// holding a background pool, and a frame pool that took a spare one, lets them go as it
+    /// unwinds; the service point after puts them back in their reservoirs, and the worker's own
+    /// pool, replaced, with the spares. On each path.
+    #[test]
+    fn pool_of_a_dead_thread_returns_to_its_reservoir() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let died = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        let _background = device.take_background_pool(queue).must();
+                        let mut frames = [device.create_frame_pool(queue).must()];
+                        let _open = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+                        device.reserve_frame_pools(&mut frames).must();
+                        panic!("the thread dies with its pools in hand");
+                    })
+                    .join()
+                    .is_err()
+            });
+            assert!(died, "{api:?}");
+            let home = device.pool_home();
+            assert_eq!(home.len(queue, Reservoir::Spare), 0, "{api:?}");
+            assert_eq!(home.len(queue, Reservoir::Background), 0, "{api:?}");
+            opened.service.service(&opened.device).must();
+            let home = opened.device.pool_home();
+            assert_eq!(home.len(queue, Reservoir::Background), 1, "{api:?}");
+            assert_eq!(home.len(queue, Reservoir::Spare), 2, "{api:?}");
+        }
+    }
+}

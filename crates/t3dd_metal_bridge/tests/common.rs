@@ -6,7 +6,7 @@
 use core::num::NonZeroUsize;
 use core::time::Duration;
 
-use super::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, adapters};
+use super::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSizes, adapters};
 
 /// The bound of every wait of a test: never a condition of success, only the bound of a fault.
 pub(crate) const FAULT_DELAY: Duration = Duration::from_secs(10);
@@ -21,6 +21,17 @@ const QUEUES: NonZeroUsize = match NonZeroUsize::new(2) {
 const SNAPSHOTS: NonZeroUsize = match NonZeroUsize::new(8) {
     Some(snapshots) => snapshots,
     None => NonZeroUsize::MIN,
+};
+
+/// The reservoirs of command pools of a device of the tests: one spare pool and one background
+/// pool per queue at the start, each reservoir growing to twice that.
+pub(crate) const POOLS: PoolSizes = PoolSizes {
+    spare: NonZeroUsize::MIN,
+    background: NonZeroUsize::MIN,
+    max_growth_factor: match NonZeroUsize::new(2) {
+        Some(factor) => factor,
+        None => NonZeroUsize::MIN,
+    },
 };
 
 /// What a device of the tests reserves, on the path `api`.
@@ -38,6 +49,7 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
         table_cases: 16,
         readback_slots: 4,
         readback_slot_bytes: 256,
+        pools: POOLS,
     }
 }
 

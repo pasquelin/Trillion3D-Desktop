@@ -94,6 +94,13 @@ mod memory;
     target_os = "tvos",
     target_os = "visionos"
 ))]
+mod pool;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 mod queue;
 #[cfg(any(
     target_os = "macos",
@@ -184,6 +191,13 @@ pub use memory::{
     BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
     TextureFormat, TextureUsage, ViewDesc,
 };
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use pool::{BackgroundPool, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir};
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",

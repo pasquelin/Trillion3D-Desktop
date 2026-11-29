@@ -43,6 +43,7 @@ use crate::memory::{
     self, BindTable, BufferDesc, HeapCreator, HeapDesc, MemoryLimits, NativeObject, NewHeap,
     ReturnedHeap, TextureDesc, ViewDesc,
 };
+use crate::pool::{PoolHome, PoolSizes};
 use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
 use crate::readback::{READBACK_SLOT_ALIGNMENT, ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
 use crate::residency::{ResidencyKeeper, ServiceHome, ServicePoint};
@@ -282,6 +283,9 @@ pub struct OpenOptions {
     pub readback_slots: usize,
     /// The bytes of each readback slot.
     pub readback_slot_bytes: u64,
+    /// The sizes of the reservoirs of command pools (`gpu.pools.spare`, `gpu.pools.background`,
+    /// `gpu.pools.max_growth_factor`), for each family of queues.
+    pub pools: PoolSizes,
 }
 
 /// A device opened: its three owners.
@@ -371,7 +375,8 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     // may have, reserved here.
     let (heap_home, heaps_back) = std::sync::mpsc::sync_channel(options.max_heaps);
     let service_home = ServiceHome::new(Arc::clone(&epochs));
-    Ok(OpenedDevice {
+    let pools = PoolHome::new(options.queues.get(), options.pools)?;
+    let opened = OpenedDevice {
         device: BridgeDevice {
             id,
             native: device,
@@ -389,10 +394,14 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
             watch,
             heap_home,
             service_home: Arc::clone(&service_home),
+            pools,
         },
         service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
         watcher,
-    })
+    };
+    // The reservoirs of command pools at their starting sizes, their parts made (§3.10).
+    opened.device.pools.fill(&opened.device)?;
+    Ok(opened)
 }
 
 /// A device of Metal, shared by every thread (`Send + Sync`): every value it gives carries its
@@ -419,6 +428,8 @@ pub struct BridgeDevice {
     /// The way back of what a service point let go holds (P183), and the core it shares with its
     /// surfaces (P194).
     service_home: Arc<ServiceHome>,
+    /// The reservoirs of command pools (§3.10, F15).
+    pools: Arc<PoolHome>,
 }
 
 /// A kind of object counted against its limit.
@@ -578,6 +589,11 @@ impl BridgeDevice {
 
     pub(crate) fn bind_table(&self) -> &BindTable {
         &self.bind
+    }
+
+    /// The reservoirs of command pools.
+    pub(crate) fn pool_home(&self) -> &Arc<PoolHome> {
+        &self.pools
     }
 
     /// What the device shares with its service point and its surfaces (P183, P194).
@@ -2699,7 +2715,8 @@ mod tests {
                 device.readback_slot(0).must(),
                 device.readback_slot(1).must(),
             );
-            let mut pool = device.create_pool(queue).must();
+            // The pool of a worker of a frame, reserved at the start of each image.
+            let mut frames = [device.create_frame_pool(queue).must()];
             let copy = BufferCopy {
                 source: from,
                 source_offset: 0,
@@ -2718,7 +2735,11 @@ mod tests {
                         assert_eq!(count, 0, "{api:?}: {what} allocates");
                     }
                 };
-                let (count, batch) = allocations(|| device.open_batch(&mut pool, BatchKind::Frame));
+                let (count, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
+                counted(count, "reserve_frame_pools");
+                reserved.must();
+                let (count, batch) =
+                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
                 counted(count, "open_batch");
                 let mut batch = batch.must();
                 let (count, cleared) =
@@ -2758,7 +2779,7 @@ mod tests {
                 counted(count, "submit");
                 last = submitted.must();
                 let done = spent.pop().must();
-                let (count, recycled) = allocations(|| pool.recycle(done));
+                let (count, recycled) = allocations(|| frames[0].recycle(done));
                 counted(count, "recycle");
                 recycled.must();
                 let (count, _) = allocations(|| device.completed(queue));
@@ -2774,10 +2795,11 @@ mod tests {
                     assert!(taken > 0);
                 }
                 // The recycled parts are taken again, without being made anew.
-                let (count, batch) = allocations(|| device.open_batch(&mut pool, BatchKind::Frame));
+                let (count, batch) =
+                    allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
                 counted(count, "open_batch after recycle");
                 let batch = batch.must();
-                let (count, discarded) = allocations(|| pool.discard(batch));
+                let (count, discarded) = allocations(|| frames[0].discard(batch));
                 counted(count, "discard");
                 discarded.must();
             }

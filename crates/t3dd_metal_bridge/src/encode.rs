@@ -434,6 +434,28 @@ impl CommandPool {
         self.queue
     }
 
+    /// Whether a batch may open in it now (§3.10): none open, and its parts, when home, done on
+    /// the GPU. One atomic read, and one message to its event when its parts are home.
+    pub(crate) fn is_free(&self) -> bool {
+        // `Acquire`: pairs with the `Release` of the submission, or of a batch thrown away.
+        !self.shared.open.load(Ordering::Acquire)
+            && self
+                .spare
+                .as_ref()
+                .is_none_or(|parts| self.shared.reached(parts.value))
+    }
+
+    /// The pool, moved out of `self`, which is left without parts: for the end of a pool of a
+    /// reservoir, which goes back whole. One count of what the pool shares.
+    pub(crate) fn split_off(&mut self) -> Self {
+        Self {
+            device: self.device,
+            queue: self.queue,
+            shared: Arc::clone(&self.shared),
+            spare: self.spare.take(),
+        }
+    }
+
     /// Whether `parts` were made by this pool.
     #[inline]
     fn owns(&self, parts: &BatchParts) -> bool {
@@ -1390,6 +1412,15 @@ impl BridgeDevice {
             }),
             spare: None,
         })
+    }
+
+    /// A pool for batches of `queue` with its parts made, so that its first batch allocates
+    /// nothing: the pools of the reservoirs and of the workers (F15). Off the image.
+    pub(crate) fn ready_pool(&self, queue: NativeQueue) -> Result<CommandPool, BridgeError> {
+        let mut pool = self.create_pool(queue)?;
+        let parts = crate::autorelease::per_call(|| self.new_batch_parts(&pool))?;
+        pool.spare = Some(parts);
+        Ok(pool)
     }
 
     /// Opens a batch in `pool` (F15): refused while a batch of the pool is open, or while the GPU
