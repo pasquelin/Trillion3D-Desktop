@@ -1,3 +1,19 @@
-//! The commands of the frame loop, its readable state and its events.
+//! The commands of the frame loop and its readable state (`docs/design/frame.md` §5, §9).
 //!
-//! Written by the lot frame-L6.
+//! The conductor writes its state at the end of each cycle on a board (`StatusBoard`), one ring
+//! per track, per output stage and for itself, read without a lock; the host publishes the
+//! reading end (`StatusReader`) with the registry of the commands, and the commands
+//! `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
+//! thread, never in a frame. The set `FRAME_SET` holds them; the host gives it to the registry.
+
+mod board;
+mod declared;
+
+pub use board::{
+    ConductorRecord, DueWord, OutputRecord, RoleWord, StateWord, StatusBoard, StatusReader,
+    TrackRecord,
+};
+pub use declared::{
+    ConductorEntry, FrameStatus, OutputEntry, SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs,
+    TrackEntry, TrackList, TrackListEntry,
+};

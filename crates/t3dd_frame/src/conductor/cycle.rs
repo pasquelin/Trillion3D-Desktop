@@ -27,6 +27,7 @@ use super::service::{ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
+use crate::commands::StatusBoard;
 use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
@@ -306,6 +307,8 @@ pub struct FrameConductor {
     /// The hook of the service lot placed while the main service state was out in a lot:
     /// placed in it when it comes back (frame-L3, amendment 12 point 65).
     kept_service_hook: Option<Option<ServiceHook>>,
+    /// The board its cycles write their state on, read by `frame.status`; none: nothing.
+    status_board: Option<Box<StatusBoard>>,
     service_due: Option<Nanos>,
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
@@ -524,6 +527,7 @@ impl FrameConductor {
             main_track: None,
             main_load: Some(Box::new(MainServiceLoad::new(owners))),
             kept_service_hook: None,
+            status_board: None,
             service_due: None,
             stages: Vec::new(),
             master: None,
@@ -562,6 +566,11 @@ impl FrameConductor {
             }
             None => self.kept_service_hook = Some(hook),
         }
+    }
+
+    /// The board each cycle writes its state on, from the next cycle; none: nothing written.
+    pub fn set_status_board(&mut self, board: Option<Box<StatusBoard>>) {
+        self.status_board = board;
     }
 
     /// The time of the last cycle, or of the start: what a track added now is anchored at.
@@ -1673,6 +1682,10 @@ impl FrameConductor {
             self.mark(PacingMarker::SimStart, image);
         }
         report.deadline = self.deadline(now, paced);
+        if let Some(mut board) = self.status_board.take() {
+            board.publish(self, now, report.deadline);
+            self.status_board = Some(board);
+        }
         Ok(report)
     }
 

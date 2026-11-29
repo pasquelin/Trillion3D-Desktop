@@ -1,0 +1,274 @@
+//! The state of the frame loop, read by command (`docs/design/frame.md` §5, §9): the conductor
+//! writes it on its board at each cycle, the host publishes the reading end with the registry,
+//! and `frame.status`, `frame.track.list` and `frame.track.describe` read it on the caller's
+//! thread. The cycles of the conductor are led by hand, at instants given: no test waits for a
+//! delay.
+
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor and the probe of their test tracks, not their stages nor their scripts"
+)]
+mod l2_common;
+
+use std::sync::Arc;
+
+use t3dd_base::{HostKind, HostProfile, Nanos, Rate, SessionSeed, TrackId};
+use t3dd_collections::InlineVec;
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
+    Grants, HostFacts, Registry, RegistryBuilder, ShippedOutput, Status, codes as command_codes,
+};
+use t3dd_frame::commands::{
+    FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
+};
+use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::track::{TrackGroup, codes as track_codes};
+
+use l2_common::{Probe, Rig, STEP_120, idle_service, within};
+
+/// The steps each track plays before the state is read.
+const STEPS: u64 = 12;
+
+/// The facts of the host of the tests.
+fn host() -> HostFacts {
+    HostFacts {
+        kind: HostKind::Game,
+        profile: HostProfile::Development,
+        output: ShippedOutput::Development,
+        capabilities: Capabilities::NONE,
+        caller_may_wait: true,
+        session_seed: SessionSeed(0x6c36),
+        steps_per_second: 120,
+        project_fingerprint: 0x6c36,
+    }
+}
+
+/// A registry with the commands `frame.*`, and the board published when given.
+fn registry(reader: Option<StatusReader>) -> Registry {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    if let Err(error) = builder.add_set(&FRAME_SET) {
+        panic!("the set of the domain `frame` is taken: {error}");
+    }
+    if let Some(reader) = reader
+        && let Err(error) = builder.publish(Box::new(reader))
+    {
+        panic!("the board is published: {error}");
+    }
+    match builder.freeze() {
+        Ok(registry) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// Makes `name` with `args` as a person on the machine; the envelope, at once.
+fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
+    let mut source = CallSource::new(
+        1,
+        CallOrigin::Local,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Person, 0),
+        true,
+    );
+    match registry
+        .call(&mut source, CallRequest::json(name, args))
+        .ready()
+    {
+        Some(envelope) => envelope,
+        None => panic!("{name} answers at once"),
+    }
+}
+
+/// The result of `name` called with `args`, read as `T`.
+fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
+    let envelope = call(registry, name, args);
+    assert_eq!(
+        envelope.status,
+        Status::Done,
+        "{name}: {:?}",
+        envelope.error
+    );
+    match envelope.result_as::<T>() {
+        Some(value) => value.clone(),
+        None => panic!("{name} answers its result"),
+    }
+}
+
+/// A conductor with a board, its reading end, and three tracks at 120 steps a second: two in
+/// a group, the third born paused.
+struct Scene {
+    rig: Rig,
+    reader: StatusReader,
+    grouped: [TrackId; 2],
+    born_paused: TrackId,
+}
+
+impl Scene {
+    fn new() -> Self {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let first = rig.add_track("l6.first", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let second = rig.add_track("l6.second", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let born_paused = rig.add_track("l6.paused", Rate::whole(60), true, &probe, service);
+        let tracks = match InlineVec::from_slice(&[first, second]) {
+            Some(tracks) => tracks,
+            None => panic!("two tracks hold in a group"),
+        };
+        if let Err(error) = rig.conductor.tracks_mut().form_group(TrackGroup {
+            tracks,
+            check: None,
+        }) {
+            panic!("the group is formed: {error}");
+        }
+        Self {
+            rig,
+            reader,
+            grouped: [first, second],
+            born_paused,
+        }
+    }
+
+    /// Plays `steps` steps from the conductor's start; the instant after them.
+    fn play(&mut self, steps: u64) -> Nanos {
+        let start = self.rig.conductor.time();
+        for step in 0..steps {
+            self.rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        Nanos(start.0 + steps * STEP_120)
+    }
+}
+
+#[test]
+fn frame_commands_reachable() {
+    within(|| {
+        let none = registry(None);
+        for name in ["frame.status", "frame.track.list", "frame.track.describe"] {
+            let decl = none
+                .find(name)
+                .and_then(|id| none.decl(id))
+                .unwrap_or_else(|| panic!("{name} is declared"));
+            assert!(decl.plan.is_none(), "{name} changes nothing: no plan");
+            assert!(!decl.examples.is_empty(), "{name}: an example");
+        }
+        // No frame loop in the host: nothing to read, said.
+        let envelope = call(&none, "frame.status", "{}");
+        assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
+        // A loop whose conductor has not cycled yet: its state is not written, said.
+        let mut scene = Scene::new();
+        let published = registry(Some(scene.reader.clone()));
+        let envelope = call(&published, "frame.track.list", "{}");
+        assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
+        // Once it cycled, each command answers.
+        scene.play(1);
+        let status: FrameStatus = result(&published, "frame.status", "{}");
+        assert_eq!(status.tracks.len(), 3);
+        let list: TrackList = result(&published, "frame.track.list", "{}");
+        assert_eq!(list.tracks.len(), 3);
+        let described: TrackEntry = result(&published, "frame.track.describe", "{\"track\":\"0\"}");
+        assert_eq!(described.track, 0);
+    });
+}
+
+#[test]
+fn status_says_role_group_and_state() {
+    within(|| {
+        let mut scene = Scene::new();
+        let after = scene.play(STEPS);
+        // The second track of the group paused by hand, as a command will.
+        let [first, second] = scene.grouped;
+        let paused_at = match scene.rig.conductor.tracks_mut().get_mut(second) {
+            Some(track) => track.pause(after),
+            None => panic!("the second track"),
+        };
+        scene.rig.settle(after);
+        let registry = registry(Some(scene.reader.clone()));
+        let status: FrameStatus = result(&registry, "frame.status", "{}");
+        let entry = |track: TrackId| {
+            status
+                .tracks
+                .iter()
+                .find(|entry| entry.track == u32::from(track.to_raw()))
+                .unwrap_or_else(|| panic!("the track {} is said", track.to_raw()))
+        };
+        let (one, two, three) = (entry(first), entry(second), entry(scene.born_paused));
+        // Role and group: the two grouped tracks share their group, the third has none.
+        assert_eq!(one.role, "authority");
+        assert!(one.group.is_some());
+        assert_eq!(one.group, two.group);
+        assert_eq!(three.group, None);
+        // State: the first plays, the second is paused where it stopped, the third at step 0.
+        assert_eq!(one.state, "awake");
+        assert_eq!(
+            one.steps_played,
+            scene.rig.conductor.track_steps(first).unwrap_or(0)
+        );
+        assert!(one.steps_played >= STEPS);
+        assert_eq!(two.state, "paused");
+        assert_eq!(two.state_tick, Some(paused_at.0));
+        assert_eq!(three.state, "paused");
+        assert_eq!(three.state_tick, Some(0));
+        assert_eq!(three.steps_played, 0);
+        // The clock of each track, and its ring asked and in effect.
+        assert_eq!(one.rate, "120");
+        assert_eq!(three.rate, "60");
+        assert_eq!(one.step_mode, "fixed");
+        assert_eq!(one.clock_mode, "realtime");
+        let (asked, in_effect) = scene
+            .rig
+            .conductor
+            .pipeline_slots(first)
+            .unwrap_or_default();
+        assert_eq!(one.pipeline_slots_asked as usize, asked);
+        assert_eq!(one.pipeline_slots as usize, in_effect);
+        // The conductor: its cycles, as it counted them.
+        assert_eq!(status.conductor.cycles, scene.rig.conductor.status().cycles);
+        assert!(status.outputs.is_empty());
+        // One track by its name, and by its number; the list says each.
+        let described: TrackEntry = result(
+            &registry,
+            "frame.track.describe",
+            "{\"track\":\"l6.second\"}",
+        );
+        assert_eq!(&described, two);
+        let only: FrameStatus = result(&registry, "frame.status", "{\"track\":\"2\"}");
+        assert_eq!(only.tracks.as_slice(), core::slice::from_ref(three));
+        let list: TrackList = result(&registry, "frame.track.list", "{}");
+        let names: Vec<&str> = list
+            .tracks
+            .iter()
+            .map(|track| track.name.as_str())
+            .collect();
+        assert_eq!(names, ["l6.first", "l6.second", "l6.paused"]);
+        // A track no number nor name names is refused.
+        let envelope = call(&registry, "frame.track.describe", "{\"track\":\"l6.none\"}");
+        assert_eq!(envelope.error_code(), Some(track_codes::UNKNOWN_TRACK));
+    });
+}
+
+#[test]
+fn status_board_allocates_nothing_once_warm() {
+    within(|| {
+        let mut scene = Scene::new();
+        // Warm: every track and the conductor have their ring.
+        let mut now = scene.play(STEPS);
+        let cycles_before = scene.reader.conductor().map_or(0, |record| record.cycles);
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..1_000 {
+                scene.rig.settle(now);
+                now = Nanos(now.0 + STEP_120);
+            }
+        });
+        assert_eq!(
+            allocations.count_total, 0,
+            "the cycles that write the board allocate nothing"
+        );
+        // The board was written in the window measured.
+        let cycles_after = scene.reader.conductor().map_or(0, |record| record.cycles);
+        assert!(cycles_after > cycles_before + 1_000);
+    });
+}

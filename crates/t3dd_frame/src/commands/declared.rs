@@ -1,0 +1,578 @@
+//! The commands `frame.*` that read the state of the loop (`docs/design/frame.md` §9): global,
+//! immediate, read on the caller's thread from the board the conductor writes at each cycle,
+//! which the host publishes with the registry (`StatusReader`).
+
+pub use set::{
+    ConductorEntry, FrameStatus, OutputEntry, SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry,
+    TrackList, TrackListEntry,
+};
+
+#[t3dd_command::command_set]
+mod set {
+    use t3dd_base::{Rate, TrackId};
+    use t3dd_collections::NameId;
+    use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
+
+    use super::super::board::{ConductorRecord, OutputRecord, StatusReader, TrackRecord};
+    use crate::clock::{ClockMode, StepMode};
+    use crate::clock_source::ClockSourceKind;
+    use crate::conductor::{LotKind, WaitMethod};
+    use crate::track::codes::UNKNOWN_TRACK;
+
+    /// The board the host published, or why there is none.
+    fn reader_of(ctx: &ObserveCtx<'_>) -> Result<StatusReader, CommandError> {
+        published::<StatusReader>(ctx.registry())
+            .cloned()
+            .ok_or_else(|| {
+                CommandError::new(
+                    t3dd_command::codes::UNAVAILABLE,
+                    t3dd_base::message!("this host runs no frame loop: the commands of the domain `frame` have nothing to read"),
+                )
+            })
+    }
+
+    /// The record of the conductor, or why there is none yet.
+    fn conductor_of(reader: &StatusReader) -> Result<ConductorRecord, CommandError> {
+        reader.conductor().ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "the frame loop has not run a cycle yet: its state is not written"
+                ),
+            )
+        })
+    }
+
+    /// The track `text` names, by its number or its name.
+    fn find_track(reader: &StatusReader, text: &str) -> Result<TrackRecord, CommandError> {
+        let by_number = text
+            .parse::<u16>()
+            .ok()
+            .and_then(|raw| reader.track(TrackId::from_raw(raw)));
+        let mut found = by_number;
+        if found.is_none() {
+            reader.tracks(|record| {
+                if found.is_none() && name_of(record.name) == text {
+                    found = Some(record);
+                }
+            });
+        }
+        found.ok_or_else(|| {
+            CommandError::new(
+                UNKNOWN_TRACK,
+                t3dd_base::message!("no track has this number or this name"; hint_command = "frame.track.list"),
+            )
+        })
+    }
+
+    /// The text of the interned name numbered `raw`.
+    fn name_of(raw: u32) -> &'static str {
+        NameId::from_raw(raw).map_or("", NameId::text)
+    }
+
+    /// The text of the rate `num / den`.
+    fn rate_text(num: u32, den: u32) -> String {
+        Rate::new(num, den).map_or_else(|_| String::new(), |rate| rate.to_string())
+    }
+
+    /// The text form of a step mode.
+    const fn step_mode_text(mode: StepMode) -> &'static str {
+        match mode {
+            StepMode::Fixed => "fixed",
+            StepMode::Variable => "variable",
+        }
+    }
+
+    /// The text form of a clock mode, the name `frame.clock_mode` gives it.
+    const fn clock_mode_text(mode: ClockMode) -> &'static str {
+        match mode {
+            ClockMode::Realtime => "realtime",
+            ClockMode::AsFastAsPossible => "as_fast_as_possible",
+            ClockMode::Lockstep => "lockstep",
+            ClockMode::External => "external",
+        }
+    }
+
+    /// The text form of a way of waiting.
+    const fn wait_method_text(method: WaitMethod) -> &'static str {
+        match method {
+            WaitMethod::Park => "park",
+            WaitMethod::ParkThenSpin => "park_then_spin",
+            WaitMethod::HelperSleep => "helper_sleep",
+            WaitMethod::FutexDeadline => "futex_deadline",
+        }
+    }
+
+    /// The text form of a kind of external source.
+    const fn source_kind_text(kind: ClockSourceKind) -> &'static str {
+        match kind {
+            ClockSourceKind::Test => "test",
+            ClockSourceKind::Genlock => "genlock",
+            ClockSourceKind::Timecode => "timecode",
+            ClockSourceKind::Ptp => "ptp",
+            ClockSourceKind::XrRuntime => "xr_runtime",
+            ClockSourceKind::Audio => "audio",
+        }
+    }
+
+    /// The count of the kind `kind` in `counts`.
+    fn of_kind(counts: &[u64; LotKind::ALL.len()], kind: LotKind) -> u64 {
+        counts.get(kind.rank()).copied().unwrap_or_default()
+    }
+
+    /// One track, as `frame.status` and `frame.track.describe` give it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TrackEntry {
+        /// Its number.
+        pub track: u32,
+        /// Its name.
+        #[reflect(untrusted)]
+        pub name: String,
+        /// Its role: `authority`, `mirror`, `predicting` or `view`.
+        #[reflect(trusted)]
+        pub role: String,
+        /// The track its role follows, if any.
+        pub authority: Option<u32>,
+        /// The group it pauses and resumes with, if any.
+        pub group: Option<u32>,
+        /// Whether it plays: `awake`, `asleep` or `paused`.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Asleep, the first step not played; paused, the first step it has not played.
+        pub state_tick: Option<u64>,
+        /// Asleep, the step it wakes at by itself, if one was asked.
+        pub wakes_at: Option<u64>,
+        /// Its next step.
+        pub next_tick: u64,
+        /// The simulated instant its next step starts at, in nanoseconds.
+        pub sim_time_ns: u64,
+        /// Its rate, steps per second, a whole number or a fraction.
+        #[reflect(trusted)]
+        pub rate: String,
+        /// Its steps: `fixed` or `variable`.
+        #[reflect(trusted)]
+        pub step_mode: String,
+        /// How its steps become due: `realtime`, `as_fast_as_possible`, `lockstep` or
+        /// `external`.
+        #[reflect(trusted)]
+        pub clock_mode: String,
+        /// Its speed against real time.
+        pub time_scale: f64,
+        /// The most steps one lot plays, in effect: the setting, or its rule within its bounds.
+        pub max_ticks_per_job: u32,
+        /// The most steps due and not begun before the rest is dropped, in effect.
+        pub max_backlog_ticks: u32,
+        /// The most steps published and not yet shown, in effect.
+        pub max_pending_ticks: u32,
+        /// In lockstep, the steps of one image, in effect.
+        pub lockstep_substeps: u32,
+        /// The times it dropped time (`frame.time_dropped`).
+        pub drops: u64,
+        /// The steps it dropped.
+        pub dropped_ticks: u64,
+        /// The real time it dropped, in nanoseconds.
+        pub dropped_ns: u64,
+        /// The steps it played.
+        pub steps_played: u64,
+        /// The steps it skipped asleep, as if they were played.
+        pub steps_slept: u64,
+        /// The sleeps it asked in a mode of its clock that keeps it awake (lockstep, external,
+        /// a variable step).
+        pub sleeps_held: u64,
+        /// The slots of its ring asked (`frame.pipeline.slots`).
+        pub pipeline_slots_asked: u32,
+        /// The slots of its ring in effect: at least those its rate needs under the phase
+        /// master.
+        pub pipeline_slots: u32,
+        /// Whether a lot of it is in flight.
+        pub in_flight: bool,
+        /// Its lots of steps launched.
+        pub step_lots: u64,
+        /// Its lots of service launched.
+        pub service_lots: u64,
+        /// Its lots of steps the scheduler refused, tried again.
+        pub step_lots_refused: u64,
+        /// Its lots of service the scheduler refused, tried again.
+        pub service_lots_refused: u64,
+        /// The entries of its dated queue.
+        pub dated_entries: u32,
+        /// What its next step waits for: `at` a real instant, `now`, `next_image`,
+        /// `next_beat`.
+        #[reflect(trusted)]
+        pub due: String,
+        /// The real instant its next step is due, when it is due at one, in nanoseconds.
+        pub due_at_ns: Option<u64>,
+    }
+
+    impl TrackEntry {
+        fn of(record: &TrackRecord) -> Self {
+            Self {
+                track: u32::from(record.track),
+                name: name_of(record.name).to_owned(),
+                role: record.role.as_str().to_owned(),
+                authority: record.authority.map(u32::from),
+                group: record.group.map(u32::from),
+                state: record.state.as_str().to_owned(),
+                state_tick: record.state_tick,
+                wakes_at: record.wakes_at,
+                next_tick: record.next_tick,
+                sim_time_ns: record.sim_ns,
+                rate: rate_text(record.rate_num, record.rate_den),
+                step_mode: step_mode_text(record.step_mode).to_owned(),
+                clock_mode: clock_mode_text(record.clock_mode).to_owned(),
+                time_scale: f64::from_bits(record.speed_bits),
+                max_ticks_per_job: record.max_ticks_per_job,
+                max_backlog_ticks: record.max_backlog_ticks,
+                max_pending_ticks: record.max_pending_ticks,
+                lockstep_substeps: record.lockstep_substeps,
+                drops: record.drops,
+                dropped_ticks: record.dropped_ticks,
+                dropped_ns: record.dropped_ns,
+                steps_played: record.steps_played,
+                steps_slept: record.steps_slept,
+                sleeps_held: record.sleeps_held,
+                pipeline_slots_asked: record.slots_asked,
+                pipeline_slots: record.slots,
+                in_flight: record.in_flight,
+                step_lots: record.step_lots,
+                service_lots: record.service_lots,
+                step_lots_refused: record.step_lots_refused,
+                service_lots_refused: record.service_lots_refused,
+                dated_entries: record.dated,
+                due: record.due.as_str().to_owned(),
+                due_at_ns: record.due_at,
+            }
+        }
+    }
+
+    /// The external source that drives the loop.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.source_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SourceEntry {
+        /// What it is: `test`, `genlock`, `timecode`, `ptp`, `xr_runtime` or `audio`.
+        #[reflect(trusted)]
+        pub kind: String,
+        /// The rate of its beats.
+        #[reflect(trusted)]
+        pub rate: String,
+        /// Whether it is lost: the tracks it drove run in real time.
+        pub lost: bool,
+        /// The beats it sent.
+        pub beats: u64,
+        /// The times it was lost (`frame.clock_source_lost`).
+        pub losses: u64,
+        /// The times it came back (`frame.clock_source_restored`).
+        pub restorations: u64,
+    }
+
+    /// The conductor, as `frame.status` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.conductor_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ConductorEntry {
+        /// The instant of its last cycle, in nanoseconds.
+        pub now_ns: u64,
+        /// The instant it sleeps until, in nanoseconds; none: until something wakes it.
+        pub deadline_ns: Option<u64>,
+        /// Its cycles.
+        pub cycles: u64,
+        /// Its wakes at a deadline.
+        pub wakes_at_deadline: u64,
+        /// Its wakes before a deadline, by a lot that came back or a command.
+        pub wakes_woken: u64,
+        /// The lots in flight.
+        pub in_flight: u64,
+        /// The lots of steps the scheduler refused, tried again (`frame.run_refused`).
+        pub step_lots_refused: u64,
+        /// The lots of service the scheduler refused, tried again.
+        pub service_lots_refused: u64,
+        /// The images the scheduler refused, tried again.
+        pub image_lots_refused: u64,
+        /// The lots of steps that failed (`frame.stage_failed`): their track paused.
+        pub step_lots_failed: u64,
+        /// The lots of service that failed: their track paused.
+        pub service_lots_failed: u64,
+        /// The images that failed.
+        pub image_lots_failed: u64,
+        /// The cycles the main track's lot of service was held back by a mailbox
+        /// (`frame.settings.held_back`).
+        pub settings_held_back: u64,
+        /// The lots of no step launched for a paused track with settings to apply.
+        pub settings_only_lots: u64,
+        /// The sleeping tracks woken by settings.
+        pub woken_by_settings: u64,
+        /// The lots that found no slot of their track to write in.
+        pub slot_blocked: u64,
+        /// The lots held back by `frame.pipeline.max_pending_ticks`.
+        pub pending_blocked: u64,
+        /// The graphs of service the scheduler refused to install.
+        pub service_graphs_refused: u64,
+        /// The main track, if any.
+        pub main_track: Option<u32>,
+        /// The output stage that sets the phase of the simulation, if any.
+        pub phase_master: Option<u32>,
+        /// Whether `frame.output.phase_master` named no stage and the loop took `main`, or
+        /// the first stage (`frame.phase_master_fallback`).
+        pub phase_master_fallback: bool,
+        /// The lateness of its wakes at the 99th centile, in nanoseconds.
+        pub wait_p99_ns: u64,
+        /// The lateness of its wakes at the 99.9th centile, in nanoseconds.
+        pub wait_p999_ns: u64,
+        /// How it waits: `park`, `park_then_spin`, `helper_sleep` or `futex_deadline`.
+        #[reflect(trusted)]
+        pub wait_method: String,
+        /// The wakes at a deadline its precision is measured on.
+        pub wait_samples: u32,
+        /// The period of an image it aims at, in nanoseconds, if any.
+        pub frame_period_ns: Option<u64>,
+        /// The external source that drives the loop, if one does.
+        pub clock_source: Option<SourceEntry>,
+        /// The drains of the journal refused at rest, in the process: each woke the loop.
+        pub drains_refused: u64,
+        /// The swaps of the game code done.
+        pub swaps: u64,
+        /// The swaps of the game code that failed.
+        pub swaps_failed: u64,
+        /// The swaps whose pause or photo passed its cap (`frame.reload_overran`).
+        pub swaps_overran: u64,
+    }
+
+    impl ConductorEntry {
+        fn of(record: &ConductorRecord) -> Self {
+            Self {
+                now_ns: record.now,
+                deadline_ns: record.deadline,
+                cycles: record.cycles,
+                wakes_at_deadline: record.wakes_at_deadline,
+                wakes_woken: record.wakes_woken,
+                in_flight: record.in_flight,
+                step_lots_refused: of_kind(&record.run_refused, LotKind::Step),
+                service_lots_refused: of_kind(&record.run_refused, LotKind::Service),
+                image_lots_refused: of_kind(&record.run_refused, LotKind::Image),
+                step_lots_failed: of_kind(&record.stage_failed, LotKind::Step),
+                service_lots_failed: of_kind(&record.stage_failed, LotKind::Service),
+                image_lots_failed: of_kind(&record.stage_failed, LotKind::Image),
+                settings_held_back: record.settings_held_back,
+                settings_only_lots: record.settings_only_lots,
+                woken_by_settings: record.woken_by_settings,
+                slot_blocked: record.slot_blocked,
+                pending_blocked: record.pending_blocked,
+                service_graphs_refused: record.service_graphs_refused,
+                main_track: record.main_track.map(u32::from),
+                phase_master: record.phase_master.map(u32::from),
+                phase_master_fallback: record.master_fell_back,
+                wait_p99_ns: record.wait_p99_ns,
+                wait_p999_ns: record.wait_p999_ns,
+                wait_method: wait_method_text(record.wait_method).to_owned(),
+                wait_samples: record.wait_samples,
+                frame_period_ns: record.frame_period_ns,
+                clock_source: record.source.map(|kind| SourceEntry {
+                    kind: source_kind_text(kind).to_owned(),
+                    rate: rate_text(record.source_num, record.source_den),
+                    lost: record.source_lost,
+                    beats: record.source_beats,
+                    losses: record.source_losses,
+                    restorations: record.source_restorations,
+                }),
+                drains_refused: record.drains_refused,
+                swaps: record.swaps,
+                swaps_failed: record.swaps_failed,
+                swaps_overran: record.swaps_overran,
+            }
+        }
+    }
+
+    /// One output stage, as `frame.status` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.output_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct OutputEntry {
+        /// Its number.
+        pub output: u32,
+        /// Whether it sets the phase of the simulation.
+        pub phase_master: bool,
+        /// Its images launched.
+        pub images: u64,
+        /// Its images the scheduler refused, tried again.
+        pub images_refused: u64,
+        /// The steps it skipped to show newer ones (`frame.output.steps_skipped`).
+        pub steps_skipped: u64,
+        /// The time of its last image on the processor, in nanoseconds.
+        pub cpu_ns: u64,
+        /// The time of its last image on the graphics card, when the stage reported it.
+        pub gpu_ns: Option<u64>,
+        /// The time between the starts of its last two images, in nanoseconds.
+        pub period_ns: u64,
+    }
+
+    impl OutputEntry {
+        fn of(record: &OutputRecord) -> Self {
+            Self {
+                output: u32::from(record.output),
+                phase_master: record.master,
+                images: record.images,
+                images_refused: record.images_refused,
+                steps_skipped: record.steps_skipped,
+                cpu_ns: record.cpu_ns,
+                gpu_ns: record.gpu_ns,
+                period_ns: record.period_ns,
+            }
+        }
+    }
+
+    /// The arguments of `frame.status`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.status_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct StatusArgs {
+        /// Only this track, by its number or its name; every track when absent.
+        #[reflect(length(1..=64))]
+        pub track: Option<String>,
+    }
+
+    /// What `frame.status` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.status_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct FrameStatus {
+        /// The conductor.
+        pub conductor: ConductorEntry,
+        /// The tracks, in the order of their numbers.
+        pub tracks: Vec<TrackEntry>,
+        /// The output stages, in the order of their numbers.
+        pub outputs: Vec<OutputEntry>,
+    }
+
+    /// State of the frame loop: each track, each output stage, and the conductor.
+    ///
+    /// Per track: its role and group, whether it plays and since which step, its next step and
+    /// simulated time, rate, step mode, clock mode and speed, the limits of its catching up in
+    /// effect, the time it dropped, the steps it played and slept, the slots of its ring asked
+    /// and in effect, its lots, and when its next step is due. Per stage: its images, the steps
+    /// it skipped, the load of its last image. The conductor: its cycles and wakes, the lots it
+    /// had refused or failed, what held back its service, the main track, the phase master
+    /// and whether its name fell back, the precision of its wait, the external source, and the
+    /// swaps of the game code. Read as the last cycle of the conductor left it.
+    #[command(
+        name = "frame.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_TRACK),
+        example(args = "{}"),
+    )]
+    fn frame_status(args: &StatusArgs, ctx: &ObserveCtx<'_>) -> Result<FrameStatus, CommandError> {
+        let reader = reader_of(ctx)?;
+        let conductor = conductor_of(&reader)?;
+        let mut tracks = Vec::new();
+        match args.track.as_deref() {
+            Some(text) => tracks.push(TrackEntry::of(&find_track(&reader, text)?)),
+            None => reader.tracks(|record| tracks.push(TrackEntry::of(&record))),
+        }
+        let mut outputs = Vec::new();
+        reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
+        Ok(FrameStatus {
+            conductor: ConductorEntry::of(&conductor),
+            tracks,
+            outputs,
+        })
+    }
+
+    /// One track, as `frame.track.list` gives it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_list_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TrackListEntry {
+        /// Its number.
+        pub track: u32,
+        /// Its name.
+        #[reflect(untrusted)]
+        pub name: String,
+        /// Its role: `authority`, `mirror`, `predicting` or `view`.
+        #[reflect(trusted)]
+        pub role: String,
+        /// The group it pauses and resumes with, if any.
+        pub group: Option<u32>,
+        /// Whether it plays: `awake`, `asleep` or `paused`.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Its next step.
+        pub next_tick: u64,
+        /// Its rate, steps per second.
+        #[reflect(trusted)]
+        pub rate: String,
+    }
+
+    /// What `frame.track.list` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.track_list_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TrackList {
+        /// The tracks, in the order of their numbers.
+        pub tracks: Vec<TrackListEntry>,
+    }
+
+    /// Tracks of the frame loop: number, name, role, group, state, next step, rate.
+    ///
+    /// The number or the name of a track is what the other commands `frame.*` take.
+    #[command(
+        name = "frame.track.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn frame_track_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<TrackList, CommandError> {
+        let reader = reader_of(ctx)?;
+        conductor_of(&reader)?;
+        let mut tracks = Vec::new();
+        reader.tracks(|record| {
+            tracks.push(TrackListEntry {
+                track: u32::from(record.track),
+                name: name_of(record.name).to_owned(),
+                role: record.role.as_str().to_owned(),
+                group: record.group.map(u32::from),
+                state: record.state.as_str().to_owned(),
+                next_tick: record.next_tick,
+                rate: rate_text(record.rate_num, record.rate_den),
+            });
+        });
+        Ok(TrackList { tracks })
+    }
+
+    /// The arguments of `frame.track.describe`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.track_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct TrackArgs {
+        /// The track, by its number or its name, as `frame.track.list` gives them.
+        #[reflect(length(1..=64))]
+        pub track: String,
+    }
+
+    /// One track: its settings in effect, its slots, its dated queue and its counters.
+    ///
+    /// What `frame.status` says of the track, read as the last cycle of the conductor left it.
+    #[command(
+        name = "frame.track.describe",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_TRACK),
+        example(args = "{\"track\":\"0\"}"),
+    )]
+    fn frame_track_describe(
+        args: &TrackArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<TrackEntry, CommandError> {
+        let reader = reader_of(ctx)?;
+        conductor_of(&reader)?;
+        Ok(TrackEntry::of(&find_track(&reader, &args.track)?))
+    }
+}
