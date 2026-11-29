@@ -43,6 +43,24 @@ t3dd_base::error_code!(
     /// No module of the engine has this name.
     pub UNKNOWN = "module.unknown"
 );
+t3dd_base::error_code!(
+    /// A preparation ended without giving its outcome — it was dropped, or its scheduler
+    /// stopped: the module stays off, and what it opened is closed.
+    pub PREPARE_INTERRUPTED = "module.prepare_interrupted"
+);
+t3dd_base::error_code!(
+    /// A module declares it gives a fact the engine does not know (`KNOWN_FACTS`).
+    pub FACT_UNKNOWN = "module.fact_unknown"
+);
+t3dd_base::error_code!(
+    /// A module declares it gives a fact whose provider is another: the error names both.
+    pub FACT_NOT_ITS_OWN = "module.fact_not_its_own"
+);
+
+t3dd_base::error_code!(
+    /// A module publishes a fact it did not declare it gives.
+    pub FACT_NOT_DECLARED = "module.fact_not_declared"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -55,4 +73,8 @@ pub static ALL: &[&ErrorCode] = &[
     &REQUIRED,
     &ABSENT,
     &UNKNOWN,
+    &PREPARE_INTERRUPTED,
+    &FACT_UNKNOWN,
+    &FACT_NOT_ITS_OWN,
+    &FACT_NOT_DECLARED,
 ];

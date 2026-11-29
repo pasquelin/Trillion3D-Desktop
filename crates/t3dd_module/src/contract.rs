@@ -9,16 +9,20 @@
 //!   builds its tables, and gives back its own prepared value; the modules of one rank prepare
 //!   at once, none sees another's.
 //! - `install` runs at node S3 of the service lot, in the order of the sort: it places in the
-//!   world what `prepare` built, and writes its own `StartOutput`; it opens nothing of the
-//!   scheduler (it runs on the workers of the frame).
-//! - `trim`, `settings_changed` and `stop` run in the service lot too, on what the module owns.
+//!   world what `prepare` built, and writes its own `StartOutput`.
+//! - `trim`, `settings_changed`, `facts_changed` and `stop` run in the service lot too, on what
+//!   the module owns.
+//!
+//! What a module opens of the scheduler goes through its `ModuleOpener`, and the facts it
+//! gives through its `FactOutbox`: both given at its preparation, kept by the module, used
+//! anywhere out of a step.
 //!
 //! Each crate of a module exposes `pub static MODULE`, whose type implements
 //! `ModuleDefinition`; the generated list of the game names it `&<crate>::MODULE`.
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName};
-use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_settings::{FactSet, FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::declarations::ModuleDeclarations;
 use crate::fingerprint::LoadFingerprint;
@@ -109,12 +113,14 @@ pub trait ModuleDefinition: Send + Sync {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError>;
 
     /// Prepares what is long and needs no world: reads its files, decodes, reserves, builds
-    /// its tables. Runs as a work of the background, on what was moved into it; never sees
-    /// the world, never writes a registry.
+    /// its tables, opens its threads and timers (`PrepareContext::opener`), publishes the facts
+    /// it found (`PrepareContext::facts_out`). Runs as a work of the background, on what was
+    /// moved into it; never sees the world, never writes a registry.
     ///
     /// # Errors
     ///
-    /// The preparation failed: what it built is dropped, the module stays off.
+    /// The preparation failed: what it built is dropped, what it opened is closed and the
+    /// facts it gives go absent; the module stays off.
     fn prepare(
         &self,
         context: &mut PrepareContext<'_>,
@@ -125,7 +131,8 @@ pub trait ModuleDefinition: Send + Sync {
 pub trait PreparedModule: Send {
     /// Places in the world what the preparation built, and writes in `output` what it
     /// registers (the resources it placed): at node S3 of the service lot, within its share of
-    /// the lot. Its systems are those it declared; they run once it is installed.
+    /// the lot. Its systems are those it declared; they enter the graphs of the steps while it
+    /// is asked on, and run once it is installed.
     ///
     /// # Errors
     ///
@@ -140,7 +147,7 @@ pub trait PreparedModule: Send {
 /// A module installed and running.
 pub trait RunningModule: Send {
     /// Gives back what it keeps in reserve, within `scope`: only what it owns, never the
-    /// world. A trim left unfinished says so in `report` and goes on at the next service.
+    /// world.
     fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);
 
     /// A set of its settings changed (`changed` marks the fields): called at node S3 only
@@ -155,8 +162,23 @@ pub trait RunningModule: Send {
         let _ = (set, changed, values, ctx);
     }
 
-    /// Gives back everything `prepare` and `install` took. What it leaves, the host removes
-    /// itself and says (`module.stop_left_over`).
+    /// Facts it reads (`ModuleDeclarations::reads_fact`) changed: `changed` names them, `facts`
+    /// holds every fact as the registry has it now. Called at node S3 of the main track, after
+    /// `settings_changed`, only when one of the facts it reads changed.
+    fn facts_changed(
+        &mut self,
+        changed: &[&'static str],
+        facts: &FactSet,
+        ctx: &mut ServiceContext<'_>,
+    ) {
+        let _ = (changed, facts, ctx);
+    }
+
+    /// Gives back everything `prepare` and `install` took: its resources, and it asks its own
+    /// threads to stop and disarms its timers. What it leaves, the host closes itself and says
+    /// (`module.stop_left_over`): a resource still in the world, a timer still armed, a thread
+    /// nobody asked to stop; a thread asked that still runs past `module.thread_stop_grace_ms`
+    /// is said once. The host never waits for a thread.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
 }
 

@@ -41,6 +41,8 @@ pub struct ModuleDeclarations {
     channels: Vec<DeclaredChannel>,
     systems: Vec<&'static SystemDecl>,
     families: Vec<SystemFamily>,
+    facts: Vec<&'static str>,
+    read_facts: Vec<&'static str>,
 }
 
 impl ModuleDeclarations {
@@ -95,8 +97,10 @@ impl ModuleDeclarations {
     }
 
     /// A system the module adds to the graphs of the steps, in the order of its declaration:
-    /// every system it may ever run — a module of several variants declares the systems of
-    /// each. They enter the graphs compiled for the modules on, and run once it is installed.
+    /// a node of the graph of the steps, planned at each step, while the module is on. A part
+    /// that serves only on some machines or under some settings goes in another module, which
+    /// requires this one and which the project switches on or not: what does not serve is in no
+    /// graph.
     pub fn system(&mut self, decl: &'static SystemDecl) {
         self.systems.push(decl);
     }
@@ -104,6 +108,18 @@ impl ModuleDeclarations {
     /// A family of the module's systems, with its cadence and its budget by default.
     pub fn family(&mut self, family: SystemFamily) {
         self.families.push(family);
+    }
+
+    /// A fact the module gives, or a family of facts (`prefix.*`): each listed in the facts the
+    /// engine knows with this module as provider. It publishes them through its `FactOutbox`.
+    pub fn fact(&mut self, name: &'static str) {
+        self.facts.push(name);
+    }
+
+    /// A fact, or a family of facts (`prefix.*`), the module wants to be told of while it runs
+    /// (`RunningModule::facts_changed`).
+    pub fn reads_fact(&mut self, name: &'static str) {
+        self.read_facts.push(name);
     }
 
     /// The sets of commands, in the order declared.
@@ -141,9 +157,19 @@ impl ModuleDeclarations {
         &self.families
     }
 
+    /// The facts and families of facts it gives, in the order declared.
+    pub fn facts(&self) -> &[&'static str] {
+        &self.facts
+    }
+
+    /// The facts and families of facts it reads, in the order declared.
+    pub fn read_facts(&self) -> &[&'static str] {
+        &self.read_facts
+    }
+
     /// Whether `other` declares the same things, in the same order: the same sets (the same
-    /// statics), accounts, channels, systems and families. What a replayed `declare` must
-    /// give.
+    /// statics), accounts, channels, systems, families and facts given and read. What a
+    /// replayed `declare` must give.
     pub fn same_as(&self, other: &Self) -> bool {
         same_statics(&self.commands, &other.commands)
             && same_statics(&self.settings, &other.settings)
@@ -151,6 +177,8 @@ impl ModuleDeclarations {
             && self.accounts == other.accounts
             && self.channels == other.channels
             && same_statics(&self.systems, &other.systems)
+            && self.facts == other.facts
+            && self.read_facts == other.read_facts
             && self.families.len() == other.families.len()
             && self
                 .families

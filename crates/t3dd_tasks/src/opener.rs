@@ -6,9 +6,13 @@
 //! Each opening calls the very function `Scheduler` calls, so it refuses with the same errors.
 //! A thread or a timer may be opened for a module: the tables of the scheduler then note the
 //! module, and `close_owned` closes, after the stop of that module, what it still holds.
-//! Its cost: one clone of a reference count when it is handed out; nothing else.
+//! It holds the shared state of the scheduler weakly: a work of the background that keeps it —
+//! a preparation still queued in the scheduler's own tables — never keeps the scheduler alive,
+//! and once the scheduler is gone every opening is refused with `task.stopping`.
+//! Its cost: one clone of a weak count when it is handed out; at each opening, one upgrade of
+//! that count, off the frame.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use t3dd_base::{ModuleName, NanoDuration};
 
@@ -33,17 +37,24 @@ pub struct OwnedReport {
 }
 
 /// Opens, off the frame, what a background work keeps (`Scheduler::task_opener`): it holds the
-/// shared state of the scheduler, never the scheduler itself, so it never keeps the workers
-/// going; once the scheduler stops, every opening is refused with `task.stopping`.
+/// shared state of the scheduler weakly, so it keeps neither the workers going nor the state
+/// alive; once the scheduler stops, every opening is refused with `task.stopping`.
 #[derive(Clone)]
 pub struct TaskOpener {
-    shared: Arc<Shared>,
+    shared: Weak<Shared>,
 }
 
 impl TaskOpener {
     /// The opener over `shared`.
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        Self { shared }
+    pub(crate) fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::downgrade(shared),
+        }
+    }
+
+    /// The shared state, while the scheduler lives.
+    fn shared(&self) -> Result<Arc<Shared>, TaskError> {
+        self.shared.upgrade().ok_or(TaskError::Stopping)
     }
 
     /// Opens a lane, as `Scheduler::open_lane`: it allocates the queue of the lane.
@@ -52,7 +63,7 @@ impl TaskOpener {
     ///
     /// `task.lane_table_full`, `task.stopping`.
     pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
-        crate::lane::open_lane(&self.shared, spec)
+        crate::lane::open_lane(&self.shared()?, spec)
     }
 
     /// Starts a dedicated thread through the provider, as `Scheduler::spawn_dedicated`.
@@ -65,7 +76,7 @@ impl TaskOpener {
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated(&self.shared, spec, body)
+        crate::threads::spawn_dedicated(&self.shared()?, spec, body)
     }
 
     /// Starts a dedicated thread for the module `module`, as `spawn_dedicated`: the list of the
@@ -80,7 +91,7 @@ impl TaskOpener {
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated_for(&self.shared, Some(module), spec, body)
+        crate::threads::spawn_dedicated_for(&self.shared()?, Some(module), spec, body)
     }
 
     /// Posts a task of fixed payload from a thread that does not participate, as
@@ -96,7 +107,7 @@ impl TaskOpener {
         band: Band,
     ) -> Result<(), TaskError> {
         post(
-            &self.shared,
+            &*self.shared()?,
             PooledTask::Fixed { kind, payload },
             band,
             TaskTraits::default(),
@@ -111,19 +122,23 @@ impl TaskOpener {
     ///
     /// `task.timer_table_full`, `task.timer_period_invalid`, `task.stopping`.
     pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
-        crate::timer::arm_timer(&self.shared, spec, None)
+        crate::timer::arm_timer(&*self.shared()?, spec, None)
     }
 
     /// Disarms a timer, as `Scheduler::disarm_timer`: after the return no departure begins; one
     /// that runs ends. Whether it was armed.
     pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
-        crate::timer::disarm_timer(&self.shared, timer, None)
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| crate::timer::disarm_timer(&shared, timer, None))
     }
 
     /// Changes the period of a timer, from its next due on, as `Scheduler::retime_timer`.
     /// Whether it is armed; a period of zero is refused.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
-        crate::timer::retime_timer(&self.shared, timer, period, None)
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| crate::timer::retime_timer(&shared, timer, period, None))
     }
 
     /// Closes what the module `module` still holds, after its stop: every timer of its name
@@ -132,11 +147,14 @@ impl TaskOpener {
     /// `report`, which this call adds to. It never waits for a thread. Off the frame: one walk
     /// of the timers (atomic reads) and one of the threads, under the lock of their list.
     pub fn close_owned(&self, module: ModuleName, report: &mut OwnedReport) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
         report.timers_disarmed = report
             .timers_disarmed
-            .saturating_add(crate::timer::close_owned_timers(&self.shared, module));
+            .saturating_add(crate::timer::close_owned_timers(&shared, module));
         crate::threads::close_owned_threads(
-            &self.shared,
+            &shared,
             module,
             &mut report.threads_asked,
             &mut report.still_running,
@@ -312,6 +330,9 @@ mod tests {
         assert!(matches!(timer_after, Err(TaskError::Stopping)));
         let fixed_after = opener.spawn_fixed(&MARK_FIXED, TaskPayload([0; 4]), Band::Deferred);
         assert!(matches!(fixed_after, Err(TaskError::Stopping)));
+        let mut report = crate::OwnedReport::default();
+        opener.close_owned(ModuleName("test"), &mut report);
+        assert_eq!((report.timers_disarmed, report.threads_asked), (0, 0));
         Ok(())
     }
 }

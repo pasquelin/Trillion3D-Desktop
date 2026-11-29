@@ -260,9 +260,6 @@ pub(crate) fn most_dedicated_threads() -> usize {
     usize::try_from(most).unwrap_or(usize::MAX)
 }
 
-/// The word of a place no stop was asked for: no generation reaches it.
-const NO_STOP: u64 = u64::MAX;
-
 /// A thread listed: its record, and the module that opened it, when one did.
 struct Listed {
     record: ThreadRecord,
@@ -273,8 +270,9 @@ struct Listed {
 /// ordinary lock, which serves only off the frame — a thread that starts, changes class or
 /// place, or ends; the commands that read it. Whether a dedicated thread was asked to stop,
 /// and whether it ended, are atomics of its place, read without the lock. The word of the
-/// stop holds the generation it was asked for: a stop asked for a thread that ended never
-/// reaches the thread that takes its place.
+/// stop holds one more than the latest generation a stop was asked for, kept by a maximum: a
+/// stop asked late for a thread that ended neither reaches the thread that takes its place
+/// nor erases a stop asked for it.
 pub(crate) struct ThreadRegistry {
     records: Mutex<Box<[Option<Listed>]>>,
     stops: Box<[AtomicU64]>,
@@ -288,7 +286,7 @@ impl ThreadRegistry {
     pub(crate) fn new(places: usize) -> Self {
         Self {
             records: Mutex::new((0..places).map(|_| None).collect()),
-            stops: (0..places).map(|_| AtomicU64::new(NO_STOP)).collect(),
+            stops: (0..places).map(|_| AtomicU64::new(0)).collect(),
             generations: (0..places).map(|_| AtomicU64::new(0)).collect(),
         }
     }
@@ -313,9 +311,6 @@ impl ThreadRegistry {
                 places: "the threads of the scheduler (`task.threads.per_place`)",
             })?;
         *place = Some(Listed { record, owner });
-        if let Some(stop) = self.stops.get(at) {
-            stop.store(NO_STOP, Ordering::Release);
-        }
         Ok(Enlisted {
             at,
             generation: self
@@ -345,15 +340,15 @@ impl ThreadRegistry {
     /// same place does not read it.
     pub(crate) fn ask_stop(&self, enlisted: Enlisted) {
         if let Some(stop) = self.stops.get(enlisted.at) {
-            stop.store(enlisted.generation, Ordering::Release);
+            stop.fetch_max(enlisted.generation.saturating_add(1), Ordering::AcqRel);
         }
     }
 
     /// Whether the thread enlisted as `enlisted` was asked to stop.
     pub(crate) fn stop_asked(&self, enlisted: Enlisted) -> bool {
-        self.stops
-            .get(enlisted.at)
-            .is_none_or(|stop| stop.load(Ordering::Acquire) == enlisted.generation)
+        self.stops.get(enlisted.at).is_none_or(|stop| {
+            stop.load(Ordering::Acquire) == enlisted.generation.saturating_add(1)
+        })
     }
 
     /// Calls `each` under the lock for every thread still listed of the module `owner`, as it

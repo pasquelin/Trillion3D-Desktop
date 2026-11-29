@@ -8,13 +8,14 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, Nanos};
 use t3dd_settings::FieldBits;
 use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::{JobSpawner, JobTraits};
+use t3dd_tasks::{JobSpawner, JobTraits, TaskOpener};
 
 use super::board::StateByte;
 use super::history::{ChangeCause, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::{ModuleHost, Phase, step_failed};
 use crate::contract::ServiceContext;
+use crate::opener::ModuleOpener;
 use crate::output::{LeftOver, StartOutput, StopContext};
 use crate::prepare::PrepareInputs;
 
@@ -58,10 +59,12 @@ impl ModuleHost {
     pub fn prepare_all(
         &mut self,
         spawner: &JobSpawner,
+        opener: &TaskOpener,
         initially_on: &dyn Fn(ModuleName) -> bool,
         inputs: &mut dyn FnMut(ModuleName) -> PrepareInputs,
     ) -> Result<(), EngineError> {
         self.spawner = Some(spawner.clone());
+        self.opener = Some(opener.clone());
         // Whoever waits is woken by each outcome; a host prepares once at its start.
         let _ = self.outcomes.waiter.set(std::thread::current());
         let wanted = self.with_requirements(initially_on);
@@ -353,7 +356,7 @@ impl ModuleHost {
     fn post(&mut self, place: usize, inputs: PrepareInputs) -> Result<(), EngineError> {
         let module = &mut self.modules[place];
         let name = module.present.name;
-        let Some(spawner) = &self.spawner else {
+        let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
             return Err(step_failed(
                 "prepare",
                 name,
@@ -363,13 +366,16 @@ impl ModuleHost {
                 ),
             ));
         };
-        let job = PrepareJob {
+        let job = PrepareJob::new(
             place,
-            present: module.present,
+            module.present,
             inputs,
-            outcomes: Arc::clone(&self.outcomes),
-            clock: self.clock,
-        };
+            (
+                ModuleOpener::new(opener.clone(), name),
+                self.board.outbox(place, name),
+            ),
+            (Arc::clone(&self.outcomes), self.clock),
+        );
         // A preparation may read its files: it blocks in the system.
         let traits = JobTraits {
             priority: t3dd_command::JobPriority::Normal,

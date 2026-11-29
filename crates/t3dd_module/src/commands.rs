@@ -604,7 +604,7 @@ mod set {
     /// A module left something after its stop, which the host removed itself.
     ///
     /// Its place, the head of the hash of its name, the head of the hash of the kind
-    /// (`resources`) and the count.
+    /// (`resources`, `timer`, `thread_not_asked`, `thread_outlived_stop`) and the count.
     #[event_topic(name = "module.stop_left_over")]
     pub type StopLeftOver = ModuleEventWords;
 }

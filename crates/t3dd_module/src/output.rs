@@ -49,6 +49,7 @@ impl StartOutput {
     pub(crate) fn clear_left_over(&mut self, world: &mut World) -> LeftOver {
         let left = LeftOver {
             resources: self.resources.len(),
+            ..LeftOver::default()
         };
         for held in self.resources.drain(..) {
             (held.remove)(world);
@@ -57,32 +58,50 @@ impl StartOutput {
     }
 }
 
-/// What a module left after its `stop`, by kind: what the host had to remove itself.
+/// What a module left after its stop, by kind: what the host had to close itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct LeftOver {
     /// The resources left in the world.
     pub resources: usize,
+    /// The timers left armed, disarmed by the host.
+    pub timers: usize,
+    /// The threads left running that the module never asked to stop, asked by the host.
+    pub threads_not_asked: usize,
+    /// The threads asked to stop still running past `module.thread_stop_grace_ms`.
+    pub threads_outlived_stop: usize,
 }
 
 impl LeftOver {
     /// Whether the module left nothing.
     pub fn is_empty(&self) -> bool {
-        self.resources == 0
+        self.kinds().next().is_none()
     }
 
-    /// Both counts added.
+    /// The counts of both added, kind by kind.
     #[must_use]
     pub fn with(self, other: Self) -> Self {
         Self {
             resources: self.resources.saturating_add(other.resources),
+            timers: self.timers.saturating_add(other.timers),
+            threads_not_asked: self
+                .threads_not_asked
+                .saturating_add(other.threads_not_asked),
+            threads_outlived_stop: self
+                .threads_outlived_stop
+                .saturating_add(other.threads_outlived_stop),
         }
     }
 
     /// The kinds left, each with its count, in a fixed order.
     pub fn kinds(&self) -> impl Iterator<Item = (&'static str, usize)> {
-        [("resources", self.resources)]
-            .into_iter()
-            .filter(|(_, count)| *count > 0)
+        [
+            ("resources", self.resources),
+            ("timer", self.timers),
+            ("thread_not_asked", self.threads_not_asked),
+            ("thread_outlived_stop", self.threads_outlived_stop),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
     }
 }
 

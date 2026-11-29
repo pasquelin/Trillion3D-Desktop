@@ -189,7 +189,8 @@ fn thread_watch_reads_the_same_thread() {
 }
 
 /// A thread ends; another takes its place in the list; a stop asked late through the handle
-/// of the first is not read by the second.
+/// of the first is not read by the second, in either order: before the stop of the second, it
+/// does not stop it; after, it does not erase it.
 #[test]
 fn a_stop_asked_for_an_ended_thread_spares_its_successor() {
     within(|| -> Result<(), TaskError> {
@@ -208,6 +209,11 @@ fn a_stop_asked_for_an_ended_thread_spares_its_successor() {
         );
         assert!(!successor.is_finished());
         successor.request_stop();
+        first.request_stop();
+        assert!(
+            successor.watch().stop_requested(),
+            "a late stop of an ended thread erased the stop of the one in its place"
+        );
         assert!(ended(&successor));
         let _ = scheduler.stop();
         Ok(())

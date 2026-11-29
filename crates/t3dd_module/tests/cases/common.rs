@@ -321,9 +321,12 @@ pub fn prepared_host(
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
     let mut host = ModuleHost::declare(present, DIRECTORY, values(), MonotonicClock::start())?;
-    host.prepare_all(&scheduler.job_spawner(), &|_| all_on, &mut |_| {
-        PrepareInputs::new(Arc::clone(commands), FactSet::default())
-    })?;
+    host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| all_on,
+        &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default()),
+    )?;
     host.attach_commands(Arc::clone(commands));
     Ok(host)
 }

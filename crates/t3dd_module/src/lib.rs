@@ -11,6 +11,9 @@
 //!   it ([`PresentModule`]).
 //! - [`declarations`]: what its step `declare` gives back.
 //! - [`prepare`]: what its step `prepare` reads.
+//! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
+//! - [`facts`]: the facts it gives, published through its outbox.
+//! - [`settings`]: the settings of the host of the modules.
 //! - [`output`]: what its installation registers, and what its stop gives back.
 //! - [`fingerprint`]: its load fingerprint, checked before a module is loaded in another's
 //!   place.
@@ -26,12 +29,15 @@ pub mod codes;
 pub mod commands;
 pub mod contract;
 pub mod declarations;
+pub mod facts;
 pub mod fingerprint;
 pub mod host;
+pub mod opener;
 mod order;
 pub mod output;
 pub mod prepare;
 pub mod service;
+pub mod settings;
 pub mod state;
 
 pub use contract::{
@@ -39,12 +45,15 @@ pub use contract::{
     ServiceContext,
 };
 pub use declarations::{DeclaredAccount, DeclaredChannel, ModuleDeclarations};
+pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
     ChangeCause, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues, RecordedState, ServeLent,
     ServeReport, Switch,
 };
+pub use opener::ModuleOpener;
 pub use output::{HeldResource, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use service::{ModuleServiceNode, ModuleTrimNode};
+pub use settings::ModuleStateSettings;
 pub use state::ModuleState;

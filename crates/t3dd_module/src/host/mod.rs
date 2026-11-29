@@ -28,7 +28,7 @@ use t3dd_command::Registry;
 use t3dd_frame::family::Families;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::DeclaredKey;
-use t3dd_tasks::{JobSpawner, ModulePresence};
+use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener};
 
 pub use board::{ModuleBoard, Switch};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
@@ -87,6 +87,8 @@ pub struct ModuleHost {
     clock: MonotonicClock,
     /// What posts the preparations, given at the start.
     spawner: Option<JobSpawner>,
+    /// What opens, for each module, its threads and timers, given at the start.
+    opener: Option<TaskOpener>,
     /// The frozen registry of the commands, once attached: what a preparation reads, and where
     /// the changes of state are said.
     commands: Option<Arc<Registry>>,
@@ -150,6 +152,7 @@ impl ModuleHost {
                     module.rank,
                     (module.requires.clone(), required_by),
                     DeclaredNames::of(&hosted.declarations),
+                    hosted.declarations.facts().to_vec(),
                 )
             })
             .collect();
@@ -169,6 +172,7 @@ impl ModuleHost {
             values,
             clock,
             spawner: None,
+            opener: None,
             commands: None,
         })
     }
@@ -326,6 +330,42 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         for family in declared.families() {
             note("family", family.name.as_str(), name)?;
         }
+        // Each fact names one provider and the names of the modules differ: two modules that
+        // pass this check never give the same fact.
+        for fact in declared.facts() {
+            check_fact(fact, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a fact `module` declares it gives that the engine does not know, or whose provider
+/// is another.
+fn check_fact(fact: &str, module: ModuleName) -> Result<(), EngineError> {
+    let Some(known) = t3dd_settings::KNOWN_FACTS
+        .iter()
+        .find(|known| known.name == fact)
+    else {
+        return Err(EngineError::new(
+            codes::FACT_UNKNOWN,
+            t3dd_base::message!(
+                "the module {module} declares it gives the fact {fact}, which the engine does not know",
+                module = module.0,
+                fact = fact;
+                hint = "add the fact to the facts the engine knows, with this module as its provider"
+            ),
+        ));
+    };
+    if known.provider != module.0 {
+        return Err(EngineError::new(
+            codes::FACT_NOT_ITS_OWN,
+            t3dd_base::message!(
+                "the module {module} declares it gives the fact {fact}, whose provider is {provider}",
+                module = module.0,
+                fact = fact,
+                provider = known.provider
+            ),
+        ));
     }
     Ok(())
 }

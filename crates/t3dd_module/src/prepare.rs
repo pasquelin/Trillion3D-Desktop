@@ -1,14 +1,21 @@
-//! What a module's `prepare` is given (`docs/design/core.md` §3.7): reads of the frozen
-//! registry of the commands, of the facts and of its own settings; never the world.
+//! What a module's `prepare` is given (`docs/design/core.md` §3.7, §4): reads of the frozen
+//! registry of the commands, of the facts and of its own settings; the handle that opens its
+//! threads and timers, and the outbox of its facts; and, of the task it runs in, only its
+//! cancel, its yield, its progress and its scratch arena. Never the world.
 //!
 //! The preparation runs as a task of the background, which outlives any borrow of the caller:
 //! what it reads is moved into it once, when it is posted (`PrepareInputs`).
 
 use std::sync::Arc;
 
+use t3dd_alloc::TaskScratch;
 use t3dd_base::ModuleName;
 use t3dd_command::Registry;
 use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
+use t3dd_tasks::TaskContext;
+
+use crate::facts::FactOutbox;
+use crate::opener::ModuleOpener;
 
 /// What a preparation reads, moved into its task when it is posted: the frozen registry of
 /// the commands, the facts as they were, and the values of the module's settings as they were
@@ -46,16 +53,33 @@ impl core::fmt::Debug for PrepareInputs {
     }
 }
 
-/// What `prepare` receives: what it may read.
+/// What `prepare` receives: what it may read, what it opens and publishes through, and the
+/// little of its task it may use.
 pub struct PrepareContext<'a> {
     module: ModuleName,
     inputs: &'a PrepareInputs,
+    opener: &'a ModuleOpener,
+    facts_out: &'a FactOutbox,
+    task: &'a TaskContext<'a>,
 }
 
 impl<'a> PrepareContext<'a> {
-    /// The context of the preparation of `module`, from `inputs`.
-    pub(crate) fn new(module: ModuleName, inputs: &'a PrepareInputs) -> Self {
-        Self { module, inputs }
+    /// The context of the preparation of `module`, from `inputs`, opening through `opener`,
+    /// publishing through `facts_out`, in the task `task`.
+    pub(crate) fn new(
+        module: ModuleName,
+        inputs: &'a PrepareInputs,
+        handles: (&'a ModuleOpener, &'a FactOutbox),
+        task: &'a TaskContext<'a>,
+    ) -> Self {
+        let (opener, facts_out) = handles;
+        Self {
+            module,
+            inputs,
+            opener,
+            facts_out,
+            task,
+        }
     }
 
     /// The module prepared.
@@ -81,5 +105,36 @@ impl<'a> PrepareContext<'a> {
             .iter()
             .find(|copy| core::ptr::eq(copy.decl(), set))
             .map(|copy| &**copy)
+    }
+
+    /// What opens the module's threads, timers and lanes, under its name: clone it to keep it.
+    pub fn opener(&self) -> &ModuleOpener {
+        self.opener
+    }
+
+    /// What publishes the facts the module gives: clone it to keep it.
+    pub fn facts_out(&self) -> &FactOutbox {
+        self.facts_out
+    }
+
+    /// Whether the preparation was cancelled: it returns soon after, with an error.
+    pub fn is_cancelled(&self) -> bool {
+        self.task.is_cancelled()
+    }
+
+    /// Whether the preparation should give its worker back soon: work of the frame waits.
+    pub fn should_yield(&self) -> bool {
+        self.task.should_yield()
+    }
+
+    /// Says how far the preparation went (`ratio`, from 0 to 1) and at which stage.
+    pub fn publish_progress(&self, ratio: f32, stage: &'static str) {
+        self.task.publish_progress(ratio, stage);
+    }
+
+    /// The arena of the worker, lent for the time the preparation runs: what is allocated
+    /// there cannot outlive it.
+    pub fn scratch(&self) -> &TaskScratch<'a> {
+        self.task.scratch()
     }
 }

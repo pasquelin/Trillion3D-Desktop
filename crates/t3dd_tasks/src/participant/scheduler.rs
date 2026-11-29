@@ -1274,7 +1274,7 @@ impl Scheduler {
     /// dedicated threads, tasks of fixed payload, timers — handed to the works the owner of
     /// the scheduler chooses (the preparations of the modules).
     pub fn task_opener(&self) -> TaskOpener {
-        TaskOpener::new(Arc::clone(&self.shared))
+        TaskOpener::new(&self.shared)
     }
 
     /// The state of energy: at start and at each change of the facts

@@ -15,6 +15,7 @@ use super::history::ModuleChange;
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
+use crate::facts::{FactBoard, FactBox};
 use crate::state::ModuleState;
 
 /// The state of a module, as one byte: its place in `StateByte::ALL`.
@@ -97,6 +98,8 @@ pub(crate) struct BoardEntry {
     pub(crate) requires: Vec<usize>,
     pub(crate) required_by: Vec<usize>,
     pub(crate) declared: DeclaredNames,
+    /// The box of the facts it published and that wait.
+    pub(crate) facts: FactBox,
     state: AtomicU8,
     asked_on: AtomicBool,
     asked_by: AtomicU64,
@@ -104,12 +107,13 @@ pub(crate) struct BoardEntry {
 
 impl BoardEntry {
     /// A module off, asked off: `present`, of `rank`, which requires and is required by the
-    /// modules at the places given, and declares `declared`.
+    /// modules at the places given, declares `declared` and gives the facts `gives`.
     pub(crate) fn new(
         present: &'static PresentModule,
         rank: u32,
         links: (Vec<usize>, Vec<usize>),
         declared: DeclaredNames,
+        gives: Vec<&'static str>,
     ) -> Self {
         let (requires, required_by) = links;
         Self {
@@ -119,6 +123,7 @@ impl BoardEntry {
             requires,
             required_by,
             declared,
+            facts: FactBox::new(gives),
             state: AtomicU8::new(StateByte::Off as u8),
             asked_on: AtomicBool::new(false),
             asked_by: AtomicU64::new(0),
@@ -157,6 +162,8 @@ pub struct ModuleBoard {
     pub(crate) entries: Vec<BoardEntry>,
     waiting: AtomicBool,
     history: RingReader<ModuleChange>,
+    /// Whether a box of facts waits, and the wake of the conductor.
+    pub(crate) facts: FactBoard,
 }
 
 impl ModuleBoard {
@@ -172,6 +179,7 @@ impl ModuleBoard {
             entries,
             waiting: AtomicBool::new(false),
             history,
+            facts: FactBoard::default(),
         }
     }
 

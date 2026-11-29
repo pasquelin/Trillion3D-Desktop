@@ -2,5 +2,6 @@
 
 pub mod commands;
 pub mod common;
+pub mod facts;
 pub mod host;
 pub mod settings;

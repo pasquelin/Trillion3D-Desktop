@@ -244,7 +244,13 @@ fn module_restart_leaves_nothing() -> Outcome {
         switch_and_serve(&mut host, &mut ctx, "pulse", true)?;
     }
     let left = switch_and_serve(&mut host, &mut ctx, "leaky", false)?;
-    assert_eq!(left, LeftOver { resources: 1 });
+    assert_eq!(
+        left,
+        LeftOver {
+            resources: 1,
+            ..LeftOver::default()
+        }
+    );
     assert_eq!(RESTART_LOG.of(Step::Stop).len(), 101);
     // The pulse witness took its resource out itself at each stop; the host took the leaky
     // one's.
