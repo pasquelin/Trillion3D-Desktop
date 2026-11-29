@@ -79,8 +79,8 @@ fn asks_sooner(mut wake: WakeAt<'_>) {
 }
 
 /// The least deadline of a graph is the least of its own systems: neither one of another graph
-/// nor a system that asks none; it follows the systems as they run and ask again, and a graph
-/// never prepared has none.
+/// nor a system that asks none; it follows the systems as they run and ask again, a system that
+/// takes the rank of another takes its deadline away, and a graph never prepared has none.
 #[test]
 fn next_deadline_is_the_least_of_its_graph() -> Outcome {
     let mut world = TestWorld::new(&[], &[], &machine::rules())?;
@@ -106,6 +106,9 @@ fn next_deadline_is_the_least_of_its_graph() -> Outcome {
     track_step(&mut world, at(FAR))?;
     world.run(&ASKS_FAR)?;
     assert_eq!(world.next_deadline(GraphSlot::TESTS), None);
+    // A system run alone at the rank of another takes its place, and its deadline with it.
+    world.run_system_alone(&ASKS_NONE)?;
+    assert_eq!(world.next_deadline(GraphSlot::ALONE), None);
     Ok(())
 }
 

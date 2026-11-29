@@ -160,7 +160,7 @@ impl NodeWrites {
     ) -> Result<(), EcsError> {
         let table = self.graphs.get_mut(graph);
         table.clear();
-        Self::declare_all(table, nodes)
+        Self::declare_all(table, nodes, false)
     }
 
     /// Declares in the table of `graph` the types each of `nodes` writes and their deadlines,
@@ -170,18 +170,25 @@ impl NodeWrites {
         graph: GraphSlot,
         nodes: impl Iterator<Item = PreparedNode<'a>>,
     ) -> Result<(), EcsError> {
-        Self::declare_all(self.graphs.get_mut(graph), nodes)
+        Self::declare_all(self.graphs.get_mut(graph), nodes, true)
     }
 
-    /// Declares the types and the deadline of each of `nodes` in `table`.
+    /// Declares the types and the deadline of each of `nodes` in `table`; `kept`: the table
+    /// keeps the ranks declared before, whose deadlines a node of the same rank replaces.
     fn declare_all<'a>(
         table: &mut GraphWrites,
         nodes: impl Iterator<Item = PreparedNode<'a>>,
+        kept: bool,
     ) -> Result<(), EcsError> {
         for (rank, keys, deadline) in nodes {
             let rank = usize::try_from(rank.0).map_err(|_| EcsError::Full)?;
             table.declare(rank, keys)?;
-            table.set_deadline(rank, deadline);
+            if kept {
+                table.deadlines.retain(|&(held, _)| held != rank);
+            }
+            if let Some(cell) = deadline {
+                table.deadlines.push((rank, Arc::clone(cell)));
+            }
         }
         Ok(())
     }
@@ -235,15 +242,6 @@ impl GraphWrites {
             *span = (start, len);
         }
         Ok(())
-    }
-
-    /// The cell of the deadline of `rank` is `deadline`, in place of the one it had; `None` for
-    /// a node that asks none. Out of a step, when a graph is prepared.
-    fn set_deadline(&mut self, rank: usize, deadline: Option<&Arc<AtomicU64>>) {
-        self.deadlines.retain(|&(held, _)| held != rank);
-        if let Some(cell) = deadline {
-            self.deadlines.push((rank, Arc::clone(cell)));
-        }
     }
 
     /// Whether a type the node of rank `rank` writes was marked in `step`: one read per type.
