@@ -36,7 +36,7 @@ pub struct InputBaseSettings {
     #[reflect(range(125..=1_000_000), unit = "Hz")]
     #[setting(default = 16_000, machine = none,
               origin = "reasoning: two mice at 8 000 Hz",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the rings are reserved when the module starts"))]
     pub max_event_rate_hz: u32,
 
@@ -45,7 +45,7 @@ pub struct InputBaseSettings {
     #[reflect(range(10..=10_000), unit = "ms")]
     #[setting(default = 250, machine = none,
               origin = "to_measure: B6 bench/entree-haute-frequence; a step or an image frozen a quarter of a second loses no event",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the rings are reserved when the module starts"))]
     pub ring_span_ms: u32,
 
@@ -55,7 +55,7 @@ pub struct InputBaseSettings {
     #[reflect(range(RING_RECORDS_LEAST..=RING_RECORDS_MOST), unit = "count(records)")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule, the most rate over the span of a ring",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the rings are reserved when the module starts"))]
     pub ring_records: Option<u32>,
 
@@ -63,14 +63,14 @@ pub struct InputBaseSettings {
     #[reflect(range(256..=1_048_576), unit = "bytes")]
     #[setting(default = 4_096, machine = none,
               origin = "reasoning: several seconds of fast typing and one validation of an input method",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the text rings are reserved when the module starts"))]
     pub text_ring_bytes: u32,
 
     /// Whether an event takes the system's time where its path gives one.
     #[setting(default = OsTimestamp::Auto, machine = none,
               origin = "reasoning: the system's time where the path gives it, the receipt's otherwise",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub os_timestamp: OsTimestamp,
 
@@ -78,7 +78,7 @@ pub struct InputBaseSettings {
     #[reflect(range(100..=60_000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: one grouped event a second at most, not to drown the subscribers; the module reads its own, as it lives without the presentation in a host of tools",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub report_interval_ms: u32,
 
@@ -87,7 +87,7 @@ pub struct InputBaseSettings {
     #[reflect(range(1..=64), unit = "count(tries)")]
     #[setting(default = 4, machine = none,
               origin = "to_measure: B6 bench/entree-haute-frequence; a read that crosses four writes in a row gives the previous reading, so the read of the start of an image stays bounded even at 8 000 Hz",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub read_retries: u32,
 }
@@ -101,7 +101,7 @@ pub struct InputDevicesSettings {
     #[reflect(range(4..=4_096), unit = "count(devices)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: four local players, their devices, and adapted peripherals",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table and the board are reserved when the module starts"))]
     pub max: u16,
 }
@@ -115,7 +115,7 @@ pub struct InputTouchSettings {
     #[reflect(range(1..=256), unit = "count(points)")]
     #[setting(default = 16, machine = none,
               origin = "reasoning: ten fingers, and the margin of the tablets",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the points are reserved when the module starts"))]
     pub max_points: u16,
 }
@@ -130,7 +130,7 @@ pub struct InputTimestampSettings {
     #[reflect(range(1..=10_000), unit = "ms")]
     #[setting(default = 50, machine = none,
               origin = "to_measure: B6 bench/entree-haute-frequence; past it, a jump of the clock and not a late event",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub max_skew_ms: u32,
 }
@@ -143,7 +143,7 @@ pub struct InputFocusLossSettings {
     /// Whether a window that loses the focus releases every key and button it holds.
     #[setting(default = true, machine = none,
               origin = "reasoning: no key stuck when the player comes back",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub release: bool,
 }
@@ -157,7 +157,7 @@ pub struct InputInjectSettings {
     #[reflect(range(1..=65_536), unit = "count(events)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: a call of an agent does not fill the ring at once",
-              sources = "project, user, session", writer = author,
+              sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub max_events: u32,
 }
