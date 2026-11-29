@@ -3698,7 +3698,7 @@ mod tests {
     use core::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    use crate::change::step::{NodeRewind, test_time};
+    use crate::change::step::{NodeRewind, next_test_time};
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
     use crate::{
@@ -3909,7 +3909,7 @@ mod tests {
             start: WorldVersion(start),
             end: WorldVersion(start + 1),
         };
-        world.open_step(step, test_time(world.steps_opened()))?;
+        world.open_step(step, next_test_time(&world))?;
         world.abandon_step();
         assert!(!rewind.abandoned(Some(start)));
         Ok(())

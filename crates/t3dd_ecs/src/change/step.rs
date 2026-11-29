@@ -359,9 +359,6 @@ impl NodeRewind {
 pub(crate) struct RunVersions {
     start: AtomicU64,
     end: AtomicU64,
-    /// The steps the world opened (`World::steps_opened`), a step of a system run alone not
-    /// counted: a count, which no decision reads.
-    steps: AtomicU64,
     /// The step of the track (`StepTime::tick`): what a deadline compares with. 0 before the
     /// first step; a system run alone reads the one of the last step opened.
     tick: AtomicU64,
@@ -382,7 +379,6 @@ impl RunVersions {
         Self {
             start: AtomicU64::new(0),
             end: AtomicU64::new(1),
-            steps: AtomicU64::new(0),
             tick: AtomicU64::new(0),
             anchor_tick: AtomicU64::new(0),
             anchor_instant: AtomicU64::new(0),
@@ -429,11 +425,6 @@ impl RunVersions {
     /// the list stays.
     pub(crate) fn forget_nodes(&mut self) {
         self.rewinds.get_mut().clear();
-    }
-
-    /// The steps the world opened.
-    pub(crate) fn steps(&self) -> u64 {
-        self.steps.load(Ordering::Acquire)
     }
 
     /// The step of the track: one read.
@@ -518,14 +509,6 @@ impl World {
         WorldVersion(self.version)
     }
 
-    /// The steps this world opened (`open_step`): a count, which no decision reads. The steps of
-    /// the systems run alone (`run_system_alone`, `TestWorld`) do not count. A system called
-    /// back at a step compares with the step of the track (`StepTime::tick`), never with this
-    /// count, which neither follows a track that slept nor goes back with a step played again.
-    pub fn steps_opened(&self) -> u64 {
-        self.cells.run_versions.steps()
-    }
-
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
     /// put its track to sleep. One read per system of the graph that asks to be called back,
@@ -565,20 +548,15 @@ impl World {
     /// after the version of the boundary, or that hold none. Nothing allocated: the step of the
     /// track stored, its anchor compared and written only when it changed.
     pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
-        self.open_step_counted(step, true)?;
+        self.open_step_untimed(step)?;
         self.cells.run_versions.set_time(time);
         Ok(())
     }
 
-    /// `open_step` without a time, for a step no track plays, counted among the steps of the
-    /// world (`steps_opened`) or not: a step of a system run alone is not, and keeps the time
-    /// of the last step its track opened; the steps of the world that measures the forms of
-    /// the propagation are.
-    pub(crate) fn open_step_counted(
-        &mut self,
-        step: VersionRange,
-        counted: bool,
-    ) -> Result<(), EcsError> {
+    /// `open_step` without a time, for a step no track plays: a step of a system run alone,
+    /// which keeps the time of the last step its track opened, or of the world that measures
+    /// the forms of the propagation.
+    pub(crate) fn open_step_untimed(&mut self, step: VersionRange) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
@@ -597,9 +575,6 @@ impl World {
         self.step = Some(step);
         self.version = step.start.0;
         self.cells.run_versions.set(step);
-        if counted {
-            self.cells.run_versions.steps.fetch_add(1, Ordering::AcqRel);
-        }
         Ok(())
     }
 
@@ -926,6 +901,13 @@ pub(crate) fn test_time(tick: u64) -> StepTime {
         tick: TickIndex(tick),
         anchor: RateAnchor::at_birth(TEST_RATE),
     }
+}
+
+/// The time of the next step of `world` in a test that reads no deadline: numbered by the
+/// first version past its boundary, a number that only grows, as a track's step does.
+#[cfg(test)]
+pub(crate) fn next_test_time(world: &World) -> StepTime {
+    test_time(world.version().0.saturating_add(1))
 }
 
 #[cfg(test)]

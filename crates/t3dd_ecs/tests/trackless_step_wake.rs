@@ -99,8 +99,7 @@ fn skipped_over(mut wake: WakeAt<'_>) {
 }
 
 /// A track that sleeps from step k to step d: a system called back at d + m runs at d + m, one
-/// called back at a step between k and d runs at d, and neither runs at another step. The count
-/// of the steps the world opened is far behind the steps of the track: no deadline reads it.
+/// called back at a step between k and d runs at d, and neither runs at another step.
 #[test]
 fn wake_at_counts_track_ticks() -> Outcome {
     let mut world = test_world()?;
@@ -118,7 +117,6 @@ fn wake_at_counts_track_ticks() -> Outcome {
     }
     assert_eq!(CALLED_LAST.load(Ordering::Relaxed), WOKEN_AT + PAST_WAKE);
     assert_eq!(SKIPPED_LAST.load(Ordering::Relaxed), WOKEN_AT);
-    assert!(world.steps_opened() < WOKEN_AT);
     Ok(())
 }
 

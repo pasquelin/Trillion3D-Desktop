@@ -8,7 +8,7 @@ use t3dd_base::TickIndex;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{NodeKind, NodeRank};
 
-use crate::change::step::{one_version, test_time};
+use crate::change::step::{next_test_time, one_version, test_time};
 use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
 use crate::deferred::{ApplyNodes, ApplyPoint, AuthorityCheck, apply_nodes};
 use crate::entity::ReflectedValues;
@@ -281,11 +281,16 @@ fn world_writes(world: &World) -> u64 {
         .load(Ordering::Relaxed)
 }
 
-/// Opens a step of one node after the boundary, at the step of a track numbered as the steps
-/// the world opened, this one counted; its version.
+/// The step of the track the world was last given: what the tests of the deadlines count from.
+pub(super) fn track_tick(world: &World) -> u64 {
+    world.cells.run_versions.tick().0
+}
+
+/// Opens a step of one node after the boundary, at the step of the track after the one the
+/// world was last given: the tests of the deadlines count the steps one by one; its version.
 pub(super) fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
     let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step, test_time(world.steps_opened().saturating_add(1)))?;
+    world.open_step(step, test_time(track_tick(world).saturating_add(1)))?;
     Ok((step, step.start))
 }
 
@@ -447,7 +452,7 @@ fn each_activation_plans_as_it_says() -> Result<(), EcsError> {
     // At a deadline: called back two steps after each run, not before.
     assert_eq!(plan(&mut world, &*sleeper)?, 1);
     let asked = sleeper.deadline().ok_or(EcsError::NoSuchRow)?;
-    assert_eq!(asked, world.steps_opened() + 2);
+    assert_eq!(asked, track_tick(&world) + 2);
     assert_eq!(plan(&mut world, &*sleeper)?, 0);
     assert_eq!(plan(&mut world, &*sleeper)?, 1);
     Ok(())
@@ -523,8 +528,8 @@ fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     sleeper.run_blocks(0, 0..1)?;
     close(&mut world, step);
     let asked = sleeper.deadline();
-    assert_eq!(asked, Some(world.steps_opened() + 2));
-    // Systems run alone open steps of their own, which the world does not count.
+    assert_eq!(asked, Some(track_tick(&world) + 2));
+    // Systems run alone open steps of their own, which never move the step of the track.
     for _ in 0..3 {
         world.run_system_alone(&PULSE)?;
     }
@@ -600,7 +605,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     nap.run_blocks(0, 0..1)?;
     close(&mut world, step);
     let asked = world.next_deadline(GraphSlot(0));
-    assert_eq!(asked, Some(TickIndex(world.steps_opened() + 1)));
+    assert_eq!(asked, Some(TickIndex(track_tick(&world) + 1)));
     // At that step it runs and fails, and the step is abandoned: the deadline it had is back
     // at once, before any plan, for the end of the step to read.
     NAP_FAILS.store(true, Ordering::Release);
@@ -702,7 +707,7 @@ fn step_of_two(world: &mut World, nodes: &[Box<dyn StageTask>]) -> Result<Versio
         start: WorldVersion(start),
         end: WorldVersion(start.saturating_add(4)),
     };
-    world.open_step(step, test_time(world.steps_opened()))?;
+    world.open_step(step, next_test_time(world))?;
     for (node, rank) in nodes.iter().zip(1_u64..) {
         let blocks = node.plan_at(WorldVersion(start + rank)).blocks;
         node.run_blocks(0, 0..blocks)?;

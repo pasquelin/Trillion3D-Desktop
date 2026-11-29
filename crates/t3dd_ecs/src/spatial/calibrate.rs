@@ -273,7 +273,7 @@ fn time(
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
         let step = one_version(world.version().0.saturating_add(1));
-        world.open_step_counted(step, true)?;
+        world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;
             let mut work = table.step.try_borrow_mut().map_err(|_| EcsError::Busy)?;

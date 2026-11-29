@@ -18,7 +18,7 @@ use crate::registry::rules::{EcsFacts, EcsRules};
 use crate::resource::ResourceSet;
 use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
-use crate::stage::tests::open;
+use crate::stage::tests::{open, track_tick};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
 
 /// A place a client predicts.
@@ -222,14 +222,14 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
     // Its first run asks to be called back two steps on.
     light(&mut world, true)?;
     assert_eq!(frame(&mut world)?, 1);
-    let asked = world.steps_opened() + 2;
+    let asked = track_tick(&world) + 2;
     assert_eq!(world.next_deadline(GraphSlot(0)), Some(TickIndex(asked)));
     // Off its cadence past its deadline: what the end of the step reads never names a step
     // gone by, so that the graph is not woken at each step.
     light(&mut world, false)?;
     for _ in 0..5 {
         assert_eq!(frame(&mut world)?, 0);
-        let now = world.steps_opened();
+        let now = track_tick(&world);
         assert!(
             world
                 .next_deadline(GraphSlot(0))
@@ -244,7 +244,7 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
     assert_eq!(frame(&mut world)?, 1);
     assert_eq!(
         world.next_deadline(GraphSlot(0)),
-        Some(TickIndex(world.steps_opened() + 2))
+        Some(TickIndex(track_tick(&world) + 2))
     );
     // Not yet due: nothing.
     assert_eq!(frame(&mut world)?, 0);

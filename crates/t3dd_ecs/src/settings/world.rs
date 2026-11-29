@@ -629,7 +629,7 @@ mod tests {
     use t3dd_tasks::NodeRank;
 
     use super::*;
-    use crate::change::step::test_time;
+    use crate::change::step::next_test_time;
     use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
@@ -1213,7 +1213,7 @@ mod tests {
                 start: WorldVersion(start),
                 end: WorldVersion(start.saturating_add(1)),
             },
-            test_time(world.steps_opened()),
+            next_test_time(world),
         )?;
         world.abandon_step();
         Ok(())
@@ -1796,7 +1796,7 @@ mod tests {
                 start: WorldVersion(start),
                 end: WorldVersion(start.saturating_add(1)),
             },
-            test_time(world.steps_opened()),
+            next_test_time(world),
         )
     }
 
@@ -1885,7 +1885,7 @@ mod tests {
                 start: WorldVersion(start),
                 end: WorldVersion(start.saturating_add(1)),
             },
-            test_time(world.steps_opened()),
+            next_test_time(&world),
         )?;
         assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::StepOpen));
         let backlog = before.facts.max_backlog_ticks.saturating_mul(2);
