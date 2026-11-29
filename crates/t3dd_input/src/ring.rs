@@ -114,7 +114,8 @@ pub(crate) struct ProducerCounters {
     stamp_rejected: AtomicU64,
     unknown_code: AtomicU64,
     stale_device: AtomicU64,
-    free_slots: AtomicU64,
+    capacity: AtomicU64,
+    consumed: AtomicU64,
 }
 
 /// What `input.status` reads of a producer.
@@ -132,7 +133,8 @@ pub struct ProducerStatus {
     pub unknown_code: u64,
     /// The events refused for a device no longer in its slot: written nowhere.
     pub stale_device: u64,
-    /// The free slots of its ring at its last write.
+    /// The free slots of its ring: its capacity less what was pushed and not yet read by the
+    /// last boundary.
     pub free_slots: u64,
 }
 
@@ -193,7 +195,12 @@ impl InputShared {
             stamp_rejected: counters.stamp_rejected.load(Ordering::Relaxed),
             unknown_code: counters.unknown_code.load(Ordering::Relaxed),
             stale_device: counters.stale_device.load(Ordering::Relaxed),
-            free_slots: counters.free_slots.load(Ordering::Relaxed),
+            free_slots: {
+                let pushed = counters.pushed.load(Ordering::Relaxed);
+                let consumed = counters.consumed.load(Ordering::Relaxed);
+                let capacity = counters.capacity.load(Ordering::Relaxed);
+                capacity.saturating_sub(pushed.saturating_sub(consumed))
+            },
         }
     }
 
@@ -491,9 +498,6 @@ impl ProducerRing {
         let counters = self.shared.counters(self.kind);
         self.pushed += 1;
         counters.pushed.store(self.pushed, Ordering::Relaxed);
-        counters
-            .free_slots
-            .store(as_count(self.records.free_slots()), Ordering::Relaxed);
         Written::Pushed
     }
 
@@ -504,7 +508,6 @@ impl ProducerRing {
         counters
             .overflowed
             .store(self.overflowed, Ordering::Release);
-        counters.free_slots.store(0, Ordering::Relaxed);
         Written::Overflowed
     }
 }
@@ -524,6 +527,8 @@ struct Feed {
     records: SpscConsumer<InputRecord>,
     text: Option<SpscConsumer<u8>>,
     overflow_seen: u64,
+    consumed: u64,
+    consumed_said: u64,
 }
 
 /// What a boundary read.
@@ -590,13 +595,16 @@ impl InputRings {
         let counters = self.shared.counters(kind);
         counters.open.store(true, Ordering::Relaxed);
         counters
-            .free_slots
-            .store(as_count(records.free_slots()), Ordering::Relaxed);
+            .capacity
+            .store(as_count(records.capacity()), Ordering::Relaxed);
+        let consumed = counters.consumed.load(Ordering::Relaxed);
         self.feeds.push(Feed {
             kind,
             records: consumer,
             text: text_consumer,
             overflow_seen: counters.overflowed.load(Ordering::Acquire),
+            consumed,
+            consumed_said: consumed,
         });
         Some(ProducerRing {
             kind,
@@ -618,7 +626,10 @@ impl InputRings {
         let mut report = DrainReport::default();
         while let Some(from) = self.next_feed(now) {
             let record = match from {
-                Some(at) => self.feeds[at].records.pop(),
+                Some(at) => {
+                    self.feeds[at].consumed += 1;
+                    self.feeds[at].records.pop()
+                }
                 None => self.injection_head.take(),
             };
             let Some(record) = record else {
@@ -628,6 +639,15 @@ impl InputRings {
             self.hand_over(&record, length, &mut report, visit);
         }
         self.resynchronise(now, &mut report, visit);
+        for feed in &mut self.feeds {
+            if feed.consumed != feed.consumed_said {
+                feed.consumed_said = feed.consumed;
+                self.shared
+                    .counters(feed.kind)
+                    .consumed
+                    .store(feed.consumed, Ordering::Relaxed);
+            }
+        }
         report
     }
 
@@ -902,6 +922,7 @@ mod tests {
         assert_eq!(key(&mut ring, keyboard, 30, true, 10), Written::Overflowed);
         let status = rings.shared().producer_status(ProducerKind::Window);
         assert_eq!(status.overflowed, 3);
+        assert_eq!(status.free_slots, 0);
         // The slot stayed right: 10 released, 20 and 30 held.
         let board = &rings.shared().board;
         assert!(!board.is_held(keyboard.slot(), 10));
@@ -917,6 +938,8 @@ mod tests {
             [(10, Some(false)), (20, Some(true)), (30, Some(true))]
         );
         assert_eq!(seen.len(), 4 + 3);
+        let status = rings.shared().producer_status(ProducerKind::Window);
+        assert_eq!(status.free_slots, 4);
         // Nothing more to say at the next boundary: no key stays down, none comes twice.
         assert!(drained(&mut rings, 11).is_empty());
         Ok(())
