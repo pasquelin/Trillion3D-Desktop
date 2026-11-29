@@ -12,8 +12,9 @@ use t3dd_settings::{FactSet, FactValue, SettingsRegistry};
 use t3dd_tasks::{
     NativeThreads, Scheduler, SchedulerConfig, TaskTopologySettings, ThrottleReading,
 };
-use t3dd_topology::{CpuTopology, EnergyState, ThermalLevel, read_topology};
+use t3dd_topology::{CpuTopology, EnergyState, ThermalLevel};
 
+use crate::boot::MachineReads;
 use crate::boot::error::{self, EngineError};
 use crate::boot::facts::{energy_of, power_of};
 use crate::settings::memory::MemorySets;
@@ -61,6 +62,7 @@ pub fn topology_after_freeze(
     given: bool,
     line_bytes: u32,
     page_bytes: u32,
+    reads: &mut MachineReads,
 ) -> Option<CpuTopology> {
     if given {
         return None;
@@ -69,7 +71,7 @@ pub fn topology_after_freeze(
     if ratio == FIRST_SAME_LEVEL_RATIO {
         return None;
     }
-    match read_topology(line_bytes, page_bytes, ratio) {
+    match reads.topology(line_bytes, page_bytes, ratio) {
         Ok(topology) => Some(topology),
         Err(refused) => {
             t3dd_journal::journal!(

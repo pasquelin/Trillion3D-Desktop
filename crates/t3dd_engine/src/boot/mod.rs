@@ -126,6 +126,31 @@ pub struct MachineReads {
     pub energy: u32,
 }
 
+impl MachineReads {
+    /// The facts of the memory, read and counted here.
+    fn memory(&mut self, unread_total_bytes: u64) -> MachineMemoryFacts {
+        self.memory += ONE_READING;
+        read_machine_memory_facts(unread_total_bytes)
+    }
+
+    /// The topology of the cores, read and counted here.
+    pub(crate) fn topology(
+        &mut self,
+        line_bytes: u32,
+        page_bytes: u32,
+        same_level_ratio: f64,
+    ) -> Result<CpuTopology, t3dd_topology::TopologyError> {
+        self.topology += ONE_READING;
+        read_topology(line_bytes, page_bytes, same_level_ratio)
+    }
+
+    /// The energy, read and counted here.
+    fn energy(&mut self) -> EnergyState {
+        self.energy += ONE_READING;
+        read_energy_state()
+    }
+}
+
 /// A host started, before it serves.
 pub struct RunningHost {
     pub(crate) service_loop: ServiceOnlyLoop,
@@ -380,14 +405,16 @@ struct Machine {
 
 /// Reads the machine: the memory, the topology, the energy, the folders, the clock.
 fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, EngineError> {
-    let memory = read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+    let mut reads = MachineReads::default();
+    let memory = reads.memory(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
     // The line read, else the alignment the engine is compiled with: the most cautious.
     let line = memory
         .cache_line_bytes
         .unwrap_or(t3dd_alloc::CACHE_ALIGNMENT_BYTES);
-    let topology = read_topology(line, memory.page_bytes, FIRST_SAME_LEVEL_RATIO)
+    let topology = reads
+        .topology(line, memory.page_bytes, FIRST_SAME_LEVEL_RATIO)
         .map_err(|refused| error::scheduler(&refused))?;
-    let energy = read_energy_state();
+    let energy = reads.energy();
     let folders = read_user_folders();
     let resolution_ns = clock_resolution(clock);
     let facts = machine_facts(&memory, &topology, &energy, &folders, resolution_ns, host);
@@ -399,11 +426,7 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
         facts,
         given: FactSet::new(),
         resolution_ns,
-        reads: MachineReads {
-            memory: ONE_READING,
-            topology: ONE_READING,
-            energy: ONE_READING,
-        },
+        reads,
     })
 }
 
@@ -665,8 +688,7 @@ fn freeze(
     if machine.memory.total_bytes.is_none()
         && memory.memory.unread_total_bytes != t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES
     {
-        machine.memory = read_machine_memory_facts(memory.memory.unread_total_bytes);
-        machine.reads.memory += ONE_READING;
+        machine.memory = machine.reads.memory(memory.memory.unread_total_bytes);
         let read = FactSet::new().with(
             MEMORY_ALLOWED_BYTES,
             FactValue::Unsigned(machine.memory.allowed_bytes),
@@ -679,8 +701,8 @@ fn freeze(
         machine.given_topology,
         machine.topology.line_bytes(),
         machine.topology.page_bytes(),
+        &mut machine.reads,
     ) {
-        machine.reads.topology += ONE_READING;
         let mut read = FactSet::new();
         topology_facts(&mut read, &topology);
         apply_facts(&mut registry, over_given(read, &machine.given));
