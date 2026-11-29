@@ -184,7 +184,8 @@ impl ExclusiveTask for SettingsPublication {
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
             // The pass receives what remains of the budget of the lot: what it does not begin by
-            // its end waits for the next pass.
+            // its end waits for the next pass. Remains after what node S1 took: only a read of
+            // the clock knows it, the pass taking a duration, not an instant.
             let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
             t3dd_command::apply_global_writes(
                 &self.commands,
@@ -216,6 +217,8 @@ impl ExclusiveTask for SettingsPublication {
         // brought back within its bounds. None, and nothing is written.
         say_notes(service);
         take_clock_waits(service, clock_waits);
+        // A read of its own: the pass, the births and the closing of the pass took a time the
+        // read of the budget cannot see.
         let ended = self.clock.now();
         *s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
