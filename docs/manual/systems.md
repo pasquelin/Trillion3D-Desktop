@@ -406,15 +406,16 @@ declares:
 |------------|--------------|------------|
 | on change (default) | something it reads changed since its last run | a system with none of the below |
 | every step | at every step | it reads a resource declared `changes_every_step` |
-| at a deadline | at the step of its track it asked for with `WakeAt` (a step, or a span of simulated time turned into a step), or earlier if something it reads changed | it takes a `WakeAt` |
+| at a deadline | at the step of its track it asked for with `WakeAt` (a step, or the first step whose start reaches the end of a span of simulated time), or earlier if something it reads changed | it takes a `WakeAt` |
 | always | at every step | it is declared `always` |
 
-A deadline already set keeps its step if the rate changes later; a deadline that falls among
-steps a sleeping track skipped is served at the first step played. Under a variable step, whose
-steps are known only as they come, a span of simulated time is not turned into a step: its
-instant is kept, and the system runs at the first step whose start reaches it, neither before
-nor later. A run that asks both a step and a span of time is called back at the first of the
-two that comes.
+A deadline asked as a step keeps its step, whatever happens after; a deadline that falls among
+steps a sleeping track skipped is served at the first step played. A span of simulated time keeps
+its instant until the system is called back: the system runs at the first step whose start
+reaches it, neither before nor later, even when the rate or the step mode changes while it waits
+(under a variable step, whose steps are known only as they come, each step compares its own
+start with it). A run that asks both a step and a span of time is called back at the first of
+the two that comes.
 
 A system runs at least once, the first time.
 
