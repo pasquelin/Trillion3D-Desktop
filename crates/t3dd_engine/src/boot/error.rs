@@ -37,6 +37,11 @@ error_code!(
     pub FREEZE_REFUSED = "engine.freeze_refused"
 );
 error_code!(
+    /// A part of the host refuses to start once the registries froze: the main track, the
+    /// watcher of the pressure, the global commands.
+    pub PART_REFUSED = "engine.part_refused"
+);
+error_code!(
     /// The machine gives the process less memory than the lowest budget.
     pub MEMORY_TOO_SMALL = "engine.memory_too_small"
 );
@@ -72,6 +77,7 @@ refusal!(
 );
 refusal!(FACT, "write a fact `name=value`, as `--fact` takes it");
 refusal!(FREEZE, "correct the setting or the declaration named");
+refusal!(PART, "correct the setting the refusal names");
 refusal!(
     MEMORY,
     "give the process more memory, or set the fact memory.allowed_bytes on a machine that has it"
@@ -135,6 +141,15 @@ pub fn freeze(what: &str, why: &dyn core::fmt::Display) -> EngineError {
         FREEZE_REFUSED,
         &FREEZE,
         format!("the registry of {what} does not freeze: {why}"),
+    )
+}
+
+/// A part of the host that refuses to start, the registries frozen.
+pub fn part(what: &str, why: &dyn core::fmt::Display) -> EngineError {
+    refused(
+        PART_REFUSED,
+        &PART,
+        format!("{what} of the host does not start: {why}"),
     )
 }
 

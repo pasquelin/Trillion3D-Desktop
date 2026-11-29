@@ -44,6 +44,9 @@ pub fn read_arguments(
     own: &RegistrySettings,
 ) -> Result<Launched, EngineError> {
     let mut for_registry: Vec<&str> = Vec::with_capacity(arguments.len());
+    // The rank in the launch of each argument the registry reads: what its provenance and
+    // its refusals name.
+    let mut ranks: Vec<u32> = Vec::with_capacity(arguments.len());
     let mut project = None;
     let mut grants = LaunchGrants::default();
     let mut at = 0;
@@ -67,7 +70,8 @@ pub fn read_arguments(
             if flag == PROJECT_FLAG {
                 project = Some((value, rank));
             } else {
-                grants = LaunchGrants::read(value).map_err(error::argument)?;
+                // Every `--grant` adds its scopes: none replaces another in silence.
+                grants = grants.read(value).map_err(error::argument)?;
             }
             at += 1;
             continue;
@@ -78,10 +82,12 @@ pub fn read_arguments(
         match registry_flag {
             Some(inline) => {
                 for_registry.push(argument);
+                ranks.push(rank);
                 if inline.is_none() {
                     at += 1;
                     if let Some(value) = arguments.get(at) {
                         for_registry.push(value);
+                        ranks.push(u32::try_from(at).unwrap_or(u32::MAX));
                     } else {
                         return Err(error::argument(format!("{argument} needs a value")));
                     }
@@ -95,12 +101,24 @@ pub fn read_arguments(
         }
         at += 1;
     }
+    let in_launch = |argument: u32| {
+        usize::try_from(argument)
+            .ok()
+            .and_then(|at| ranks.get(at))
+            .copied()
+            .unwrap_or(argument)
+    };
     let mut read = read_command_line(&for_registry, index, own);
     if let Some(refused) = read.errors.first() {
         return Err(error::argument(format!(
-            "{}: {}",
-            refused.code, refused.message
+            "argument {}: {}: {}",
+            in_launch(refused.argument),
+            refused.code,
+            refused.message
         )));
+    }
+    for setting in &mut read.settings {
+        setting.argument = in_launch(setting.argument);
     }
     if let Some((folder, argument)) = project {
         read.settings.push(CommandLineSetting {

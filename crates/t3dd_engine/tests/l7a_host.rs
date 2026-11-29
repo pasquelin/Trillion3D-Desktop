@@ -959,6 +959,57 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
 }
 
 #[test]
+fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let facts = project.folder().join("facts.txt");
+    let given = ["--set", "setting.facts_override=project:facts.txt"];
+    let refused = |text: &str| {
+        if let Err(error) = std::fs::write(&facts, text) {
+            panic!("the file of facts is written: {error}");
+        }
+        match start(project.launching(&given, &[])) {
+            Ok(_) => String::new(),
+            Err(error) => t3dd_engine::error_text(&error),
+        }
+    };
+    // A line that is no fact, at its line: comments and empty lines counted.
+    let said = refused("# the facts of a test\n\nmemory.allowed_bytes\n");
+    assert!(
+        said.contains("engine.fact_invalid") && said.contains("line 3"),
+        "{said}"
+    );
+    // A class of device the engine does not know.
+    let said = refused("device.class=handehld\n");
+    assert!(
+        said.contains("engine.fact_invalid") && said.contains("handehld"),
+        "{said}"
+    );
+    // The folder of configuration, placed before the file is read.
+    let said = refused(&format!(
+        "os.user_config_dir={}\n",
+        text(&project.root.join("elsewhere"))
+    ));
+    assert!(
+        said.contains("engine.fact_invalid") && said.contains("os.user_config_dir"),
+        "{said}"
+    );
+    // Levels given, and the units the process may use given apart: the units given win over
+    // the sum of the levels.
+    if let Err(error) = std::fs::write(
+        &facts,
+        "cpu.levels=[{\"name\":\"p\",\"available\":2,\"max\":2,\"l1d_bytes\":65536,\"l2_bytes\":4194304,\"cores_per_l2\":2}]\ncpu.allowed_units=1\n",
+    ) {
+        panic!("the file of facts is written: {error}");
+    }
+    let host = project.launch(&given, &[]);
+    assert_eq!(
+        host.settings().facts().get("cpu.allowed_units"),
+        &FactValue::Unsigned(1)
+    );
+}
+
+#[test]
 fn pending_user_files_written_at_stop() {
     let _alone = alone();
     let project = Project::new(None);

@@ -30,7 +30,8 @@ fn folder_of(name: &str) -> Option<PathBuf> {
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
-    target_os = "visionos"
+    target_os = "visionos",
+    target_os = "watchos"
 ))]
 pub fn read_user_folders() -> UserFolders {
     let home = folder_of("HOME");
@@ -59,8 +60,9 @@ pub fn read_user_folders() -> UserFolders {
     }
 }
 
-/// The folders of the XDG Base Directory specification (Linux, the BSDs): each variable, else
-/// its folder under the folder of the person; the folder of run has no fallback.
+/// The folders of the XDG Base Directory specification (Linux, the BSDs): each variable holding
+/// an absolute path, else its folder under the folder of the person; the folder of run has no
+/// fallback.
 #[cfg(all(
     unix,
     not(any(
@@ -68,6 +70,7 @@ pub fn read_user_folders() -> UserFolders {
         target_os = "ios",
         target_os = "tvos",
         target_os = "visionos",
+        target_os = "watchos",
         target_os = "android"
     ))
 ))]
@@ -80,11 +83,13 @@ pub fn read_user_folders() -> UserFolders {
                 .fold(home.clone(), |path, part| path.join(part))
         })
     };
+    // The specification ignores a relative path in a variable: as if it were unset.
+    let absolute = |name| folder_of(name).filter(|folder| folder.is_absolute());
     UserFolders {
-        config: folder_of("XDG_CONFIG_HOME").or_else(|| under_home(&[".config"])),
-        data: folder_of("XDG_DATA_HOME").or_else(|| under_home(&[".local", "share"])),
-        cache: folder_of("XDG_CACHE_HOME").or_else(|| under_home(&[".cache"])),
-        runtime: folder_of("XDG_RUNTIME_DIR"),
+        config: absolute("XDG_CONFIG_HOME").or_else(|| under_home(&[".config"])),
+        data: absolute("XDG_DATA_HOME").or_else(|| under_home(&[".local", "share"])),
+        cache: absolute("XDG_CACHE_HOME").or_else(|| under_home(&[".cache"])),
+        runtime: absolute("XDG_RUNTIME_DIR"),
     }
 }
 

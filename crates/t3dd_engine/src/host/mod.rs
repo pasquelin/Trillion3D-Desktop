@@ -104,10 +104,10 @@ impl Default for LaunchGrants {
 }
 
 impl LaunchGrants {
-    /// `scopes` read from the launch: classes of effect by their names, and `admin`,
-    /// separated by commas; `approve` is refused, with every unknown name.
-    pub(crate) fn read(scopes: &str) -> Result<Self, String> {
-        let mut grants = Grants::NONE;
+    /// These scopes and `scopes` read from the launch: classes of effect by their names, and
+    /// `admin`, separated by commas; `approve` is refused, with every unknown name.
+    pub(crate) fn read(self, scopes: &str) -> Result<Self, String> {
+        let mut grants = self.0;
         for scope in scopes
             .split(',')
             .map(str::trim)

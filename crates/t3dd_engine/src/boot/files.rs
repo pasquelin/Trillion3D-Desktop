@@ -169,6 +169,7 @@ impl Reader<'_> {
         &self,
         folder: &str,
         layer_of: &dyn Fn(&str) -> Option<FileLayer>,
+        refused: &str,
         out: &mut FilesRead,
     ) {
         let Some(path) = StoragePath::new(StorageRoot::Project, folder) else {
@@ -187,10 +188,8 @@ impl Reader<'_> {
                 continue;
             };
             let (Some(layer), Some(file)) = (layer_of(stem), path.join(&name)) else {
-                out.unreadable.push((
-                    format!("{folder}/{name}"),
-                    String::from("the name of the file is not the name of a platform"),
-                ));
+                out.unreadable
+                    .push((format!("{folder}/{name}"), refused.to_owned()));
                 continue;
             };
             self.read(layer, &file, SettingsFileFormat::Toml, out);
@@ -205,9 +204,15 @@ impl Reader<'_> {
         self.author_files(
             PLATFORMS,
             &|name| t3dd_base::NameKey::new(name).ok().map(FileLayer::Platform),
+            "the name of the file is not the name of a platform",
             out,
         );
-        self.author_files(PROFILES, &|_| Some(FileLayer::ProjectProfiles), out);
+        self.author_files(
+            PROFILES,
+            &|_| Some(FileLayer::ProjectProfiles),
+            "the name of the file is not a name the storage reads",
+            out,
+        );
     }
 
     /// The file of the player, at `place`, under the root `user`.

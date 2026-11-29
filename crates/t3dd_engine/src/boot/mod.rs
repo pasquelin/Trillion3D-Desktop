@@ -18,7 +18,9 @@ use std::hash::{BuildHasher, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
-use t3dd_settings::fact_names::{CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, USER_CONFIG_DIR};
+use t3dd_settings::fact_names::{
+    CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
+};
 
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
@@ -303,28 +305,54 @@ fn apply_facts(registry: &mut SettingsRegistry, facts: FactSet) {
 }
 
 /// The facts of the text of a file of given facts: one fact per line, `name=value`, as
-/// `--fact` takes it; `#` opens a comment.
+/// `--fact` takes it; a line that starts with `#` is a comment, and so is an empty line. A
+/// refusal names the file and its line.
 fn facts_of_text(
     text: &str,
     path: &StoragePath,
     index: &t3dd_settings::DeclIndex,
 ) -> Result<FactSet, EngineError> {
-    let lines: Vec<String> = text
+    let (numbers, lines): (Vec<usize>, Vec<String>) = text
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| format!("--fact={line}"))
-        .collect();
+        .enumerate()
+        .map(|(rank, line)| (rank + 1, line.trim()))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+        .map(|(number, line)| (number, format!("--fact={line}")))
+        .unzip();
     let arguments: Vec<&str> = lines.iter().map(String::as_str).collect();
     let read =
         t3dd_settings::file::read_command_line(&arguments, index, &RegistrySettings::default());
     if let Some(refused) = read.errors.first() {
+        let line = usize::try_from(refused.argument)
+            .ok()
+            .and_then(|rank| numbers.get(rank))
+            .copied()
+            .unwrap_or_default();
         return Err(error::fact(format!(
-            "{path}: {}: {}",
+            "{path}: line {line}: {}: {}",
             refused.code, refused.message
         )));
     }
-    Ok(fact_set(&read.facts))
+    let given = fact_set(&read.facts);
+    // The root `user` of the storage is made before this file is read: its folder is given on
+    // the command line alone.
+    if !matches!(given.get(USER_CONFIG_DIR), FactValue::Absent) {
+        return Err(error::fact(format!(
+            "{path}: the fact {USER_CONFIG_DIR} is given with --fact, never in a file of facts: the folder of the player is placed before the file is read"
+        )));
+    }
+    Ok(given)
+}
+
+/// `read` with the facts `given` written over it: a fact given wins over every reading made
+/// after it, one rule for every reading of the start.
+fn over_given(mut read: FactSet, given: &FactSet) -> FactSet {
+    for (name, value) in given.iter() {
+        if !matches!(read.get(name), FactValue::Absent) {
+            read.set(name, value.clone());
+        }
+    }
+    read
 }
 
 /// The facts a reading of a command line gives, as a set: a fact given twice keeps its last
@@ -344,6 +372,8 @@ struct Machine {
     given_topology: bool,
     energy: EnergyState,
     facts: FactSet,
+    /// Every fact the launch gave, by `--fact` and `setting.facts_override`.
+    given: FactSet,
     resolution_ns: u64,
     reads: MachineReads,
 }
@@ -367,6 +397,7 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
         given_topology: false,
         energy,
         facts,
+        given: FactSet::new(),
         resolution_ns,
         reads: MachineReads {
             memory: ONE_READING,
@@ -383,8 +414,17 @@ impl Machine {
     ///
     /// # Errors
     ///
-    /// `engine.fact_invalid`: levels given that the topology refuses.
+    /// `engine.fact_invalid`: levels given that the topology refuses, a class of device the
+    /// engine does not know.
     fn take_given(&mut self, given: &FactSet) -> Result<(), EngineError> {
+        if let FactValue::Text(class) = given.get(DEVICE_CLASS)
+            && t3dd_alloc::DeviceClass::parse(class).is_err()
+        {
+            return Err(error::fact(format!(
+                "the fact {DEVICE_CLASS} given, `{class}`, is no class of device: {}",
+                t3dd_settings::DEVICE_CLASSES.join(", ")
+            )));
+        }
         if let Some(topology) = given_topology(
             given.get(CPU_LEVELS),
             self.topology.line_bytes(),
@@ -398,6 +438,7 @@ impl Machine {
         }
         for (name, value) in given.iter() {
             self.facts.set(name, value.clone());
+            self.given.set(name, value.clone());
         }
         Ok(())
     }
@@ -499,7 +540,6 @@ fn freeze(
     let own = RegistrySettings::default();
     let launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
-    let given_device_class = !matches!(given.get(DEVICE_CLASS), FactValue::Absent);
     machine.take_given(&given)?;
     builder.add_facts(machine.facts.clone());
     // The files: of the project, of the player, of the session, through the storage.
@@ -578,8 +618,15 @@ fn freeze(
         }
         for (path, why) in &refused_files {
             // The standard output belongs to the server: what the start says goes to the
-            // standard error.
+            // standard error, and to the journal, which an agent reads.
             eprintln!("warning: {path}: {why}");
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "a file of settings is refused, the host starts without it: {}: {}",
+                path.clone(),
+                why.clone()
+            );
         }
     }
     // Facts given by a file, the memory read again, the topology read again: once each, at
@@ -597,7 +644,10 @@ fn freeze(
             working: &working,
             index: registry.decl_index(),
             own: &own,
-            limits: FileLimits::default(),
+            limits: FileLimits {
+                max_depth: usize::try_from(file_settings.file_max_depth).unwrap_or(usize::MAX),
+                max_bytes: usize::try_from(file_settings.file_max_bytes).unwrap_or(usize::MAX),
+            },
         };
         let text = reader
             .text(&path)?
@@ -608,7 +658,7 @@ fn freeze(
         if machine.given_topology {
             topology_facts(&mut pushed, &machine.topology);
         }
-        apply_facts(&mut registry, pushed);
+        apply_facts(&mut registry, over_given(pushed, &machine.given));
         steps.push(BootStep::FactsGiven);
     }
     let memory = memory_sets(&registry);
@@ -617,13 +667,11 @@ fn freeze(
     {
         machine.memory = read_machine_memory_facts(memory.memory.unread_total_bytes);
         machine.reads.memory += ONE_READING;
-        apply_facts(
-            &mut registry,
-            FactSet::new().with(
-                MEMORY_ALLOWED_BYTES,
-                FactValue::Unsigned(machine.memory.allowed_bytes),
-            ),
+        let read = FactSet::new().with(
+            MEMORY_ALLOWED_BYTES,
+            FactValue::Unsigned(machine.memory.allowed_bytes),
         );
+        apply_facts(&mut registry, over_given(read, &machine.given));
         steps.push(BootStep::MemoryReread);
     }
     if let Some(topology) = topology_after_freeze(
@@ -635,10 +683,11 @@ fn freeze(
         machine.reads.topology += ONE_READING;
         let mut read = FactSet::new();
         topology_facts(&mut read, &topology);
-        apply_facts(&mut registry, read);
+        apply_facts(&mut registry, over_given(read, &machine.given));
         machine.topology = topology;
         steps.push(BootStep::TopologyReread);
     }
+    let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
     Ok(Frozen {
         clock,
         host,
@@ -772,17 +821,17 @@ pub(crate) fn start_on(
     let (budget, play) = (BOUNDARY_READER.read)(
         registry
             .current(CommandSettings::DECL, None)
-            .ok_or_else(|| error::freeze("settings", &"command.* is not inscribed"))?,
+            .ok_or_else(|| error::part("the main track", &"command.* is not inscribed"))?,
         registry
             .current(CommandPlaySettings::DECL, None)
-            .ok_or_else(|| error::freeze("settings", &"command.play.* is not inscribed"))?,
+            .ok_or_else(|| error::part("the main track", &"command.play.* is not inscribed"))?,
         rate,
     );
     let main = commands
         .open_track(MAIN_TRACK, &play)
-        .map_err(|refused| error::freeze("commands", &refused))?;
-    let mut players =
-        PlayerTable::new(&play).map_err(|refused| error::freeze("commands", &refused))?;
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let mut players = PlayerTable::new(&play)
+        .map_err(|refused| error::part("the table of the players", &refused))?;
     let _local = players.add(true);
     let world = ServiceOnlyWorld {
         reads: BoundaryReads::new(&main),
@@ -812,19 +861,19 @@ pub(crate) fn start_on(
     // is woken by its own registry and its dues only.
     let _first_host =
         t3dd_journal::set_idle_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
-    let pressure = PressureWatcher::new(
-        &memory_values,
-        machine.memory.total_bytes,
-        machine.memory.allowed_bytes,
-    )
-    .map_err(|refused| error::freeze("settings", &refused))?;
+    let total = match service.registry().facts().get(MEMORY_TOTAL_BYTES) {
+        FactValue::Unsigned(bytes) => Some(*bytes),
+        _ => machine.memory.total_bytes,
+    };
+    let pressure = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
+        .map_err(|refused| error::part("the watcher of the pressure", &refused))?;
     let next_pressure =
         (memory_values.pressure_poll_interval_ms != PRESSURE_READING_OFF).then(|| clock.now());
     let record = commands.open_global_record();
     let global = commands.open_global().ok_or_else(|| {
-        error::freeze(
-            "commands",
-            &"the session has no range of identities left for the global commands",
+        error::part(
+            "the global commands",
+            &"the session has no range of identities left for them",
         )
     })?;
     let service_loop = ServiceOnlyLoop {
