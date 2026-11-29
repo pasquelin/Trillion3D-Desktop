@@ -106,9 +106,9 @@ struct TrackEntry {
     /// was added, off the steady state: it takes the place of the ring once every slot of
     /// that one is home.
     pending_raise: Option<(u32, FrameRing)>,
-    /// The rings it replaced, the one it ran and those reserved that waited, kept until the
-    /// next change off the frame drops them: no memory is given back during a frame. The list
-    /// keeps its room once it held some.
+    /// The rings it replaced, the one it ran and the one reserved that waited, kept until the
+    /// next reload of its clock or the next change off the frame drops them. Its room, the rings
+    /// one reload retires, is reserved when the track is added: never grown in a cycle.
     old_rings: Vec<FrameRing>,
     /// After a lot of steps refused, when it is tried again at the latest: the conductor
     /// never spins on a full queue.
@@ -1377,7 +1377,7 @@ impl FrameConductor {
             // A ring that lives has its slots checked: the same count is never refused.
             let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
             if let Some((_, replaced)) = entry.pending_raise.replace((substeps, ring)) {
-                retire_ring(entry, replaced);
+                entry.old_rings.push(replaced);
             }
             let placed = take_raised_ring(track, entry);
             // Replaced here, off the frame: the old rings go at once.
@@ -2304,6 +2304,9 @@ impl FrameConductor {
             Nanos,
         ),
     ) {
+        // The rings an earlier reload retired, all their slots home: dropped before this one
+        // retires others, so the list never holds more than its room.
+        entry.old_rings.clear();
         if !reload.done {
             status.clock_reloads_refused += 1;
             return;
@@ -2321,7 +2324,7 @@ impl FrameConductor {
             None => None,
         };
         if let Some((_, replaced)) = replaced {
-            retire_ring(entry, replaced);
+            entry.old_rings.push(replaced);
         }
         if entry.pending_raise.is_some() {
             // The steps pending stay those the ring before holds until it is replaced.
@@ -3624,7 +3627,7 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
         return false;
     };
     let replaced = core::mem::replace(&mut entry.ring, ring);
-    retire_ring(entry, replaced);
+    entry.old_rings.push(replaced);
     let mut limits = sim.clock.limits();
     limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
@@ -3634,12 +3637,6 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
 /// Fixed (structure): the rings one reload retires at most, so the room each track keeps for
 /// them: the ring it ran, and the one reserved that waited to take its place.
 const RINGS_A_RELOAD_RETIRES: usize = 2;
-
-/// A ring `entry` no longer runs nor waits for, kept with the rings to give back: dropped off
-/// the frame, at the next change. Within the room the track keeps for them, nothing allocated.
-fn retire_ring(entry: &mut TrackEntry, ring: FrameRing) {
-    entry.old_rings.push(ring);
-}
 
 /// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
 /// its next lot of service (`due`) is due at `now`.

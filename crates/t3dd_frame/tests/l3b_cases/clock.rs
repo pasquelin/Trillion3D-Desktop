@@ -352,6 +352,59 @@ fn slot_settings_wait_for_the_ring_reload() {
     });
 }
 
+/// The reloads of the ring a test plays before it counts: the lists they fill have their room.
+const RELOADS_WARM: u64 = 2;
+
+/// The reloads of the ring a test counts.
+const RELOADS_COUNTED: u64 = 6;
+
+#[test]
+fn ring_reloads_allocate_nothing_on_the_conductor() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks_of(&SETS, |_| {}, None);
+        let pending = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(other)
+                .map(|sim| sim.clock.limits().max_pending_ticks)
+        };
+        let start = rig.conductor.time();
+        let mut step = 0;
+        let mut counted = 0;
+        // No track nor stage added between them: only the reloads retire rings. The new ring
+        // is reserved by node S6, on a worker; the conductor only keeps the rings it retires.
+        for round in 0..RELOADS_WARM + RELOADS_COUNTED {
+            let value = if round % 2 == 0 { 6 } else { 5 };
+            let service = home_service(&mut rig);
+            let write = project_write(
+                service.registry().decl_index(),
+                "frame.pipeline.max_pending_ticks",
+                SettingValue::Unsigned(u64::from(value)),
+                round + 1,
+            );
+            assert!(service.push(write).is_ok());
+            let steps = step..step + RELOAD_STEPS;
+            step += RELOAD_STEPS;
+            let allocations = allocation_counter::measure(|| {
+                served(&mut rig, &[main], start, steps);
+            });
+            if round >= RELOADS_WARM {
+                counted += allocations.count_total;
+            }
+            assert_eq!(pending(&rig), Some(value), "reload {round}");
+        }
+        assert_eq!(
+            counted, 0,
+            "the conductor allocated while it reloaded its rings"
+        );
+    });
+}
+
+/// The steps a reload of the ring takes at most: the lot of service of the main track that reads
+/// the value, the lot of service of the track that reserves the ring, the step that puts it in
+/// place.
+const RELOAD_STEPS: u64 = 6;
+
 #[test]
 fn a_reload_is_running_once_the_ring_is_in_place() {
     within(|| {
