@@ -22,4 +22,4 @@
 # design fait envelopper aussi la vue d'AppKit, les espaces de couleur de Core Graphics et la
 # file du fil principal ; le dossier est au même endroit (docs/design/gpu.md, §10, son annexe,
 # amendement 5 : la recherche, ce qui écarte chaque piste, chaque appel natif et ce qui le tient).
-t3dd_metal_bridge    Metal, QuartzCore, AppKit (la vue), Core Graphics (les espaces de couleur) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-core-graphics, dispatch2)    docs/design/gpu.md
+t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue), Core Graphics (les espaces de couleur) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, dispatch2)    docs/design/gpu.md
