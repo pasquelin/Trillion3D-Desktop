@@ -620,3 +620,49 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+/// The name of the timer the forgetful module leaves armed.
+const FORGOTTEN_TIMER: &str = "test.forgotten_timer";
+
+static FORGETFUL_LENT: Mutex<Option<ModuleOpener>> = Mutex::new(None);
+static FORGETFUL: Lender = Lender {
+    lent: &FORGETFUL_LENT,
+};
+static P_FORGETFUL: PresentModule = present("forgetful", &[], &FORGETFUL);
+
+/// A timer the module armed and its stop forgot to disarm is disarmed by the host, and counted
+/// in what the module left.
+#[test]
+fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_FORGETFUL], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let opener = lent(&FORGETFUL_LENT)?;
+    opener.arm_timer(TimerSpec {
+        name: FORGOTTEN_TIMER,
+        module: ModuleName("forgetful"),
+        kind: &NEVER,
+        payload: TaskPayload([0; 4]),
+        first_due: Nanos(u64::MAX),
+        period: None,
+        tolerance_ns: None,
+    })?;
+    let armed = |scheduler: &t3dd_tasks::Scheduler| {
+        scheduler
+            .timer_list()
+            .iter()
+            .any(|reading| reading.name == FORGOTTEN_TIMER)
+    };
+    assert!(armed(&scheduler));
+    let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(left.timers, 1, "{left:?}");
+    assert!(!armed(&scheduler), "the forgotten timer is still armed");
+    scheduler.stop();
+    Ok(())
+}

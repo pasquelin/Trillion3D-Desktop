@@ -12,9 +12,9 @@ use super::common::{
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{
-    FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, ModuleState,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
-    StopContext, Switch, codes,
+    FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
+    codes,
 };
 use t3dd_settings::{FactSet, FactValue};
 
@@ -30,10 +30,7 @@ type Seen = (ModuleName, Result<(), EngineError>, Result<(), EngineError>);
 /// What the preparations of the witness saw.
 static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
-/// The handles the witness keeps from its preparation.
-static KEPT: Mutex<Option<(ModuleOpener, FactOutbox)>> = Mutex::new(None);
-
-/// A module that declares the facts `gives`.
+/// A module that declares the facts `gives`, publishes one it declared and one it did not.
 struct Giver {
     gives: &'static [&'static str],
 }
@@ -59,8 +56,6 @@ impl ModuleDefinition for Giver {
             given,
             refused,
         ));
-        *KEPT.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((context.opener().clone(), out.clone()));
         Ok(Box::new(Giver { gives: self.gives }))
     }
 }
@@ -84,15 +79,13 @@ impl RunningModule for Giver {
 static FACADE: Giver = Giver { gives: &[GIVEN] };
 static P_FACADE: PresentModule = present("facade", &[], &FACADE);
 
-/// The preparation publishes a fact it declared and is refused one it did not; the board says
-/// a box waits, gives the fact once, then says nothing waits; the handles the preparation was
-/// given are of its module and outlive it.
+/// The preparation publishes a fact it declared and is refused one it did not; the opener it
+/// was handed is of its module; the refused fact never reaches the board.
 #[test]
 fn a_fact_not_declared_is_refused() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let host = prepared_host(&[&P_FACADE], true, &scheduler, &commands)?;
-    let board = host.board();
     let seen = core::mem::take(&mut *SEEN.lock().unwrap_or_else(PoisonError::into_inner));
     let [(module, given, refused)] = &seen[..] else {
         panic!("one preparation: {}", seen.len());
@@ -103,7 +96,50 @@ fn a_fact_not_declared_is_refused() -> Outcome {
         refused.as_ref().err().map(|error| error.code),
         Some(codes::FACT_NOT_DECLARED)
     );
+    let mut taken = FactSet::new();
+    host.board().take_facts(&mut taken);
+    assert_eq!(taken.get(NOT_DECLARED), &FactValue::Absent);
+    scheduler.stop();
+    Ok(())
+}
 
+/// The outbox the publisher keeps from its preparation.
+static PUBLISHER_KEPT: Mutex<Option<FactOutbox>> = Mutex::new(None);
+
+/// A module that publishes the fact it gives at its preparation, and keeps its outbox.
+struct Publisher;
+
+impl ModuleDefinition for Publisher {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.fact(GIVEN);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let out = context.facts_out();
+        out.publish(GIVEN, FactValue::Text(Box::from("test-os")))?;
+        *PUBLISHER_KEPT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(out.clone());
+        Ok(Box::new(OutboxKeeper))
+    }
+}
+
+static PUBLISHER: Publisher = Publisher;
+static P_PUBLISHER: PresentModule = present("facade", &[], &PUBLISHER);
+
+/// A fact published reaches the board: it says a box waits, gives the fact once, then says
+/// nothing waits; the outbox kept beyond the preparation publishes again, the last value wins.
+#[test]
+fn a_fact_published_reaches_the_registry() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let host = prepared_host(&[&P_PUBLISHER], true, &scheduler, &commands)?;
+    let board = host.board();
     assert!(board.facts_pending());
     let mut taken = FactSet::new();
     board.take_facts(&mut taken);
@@ -114,16 +150,67 @@ fn a_fact_not_declared_is_refused() -> Outcome {
     board.take_facts(&mut again);
     assert!(again.is_empty());
 
-    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let Some((opener, out)) = kept else {
-        panic!("the handles were kept");
+    let kept = PUBLISHER_KEPT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the outbox was not kept")?;
+    kept.publish(GIVEN, FactValue::Text(Box::from("first")))?;
+    kept.publish(GIVEN, FactValue::Text(Box::from("later")))?;
+    assert!(board.facts_pending());
+    board.take_facts(&mut taken);
+    assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("later")));
+    scheduler.stop();
+    Ok(())
+}
+
+/// A module that gives a fact and never publishes it.
+struct Silent;
+
+impl ModuleDefinition for Silent {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.fact(GIVEN);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(OutboxKeeper))
+    }
+}
+
+static SILENT: Silent = Silent;
+static P_SILENT: PresentModule = present("facade", &[], &SILENT);
+
+/// A module that gives a fact and publishes nothing leaves the board at rest: nothing waits,
+/// and a thousand gatherings of the facts each pay the one load of the flag of the board — no
+/// allocation, nothing taken.
+#[test]
+fn nothing_published_costs_one_load() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
     };
-    assert_eq!(opener.module(), ModuleName("facade"));
-    out.publish(GIVEN, FactValue::Text(Box::from("later")))?;
-    assert!(
-        board.facts_pending(),
-        "a kept outbox publishes after the preparation"
-    );
+    host.install_all(&mut ctx)?;
+    let board = host.board();
+    let mut taken = FactSet::new();
+    let mut pending = false;
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..1_000 {
+            pending |= board.facts_pending();
+            board.take_facts(&mut taken);
+        }
+    });
+    assert!(!pending, "a box waits with nothing published");
+    assert_eq!(counted.count_total, 0);
+    assert!(taken.is_empty());
     scheduler.stop();
     Ok(())
 }

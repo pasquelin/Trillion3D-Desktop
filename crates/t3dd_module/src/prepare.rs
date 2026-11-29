@@ -5,6 +5,17 @@
 //!
 //! The preparation runs as a task of the background, which outlives any borrow of the caller:
 //! what it reads is moved into it once, when it is posted (`PrepareInputs`).
+//!
+//! The context of its task is not handed out: what a preparation opens goes through its
+//! opener, under the name of its module, never straight through the task
+//! (`prepare_context_gives_no_task_context`):
+//!
+//! ```compile_fail,E0599
+//! // A preparation that asks the context of the task it runs in.
+//! fn task<'a>(context: &'a t3dd_module::PrepareContext<'a>) -> &'a t3dd_tasks::TaskContext<'a> {
+//!     context.task()
+//! }
+//! ```
 
 use core::any::Any;
 use std::sync::Arc;

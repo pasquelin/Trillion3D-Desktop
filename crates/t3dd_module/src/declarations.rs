@@ -328,3 +328,30 @@ pub(crate) fn declared_twice(
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::EngineError;
+
+    use super::{DeclaredAccount, ModuleDeclarations};
+
+    /// Two declarations of the same account give the same tag, and the account is declared
+    /// once: a replayed `declare` and a module that names its account twice agree.
+    #[test]
+    fn memory_account_twice_gives_the_same() -> Result<(), EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        let first = declared.memory_account("test.module.account")?;
+        let again = declared.memory_account("test.module.account")?;
+        assert_eq!(first, again);
+        assert_eq!(
+            declared.accounts(),
+            [DeclaredAccount {
+                name: "test.module.account",
+                account: first,
+            }]
+        );
+        let mut replayed = ModuleDeclarations::new();
+        assert_eq!(replayed.memory_account("test.module.account")?, first);
+        Ok(())
+    }
+}
