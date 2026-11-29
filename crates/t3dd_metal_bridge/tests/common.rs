@@ -37,6 +37,9 @@ pub(crate) const POOLS: PoolSizes = PoolSizes {
 /// The bytes of the neutral buffer of a device of the tests: the default of the setting.
 const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
 
+/// The rings of readback slots of a device of the tests: the default of the setting.
+const MAX_RINGS: usize = 64;
+
 /// What a device of the tests reserves, on the path `api`.
 pub(crate) fn options(api: ApiPath) -> OpenOptions {
     OpenOptions {
@@ -52,6 +55,7 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
         table_cases: 16,
         neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
         readback_slots: 4,
+        max_rings: MAX_RINGS,
         readback_slot_bytes: 256,
         pools: POOLS,
     }
