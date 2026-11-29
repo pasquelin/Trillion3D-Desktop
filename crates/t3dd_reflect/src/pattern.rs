@@ -28,7 +28,7 @@
 use core::fmt;
 
 use crate::pattern_tables::{
-    BYTE_VALUES, DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_TABLE_ENTRIES_MOST,
+    BYTE_VALUES, DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_TABLE_ENTRIES_MOST, search,
 };
 
 /// A pattern of texts, compiled when the crate that writes it compiles: its text as written,
@@ -58,18 +58,13 @@ impl TextPattern {
     /// next state and one comparison; at the end of the text, a read of the column of the end.
     /// Nothing allocated, nothing prepared, nothing kept.
     pub fn matches(&self, text: &str) -> bool {
-        let stride = usize::from(self.stride);
-        // The dead and the found states are the two smallest: one comparison tells both.
-        let found = FOUND_ROW * stride;
-        let mut state = usize::from(self.start);
-        for &byte in text.as_bytes() {
-            let class = usize::from(self.classes[usize::from(byte)]);
-            state = usize::from(self.next[state + class]);
-            if state <= found {
-                return state == found;
-            }
-        }
-        usize::from(self.next[state + stride - END_COLUMNS]) == found
+        search(
+            self.classes,
+            self.next,
+            self.start,
+            self.stride,
+            text.as_bytes(),
+        )
     }
 
     /// The pattern `text` from the tables of its automaton, as the derivation writes them;

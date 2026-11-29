@@ -70,3 +70,30 @@ pub(crate) const FOUND_ROW: usize = 1;
 /// Fixed (structure): the columns of a row past those of the classes: the one read at the end
 /// of the text, the last of the row.
 pub(crate) const END_COLUMNS: usize = 1;
+
+/// Whether the tables of a pattern find it in `text`, the one search there is: per byte, a read
+/// of its class, a read of the next state and one comparison, the dead and the found states
+/// being the two smallest; at the end of the text, a read of the column of the end. Every read
+/// is within tables `TextPattern::from_tables` admits. Compiled where it is read: by the
+/// reflection, and by the proofs of the derivation, never by the derivation itself.
+#[cfg(any(test, not(proc_macro)))]
+#[inline]
+pub(crate) fn search(
+    classes: &[u8; BYTE_VALUES],
+    next: &[u16],
+    start: u16,
+    stride: u16,
+    text: &[u8],
+) -> bool {
+    let stride = usize::from(stride);
+    let found = FOUND_ROW * stride;
+    let mut state = usize::from(start);
+    for &byte in text {
+        let class = usize::from(classes[usize::from(byte)]);
+        state = usize::from(next[state + class]);
+        if state <= found {
+            return state == found;
+        }
+    }
+    usize::from(next[state + stride - END_COLUMNS]) == found
+}

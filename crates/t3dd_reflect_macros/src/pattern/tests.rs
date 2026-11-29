@@ -8,24 +8,19 @@ use super::automaton::{Tables, tables};
 use super::syntax::{Inst, Program, Shorthand, compile};
 use super::tables::{
     DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_INDEX_LIMIT, PATTERN_PROGRAM_CAPACITY,
-    PROGRAM_CAPACITY_SETTING,
+    PROGRAM_CAPACITY_SETTING, search,
 };
 use super::{PatternError, compiled, pattern_expression};
 
-/// Whether the tables find their pattern in `text`: a row read per byte, as the reflection
-/// reads them.
+/// Whether the tables find their pattern in `text`, by the search the reflection ships.
 fn found(tables: &Tables, text: &str) -> bool {
-    let stride = usize::from(tables.stride);
-    let found = FOUND_ROW * stride;
-    let mut state = usize::from(tables.start);
-    for &byte in text.as_bytes() {
-        let class = usize::from(tables.classes[usize::from(byte)]);
-        state = usize::from(tables.next[state + class]);
-        if state <= found {
-            return state == found;
-        }
-    }
-    usize::from(tables.next[state + stride - END_COLUMNS]) == found
+    search(
+        &tables.classes,
+        &tables.next,
+        tables.start,
+        tables.stride,
+        text.as_bytes(),
+    )
 }
 
 /// The search the automaton replaces, kept here as its reference: every path of the program at
