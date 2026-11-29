@@ -89,6 +89,7 @@ fn frame_settings_declared() {
         ("frame.output.phase_master", Scope::Global),
         ("frame.pacing.markers", Scope::Global),
         ("frame.wait.precision_window", Scope::Global),
+        ("frame.wait.helper_threads", Scope::Global),
         ("frame.family.quota_weight", Scope::Global),
         ("frame.reload.max_pause_steps", Scope::Global),
         ("frame.idle.sleep", Scope::Track),

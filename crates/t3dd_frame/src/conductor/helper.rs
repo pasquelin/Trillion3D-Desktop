@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::{EngineError, MonotonicClock, NS_PER_MS, NanoDuration, Nanos, message};
+use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
@@ -26,7 +26,7 @@ use super::config::within;
 use super::waiter::{
     ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
-use crate::settings::FrameWaitSettings;
+use crate::settings::{FrameWaitHelperSettings, FrameWaitSettings};
 use crate::track::FrameError;
 
 /// The deadline word when the conductor waits without one.
@@ -189,8 +189,9 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// No helper (`setting.out_of_range`): a wait without a helper would never wake; a slice
-    /// outside the bounds of `frame.wait.helper_slice_ms`. The scheduler refused a thread
+    /// A count of helpers outside the bounds of `frame.wait.helper_threads`
+    /// (`setting.out_of_range`): a wait without a helper would never wake; a slice outside
+    /// the bounds of `frame.wait.helper_slice_ms`. The scheduler refused a thread
     /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn new(
         scheduler: &Scheduler,
@@ -206,8 +207,9 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// No helper, or a slice outside the bounds of `frame.wait.helper_slice_ms`
-    /// (`setting.out_of_range`, the key and its bounds cited), nothing raised; the scheduler
+    /// A count of helpers outside the bounds of `frame.wait.helper_threads`, or a slice outside
+    /// those of `frame.wait.helper_slice_ms` (`setting.out_of_range`, the key and its bounds
+    /// cited), nothing raised; the scheduler
     /// refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn with_sleep(
         scheduler: &Scheduler,
@@ -216,9 +218,10 @@ impl HelperSleepWaiter {
         slice: NanoDuration,
         window: NonZeroUsize,
     ) -> Result<Self, FrameError> {
-        if helpers == 0 {
-            return Err(no_helper());
-        }
+        // No helper would never wake; more than the bounds of `frame.wait.helper_threads`
+        // would hold threads for nothing: refused, the key and its bounds cited.
+        let counts = FrameWaitHelperSettings::HELPER_THREADS_RANGE;
+        within(FrameWaitHelperSettings::HELPER_THREADS, helpers, &counts)?;
         // Constructed by the host, before the conductor checks its values: a slice under the
         // bounds of `frame.wait.helper_slice_ms` would keep a helper awake on a whole core, one
         // above them would make closing the wait take as long. The slice in milliseconds, as
@@ -324,15 +327,6 @@ impl HelperSleepWaiter {
         }
         false
     }
-}
-
-/// The refusal of a wait with helpers and no helper, which would never wake.
-fn no_helper() -> FrameError {
-    EngineError::new(
-        t3dd_settings::codes::OUT_OF_RANGE,
-        message!("a wait with helpers needs at least one helper: none asked";
-                 hint = "raise frame.wait.helper_threads"; hint_command = "setting.set"),
-    )
 }
 
 /// Asks the helpers to stop, and wakes them so that they see it.

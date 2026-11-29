@@ -2,8 +2,9 @@
 //! long the blend of the interpolation lasts when its case or the display changes, and how
 //! long the blend of a late presentation lasts. Each is a duration, the same time on screen
 //! at any rate, turned into steps of the track whose image is drawn by its rule `auto`, or a
-//! number of steps the author writes. And the inscription of every set `frame.*` of the
-//! crate, which the host calls with the sets of the foundation.
+//! number of steps the author writes. The helpers of the wait of the conductor under Windows
+//! and Xbox, which the host reads when it builds that wait. And the inscription of every set
+//! `frame.*` of the crate, which the host calls with the sets of the foundation.
 
 use t3dd_base::{MS_PER_SECOND, Rate};
 use t3dd_reflect::Reflect;
@@ -40,6 +41,7 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
         FrameIdleSettings::DECL,
         FrameInterpolationBlendSettings::DECL,
         FrameLateSettings::DECL,
+        FrameWaitHelperSettings::DECL,
     ] {
         builder.add_set(FRAME_MODULE, decl)?;
     }
@@ -128,4 +130,20 @@ impl FrameLateSettings {
         self.blend_ticks
             .unwrap_or_else(|| steps_for_span(self.blend_span_ms, rate, Self::BLEND_TICKS_RANGE))
     }
+}
+
+/// The settings `frame.wait.helper_*` of the wait with helpers, the way the conductor waits
+/// under Windows and Xbox: the helpers sleep to the deadline and wake the conductor.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.wait_helper_settings", version = 1, default)]
+#[settings(domain = "frame.wait", group = none)]
+pub struct FrameWaitHelperSettings {
+    /// The helper threads of the wait: one sleeps to the deadline under way, a second takes at
+    /// once a deadline brought forward meanwhile.
+    #[reflect(range(1..=4), unit = "count(threads)")]
+    #[setting(default = 2, machine = none,
+              origin = "to_measure: B1, the part Windows of prep-frame-attente; a third helper serves only when two deadlines brought forward follow each other in one sleep",
+              sources = "platform", writer = author,
+              takes_effect = reload(host, reason = "the helpers are made when the host builds the wait"))]
+    pub helper_threads: u32,
 }
