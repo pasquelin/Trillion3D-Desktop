@@ -663,9 +663,11 @@ pub enum WaitOn {
         after: u64,
         /// The events at most.
         limit: usize,
-        /// The level of the sorter the read that made the wait went up to, finding nothing:
-        /// only what the sorter numbers past it can be new to the wait.
-        seen: u64,
+        /// How far the wait looked, finding nothing for its topics: the greater of `after` and
+        /// the level of the sorter its last read went up to. Only what the sorter numbers past
+        /// it can be new to the wait: a service skips the wait until the level passes it, and
+        /// reads from it.
+        looked: u64,
     },
     /// A prepared command, on its invocation: no job is known until node S2 starts it, in
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
@@ -3068,15 +3070,15 @@ impl Registry {
             envelope.status = status;
             envelope
         };
-        source.waits.retain(|waiting| {
+        source.waits.retain_mut(|waiting| {
             let late = now >= waiting.deadline_ns;
-            match &waiting.on {
+            match &mut waiting.on {
                 WaitOn::Job { job, report } => {
                     // A report waits for the result kept, not only for the end.
                     let over = self.job_info(*job).is_none_or(|info| {
                         info.state.is_over() && (!*report || self.has_job_outcome(*job))
                     });
-                    if over && !report {
+                    if over && !*report {
                         // The final envelope of the job is the one answer.
                         return false;
                     }
@@ -3119,14 +3121,19 @@ impl Registry {
                     topics,
                     after,
                     limit,
-                    ..
+                    looked,
                 } => {
-                    // Nothing numbered past what it read: it sleeps on, reading nothing.
-                    if !late && self.events_level() <= *after {
+                    // Nothing numbered past where it looked: it sleeps on, reading nothing.
+                    if !late && self.events_level() <= *looked {
                         return true;
                     }
-                    let read = self.read_events(topics, *after, *limit);
+                    // Before its deadline, it reads past where it looked only (nothing of its
+                    // topics lies before); at its deadline, from `after`, so that its page says
+                    // the same `last` as ever.
+                    let from = if late { *after } else { *looked };
+                    let read = self.read_events(topics, from, *limit);
                     if read.events.is_empty() && read.gaps.is_empty() && !late {
+                        *looked = read.level.max(*looked);
                         return true;
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
@@ -3169,16 +3176,10 @@ impl Registry {
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something.
         if let Some(Waiting {
-            on:
-                WaitOn::Events {
-                    topics,
-                    after,
-                    seen,
-                    ..
-                },
+            on: WaitOn::Events { topics, looked, .. },
             ..
         }) = source.waits.last()
-            && self.events_came(topics, (*after).max(*seen))
+            && self.events_came(topics, *looked)
         {
             self.wake();
         }

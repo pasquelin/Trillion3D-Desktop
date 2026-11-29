@@ -123,6 +123,10 @@ pub(crate) struct EventHub {
     /// while each lives (`crate::jobs::Waiting`): a pass of the sorter that numbers a record
     /// of a topic one waits on wakes the endpoint, which serves those waits.
     pub(crate) waited: std::sync::Arc<[AtomicU32]>,
+    /// The reads of events after a number made so far (`read_events`): what the tests of the
+    /// waits count.
+    #[cfg(test)]
+    pub(crate) reads_after: AtomicU64,
 }
 
 /// One subscription.
@@ -204,6 +208,8 @@ impl EventHub {
             subscriptions: Mutex::new(Vec::new()),
             level: AtomicU64::new(0),
             waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
+            #[cfg(test)]
+            reads_after: AtomicU64::new(0),
         }
     }
 
@@ -919,6 +925,8 @@ impl Registry {
     /// the numbers between `after` and the last record let go (a reader by number cannot
     /// know which of those were this topic's; a subscription is told the exact count).
     pub fn read_events(&self, topics: &[TopicId], after: u64, limit: usize) -> EventsRead {
+        #[cfg(test)]
+        self.events.reads_after.fetch_add(1, Ordering::Relaxed);
         let level = self.events_level();
         let mut read = EventsRead {
             last: after,

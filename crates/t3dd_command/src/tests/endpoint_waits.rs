@@ -285,6 +285,59 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
 }
 
 #[test]
+fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
+    let registry = registry()?;
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let progress = registry.topic("job.progress").ok_or("the other topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut publish = |topic| {
+        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.sort_events(&mut sorter);
+    };
+    // A read of `job.finished` that waits, after what is there.
+    let mut source = linked_agent(15);
+    let args = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
+        registry.events_level()
+    );
+    let waiting = registry
+        .call(&mut source, CallRequest::json("event.read", &args))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    let reads = || {
+        registry
+            .events
+            .reads_after
+            .load(core::sync::atomic::Ordering::Relaxed)
+    };
+    // Another topic moves the level: one look, which finds nothing, and keeps how far it went.
+    publish(progress);
+    let before = reads();
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert_eq!(reads(), before + 1);
+    // Nothing numbered since: the next services look at nothing.
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert_eq!(reads(), before + 1);
+    // Its topic: the answer is the page of its event, as ever.
+    publish(finished);
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].invocation, waiting.invocation);
+    let answer: serde_json::Value = serde_json::from_str(&answered[0].to_json(&registry))?;
+    assert_eq!(
+        answer["result"]["events"].as_array().map(Vec::len),
+        Some(1),
+        "{answer}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_endpoint() -> Outcome {
     let registry = registry()?;
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
@@ -306,7 +359,7 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
         topics: vec![finished],
         after,
         limit: 1,
-        seen: after,
+        looked: after,
     };
     let deadline = u64::MAX;
     assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
@@ -317,7 +370,7 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
         topics: vec![finished],
         after,
         limit: 1,
-        seen: registry.events_level(),
+        looked: registry.events_level(),
     };
     assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
     assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
