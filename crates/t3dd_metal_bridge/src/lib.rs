@@ -171,7 +171,8 @@ pub enum BridgeError {
     /// (`gpu.not_watch_thread`).
     NotWatchThread,
     /// A resource of its own allocation not yet in the committed residency set: it may be named
-    /// after the next service point (`gpu.not_resident_yet`).
+    /// after the next service point (`gpu.not_resident_yet`). A view of a buffer refused so is made
+    /// again once the buffer is ready.
     NotResidentYet,
     /// A batch given back to another pool than its own (`gpu.pool_mismatch`).
     PoolMismatch,

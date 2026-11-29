@@ -221,7 +221,7 @@ impl core::fmt::Debug for Watcher {
 pub enum WakeOutcome {
     /// A notification came: [`Watcher::take_woken`] says which queues.
     Woken,
-    /// The delay passed with no notification.
+    /// The deadline of the wait came with no notification: never before it.
     TimedOut,
 }
 
@@ -336,8 +336,9 @@ impl Watcher {
 
     /// Sleeps until a notification comes or `timeout` passes (F19 `wait_any`, P80: bounded). A
     /// notification that came before the call wakes it at once. A wake with no notification (a
-    /// wake left by a notification already taken, or one the system makes without a cause) sleeps
-    /// again for what is left: [`WakeOutcome::TimedOut`] only once `timeout` passed. The calling
+    /// wake left by a notification already taken, or one the system makes without a cause) reads
+    /// the flags again and sleeps for what is left: [`WakeOutcome::TimedOut`] only at the
+    /// deadline, `timeout` after the call, computed once on the monotonic clock. The calling
     /// thread must be the bound one.
     pub fn wait(&self, timeout: Duration) -> Result<WakeOutcome, BridgeError> {
         self.bind_to_this_thread()?;

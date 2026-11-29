@@ -793,7 +793,9 @@ impl BridgeDevice {
     /// steps: its case holds the empty descriptor first.
     ///
     /// A buffer not yet resident (of its own allocation, before the service point after its
-    /// creation; P180) is refused (`gpu.not_resident_yet`), nothing taken. A texture not yet
+    /// creation; P180) is refused (`gpu.not_resident_yet`), nothing taken: the caller waits until
+    /// [`Self::is_ready`] says the buffer is ready (after the next service point, which it does not
+    /// have to ask for), then makes the view again. A texture not yet
     /// resident: the case is taken and holds the neutral texture, so that a shader that reads its
     /// index reads it, never a texture that is not resident; the service point
     /// that commits the residency set holding the resource writes it. The caller does nothing
