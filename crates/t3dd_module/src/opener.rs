@@ -98,6 +98,12 @@ impl ModuleOpener {
         self.board.request_service(self.place, self.life.instance);
     }
 
+    /// The board of the host, weakly: what the place of an offer tells when its value comes
+    /// back.
+    pub(crate) fn board(&self) -> std::sync::Weak<ModuleBoard> {
+        Arc::downgrade(&self.board)
+    }
+
     /// A handle that only asks the service of this life of the module, `Sync`, which the state
     /// of the module in the world may hold for its commands.
     pub fn service_requester(&self) -> ServiceRequester {

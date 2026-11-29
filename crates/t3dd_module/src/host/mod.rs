@@ -37,6 +37,7 @@ pub use serve::{ServeLent, ServeReport};
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
 use crate::declarations::{ModuleDeclarations, declared_twice};
+use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::StartOutput;
 use board::{BoardEntry, DeclaredNames, StateByte};
@@ -77,6 +78,9 @@ struct Hosted {
     record: StartOutput,
     /// The number of its current or last life: 0 before its first switch-on.
     instance: u32,
+    /// The places of the offers its living life made, held from the outcome of its
+    /// preparation until the life ends.
+    offered: Vec<(&'static str, Arc<OfferPlace>)>,
 }
 
 /// The host of the modules of a program.
@@ -130,6 +134,8 @@ impl ModuleHost {
                 .module
                 .declare()
                 .map_err(|error| step_failed("declare", module.present.name, &error))?;
+            // One place per offer it declares, reserved here.
+            let offered = Vec::with_capacity(declarations.offered().len());
             modules.push(Hosted {
                 present: module.present,
                 declarations,
@@ -137,9 +143,11 @@ impl ModuleHost {
                 phase: Phase::Off,
                 record: StartOutput::new(),
                 instance: 0,
+                offered,
             });
         }
         check_names(&modules)?;
+        check_offers(&modules)?;
         let history = SequencedRing::new(values.history_records);
         let entries = placed
             .iter()
@@ -366,6 +374,56 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         }
         if let Some(setting) = declared.stop_wait_setting() {
             check_stop_wait(declared, setting, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an offer taken from a module not required (`module.offer_not_required`), never made
+/// by the module named (`module.offer_unknown`), or taken by two modules
+/// (`module.offer_taken_twice`, both named).
+fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
+    let mut takers: Vec<(&str, &str, ModuleName)> = Vec::new();
+    for module in modules {
+        let taker = module.present.name;
+        for &(from, name) in module.declarations.taken() {
+            let fault = if !module.present.requires.contains(&from) {
+                Some((codes::OFFER_NOT_REQUIRED, "a module it does not require"))
+            } else if !modules.iter().any(|offerer| {
+                offerer.present.name.0 == from && offerer.declarations.offered().contains(&name)
+            }) {
+                Some((codes::OFFER_UNKNOWN, "a module that never makes it"))
+            } else {
+                None
+            };
+            if let Some((code, why)) = fault {
+                return Err(EngineError::new(
+                    code,
+                    t3dd_base::message!(
+                        "the module {taker} takes the offer {name} of {from}, {why}",
+                        taker = taker.0,
+                        name = name,
+                        from = from,
+                        why = why
+                    ),
+                ));
+            }
+            if let Some(&(_, _, first)) = takers
+                .iter()
+                .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
+            {
+                return Err(EngineError::new(
+                    codes::OFFER_TAKEN_TWICE,
+                    t3dd_base::message!(
+                        "the offer {name} of {from} is taken by the module {first} and by the module {second}",
+                        name = name,
+                        from = from,
+                        first = first.0,
+                        second = taker.0
+                    ),
+                ));
+            }
+            takers.push((from, name, taker));
         }
     }
     Ok(())

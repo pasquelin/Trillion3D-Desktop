@@ -56,6 +56,8 @@ pub struct ModuleDeclarations {
     keyed_sets: Vec<DeclaredKeys>,
     codes: Vec<&'static [&'static ErrorCode]>,
     capabilities: Vec<&'static str>,
+    offered: Vec<&'static str>,
+    taken: Vec<(&'static str, &'static str)>,
 }
 
 impl ModuleDeclarations {
@@ -165,6 +167,17 @@ impl ModuleDeclarations {
         self.capabilities.push(name);
     }
 
+    /// A value its preparation offers to a module that requires it (`PrepareContext::offer`).
+    pub fn offers(&mut self, name: &'static str) {
+        self.offered.push(name);
+    }
+
+    /// The offer `name` of the module `from`, which it requires, that its preparation takes
+    /// (`PrepareContext::take_offer`). One taker per offer.
+    pub fn takes(&mut self, from: &'static str, name: &'static str) {
+        self.taken.push((from, name));
+    }
+
     /// The sets of commands, in the order declared.
     pub fn command_sets(&self) -> &[&'static CommandSet] {
         &self.commands
@@ -210,6 +223,16 @@ impl ModuleDeclarations {
         &self.read_facts
     }
 
+    /// The offers it makes, in the order declared.
+    pub fn offered(&self) -> &[&'static str] {
+        &self.offered
+    }
+
+    /// The offers it takes, by the module that makes each and its name, in the order declared.
+    pub fn taken(&self) -> &[(&'static str, &'static str)] {
+        &self.taken
+    }
+
     /// The capabilities it gives once installed, in the order declared.
     pub fn capabilities(&self) -> &[&'static str] {
         &self.capabilities
@@ -247,6 +270,8 @@ impl ModuleDeclarations {
             && self.stop_wait == other.stop_wait
             && self.keyed_sets == other.keyed_sets
             && self.capabilities == other.capabilities
+            && self.offered == other.offered
+            && self.taken == other.taken
             && self.codes.len() == other.codes.len()
             && self
                 .codes

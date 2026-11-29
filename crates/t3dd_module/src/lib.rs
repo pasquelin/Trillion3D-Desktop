@@ -13,6 +13,7 @@
 //! - [`prepare`]: what its step `prepare` reads.
 //! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
 //! - [`facts`]: the facts it gives, published through its outbox.
+//! - [`offer`]: a value passed from a module required to the module that requires it.
 //! - [`settings`]: the settings of the host of the modules.
 //! - [`output`]: what its installation registers, and what its stop gives back.
 //! - [`fingerprint`]: its load fingerprint, checked before a module is loaded in another's
@@ -32,6 +33,7 @@ pub mod declarations;
 pub mod facts;
 pub mod fingerprint;
 pub mod host;
+pub mod offer;
 pub mod opener;
 mod order;
 pub mod output;
@@ -51,6 +53,7 @@ pub use host::{
     ChangeCause, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues, RecordedState, ServeLent,
     ServeReport, Switch,
 };
+pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};
 pub use output::{HeldResource, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};

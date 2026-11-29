@@ -75,6 +75,35 @@ t3dd_base::error_code!(
     /// An installation withholds a capability its module did not declare it gives.
     pub CAPABILITY_UNKNOWN = "module.capability_unknown"
 );
+t3dd_base::error_code!(
+    /// A module takes an offer of a module it does not require.
+    pub OFFER_NOT_REQUIRED = "module.offer_not_required"
+);
+t3dd_base::error_code!(
+    /// A module takes an offer the module it names never makes.
+    pub OFFER_UNKNOWN = "module.offer_unknown"
+);
+t3dd_base::error_code!(
+    /// Two modules take the same offer: the error names both.
+    pub OFFER_TAKEN_TWICE = "module.offer_taken_twice"
+);
+t3dd_base::error_code!(
+    /// A preparation offers, or takes, an offer its module did not declare.
+    pub OFFER_UNDECLARED = "module.offer_undeclared"
+);
+t3dd_base::error_code!(
+    /// A preparation makes the same offer twice in one life.
+    pub OFFER_TWICE = "module.offer_twice"
+);
+t3dd_base::error_code!(
+    /// The life of the module that offers made no such offer: the module that takes it fails.
+    pub OFFER_ABSENT = "module.offer_absent"
+);
+t3dd_base::error_code!(
+    /// The value of an offer is still held by a lease, which never came back: switch the module
+    /// that offers off with the cascade, then on again.
+    pub OFFER_HELD = "module.offer_held"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -94,4 +123,11 @@ pub static ALL: &[&ErrorCode] = &[
     &HANDLE_REVOKED,
     &STOP_WAIT_UNKNOWN,
     &CAPABILITY_UNKNOWN,
+    &OFFER_NOT_REQUIRED,
+    &OFFER_UNKNOWN,
+    &OFFER_TAKEN_TWICE,
+    &OFFER_UNDECLARED,
+    &OFFER_TWICE,
+    &OFFER_ABSENT,
+    &OFFER_HELD,
 ];

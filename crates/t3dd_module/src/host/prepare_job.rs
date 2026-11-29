@@ -22,6 +22,7 @@ use super::board::ModuleBoard;
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule};
 use crate::facts::FactOutbox;
+use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
 use crate::prepare::{PrepareContext, PrepareInputs};
 
@@ -33,6 +34,8 @@ pub(crate) struct Outcome {
     pub(crate) prepared: Result<Box<dyn PreparedModule>, EngineError>,
     /// How long it took.
     pub(crate) took: NanoDuration,
+    /// The offers it made, each in its place.
+    pub(crate) offered: Vec<(&'static str, Arc<OfferPlace>)>,
 }
 
 /// What the preparations of a host share with it.
@@ -127,6 +130,13 @@ impl SteppedJob for PrepareJob {
                 Err(interrupted(self.present.name))
             });
         let took = self.clock.now().saturating_since(started);
+        // What a preparation that failed offered falls here, with its context.
+        let offered = if prepared.is_ok() {
+            core::mem::take(&mut context.made)
+        } else {
+            Vec::new()
+        };
+        drop(context);
         self.given = true;
         self.outcomes.give(
             self.present.name,
@@ -134,6 +144,7 @@ impl SteppedJob for PrepareJob {
                 place: self.place,
                 prepared,
                 took,
+                offered,
             },
         );
         JobStep::Done
@@ -156,6 +167,7 @@ impl Drop for PrepareJob {
                 place: self.place,
                 prepared: Err(interrupted(name)),
                 took: NanoDuration(0),
+                offered: Vec::new(),
             },
         );
     }

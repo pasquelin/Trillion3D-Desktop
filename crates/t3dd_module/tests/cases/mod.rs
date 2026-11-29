@@ -4,5 +4,6 @@ pub mod commands;
 pub mod common;
 pub mod facts;
 pub mod host;
+pub mod offers;
 pub mod opener;
 pub mod settings;

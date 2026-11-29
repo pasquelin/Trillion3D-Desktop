@@ -6,15 +6,18 @@
 //! The preparation runs as a task of the background, which outlives any borrow of the caller:
 //! what it reads is moved into it once, when it is posted (`PrepareInputs`).
 
+use core::any::Any;
 use std::sync::Arc;
 
 use t3dd_alloc::TaskScratch;
-use t3dd_base::{ModuleName, MonotonicClock};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_command::Registry;
 use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::TaskContext;
 
+use crate::codes;
 use crate::facts::FactOutbox;
+use crate::offer::{OfferLease, OfferPlace};
 use crate::opener::ModuleOpener;
 
 /// What a preparation reads, moved into its task when it is posted: the frozen registry of
@@ -26,6 +29,18 @@ pub struct PrepareInputs {
     settings: Vec<Box<dyn SettingSetValue>>,
     /// The clock of the engine, which the host poses; until then, the clock of the job.
     clock: Option<MonotonicClock>,
+    /// The offers the module makes, as it declared them: posed by the host.
+    offers: Vec<&'static str>,
+    /// The offers the module takes, each with the place of its value when the life of the
+    /// module that makes it offered it: posed by the host.
+    to_take: Vec<OfferToTake>,
+}
+
+/// An offer a preparation may take: the module that makes it, its name, and its place.
+pub(crate) struct OfferToTake {
+    pub(crate) from: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) place: Option<Arc<OfferPlace>>,
 }
 
 impl PrepareInputs {
@@ -36,7 +51,20 @@ impl PrepareInputs {
             facts,
             settings: Vec::new(),
             clock: None,
+            offers: Vec::new(),
+            to_take: Vec::new(),
         }
+    }
+
+    /// Poses what the module offers and the offers it may take, with their places.
+    pub(crate) fn with_offers(
+        mut self,
+        offers: Vec<&'static str>,
+        to_take: Vec<OfferToTake>,
+    ) -> Self {
+        self.offers = offers;
+        self.to_take = to_take;
+        self
     }
 
     /// Poses the clock of the engine, the one the facade starts and gives the scheduler: the
@@ -73,6 +101,8 @@ pub struct PrepareContext<'a> {
     facts_out: &'a FactOutbox,
     task: &'a TaskContext<'a>,
     clock: MonotonicClock,
+    /// The offers made, each in its place, which the host takes with the outcome.
+    pub(crate) made: Vec<(&'static str, Arc<OfferPlace>)>,
 }
 
 impl<'a> PrepareContext<'a> {
@@ -93,7 +123,82 @@ impl<'a> PrepareContext<'a> {
             facts_out,
             task,
             clock: inputs.clock.unwrap_or(clock),
+            made: Vec::new(),
         }
+    }
+
+    /// Offers `value` under `name` to the module that requires this one and takes it. The value
+    /// rests in a place the host holds from the outcome of this preparation; a lease lends it,
+    /// and gives it back as it drops. Off a step: a box and an `Arc`.
+    ///
+    /// # Errors
+    ///
+    /// `module.offer_undeclared` (not declared by `offers`), `module.offer_twice` (offered
+    /// already in this life).
+    pub fn offer(
+        &mut self,
+        name: &'static str,
+        value: Box<dyn Any + Send>,
+    ) -> Result<(), EngineError> {
+        if !self.inputs.offers.contains(&name) {
+            return Err(offer_error(
+                codes::OFFER_UNDECLARED,
+                self.module,
+                "offers",
+                name,
+            ));
+        }
+        if self.made.iter().any(|(made, _)| *made == name) {
+            return Err(offer_error(
+                codes::OFFER_TWICE,
+                self.module,
+                "offers again",
+                name,
+            ));
+        }
+        let place = OfferPlace::holding(value, self.opener.board());
+        self.made.push((name, place));
+        Ok(())
+    }
+
+    /// Takes the offer `name` of the module `from`, which this one requires: a lease on its
+    /// value, which the module converts once (`OfferLease::value_mut`) and keeps — in its
+    /// prepared value, its running state or one of its threads. Dropping the lease gives the
+    /// value back. One pop of a queue.
+    ///
+    /// # Errors
+    ///
+    /// `module.offer_undeclared` (not declared by `takes`), `module.offer_absent` (the life of
+    /// `from` made no such offer), `module.offer_held` (a lease still holds the value).
+    pub fn take_offer(
+        &mut self,
+        from: &'static str,
+        name: &'static str,
+    ) -> Result<OfferLease, EngineError> {
+        let Some(offer) = self
+            .inputs
+            .to_take
+            .iter()
+            .find(|offer| offer.from == from && offer.name == name)
+        else {
+            return Err(offer_error(
+                codes::OFFER_UNDECLARED,
+                self.module,
+                "takes",
+                name,
+            ));
+        };
+        let Some(place) = &offer.place else {
+            return Err(offer_error(
+                codes::OFFER_ABSENT,
+                self.module,
+                "takes the absent offer",
+                name,
+            ));
+        };
+        place.lease(name).ok_or_else(|| {
+            offer_error(codes::OFFER_HELD, self.module, "takes the held offer", name)
+        })
     }
 
     /// The clock of the engine: a copy the module keeps — in its prepared value, its running
@@ -159,4 +264,23 @@ impl<'a> PrepareContext<'a> {
     pub fn scratch(&self) -> &TaskScratch<'a> {
         self.task.scratch()
     }
+}
+
+/// The error `code` of the module `module`, which `what` the offer `name`.
+fn offer_error(
+    code: t3dd_base::ErrorCode,
+    module: ModuleName,
+    what: &str,
+    name: &str,
+) -> EngineError {
+    EngineError::new(
+        code,
+        t3dd_base::message!(
+            "the module {module} {what} {name}",
+            module = module.0,
+            what = what,
+            name = name;
+            hint = "declare offers with ModuleDeclarations::offers and takes; a module takes an offer of a module it requires, once"
+        ),
+    )
 }

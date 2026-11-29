@@ -16,9 +16,10 @@ use super::prepare_job::{Outcome, PrepareJob};
 use super::{ModuleHost, Phase, step_failed};
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
+use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
 use crate::output::{LeftOver, StartOutput, StopContext};
-use crate::prepare::PrepareInputs;
+use crate::prepare::{OfferToTake, PrepareInputs};
 
 /// What node S3 did in one service lot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -242,6 +243,7 @@ impl ModuleHost {
                 continue;
             }
             match self.modules[place].phase {
+                Phase::Off if self.offers_wait(place) => {}
                 Phase::Off => {
                     let name = self.modules[place].present.name;
                     let posted = self
@@ -410,10 +412,13 @@ impl ModuleHost {
         if let Some(entry) = self.board.entries.get(place) {
             entry.begin_life(instance);
         }
+        let offers = module.declarations.offered().to_vec();
+        let to_take = self.offers_to_take(place);
+        let module = &mut self.modules[place];
         let job = PrepareJob::new(
             place,
             module.present,
-            inputs.with_clock(self.clock),
+            inputs.with_clock(self.clock).with_offers(offers, to_take),
             (
                 ModuleOpener::new(
                     opener.clone(),
@@ -458,6 +463,7 @@ impl ModuleHost {
             place,
             prepared,
             took,
+            offered,
         } = outcome;
         let Some(module) = self.modules.get_mut(place) else {
             return Ok(());
@@ -475,6 +481,8 @@ impl ModuleHost {
         match prepared {
             Ok(prepared) => {
                 module.phase = Phase::Prepared(prepared);
+                module.offered.clear();
+                module.offered.extend(offered);
                 Ok(())
             }
             Err(error) => {
@@ -631,6 +639,55 @@ impl ModuleHost {
 }
 
 impl ModuleHost {
+    /// The offers the module at `place` takes, each with the place of its value when the
+    /// living life of the module that makes it offered it.
+    fn offers_to_take(&self, place: usize) -> Vec<OfferToTake> {
+        self.modules[place]
+            .declarations
+            .taken()
+            .iter()
+            .map(|&(from, name)| OfferToTake {
+                from,
+                name,
+                place: self.offer_place(from, name).cloned(),
+            })
+            .collect()
+    }
+
+    /// The place of the offer `name` of the module `from`, when its living life made it.
+    fn offer_place(&self, from: &str, name: &str) -> Option<&Arc<OfferPlace>> {
+        self.modules
+            .iter()
+            .find(|module| module.present.name.0 == from)?
+            .offered
+            .iter()
+            .find(|(offered, _)| *offered == name)
+            .map(|(_, place)| place)
+    }
+
+    /// Whether the preparation of the module at `place` waits for an offer it takes: the module
+    /// that makes it is not prepared yet, or a lease of an earlier life still holds the value.
+    /// A lease that drops wakes the service point.
+    fn offers_wait(&self, place: usize) -> bool {
+        self.modules[place]
+            .declarations
+            .taken()
+            .iter()
+            .any(|&(from, name)| {
+                let made = self
+                    .modules
+                    .iter()
+                    .find(|module| module.present.name.0 == from);
+                let ready = made.is_some_and(|module| {
+                    matches!(module.phase, Phase::Prepared(_) | Phase::On(_))
+                });
+                !ready
+                    || self
+                        .offer_place(from, name)
+                        .is_some_and(|place| !place.is_home())
+            })
+    }
+
     /// Ends the life of the module at `place`, after its stop or when its prepared value is
     /// dropped, in this order: its handles refuse; the box of its facts is emptied under its
     /// lock; what the life still holds of the scheduler is closed — its timers disarmed, its
@@ -639,6 +696,10 @@ impl ModuleHost {
         let mut report = OwnedReport::default();
         if let Some(entry) = self.board.entries.get(place) {
             entry.end_life();
+        }
+        // The places of its offers go: a lease still out keeps its own, until it drops.
+        if let Some(module) = self.modules.get_mut(place) {
+            module.offered.clear();
         }
         if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {
             let life = TaskOwner {
