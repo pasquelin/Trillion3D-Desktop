@@ -1195,15 +1195,16 @@ is never written in the tool. Then, crate by crate, in the order of their names,
 test --locked --no-fail-fast --package <crate>`, every feature of the crate permitted on this
 system on (as `dev.features.list` gives them), every variable of the crate set to `least`, then
 the same with every variable set to `most`. What Cargo and the tests say goes to standard error
-as it comes; a line `-- <crate> with <variables> at <bound>` announces each run, and a line
-`<crate> at <bound>: passed` (or `FAILED`, with the tests that failed) ends it. The builds go to
+as it comes; a line ``-- <crate> with <variables> at `<bound>` `` announces each run, and a
+line ``<crate> at `<bound>`: passed`` (or `FAILED`, with the tests that failed) ends it. The builds go to
 `target/build-settings`, so that the build of the workspace is not compiled again afterwards.
 
 The result lists each crate (`package`), its `variables`, and one entry per bound in `runs`: the
 `bound`, whether its tests built and `passed`, and the `failed_tests`, by the names the test
 harness gives them. The command fails (`dev.build_settings.tests_failed`, status `1`) when the
 tests of a crate fail or do not build at a bound; its message names each crate, the bound and
-the tests that failed, or says that the build failed when no test did. A test that fails at a
+the tests that failed; when no test is named, it says that the build failed or that a test
+program stopped (an overflow of its stack, an abort), as the output of Cargo above tells. A test that fails at a
 bound but passes at the default supposes the default: the crate that holds it must hold at
 either bound. The command fails with `dev.build_settings.check_failed` when the declarations or
 the workspace cannot be read, or when a build setting is declared outside every member of the

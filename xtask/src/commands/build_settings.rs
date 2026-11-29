@@ -14,7 +14,8 @@ pub struct BoundRunEntry {
     pub bound: String,
     /// Whether its tests built and passed.
     pub passed: bool,
-    /// The tests that failed, as the test harness names them; none when the build failed.
+    /// The tests that failed, as the test harness names them; none when the build failed or a
+    /// test program stopped.
     #[reflect(untrusted)]
     pub failed_tests: Vec<String>,
 }

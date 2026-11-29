@@ -207,7 +207,10 @@ impl std::fmt::Display for Said<'_> {
         if run.passed {
             formatter.write_str("passed")
         } else if run.failed_tests.is_empty() {
-            formatter.write_str("FAILED, no test failed: the build failed, as Cargo says above")
+            formatter.write_str(
+                "FAILED, no test named: the build failed or a test program stopped, as Cargo says \
+                 above",
+            )
         } else {
             write!(formatter, "FAILED: {}", run.failed_tests.join(", "))
         }
@@ -470,8 +473,8 @@ mod tests {
             said,
             Err(
                 "the tests of a crate failed with its build settings at a bound: t3dd_b at \
-                 `least`: FAILED: x::y, x::z; t3dd_b at `most`: FAILED, no test failed: the \
-                 build failed, as Cargo says above"
+                 `least`: FAILED: x::y, x::z; t3dd_b at `most`: FAILED, no test named: the \
+                 build failed or a test program stopped, as Cargo says above"
                     .to_owned()
             )
         );

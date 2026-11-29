@@ -1066,7 +1066,12 @@ mod tests {
             );
         }
         // Every setting of the tooling is in the table: named by a row, or in a group whose
-        // sources are its own.
+        // sources are its own. A group covers only the settings of the machine side that are an
+        // argument of a series, said in the table of the series; any other has a row of its own,
+        // and a row taken away fails here.
+        let series_keys: BTreeSet<&str> = crate::build_time::series::series_machine_settings()
+            .map(|setting| setting.key)
+            .collect();
         let ours: BTreeSet<&str> = (0..resolved.registry().decl_index().len())
             .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
             .map(|key| resolved.registry().decl_index().name(key))
@@ -1074,8 +1079,10 @@ mod tests {
             .collect();
         let mut in_table: BTreeSet<&str> = named.clone();
         for name in ours.iter().copied().filter(|name| !named.contains(name)) {
-            let Some((_, sources)) = grouped.iter().find(|(prefix, _)| name.starts_with(prefix))
-            else {
+            let Some((_, sources)) = grouped.iter().find(|(prefix, _)| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|key| series_keys.contains(key))
+            }) else {
                 continue;
             };
             assert_eq!(
