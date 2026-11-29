@@ -40,6 +40,12 @@ pub fn catalogue_of(names: &[&str]) -> Vec<u8> {
 /// The least value `setting`, a setting of `mcp.*` without a sign, admits, as its declaration
 /// gives it.
 pub fn least_unsigned(setting: SettingRef) -> Result<u64, String> {
+    unsigned_bounds(setting).map(|(least, _)| least)
+}
+
+/// The least and the greatest values `setting`, a setting of `mcp.*` without a sign, admits,
+/// as its declaration gives them.
+pub fn unsigned_bounds(setting: SettingRef) -> Result<(u64, u64), String> {
     let declared = setting.decl();
     let range = declared
         .and_then(|decl| decl.path.first())
@@ -47,7 +53,7 @@ pub fn least_unsigned(setting: SettingRef) -> Result<u64, String> {
         .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
         .and_then(|field| field.range);
     match range {
-        Some(NumericRange::Unsigned { min, .. }) => Ok(min),
+        Some(NumericRange::Unsigned { min, max }) => Ok((min, max)),
         other => Err(format!(
             "{} has unsigned bounds: {other:?}",
             declared.map_or("the setting", |decl| decl.name)

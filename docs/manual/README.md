@@ -20,6 +20,7 @@ Each work package adds the pages for what it ships.
 | [The scheduler](scheduler.md) | look at the workers, the graphs and the speed probe from a terminal, resume a system suspended after a panic, the settings of the scheduler |
 | [Queries and changes](queries.md) | read and write the world by queries, write without marking what did not change, the rows changed since a version, the structure log |
 | [Deferred changes, batches, resources and events](deferred-changes.md) | change the structure of the world from a system, load entities in bulk under a budget, move entities between worlds, resources, random draws, events, commands sent by systems |
+| [Following the engine from an AI agent](mcp.md) | the topics of events as MCP resources: list, read, subscribe at both revisions, be told when they change, the settings `mcp.*` of the subscriptions |
 
 ## What belongs here
 

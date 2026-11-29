@@ -20,8 +20,10 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 mod lines;
 
-use lines::{ChannelOutput, FACT_WAIT};
-pub use lines::{cancel, catalogue_of, done, least_unsigned, meta_latest, request};
+pub use lines::ChannelOutput;
+pub use lines::{
+    FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request, unsigned_bounds,
+};
 
 /// The arguments of a move.
 #[command_args]
@@ -109,7 +111,7 @@ pub mod garden {
     }
 }
 
-/// The module `weather`: one read.
+/// The module `weather`: one read, and one topic of events.
 #[command_set(module = "weather")]
 pub mod weather {
     use t3dd_command::{CommandError, NoArgs, ObserveCtx};
@@ -122,6 +124,10 @@ pub mod weather {
     fn clouds(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Count, CommandError> {
         Ok(Count::default())
     }
+
+    /// A cloud formed: a topic of events of a module, gone once the module is.
+    #[event_topic(name = "weather.cloud.formed")]
+    type CloudFormed = Count;
 }
 
 /// The module `archive`: a write of files and a destruction.
@@ -362,7 +368,7 @@ pub fn plan_b_exchange(
 
 /// The bytes a pipe of the tests holds.
 #[cfg(feature = "rmcp")]
-const PIPE: usize = 1 << 20;
+pub const PIPE: usize = 1 << 20;
 
 /// A client of the server on `rmcp`, over two pipes of the tests.
 #[cfg(feature = "rmcp")]
@@ -474,7 +480,7 @@ impl RmcpClient {
 /// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
 /// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
 #[cfg(feature = "rmcp")]
-fn on_rmcp<T>(
+pub fn on_rmcp<T>(
     blocking: usize,
     client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
@@ -529,7 +535,7 @@ pub fn answer_to<'a>(
 }
 
 /// The request `tools/list` of the revision `2026-07-28` for the page at `cursor`.
-fn list_page(id: u64, cursor: Option<&str>) -> Value {
+pub fn list_page(id: u64, cursor: Option<&str>) -> Value {
     let mut params = json!({"_meta": meta_latest()});
     if let Some(cursor) = cursor {
         params["cursor"] = Value::from(cursor);
@@ -608,6 +614,9 @@ pub enum Step {
     /// Something the test does between two messages, the session open (reload the registry,
     /// wait for what the server does in the background).
     Do(Work),
+    /// The next messages the server writes of itself, as many as said (the notifications of a
+    /// subscription), waited for.
+    Await(usize),
 }
 
 /// The messages `server` writes for each step, in order (the notifications before an answer);
@@ -641,6 +650,13 @@ pub fn steps(
                         tokio::task::spawn_blocking(work).await??;
                         out.push(Vec::new());
                     }
+                    Step::Await(count) => {
+                        let mut got = Vec::new();
+                        for _ in 0..count {
+                            got.push(client.next_message().await?);
+                        }
+                        out.push(got);
+                    }
                 }
             }
             // What the server writes once the input ended, as one more step.
@@ -655,6 +671,17 @@ struct ChannelInput {
     messages: std::sync::mpsc::Receiver<Vec<u8>>,
     buffer: Vec<u8>,
     read: usize,
+}
+
+impl ChannelInput {
+    /// The input of the messages `messages`, ended once their sender is dropped.
+    fn new(messages: std::sync::mpsc::Receiver<Vec<u8>>) -> Self {
+        Self {
+            messages,
+            buffer: Vec::new(),
+            read: 0,
+        }
+    }
 }
 
 impl std::io::Read for ChannelInput {
@@ -682,48 +709,93 @@ impl std::io::BufRead for ChannelInput {
     }
 }
 
-/// [`steps`] on the plan B: `serve_lines` runs on a thread of its own over an input the test
-/// feeds in time, as a client does.
+/// The next line the plan B writes, waited for at most [`FACT_WAIT`]; `None` once it stopped.
+fn next_written(
+    written: &std::sync::mpsc::Receiver<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    match written.recv_timeout(FACT_WAIT) {
+        Ok(line) => Ok(Some(line)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("no message of the server in time".into())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+    }
+}
+
+/// A plan B that serves on a thread of its own, over an input the test feeds in time, as a
+/// client does.
+pub struct PlanBThread {
+    feed: std::sync::mpsc::Sender<Vec<u8>>,
+    end: std::sync::mpsc::Receiver<()>,
+    serving: std::thread::JoinHandle<Result<(), String>>,
+}
+
+impl PlanBThread {
+    /// `serve_lines` of `server` on its thread, writing to `output`.
+    pub fn start(server: McpServer, output: impl std::io::Write + Send + 'static) -> Self {
+        let (feed, messages) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        let serving = std::thread::spawn(move || {
+            let (mut server, mut output) = (server, output);
+            let input = ChannelInput::new(messages);
+            let served = t3dd_mcp::serve_lines(&mut server, Box::new(input), &mut output)
+                .map_err(|e| e.to_string());
+            // The test waits for this, at most `FACT_WAIT`: a server that never stops fails it.
+            let _heard = ended.send(());
+            served
+        });
+        Self { feed, end, serving }
+    }
+
+    /// Feeds `message` to its input.
+    pub fn send(&self, message: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(self.feed.send(line_of(message))?)
+    }
+
+    /// Ends its input, and waits for its end, at most `FACT_WAIT`: what `serve_lines` returned.
+    /// A server that never stops, or that panicked, fails the wait, each by its own message.
+    pub fn end(self) -> Result<Result<(), String>, Box<dyn std::error::Error>> {
+        drop(self.feed);
+        // A server that panicked drops what tells its end: its join says so.
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = self.end.recv_timeout(FACT_WAIT) {
+            return Err("the server did not stop at the end of its input".into());
+        }
+        Ok(self.serving.join().map_err(|_| "the server panicked")?)
+    }
+
+    /// Why it stopped before the message a step waits for: its own error.
+    fn stopped(self) -> Box<dyn std::error::Error> {
+        match self.serving.join() {
+            Ok(Err(error)) => error.into(),
+            Ok(Ok(())) => "the server stopped before the message waited for".into(),
+            Err(_) => "the server panicked".into(),
+        }
+    }
+}
+
+/// [`steps`] on the plan B ([`PlanBThread`]).
 fn plan_b_steps(
     server: McpServer,
     script: Vec<Step>,
 ) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
-    let (feed, messages) = std::sync::mpsc::channel::<Vec<u8>>();
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
-    let serving = std::thread::spawn(move || {
-        let mut server = server;
-        let input = ChannelInput {
-            messages,
-            buffer: Vec::new(),
-            read: 0,
-        };
-        let mut output = ChannelOutput {
+    let serving = PlanBThread::start(
+        server,
+        ChannelOutput {
             lines,
             line: Vec::new(),
-        };
-        t3dd_mcp::serve_lines(&mut server, Box::new(input), &mut output).map_err(|e| e.to_string())
-    });
+        },
+    );
     let mut out = Vec::new();
     for step in script {
         match step {
             Step::Send(message) => {
-                feed.send(line_of(&message))?;
+                serving.send(&message)?;
                 let mut got = Vec::new();
                 if let Some(id) = message.get("id") {
                     loop {
-                        let line = match written.recv_timeout(FACT_WAIT) {
-                            Ok(line) => line,
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                return Err("no answer in time".into());
-                            }
-                            // The server stopped: its own error says why.
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                return Err(match serving.join() {
-                                    Ok(Err(error)) => error.into(),
-                                    Ok(Ok(())) => "the server stopped before its answer".into(),
-                                    Err(_) => "the server panicked".into(),
-                                });
-                            }
+                        let Some(line) = next_written(&written)? else {
+                            return Err(serving.stopped());
                         };
                         let value: Value = serde_json::from_slice(&line)?;
                         let done = value.get("id") == Some(id);
@@ -736,17 +808,26 @@ fn plan_b_steps(
                 out.push(got);
             }
             Step::Post(message) => {
-                feed.send(line_of(&message))?;
+                serving.send(&message)?;
                 out.push(Vec::new());
             }
             Step::Do(work) => {
                 work()?;
                 out.push(Vec::new());
             }
+            Step::Await(count) => {
+                let mut got = Vec::new();
+                for _ in 0..count {
+                    let Some(line) = next_written(&written)? else {
+                        return Err(serving.stopped());
+                    };
+                    got.push(serde_json::from_slice(&line)?);
+                }
+                out.push(got);
+            }
         }
     }
-    drop(feed);
-    serving.join().map_err(|_| "the server panicked")??;
+    serving.end()??;
     // What the server wrote once the input ended, as one more step.
     let mut last = Vec::new();
     for line in written.try_iter() {
