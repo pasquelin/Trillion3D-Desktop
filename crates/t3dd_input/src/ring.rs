@@ -516,12 +516,11 @@ impl ProducerRing {
     }
 
     /// A device seen leaving: a synthetic release for each held button, its axes at rest,
-    /// the slot marked detached, then its detach record, all for `window` (`NO_WINDOW` for a
-    /// device of no window). The boundary that reads it frees the slot.
+    /// the slot marked detached, then its detach record, all for `NO_WINDOW`: the device
+    /// leaves every window. The boundary that reads it frees the slot.
     pub fn detach(
         &mut self,
         device: InputDeviceId,
-        window: u32,
         button_kind: InputKind,
         time: EventTime,
     ) -> Written {
@@ -531,13 +530,20 @@ impl ProducerRing {
         let slot = device.slot();
         let (at, stamped) = self.stamp(time);
         let synthetic = stamped.with(RecordFlags::SYNTHETIC);
-        self.release_slot(slot, device.compact(), button_kind, window, at, synthetic);
+        self.release_slot(
+            slot,
+            device.compact(),
+            button_kind,
+            NO_WINDOW,
+            at,
+            synthetic,
+        );
         self.shared.board.rest_axes(slot, at);
         if self.shared.devices.mark_detached(device).is_err() {
             return self.refused(Written::StaleDevice);
         }
         self.attached.remove(slot);
-        let record = InputRecord::new(InputKind::Detach, device.compact(), window, 0, Nanos(0));
+        let record = InputRecord::new(InputKind::Detach, device.compact(), NO_WINDOW, 0, Nanos(0));
         // A full ring stays full until this writer pushes: the mark is set before the overflow
         // is counted, so the boundary that sees the count sees the mark.
         if self.records.is_full() {
@@ -741,7 +747,6 @@ pub struct InputRings {
     feeds: Vec<Feed>,
     injection_head: Option<InputRecord>,
     held: Box<[u64]>,
-    windows: Box<[u32]>,
 }
 
 impl InputRings {
@@ -756,7 +761,6 @@ impl InputRings {
             feeds: Vec::with_capacity(ProducerKind::COUNT),
             injection_head: None,
             held: vec![0; held].into_boxed_slice(),
-            windows: vec![NO_WINDOW; slots].into_boxed_slice(),
         }
     }
 
@@ -868,9 +872,6 @@ impl InputRings {
             return;
         }
         let slot = InputDeviceId::slot_of_compact(record.device);
-        if let Some(window) = self.windows.get_mut(slot) {
-            *window = record.window;
-        }
         if let Some(down) = record.pressed()
             && !record.flags.contains(RecordFlags::REPEAT)
             && !self.note_front(slot, record.code, down)
@@ -985,8 +986,8 @@ impl InputRings {
                 };
                 let down = board & (1 << bit) != 0;
                 self.held[slot * words + word] ^= 1 << bit;
-                let window = self.windows.get(slot).copied().unwrap_or(NO_WINDOW);
-                let mut record = InputRecord::front(front, device.compact(), window, code, down);
+                // The board keeps no window of a press: the synthetic front belongs to none.
+                let mut record = InputRecord::front(front, device.compact(), NO_WINDOW, code, down);
                 record.at_ns = now.0;
                 record.flags = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
                 report.resynchronised += 1;
@@ -1071,7 +1072,7 @@ mod tests {
         // The detach record of the first waits in the ring, dated after the boundary; the ring
         // then overflows: the boundary does not confirm the detach before reading its record.
         assert_eq!(
-            ring.detach(first, NO_WINDOW, InputKind::Button, at(10)),
+            ring.detach(first, InputKind::Button, at(10)),
             Written::Pushed
         );
         for code in 0..4 {
@@ -1087,7 +1088,7 @@ mod tests {
             ring.front(second, NO_WINDOW, InputKind::Button, code, true, at(21));
         }
         assert_eq!(
-            ring.detach(second, NO_WINDOW, InputKind::Button, at(22)),
+            ring.detach(second, InputKind::Button, at(22)),
             Written::Overflowed
         );
         drained(&mut rings, 30);
@@ -1136,9 +1137,9 @@ mod tests {
         assert_eq!(
             synthetic,
             [
-                (10, Some(false), 1),
-                (20, Some(true), 1),
-                (30, Some(true), 1)
+                (10, Some(false), NO_WINDOW),
+                (20, Some(true), NO_WINDOW),
+                (30, Some(true), NO_WINDOW)
             ]
         );
         assert_eq!(seen.len(), 4 + 3);
@@ -1318,10 +1319,7 @@ mod tests {
             .map_err(|refusal| format!("{refusal:?}"))?;
         ring.front(pad, NO_WINDOW, InputKind::Button, 3, true, at(2));
         ring.axis(pad, NO_WINDOW, 1, 0.5, at(2));
-        assert_eq!(
-            ring.detach(pad, NO_WINDOW, InputKind::Button, at(3)),
-            Written::Pushed
-        );
+        assert_eq!(ring.detach(pad, InputKind::Button, at(3)), Written::Pushed);
         assert_eq!(ring.axis(pad, NO_WINDOW, 1, 0.5, at(4)), Written::Pushed);
         let seen = drained(&mut rings, 5);
         let kinds: Vec<(InputKind, Option<bool>)> = seen
@@ -1408,7 +1406,7 @@ mod tests {
                     }
                     let report = rings.drain(Nanos(now), &mut |_| seen += 1);
                     resynchronised += report.resynchronised;
-                    pads.detach(pad, NO_WINDOW, InputKind::Button, at(now));
+                    pads.detach(pad, InputKind::Button, at(now));
                 }
                 written.push(key(&mut ring, keys, 7, true, now));
                 written.push(ring.motion(keys, 1, InputKind::Wheel, [0.0, 1.0], at(now)));
