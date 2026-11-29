@@ -9,6 +9,7 @@
 mod board;
 mod declared;
 
+pub(crate) use board::TouchedMarks;
 pub use board::{ConductorRecord, StatusBoard, StatusReader};
 pub use declared::{
     ConductorEntry, FrameStatus, OutputEntry, SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs,

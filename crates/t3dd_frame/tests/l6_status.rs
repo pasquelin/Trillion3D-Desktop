@@ -6,13 +6,14 @@
 
 #[expect(
     dead_code,
-    reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor and the probe of their test tracks, not their stages nor their scripts"
+    reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor, the probe of their test tracks and their stage, not their scripts"
 )]
 mod l2_common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use t3dd_base::{HostKind, HostProfile, Nanos, Rate, SessionSeed, TrackId};
+use t3dd_base::{HostKind, HostProfile, Nanos, Rate, SessionSeed, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
@@ -21,10 +22,12 @@ use t3dd_command::{
 use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
-use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::track::{TrackGroup, codes as track_codes};
+use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
 
-use l2_common::{Probe, Rig, STEP_120, idle_service, within};
+use l2_common::{
+    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, within,
+};
 
 /// The steps each track plays before the state is read.
 const STEPS: u64 = 12;
@@ -99,6 +102,7 @@ fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, arg
 struct Scene {
     rig: Rig,
     reader: StatusReader,
+    probe: Arc<Probe>,
     grouped: [TrackId; 2],
     born_paused: TrackId,
 }
@@ -128,8 +132,17 @@ impl Scene {
         Self {
             rig,
             reader,
+            probe,
             grouped: [first, second],
             born_paused,
+        }
+    }
+
+    /// The track `track` of the table, to change by hand, as a host or a command does.
+    fn track_mut(&mut self, track: TrackId) -> &mut SimTrack {
+        match self.rig.conductor.tracks_mut().get_mut(track) {
+            Some(sim) => sim,
+            None => panic!("the track {}", track.to_raw()),
         }
     }
 
@@ -281,5 +294,198 @@ fn status_board_allocates_nothing_once_warm() {
         // The board was written in the window measured.
         let cycles_after = scene.reader.conductor().map_or(0, |record| record.cycles);
         assert!(cycles_after > cycles_before + 1_000);
+    });
+}
+
+/// `frame.status`, read now, says of each track and each stage what the conductor holds:
+/// what the cycles changed `after` is seen, and nothing that did not change is said stale.
+fn says_what_the_conductor_holds(
+    scene: &Scene,
+    registry: &Registry,
+    stages: &[OutputId],
+    after: &str,
+) {
+    let status: FrameStatus = result(registry, "frame.status", "{}");
+    let conductor = &scene.rig.conductor;
+    let live: Vec<(TrackId, &SimTrack)> = conductor.tracks().iter().collect();
+    assert_eq!(status.tracks.len(), live.len(), "{after}: every track said");
+    for (entry, (id, track)) in status.tracks.iter().zip(&live) {
+        let raw = id.to_raw();
+        assert_eq!(
+            entry.track,
+            u32::from(raw),
+            "{after}: the order of the tracks"
+        );
+        let state = match track.state {
+            TrackState::Awake => "awake",
+            TrackState::Asleep { .. } => "asleep",
+            TrackState::Paused { .. } => "paused",
+        };
+        assert_eq!(entry.state, state, "{after}: the state of {raw}");
+        assert_eq!(
+            entry.next_tick,
+            track.clock.next_tick().0,
+            "{after}: the next step of {raw}"
+        );
+        assert_eq!(
+            entry.steps_played,
+            conductor.track_steps(*id).unwrap_or(0),
+            "{after}: the steps of {raw}"
+        );
+        assert_eq!(
+            entry.steps_slept,
+            track.steps_slept(),
+            "{after}: the steps slept by {raw}"
+        );
+        assert_eq!(
+            entry.in_flight,
+            conductor.in_flight_of(*id),
+            "{after}: the lot of {raw}"
+        );
+        let (lots, _) = conductor.track_lots(*id).unwrap_or_default();
+        assert_eq!(
+            Some(entry.step_lots),
+            lots.get(LotKind::Step.rank()).copied(),
+            "{after}: the lots of {raw}"
+        );
+        assert_eq!(
+            entry.group,
+            track.group().map(|group| u32::from(group.to_raw())),
+            "{after}: the group of {raw}"
+        );
+    }
+    assert_eq!(
+        status.outputs.len(),
+        stages.len(),
+        "{after}: every stage said"
+    );
+    for (entry, &output) in status.outputs.iter().zip(stages) {
+        assert_eq!(
+            entry.output,
+            u32::from(output.to_raw()),
+            "{after}: the order"
+        );
+        let (images, refused) = conductor.output_images(output).unwrap_or_default();
+        assert_eq!(entry.images, images, "{after}: the images of {output:?}");
+        assert_eq!(entry.images_refused, refused, "{after}: {output:?}");
+        let load = conductor.frame_load(output).unwrap_or_default();
+        assert_eq!(entry.cpu_ns, load.cpu_ns, "{after}: the load of {output:?}");
+        assert_eq!(
+            entry.steps_skipped,
+            conductor.steps_skipped(output).unwrap_or_default(),
+            "{after}: the steps {output:?} skipped"
+        );
+    }
+}
+
+#[test]
+fn status_board_sees_every_change() {
+    within(|| {
+        let mut scene = Scene::new();
+        let registry = registry(Some(scene.reader.clone()));
+        let [first, second] = scene.grouped;
+        let mut stages = Vec::new();
+        let mut now = scene.play(STEPS);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "played");
+        // A lot launched, still out: the track says so.
+        scene.rig.cycle(now);
+        assert!(scene.rig.conductor.in_flight() > 0, "a lot is out");
+        says_what_the_conductor_holds(&scene, &registry, &stages, "launched");
+        // Taken back: its step played, its next step.
+        scene.rig.settle(now);
+        now = Nanos(now.0 + STEP_120);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "taken back");
+        // Its lots end asleep.
+        scene.probe.sleep_after.store(true, Ordering::Release);
+        scene.rig.settle(now);
+        scene.probe.sleep_after.store(false, Ordering::Release);
+        now = Nanos(now.0 + STEP_120);
+        let state = |scene: &Scene, track: TrackId| {
+            scene
+                .rig
+                .conductor
+                .tracks()
+                .get(track)
+                .map(|sim| (sim.state, sim.steps_slept()))
+        };
+        assert!(matches!(
+            state(&scene, first),
+            Some((TrackState::Asleep { .. }, 0))
+        ));
+        says_what_the_conductor_holds(&scene, &registry, &stages, "asleep");
+        // Asleep until two steps ahead, set by hand: the conductor wakes it when they come.
+        let track = scene.track_mut(first);
+        let since = track.clock.next_tick();
+        track.state = TrackState::Asleep {
+            since,
+            until: Some(TickIndex(since.0 + 2)),
+        };
+        for _ in 0..4 {
+            scene.rig.settle(now);
+            now = Nanos(now.0 + STEP_120);
+        }
+        assert!(
+            matches!(state(&scene, first), Some((TrackState::Awake, slept)) if slept > 0),
+            "woken past the steps it slept"
+        );
+        says_what_the_conductor_holds(&scene, &registry, &stages, "woken");
+        // Paused by hand, as a command will.
+        scene.track_mut(second).pause(now);
+        scene.rig.settle(now);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "paused");
+        // A stage added, held: it is said before its first image.
+        let images = Arc::new(ImageProbe::default());
+        let graph = scene
+            .rig
+            .install(image_graph(&scene.rig.scheduler, &images));
+        let stage = TestStage::new(graph, 60, now);
+        let held = Arc::clone(&stage.stalled);
+        held.store(true, Ordering::Release);
+        stages.push(scene.rig.add_stage(MAIN_OUTPUT, stage));
+        scene.rig.settle(now);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "stage added");
+        // Its first image out, then back a millisecond later: its count, then its load; then
+        // its second image, one period later.
+        held.store(false, Ordering::Release);
+        let start = now;
+        scene.rig.cycle(start);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "image launched");
+        scene.rig.settle(Nanos(start.0 + MS));
+        assert_eq!(images.images_count(), 1, "the stage drew");
+        says_what_the_conductor_holds(&scene, &registry, &stages, "image back");
+        now = Nanos(start.0 + 2 * STEP_120);
+        scene.rig.cycle(now);
+        assert_eq!(
+            stages
+                .first()
+                .and_then(|&stage| scene.rig.conductor.output_images(stage)),
+            Some((2, 0)),
+            "the second image left"
+        );
+        says_what_the_conductor_holds(&scene, &registry, &stages, "second image launched");
+        scene.rig.settle(now);
+        now = Nanos(now.0 + STEP_120);
+        // A track added, born paused: no lot of its own says it.
+        let service = idle_service(&scene.rig.scheduler);
+        let probe = Arc::clone(&scene.probe);
+        scene
+            .rig
+            .add_track("l6.added", Rate::whole(120), true, &probe, service);
+        scene.rig.settle(now);
+        now = Nanos(now.0 + STEP_120);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "added");
+        let removed = scene.born_paused;
+        assert!(
+            scene.rig.conductor.tracks_mut().remove(removed).is_some(),
+            "the track is removed"
+        );
+        scene.rig.settle(now);
+        says_what_the_conductor_holds(&scene, &registry, &stages, "removed");
+        let gone = call(
+            &registry,
+            "frame.track.describe",
+            "{\"track\":\"l6.paused\"}",
+        );
+        assert_eq!(gone.error_code(), Some(track_codes::UNKNOWN_TRACK));
     });
 }

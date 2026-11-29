@@ -2,22 +2,24 @@
 //! by the commands without a lock (`docs/design/frame.md` §5, §9): one ring of records per
 //! track and per output stage, and one for the conductor, each read at its newest record.
 //!
-//! The conductor builds the record of each track and stage from its own state and writes it
-//! only when it changed: a cycle where a track moved writes that track, and one record of the
-//! conductor. The ring of a track or a stage is made the first time its number is seen, as the
-//! table of tracks grows, off the steady state; then a cycle allocates nothing. The readers find
-//! the rings through a table set once per number, read without a lock.
+//! The conductor marks each track and each stage it changes (`TouchedMarks`, a bit each, under
+//! the room reserved when the track or the stage is added); the board builds the record of the
+//! tracks and stages marked alone, from the conductor's own state, and writes it only when it
+//! changed: a track the cycle did not touch costs its share of a word of bits. The ring of a
+//! track or a stage is made the first time its number is seen, as the table of tracks grows, off
+//! the steady state; then a cycle allocates nothing. The readers find the rings through a table
+//! set once per number, read without a lock.
 
 use core::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{Nanos, TrackId};
-use t3dd_collections::{FixedRecord, RingRead, RingReader, SequencedRing};
+use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::ClockSourceKind;
 use crate::conductor::{FrameConductor, LotKind, OutputId, WaitMethod};
-use crate::track::{SimTrack, TrackRole, TrackState};
+use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
 /// Fixed (structure): the records a ring of the board keeps, the one a reader may be reading
 /// and the ones written meanwhile; only the newest is ever read.
@@ -205,6 +207,66 @@ pub(crate) const SOURCE_KINDS: [ClockSourceKind; 6] = [
     ClockSourceKind::XrRuntime,
     ClockSourceKind::Audio,
 ];
+
+/// The tracks and the output stages the conductor changed since the board last read them: a
+/// bit each, in sets reserved when a track or a stage is added, never in a cycle. Every place of
+/// the conductor that writes what the record of a track or of a stage reads marks it, whether a
+/// board is set or not; the board builds the records of the marked alone, then clears them.
+#[derive(Debug, Default)]
+pub(crate) struct TouchedMarks {
+    tracks: BitSet,
+    stages: BitSet,
+}
+
+impl TouchedMarks {
+    /// Room for the marks of `tracks` tracks and `stages` stages: when a track or a stage is
+    /// added, off the steady state. A set already as large is kept.
+    pub(crate) fn reserve(&mut self, tracks: usize, stages: usize) {
+        widen(&mut self.tracks, tracks);
+        widen(&mut self.stages, stages);
+    }
+
+    /// Marks the track `track`: a test of the room reserved, then the word read and written.
+    #[inline]
+    pub(crate) fn track(&mut self, track: TrackId) {
+        self.tracks.insert(usize::from(track.to_raw()));
+    }
+
+    /// Marks the stage of rank `rank`.
+    #[inline]
+    pub(crate) fn stage(&mut self, rank: usize) {
+        self.stages.insert(rank);
+    }
+
+    /// Marks every track of `table`: what a change of the whole table, off the frame, does.
+    pub(crate) fn every_track(&mut self, table: &TrackTable) {
+        for (track, _) in table.iter() {
+            self.track(track);
+        }
+    }
+
+    /// Marks the `stages` stages.
+    pub(crate) fn every_stage(&mut self, stages: usize) {
+        for rank in 0..stages {
+            self.stage(rank);
+        }
+    }
+
+    /// Clears the marks, their room kept: what the board does once it read them.
+    pub(crate) fn clear(&mut self) {
+        self.tracks.clear();
+        self.stages.clear();
+    }
+}
+
+/// Gives `set` room for the numbers under `bits`, off the steady state; its numbers are kept.
+fn widen(set: &mut BitSet, bits: usize) {
+    if set.capacity() < bits {
+        let mut wider = BitSet::with_capacity(bits);
+        wider.union_with(set);
+        *set = wider;
+    }
+}
 
 /// The state of one track, as its last cycle left it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -663,6 +725,9 @@ struct BoardShared {
     conductor: RingReader<ConductorRecord>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
+    /// The records of tracks the board built: what proves a track not touched costs no record.
+    #[cfg(test)]
+    built: std::sync::atomic::AtomicU64,
 }
 
 /// The reading end of the board, which the host publishes with the registry of the commands:
@@ -736,6 +801,8 @@ impl StatusBoard {
             conductor: conductor.reader(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
+            #[cfg(test)]
+            built: std::sync::atomic::AtomicU64::new(0),
         });
         let reader = StatusReader {
             shared: Arc::clone(&shared),
@@ -752,43 +819,42 @@ impl StatusBoard {
     }
 
     /// Writes the state `conductor` holds at the cycle at `now`, which sleeps until
-    /// `deadline`: each track and stage whose record changed, then the conductor.
-    pub fn publish(&mut self, conductor: &mut FrameConductor, now: Nanos, deadline: Option<Nanos>) {
+    /// `deadline`: each track and stage it marked whose record changed, then the conductor.
+    /// The marks are cleared by the conductor once it is written.
+    pub(crate) fn publish(
+        &mut self,
+        conductor: &mut FrameConductor,
+        now: Nanos,
+        deadline: Option<Nanos>,
+    ) {
         let previous = self.conductor_swaps();
         let swaps = conductor.main_service_load().map_or(previous, |load| {
             (load.swaps, load.swaps_failed, load.swaps_overran)
         });
         let conductor = &*conductor;
-        let mut seen = 0;
-        for (id, track) in conductor.tracks().iter() {
-            let record = track_record(conductor, id, track);
-            let at = usize::from(id.to_raw());
-            // The tracks between the last seen and this one were removed.
-            self.retire_tracks(seen, at);
-            seen = at + 1;
-            write_at(&mut self.tracks, &self.shared.tracks, at, record);
-        }
-        self.retire_tracks(seen, self.tracks.len());
-        for rank in 0..conductor.stage_count() {
-            let Ok(raw) = u16::try_from(rank) else {
+        let marks = conductor.touched();
+        for at in marks.tracks.iter() {
+            let Ok(raw) = u16::try_from(at) else {
                 break;
             };
-            let output = OutputId(raw);
-            let load = conductor.frame_load(output).unwrap_or_default();
-            let (images, images_refused) = conductor.output_images(output).unwrap_or_default();
-            let record = OutputRecord {
-                output: raw,
-                master: conductor
-                    .phase_master()
-                    .is_some_and(|(master, _)| master == output),
-                images,
-                images_refused,
-                steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
-                cpu_ns: load.cpu_ns,
-                gpu_ns: load.gpu_ns,
-                period_ns: load.period_ns,
-            };
-            write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+            let id = TrackId::from_raw(raw);
+            match conductor.tracks().get(id) {
+                Some(track) => {
+                    #[cfg(test)]
+                    self.shared
+                        .built
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let record = track_record(conductor, id, track);
+                    write_at(&mut self.tracks, &self.shared.tracks, at, record);
+                }
+                // Removed: said once.
+                None => self.retire_track(at),
+            }
+        }
+        for rank in marks.stages.iter() {
+            if let Some(record) = output_record(conductor, rank) {
+                write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+            }
         }
         self.conductor
             .push(conductor_record(conductor, now, deadline, swaps));
@@ -802,17 +868,17 @@ impl StatusBoard {
         })
     }
 
-    /// Writes once, for each track numbered from `from` to before `to` that the board saw and
-    /// the table no longer holds, that it is gone.
-    fn retire_tracks(&mut self, from: usize, to: usize) {
-        for written in self.tracks.iter_mut().take(to).skip(from).flatten() {
-            if written.last.live {
-                let gone = TrackRecord {
-                    live: false,
-                    ..written.last
-                };
-                written.write(gone);
-            }
+    /// Writes once, for the track numbered `at` that the board saw and the table no longer
+    /// holds, that it is gone.
+    fn retire_track(&mut self, at: usize) {
+        if let Some(written) = self.tracks.get_mut(at).and_then(Option::as_mut)
+            && written.last.live
+        {
+            let gone = TrackRecord {
+                live: false,
+                ..written.last
+            };
+            written.write(gone);
         }
     }
 }
@@ -915,6 +981,26 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
     }
 }
 
+/// The record of the stage of rank `rank` of `conductor`, if it has one.
+fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord> {
+    let raw = u16::try_from(rank).ok()?;
+    let output = OutputId(raw);
+    let load = conductor.frame_load(output)?;
+    let (images, images_refused) = conductor.output_images(output)?;
+    Some(OutputRecord {
+        output: raw,
+        master: conductor
+            .phase_master()
+            .is_some_and(|(master, _)| master == output),
+        images,
+        images_refused,
+        steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
+        cpu_ns: load.cpu_ns,
+        gpu_ns: load.gpu_ns,
+        period_ns: load.period_ns,
+    })
+}
+
 /// The record of `conductor` at the cycle at `now`, which sleeps until `deadline`, with the
 /// counts of the swaps of the game code `swaps`.
 fn conductor_record(
@@ -965,120 +1051,4 @@ fn conductor_record(
 }
 
 #[cfg(test)]
-mod tests {
-    use t3dd_collections::FixedRecord;
-
-    use super::{
-        ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord, StateWord,
-        StepMode, TrackRecord, WaitMethod,
-    };
-
-    /// `record` written into its words and read back.
-    fn again<R: FixedRecord>(record: &R) -> R {
-        let mut words = R::EMPTY_WORDS;
-        record.to_words(words.as_mut());
-        R::from_words(words.as_mut())
-    }
-
-    /// Each field of each record a value of its own, none the default of its type: a word
-    /// written in one place and read in another is seen.
-    #[test]
-    fn records_read_back_as_written() {
-        let track = TrackRecord {
-            live: true,
-            track: 1,
-            name: 2,
-            role: RoleWord::Predicting,
-            authority: Some(3),
-            group: Some(4),
-            state: StateWord::Asleep,
-            state_tick: Some(5),
-            wakes_at: Some(6),
-            next_tick: 7,
-            sim_ns: 8,
-            rate_num: 9,
-            rate_den: 10,
-            step_mode: StepMode::Variable,
-            clock_mode: ClockMode::External,
-            speed_bits: 11,
-            max_ticks_per_job: 12,
-            max_backlog_ticks: 13,
-            max_pending_ticks: 14,
-            lockstep_substeps: 15,
-            drops: 16,
-            dropped_ticks: 17,
-            dropped_ns: 18,
-            steps_played: 19,
-            steps_slept: 20,
-            sleeps_held: 21,
-            slots_asked: 22,
-            slots: 23,
-            in_flight: true,
-            step_lots: 24,
-            service_lots: 25,
-            step_lots_refused: 26,
-            service_lots_refused: 27,
-            dated: 28,
-            due: DueWord::NextBeat,
-            due_at: Some(29),
-        };
-        assert_eq!(again(&track), track);
-        let output = OutputRecord {
-            output: 1,
-            master: true,
-            images: 2,
-            images_refused: 3,
-            steps_skipped: 4,
-            cpu_ns: 5,
-            gpu_ns: Some(6),
-            period_ns: 7,
-        };
-        assert_eq!(again(&output), output);
-        let conductor = ConductorRecord {
-            now: 1,
-            deadline: Some(2),
-            cycles: 3,
-            wakes_at_deadline: 4,
-            wakes_woken: 5,
-            in_flight: 6,
-            run_refused: [7, 8, 9],
-            stage_failed: [10, 11, 12],
-            settings_held_back: 13,
-            settings_only_lots: 14,
-            woken_by_settings: 15,
-            slot_blocked: 16,
-            pending_blocked: 17,
-            service_graphs_refused: 18,
-            main_track: Some(19),
-            phase_master: Some(20),
-            master_fell_back: true,
-            wait_p99_ns: 21,
-            wait_p999_ns: 22,
-            wait_method: WaitMethod::FutexDeadline,
-            wait_samples: 23,
-            frame_period_ns: Some(24),
-            source: Some(ClockSourceKind::Audio),
-            source_num: 25,
-            source_den: 26,
-            source_lost: true,
-            source_beats: 27,
-            source_losses: 28,
-            source_restorations: 29,
-            drains_refused: 30,
-            swaps: 31,
-            swaps_failed: 32,
-            swaps_overran: 33,
-        };
-        assert_eq!(again(&conductor), conductor);
-        // Absent values read back absent.
-        let bare = TrackRecord {
-            authority: None,
-            group: None,
-            state_tick: None,
-            wakes_at: None,
-            due_at: None,
-            ..track
-        };
-        assert_eq!(again(&bare), bare);
-    }
-}
+mod tests;

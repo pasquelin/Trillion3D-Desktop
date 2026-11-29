@@ -1,0 +1,343 @@
+//! The board on its own (its records written and read back) and under a conductor of the
+//! tests, whose cycles are led by hand at instants given: what a cycle builds and writes.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_collections::FixedRecord;
+use t3dd_tasks::{
+    AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSpec,
+    NodeKind, NodeSpec, RunInput, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+use super::{
+    ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord, StateWord,
+    StatusBoard, StatusReader, StepMode, TrackRecord, WaitMethod,
+};
+use crate::conductor::{
+    ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
+};
+use crate::service::ServiceGraph;
+use crate::step::tests::{Outcome, world};
+use crate::track::{TrackRole, TrackSpec};
+
+/// The bound of a test: a lot that never comes back fails it, never a success.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The period of a step at 120 per second, what the cycles are led by.
+const STEP_120: u64 = 8_333_334;
+
+/// The module of the nodes of the tests.
+const MODULE: ModuleName = ModuleName("board_test");
+
+/// `record` written into its words and read back.
+fn again<R: FixedRecord>(record: &R) -> R {
+    let mut words = R::EMPTY_WORDS;
+    record.to_words(words.as_mut());
+    R::from_words(words.as_mut())
+}
+
+/// The node of the graph of steps of a test track: it closes each step of its lot in its slot.
+struct PlaySteps;
+
+impl ExclusiveTask for PlaySteps {
+    fn run(
+        &self,
+        _: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() else {
+            return Ok(ExclusiveOutcome::EndRun);
+        };
+        let ticks = lot.plan.ticks;
+        let first = lot.plan.first.0;
+        let Some(slot) = lot.slot.as_mut() else {
+            return Ok(ExclusiveOutcome::EndRun);
+        };
+        let done = u32::try_from(slot.end().0.saturating_sub(first)).unwrap_or(u32::MAX);
+        if slot.close_tick(done + 1).is_err() {
+            return Ok(ExclusiveOutcome::EndRun);
+        }
+        if done + 1 < ticks {
+            Ok(ExclusiveOutcome::RepeatStep)
+        } else {
+            Ok(ExclusiveOutcome::Finish)
+        }
+    }
+}
+
+/// The node of a graph of service that does nothing.
+struct Idle;
+
+impl ExclusiveTask for Idle {
+    fn run(
+        &self,
+        _: &TaskContext<'_>,
+        _: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        Ok(ExclusiveOutcome::Finish)
+    }
+}
+
+/// A graph of one exclusive node `task`, compiled and bound.
+fn graph_of(
+    scheduler: &Scheduler,
+    name: &'static str,
+    task: Box<dyn ExclusiveTask>,
+) -> Outcome<BoundGraph> {
+    let spec = GraphSpec::new(
+        name,
+        vec![NodeSpec::new(name, MODULE, NodeKind::Exclusive(task))],
+    );
+    let compiled = scheduler.compile_graph(spec)?;
+    compiled
+        .bind(&mut ())
+        .map_err(|refused| format!("not bound: {}", refused.node).into())
+}
+
+/// A scheduler of one worker of frame, a conductor on the test's thread with a board, and the
+/// reading end of the board.
+struct Rig {
+    scheduler: Scheduler,
+    conductor: FrameConductor,
+    reader: StatusReader,
+    services: NoServices,
+}
+
+impl Rig {
+    fn new() -> Outcome<Self> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        config.max_participants = Count::Set(3);
+        config.stack_bytes_frame = 256 << 10;
+        config.stack_bytes_service = 256 << 10;
+        config.arena_initial_bytes = Some(64 << 10);
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 2)],
+            128,
+            16_384,
+        );
+        let scheduler = Scheduler::start(&config, &CpuTopology::from_description(&description)?)?;
+        let attached =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        let settings = FrameSettings::default();
+        let window =
+            NonZeroUsize::new(settings.wait_precision_window).ok_or("a window of no wake")?;
+        let waiter = Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), window));
+        let mut conductor = FrameConductor::new(
+            &settings,
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        let (board, reader) = StatusBoard::new();
+        conductor.set_status_board(Some(Box::new(board)));
+        Ok(Self {
+            scheduler,
+            conductor,
+            reader,
+            services: NoServices,
+        })
+    }
+
+    /// Adds a track `name` at 120 steps a second, paused or not.
+    fn add_track(&mut self, name: &str, paused: bool) -> Outcome<TrackId> {
+        let graphs = TrackGraphs {
+            step: graph_of(&self.scheduler, "board_test.step", Box::new(PlaySteps))?,
+            service: ServiceGraph {
+                graph: graph_of(&self.scheduler, "board_test.service", Box::new(Idle))?,
+                main: true,
+            },
+            more: Vec::new(),
+        };
+        let spec = TrackSpec {
+            name: t3dd_collections::intern(name)?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused,
+            role: TrackRole::Authority,
+        };
+        Ok(self
+            .conductor
+            .add_track(&self.scheduler, spec, world(0)?, graphs)?)
+    }
+
+    /// One cycle at `now`.
+    fn cycle(&mut self, now: Nanos) -> Outcome {
+        self.conductor
+            .cycle(&self.scheduler, &mut self.services, now)?;
+        Ok(())
+    }
+
+    /// Cycles at `now` until no lot is in flight: the lots out are taken back.
+    fn finish(&mut self, now: Nanos) -> Outcome {
+        let started = Instant::now();
+        while self.conductor.in_flight() > 0 {
+            std::thread::yield_now();
+            self.cycle(now)?;
+            if started.elapsed() > LIMIT {
+                return Err("the lots never came back".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Plays the step due at the conductor's time and takes it back; the instant of the next.
+    fn step(&mut self) -> Outcome<Nanos> {
+        let now = self.conductor.time();
+        self.cycle(now)?;
+        self.finish(now)?;
+        Ok(Nanos(now.0 + STEP_120))
+    }
+
+    /// The records of tracks the board built.
+    fn built(&self) -> u64 {
+        self.reader.shared.built.load(Ordering::Relaxed)
+    }
+}
+
+/// Eight tracks, one that plays: each cycle builds the record of that one at most; the seven
+/// paused, which no cycle touches, are neither built nor compared.
+#[test]
+fn status_board_reads_only_touched_tracks() -> Outcome {
+    let mut rig = Rig::new()?;
+    let playing = rig.add_track("board_test.playing", false)?;
+    for rank in 0..7 {
+        rig.add_track(&format!("board_test.paused_{rank}"), true)?;
+    }
+    // The first cycle writes every track, the board being new.
+    let mut now = rig.step()?;
+    let warm = rig.built();
+    assert!(warm >= 8, "every track written once: {warm}");
+    const STEPS: u64 = 20;
+    for _ in 0..STEPS {
+        let before = rig.built();
+        rig.cycle(now)?;
+        // The cycle that launched the lot of the track built its record alone.
+        assert_eq!(rig.built(), before + 1, "the lot launched");
+        let launched = rig.built();
+        rig.finish(now)?;
+        // The cycle that took it back built it again; the cycles between, nothing.
+        assert_eq!(rig.built(), launched + 1, "the lot taken back");
+        now = Nanos(now.0 + STEP_120);
+    }
+    assert_eq!(
+        rig.conductor.track_steps(playing),
+        Some(STEPS + 1),
+        "the track played each step"
+    );
+    let records = rig
+        .reader
+        .track(playing)
+        .ok_or("the playing track is written")?;
+    assert_eq!(records.steps_played, STEPS + 1);
+    Ok(())
+}
+
+/// Each field of each record a value of its own, none the default of its type: a word
+/// written in one place and read in another is seen.
+#[test]
+fn records_read_back_as_written() {
+    let track = TrackRecord {
+        live: true,
+        track: 1,
+        name: 2,
+        role: RoleWord::Predicting,
+        authority: Some(3),
+        group: Some(4),
+        state: StateWord::Asleep,
+        state_tick: Some(5),
+        wakes_at: Some(6),
+        next_tick: 7,
+        sim_ns: 8,
+        rate_num: 9,
+        rate_den: 10,
+        step_mode: StepMode::Variable,
+        clock_mode: ClockMode::External,
+        speed_bits: 11,
+        max_ticks_per_job: 12,
+        max_backlog_ticks: 13,
+        max_pending_ticks: 14,
+        lockstep_substeps: 15,
+        drops: 16,
+        dropped_ticks: 17,
+        dropped_ns: 18,
+        steps_played: 19,
+        steps_slept: 20,
+        sleeps_held: 21,
+        slots_asked: 22,
+        slots: 23,
+        in_flight: true,
+        step_lots: 24,
+        service_lots: 25,
+        step_lots_refused: 26,
+        service_lots_refused: 27,
+        dated: 28,
+        due: DueWord::NextBeat,
+        due_at: Some(29),
+    };
+    assert_eq!(again(&track), track);
+    let output = OutputRecord {
+        output: 1,
+        master: true,
+        images: 2,
+        images_refused: 3,
+        steps_skipped: 4,
+        cpu_ns: 5,
+        gpu_ns: Some(6),
+        period_ns: 7,
+    };
+    assert_eq!(again(&output), output);
+    let conductor = ConductorRecord {
+        now: 1,
+        deadline: Some(2),
+        cycles: 3,
+        wakes_at_deadline: 4,
+        wakes_woken: 5,
+        in_flight: 6,
+        run_refused: [7, 8, 9],
+        stage_failed: [10, 11, 12],
+        settings_held_back: 13,
+        settings_only_lots: 14,
+        woken_by_settings: 15,
+        slot_blocked: 16,
+        pending_blocked: 17,
+        service_graphs_refused: 18,
+        main_track: Some(19),
+        phase_master: Some(20),
+        master_fell_back: true,
+        wait_p99_ns: 21,
+        wait_p999_ns: 22,
+        wait_method: WaitMethod::FutexDeadline,
+        wait_samples: 23,
+        frame_period_ns: Some(24),
+        source: Some(ClockSourceKind::Audio),
+        source_num: 25,
+        source_den: 26,
+        source_lost: true,
+        source_beats: 27,
+        source_losses: 28,
+        source_restorations: 29,
+        drains_refused: 30,
+        swaps: 31,
+        swaps_failed: 32,
+        swaps_overran: 33,
+    };
+    assert_eq!(again(&conductor), conductor);
+    // Absent values read back absent.
+    let bare = TrackRecord {
+        authority: None,
+        group: None,
+        state_tick: None,
+        wakes_at: None,
+        due_at: None,
+        ..track
+    };
+    assert_eq!(again(&bare), bare);
+}
