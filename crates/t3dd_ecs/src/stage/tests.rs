@@ -522,7 +522,7 @@ fn a_parameter_taken_whole_makes_one_task() -> Result<(), EcsError> {
 fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let sleeper = bound(&mut world, &SLEEPER, 0)?;
-    // Its first run asks to be called back two steps of the world later.
+    // Its first run asks to be called back two steps of the track later.
     let (step, version) = open(&mut world)?;
     assert_eq!(sleeper.plan_at(version).blocks, 1);
     sleeper.run_blocks(0, 0..1)?;

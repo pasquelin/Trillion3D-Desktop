@@ -930,8 +930,8 @@ impl WorldCells {
     }
 }
 
-/// Fixed (test): the rate of the tracks of the tests of the crate, that of the step of the
-/// facts of their machines (8 333 333 ns).
+/// The rate of the tracks of the tests of the crate, that of the step of the facts of their
+/// machines (8 333 333 ns).
 #[cfg(test)]
 const TEST_RATE: Rate = Rate::whole(120);
 
