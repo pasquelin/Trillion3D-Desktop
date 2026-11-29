@@ -301,7 +301,7 @@ pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -
 }
 
 /// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
-/// channel, a memory account, a family of systems.
+/// channel, a memory account, a family of systems, a set of keys, an error code.
 fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     // At the start of the program only: the names are copied into the table.
     let mut seen: FastMap<(&'static str, String), ModuleName> = FastMap::default();
@@ -335,6 +335,12 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         }
         for family in declared.families() {
             note("family", family.name.as_str(), name)?;
+        }
+        for keys in declared.keyed_sets() {
+            note("set of keys", keys.name, name)?;
+        }
+        for code in declared.codes() {
+            note("error code", code.as_str(), name)?;
         }
         // Each fact names one provider and the names of the modules differ: two modules that
         // pass this check never give the same fact.

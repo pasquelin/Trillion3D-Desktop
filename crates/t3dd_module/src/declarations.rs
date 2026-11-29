@@ -3,12 +3,12 @@
 //! declared exists and reads even while the module is off.
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{EngineError, ModuleName};
+use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_command::CommandSet;
 use t3dd_ecs::{ComponentSet, SystemDecl};
 use t3dd_frame::family::SystemFamily;
 use t3dd_journal::JournalLevel;
-use t3dd_settings::SettingSetDecl;
+use t3dd_settings::{DeclaredKey, SettingSetDecl};
 
 use crate::codes;
 
@@ -30,6 +30,15 @@ pub struct DeclaredAccount {
     pub account: MemoryAccount,
 }
 
+/// A set of keys a module declares: its name and its keys, in order.
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeclaredKeys {
+    /// The name of the set of keys, as a setting per key names it (`keys = "…"`).
+    pub name: &'static str,
+    /// Its keys, in order.
+    pub keys: Vec<DeclaredKey>,
+}
+
 /// The declarations of one module: a private value, built by its `declare` and read by the
 /// host only.
 #[derive(Clone, Debug, Default)]
@@ -44,6 +53,8 @@ pub struct ModuleDeclarations {
     facts: Vec<&'static str>,
     read_facts: Vec<&'static str>,
     stop_wait: Option<&'static str>,
+    keyed_sets: Vec<DeclaredKeys>,
+    codes: Vec<&'static [&'static ErrorCode]>,
 }
 
 impl ModuleDeclarations {
@@ -131,6 +142,21 @@ impl ModuleDeclarations {
         self.stop_wait = Some(setting);
     }
 
+    /// The keys of one of its sets of keys, in order: the host hands them to the registry of
+    /// the settings before its freeze. Two modules never declare the same set of keys.
+    pub fn setting_keys(&mut self, keys: &'static str, list: Vec<DeclaredKey>) {
+        self.keyed_sets.push(DeclaredKeys {
+            name: keys,
+            keys: list,
+        });
+    }
+
+    /// Its error codes: the list its crate writes (`codes::ALL`). A code declared by two
+    /// modules is refused, both named.
+    pub fn error_codes(&mut self, codes: &'static [&'static ErrorCode]) {
+        self.codes.push(codes);
+    }
+
     /// The sets of commands, in the order declared.
     pub fn command_sets(&self) -> &[&'static CommandSet] {
         &self.commands
@@ -176,6 +202,18 @@ impl ModuleDeclarations {
         &self.read_facts
     }
 
+    /// Its sets of keys, in the order declared.
+    pub fn keyed_sets(&self) -> &[DeclaredKeys] {
+        &self.keyed_sets
+    }
+
+    /// Its error codes, list by list, in the order declared.
+    pub fn codes(&self) -> impl Iterator<Item = ErrorCode> + '_ {
+        self.codes
+            .iter()
+            .flat_map(|list| list.iter().map(|code| **code))
+    }
+
     /// The setting its threads' time to end is read from, when it named one.
     pub fn stop_wait_setting(&self) -> Option<&'static str> {
         self.stop_wait
@@ -194,6 +232,13 @@ impl ModuleDeclarations {
             && self.facts == other.facts
             && self.read_facts == other.read_facts
             && self.stop_wait == other.stop_wait
+            && self.keyed_sets == other.keyed_sets
+            && self.codes.len() == other.codes.len()
+            && self
+                .codes
+                .iter()
+                .zip(&other.codes)
+                .all(|(one, two)| core::ptr::eq(*one, *two))
             && self.families.len() == other.families.len()
             && self
                 .families

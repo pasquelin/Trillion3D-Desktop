@@ -44,7 +44,7 @@ pub use contract::{
     BuildMark, InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
     ServiceContext,
 };
-pub use declarations::{DeclaredAccount, DeclaredChannel, ModuleDeclarations};
+pub use declarations::{DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations};
 pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{

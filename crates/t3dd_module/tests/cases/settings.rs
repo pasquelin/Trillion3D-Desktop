@@ -15,7 +15,9 @@ use t3dd_module::{
     PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder};
+use t3dd_settings::{
+    DeclaredKey, FieldBits, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder,
+};
 
 /// The settings of the tuned module of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -154,6 +156,103 @@ fn families_and_their_budget_keys_come_from_the_modules() -> Outcome {
     );
     assert_eq!(default.text, "TUNED_FAMILY_BUDGET");
     Ok(())
+}
+
+/// The codes of the keyed module of the tests.
+mod keyed_codes {
+    t3dd_base::error_code!(
+        /// A code of the tests.
+        pub KEYED_FAILED = "keyed.failed"
+    );
+    /// Every code of the keyed module of the tests.
+    pub static ALL: &[&t3dd_base::ErrorCode] = &[&KEYED_FAILED];
+}
+
+/// A module that declares its error codes, and a set of keys under `keys`.
+struct Keyed {
+    keys: bool,
+}
+
+impl ModuleDefinition for Keyed {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let key = |name: &str| {
+            NameKey::new(name).map(DeclaredKey::plain).map_err(|error| {
+                EngineError::new(
+                    t3dd_base::HasErrorCode::code(&error),
+                    t3dd_base::message!("a key of the tests"),
+                )
+            })
+        };
+        let mut declared = ModuleDeclarations::new();
+        if self.keys {
+            declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);
+        }
+        declared.error_codes(keyed_codes::ALL);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Err(EngineError::new(
+            keyed_codes::KEYED_FAILED,
+            t3dd_base::message!("never prepared"),
+        ))
+    }
+}
+
+static KEYED: Keyed = Keyed { keys: true };
+static CODED: Keyed = Keyed { keys: false };
+static P_KEYED: PresentModule = present("keyed", &[], &KEYED);
+static P_KEYED_TOO: PresentModule = present("k2", &[], &KEYED);
+static P_CODED: PresentModule = present("c1", &[], &CODED);
+static P_CODED_TOO: PresentModule = present("c2", &[], &CODED);
+
+/// The keys a module declares come out of the host in order and reach the registry of the
+/// settings: declared there again differently, the freeze refuses them.
+#[test]
+fn module_setting_keys_reach_the_builder() -> Outcome {
+    let host = ModuleHost::declare(&[&P_KEYED], DIRECTORY, values(), MonotonicClock::start())?;
+    let sets: Vec<_> = host
+        .declarations()
+        .flat_map(|(_, declared)| declared.keyed_sets().to_vec())
+        .collect();
+    let [set] = &sets[..] else {
+        return Err(format!("one set of keys: {sets:?}").into());
+    };
+    assert_eq!(set.name, "keyed_lanes");
+    let names: Vec<&str> = set.keys.iter().map(|key| key.key.as_str()).collect();
+    assert_eq!(names, ["near", "far"]);
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(set.name, &set.keys);
+    builder.freeze()?;
+    let mut differently = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    differently.declare_keys(set.name, &set.keys);
+    differently.declare_keys(set.name, &set.keys[..1]);
+    assert!(differently.freeze().is_err());
+    Ok(())
+}
+
+/// An error code, or a set of keys, declared by two modules refuses the declaration, naming
+/// both.
+#[test]
+fn a_code_declared_twice_is_refused() {
+    let declare = |present: [&'static PresentModule; 2]| {
+        ModuleHost::declare(&present, DIRECTORY, values(), MonotonicClock::start())
+            .err()
+            .map(|error| (error.code, error.to_string()))
+    };
+    for (pair, what) in [
+        ([&P_CODED, &P_CODED_TOO], "error code"),
+        ([&P_KEYED, &P_KEYED_TOO], "set of keys"),
+    ] {
+        let Some((code, text)) = declare(pair) else {
+            panic!("two modules declared the same {what}");
+        };
+        assert_eq!(code, t3dd_module::codes::DECLARED_TWICE);
+        assert!(text.contains(what), "{text}");
+    }
 }
 
 /// A module whose threads' time to end is read from `setting`.
