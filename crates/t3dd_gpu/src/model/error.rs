@@ -71,6 +71,10 @@ pub enum GpuError {
     },
     /// `gpu.no_usable_adapter`: no adapter meets the floor and may be taken.
     NoUsableAdapter {
+        /// The adapters listed.
+        listed: u32,
+        /// The adapters listed under the floor.
+        below_floor: u32,
         /// The adapters at the floor that run on the processor, refused by
         /// `gpu.adapter.allow_software`.
         software_refused: u32,
@@ -117,9 +121,13 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: no adapter {asked}; read the adapters again and choose one of the list"
             ),
-            Self::NoUsableAdapter { software_refused } => write!(
+            Self::NoUsableAdapter {
+                listed,
+                below_floor,
+                software_refused,
+            } => write!(
                 f,
-                "{code}: no adapter meets the floor and may be taken ({software_refused} on the processor refused by gpu.adapter.allow_software)"
+                "{code}: no adapter meets the floor and may be taken ({listed} listed, {below_floor} under the floor, {software_refused} on the processor refused by gpu.adapter.allow_software)"
             ),
             Self::PathBlocked { capability, reason } => {
                 write!(f, "{code}: {capability} is blocked: {reason}")
@@ -149,6 +157,8 @@ mod tests {
                 asked: AdapterAsked::Id(AdapterId(1)),
             },
             GpuError::NoUsableAdapter {
+                listed: 3,
+                below_floor: 2,
                 software_refused: 1,
             },
             GpuError::PathBlocked {
@@ -167,6 +177,10 @@ mod tests {
         assert_eq!(
             rank.to_string(),
             "gpu.adapter_not_found: no adapter rank:4; read the adapters again and choose one of the list"
+        );
+        assert_eq!(
+            refusals[2].to_string(),
+            "gpu.no_usable_adapter: no adapter meets the floor and may be taken (3 listed, 2 under the floor, 1 on the processor refused by gpu.adapter.allow_software)"
         );
     }
 }

@@ -176,7 +176,8 @@ impl GpuSystem {
     ///
     /// `gpu.adapter_not_found` for a rank past the list or an identifier absent;
     /// `gpu.adapter_below_floor` for an adapter under the floor; `gpu.no_usable_adapter` when
-    /// `auto` finds none, with the count of those on the processor it refused.
+    /// `auto` finds none, with what it saw: the adapters listed, those under the floor, and
+    /// those on the processor it refused.
     pub fn choose(
         &self,
         choice: AdapterChoice,
@@ -210,8 +211,14 @@ impl GpuSystem {
                     })
                     .map(|adapter| adapter.id)
                     .ok_or_else(|| GpuError::NoUsableAdapter {
-                        software_refused: u32::try_from(usable.filter(software).count())
-                            .unwrap_or(u32::MAX),
+                        listed: count(self.adapters.len()),
+                        below_floor: count(
+                            self.adapters
+                                .iter()
+                                .filter(|adapter| adapter.floor != FloorVerdict::Meets)
+                                .count(),
+                        ),
+                        software_refused: count(usable.filter(software).count()),
                     })
             }
         }
@@ -282,6 +289,12 @@ fn at_floor(adapter: &GpuAdapterInfo) -> Result<AdapterId, GpuError> {
             reason,
         }),
     }
+}
+
+/// `adapters` as a count of a refusal: no list holds more adapters than `u32` counts, and
+/// one that did would say the most it counts.
+fn count(adapters: usize) -> u32 {
+    u32::try_from(adapters).unwrap_or(u32::MAX)
 }
 
 /// The adapters of `backend`, each stamped with the version of the system.
@@ -378,6 +391,8 @@ mod tests {
         assert_eq!(
             none.choose(AdapterChoice::Auto, true, None),
             Err(GpuError::NoUsableAdapter {
+                listed: 1,
+                below_floor: 1,
                 software_refused: 0
             })
         );
@@ -412,6 +427,8 @@ mod tests {
         assert_eq!(
             alone.choose(AdapterChoice::Auto, false, None),
             Err(GpuError::NoUsableAdapter {
+                listed: 1,
+                below_floor: 0,
                 software_refused: 1
             })
         );
