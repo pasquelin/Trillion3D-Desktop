@@ -8,9 +8,10 @@ use super::automaton::{Tables, tables};
 use super::syntax::{Inst, PATTERN_INTERVALS_MOST, PATTERN_LOOP_MOST, Program, Shorthand, compile};
 use super::tables::{
     DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_INDEX_LIMIT, PATTERN_PROGRAM_CAPACITY,
-    PATTERN_TABLE_ENTRIES_MOST, PROGRAM_CAPACITY_SETTING, search,
+    PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST,
+    PROGRAM_CAPACITY_SETTING, search,
 };
-use super::{PatternError, compiled, pattern_expression, refusal};
+use super::{PatternError, compiled, pattern_expression, program_refusal, refusal};
 
 /// Whether the tables find their pattern in `text`, by the search the reflection ships.
 fn found(tables: &Tables, text: &str) -> bool {
@@ -489,7 +490,36 @@ fn each_refusal_says_what_to_write() -> Result<(), String> {
     holds(
         &intervals,
         "write its classes with fewer characters and ranges",
-    )
+    )?;
+    // Outside the subset: all the subset admits, the escapes of a character among it.
+    let outside = said("\\x09")?;
+    holds(
+        &outside,
+        "this pattern is outside the subset the reflection checks",
+    )?;
+    holds(&outside, "`\\n` `\\r` `\\t` `\\f` `\\v`, `\\-` in a class")?;
+    // Past the room of its program: the setting to raise while it may rise, the pattern to
+    // simplify once the setting is at its most.
+    let under = program_refusal("this pattern", PATTERN_PROGRAM_CAPACITY_MIN);
+    holds(
+        &under,
+        &format!(
+            "raise the build setting `reflect.pattern.program_capacity` \
+             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`, compiled at \
+             {PATTERN_PROGRAM_CAPACITY_MIN}, at most {PATTERN_PROGRAM_CAPACITY_MAX})"
+        ),
+    )?;
+    let at_most = program_refusal("this pattern", PATTERN_PROGRAM_CAPACITY_MAX);
+    holds(
+        &at_most,
+        &format!(
+            "this pattern needs more than {PATTERN_PROGRAM_CAPACITY_MAX} instructions once its \
+             repetitions are unrolled, the most the build setting \
+             `reflect.pattern.program_capacity` admits: simplify it, with fewer repetitions"
+        ),
+    )?;
+    assert!(!at_most.contains("raise"), "{at_most}");
+    Ok(())
 }
 
 #[test]

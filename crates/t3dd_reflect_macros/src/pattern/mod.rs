@@ -53,17 +53,12 @@ fn refusal(error: PatternError, subject: &str) -> String {
     match error {
         PatternError::Unsupported => format!(
             "{subject} is outside the subset the reflection checks: write it with characters, \
-             `.`, classes, `\\d` `\\w` `\\s` and their negations, escapes of the syntax, groups, \
-             `|`, `^`, `$` and repetitions alone"
+             `.`, classes `[…]` and `[^…]`, `\\d` `\\w` `\\s` and their negations, the escapes \
+             of the characters of the syntax, `\\n` `\\r` `\\t` `\\f` `\\v`, `\\-` in a class, \
+             groups `(…)` and `(?:…)`, `|`, `^`, `$`, and the repetitions `*` `+` `?` `{{n}}` \
+             `{{n,}}` `{{n,m}}`, nothing else"
         ),
-        PatternError::Program => format!(
-            "{subject} needs more than {PATTERN_PROGRAM_CAPACITY} instructions once its \
-             repetitions are unrolled: write fewer repetitions, or raise the build setting `{}` \
-             (`{}`, compiled at {}, at most {PATTERN_PROGRAM_CAPACITY_MAX})",
-            PROGRAM_CAPACITY_SETTING.key(),
-            PROGRAM_CAPACITY_SETTING.variable(),
-            PROGRAM_CAPACITY_SETTING.value(),
-        ),
+        PatternError::Program => program_refusal(subject, PROGRAM_CAPACITY_SETTING.value()),
         PatternError::Span => format!(
             "{subject} has a loop or an alternative of more than {PATTERN_LOOP_MOST} instructions \
              once its repetitions are unrolled, whatever the build settings: write fewer \
@@ -78,6 +73,30 @@ fn refusal(error: PatternError, subject: &str) -> String {
              its table while it is built, before it is made minimal, whatever the build \
              settings: anchor it at its start with `^`, or write fewer counted repetitions"
         ),
+    }
+}
+
+/// Why `subject` is refused when it needs more instructions than `capacity`, the value of the
+/// build setting `reflect.pattern.program_capacity`: the setting to raise while it is under
+/// its most, the pattern to simplify once it is there.
+fn program_refusal(subject: &str, capacity: u64) -> String {
+    let needs = format!(
+        "{subject} needs more than {capacity} instructions once its repetitions are unrolled"
+    );
+    let (key, variable) = (
+        PROGRAM_CAPACITY_SETTING.key(),
+        PROGRAM_CAPACITY_SETTING.variable(),
+    );
+    if capacity < PATTERN_PROGRAM_CAPACITY_MAX {
+        format!(
+            "{needs}: write fewer repetitions, or raise the build setting `{key}` (`{variable}`, \
+             compiled at {capacity}, at most {PATTERN_PROGRAM_CAPACITY_MAX})"
+        )
+    } else {
+        format!(
+            "{needs}, the most the build setting `{key}` admits: simplify it, with fewer \
+             repetitions"
+        )
     }
 }
 
