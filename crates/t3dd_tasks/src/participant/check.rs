@@ -805,12 +805,13 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         perf_hint_queue_slots: _,
         perf_hint_wake_fill_fraction: _,
         same_level_ratio: _,
-        // Of other domains: `memory.arena.*`, the fact `clock.resolution_ns`, the period of
-        // the image the conductor gives.
+        // Of other domains: `memory.arena.*`, the facts `clock.resolution_ns` and
+        // `host.kind`, the period of the image the conductor gives.
         arena_initial_bytes: _,
         arena_retention: _,
         arena_high_water_window: _,
         clock_resolution: _,
+        host_kind: _,
         initial_frame_period: _,
         throttle,
         graph,

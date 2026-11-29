@@ -477,12 +477,18 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
 /// The fact of the kind of the host.
 const HOST_KIND: &str = "host.kind";
 
-/// Whether the host the facts describe plays images: every kind but `tool` and `server`; a
-/// fact absent reads as a host that plays images.
+/// Whether a host of `kind` plays images: every kind but `tool` and `server`; a kind unknown
+/// reads as a host that plays images.
+pub(crate) fn host_plays_images(kind: Option<HostKind>) -> bool {
+    !matches!(kind, Some(HostKind::Tool | HostKind::Server))
+}
+
+/// Whether the host the facts describe plays images (`host_plays_images`); a fact absent or
+/// unreadable is a kind unknown.
 fn plays_images(view: &FactView<'_>) -> bool {
-    !matches!(
-        view.text(HOST_KIND).map(HostKind::parse),
-        Some(Ok(HostKind::Tool | HostKind::Server))
+    host_plays_images(
+        view.text(HOST_KIND)
+            .and_then(|kind| HostKind::parse(kind).ok()),
     )
 }
 
@@ -2427,23 +2433,24 @@ fn millis(value: u32) -> NanoDuration {
 }
 
 /// What the scheduler runs with that is no setting of this crate (§9): the arena of each
-/// participant (`memory.arena.*`), the fact `clock.resolution_ns`, the period of the image
-/// and `job.max_running`. The facade gives them; `apply_to` keeps those a configuration
-/// holds.
+/// participant (`memory.arena.*`), the facts `clock.resolution_ns` and `host.kind`, the
+/// period of the image and `job.max_running`. The facade gives them; `apply_to` keeps those a
+/// configuration holds.
 #[derive(Clone, Copy)]
 struct OtherDomains {
     arena_initial_bytes: Option<usize>,
     arena_retention: t3dd_alloc::settings::ArenaRetention,
     arena_high_water_window: NanoDuration,
     clock_resolution: NanoDuration,
+    host_kind: Option<HostKind>,
     initial_frame_period: Option<NanoDuration>,
     command_places: u32,
 }
 
 impl OtherDomains {
     /// Their values before the facade gives any: the rule of the arena on the page read,
-    /// the policy of the arenas in force, a clock of one nanosecond, no period of the image
-    /// (amendment 26 point 9), the default of `job.max_running`.
+    /// the policy of the arenas in force, a clock of one nanosecond, no kind of host, no
+    /// period of the image (amendment 26 point 9), the default of `job.max_running`.
     fn before_the_facade() -> Self {
         let arena = t3dd_alloc::settings::arena_policy_in_force();
         Self {
@@ -2451,6 +2458,7 @@ impl OtherDomains {
             arena_retention: arena.retention,
             arena_high_water_window: arena.high_water_window,
             clock_resolution: NanoDuration(1),
+            host_kind: None,
             initial_frame_period: None,
             command_places: t3dd_command::settings::defaults::JOB_MAX_RUNNING,
         }
@@ -2463,6 +2471,7 @@ impl OtherDomains {
             arena_retention: config.arena_retention,
             arena_high_water_window: config.arena_high_water_window,
             clock_resolution: config.clock_resolution,
+            host_kind: config.host_kind,
             initial_frame_period: config.initial_frame_period,
             command_places: config.jobs.command_places,
         }
@@ -2473,17 +2482,23 @@ impl TaskSettingSets {
     /// Writes the settings `task.*` into `config` (§9, amendment 5 point 6): a setting whose
     /// default is a rule of the machine reaches the scheduler only when `authored(name)` says
     /// a source other than the declared default gave it — the scheduler resolves the rule
-    /// itself, on the topology it reads, otherwise. What is not a setting of this crate
-    /// (`memory.arena.*`, the fact `clock.resolution_ns`, the period of the image,
-    /// `job.max_running`) is left as `config` holds it.
+    /// itself, on the topology it reads, otherwise. `task.service_class` reaches it as the
+    /// registry resolved it, authored or not: its rule reads the fact `host.kind`. What is
+    /// not a setting of this crate (`memory.arena.*`, the facts `clock.resolution_ns` and
+    /// `host.kind`, the period of the image, `job.max_running`) is left as `config` holds it.
     pub fn apply_to(&self, config: &mut SchedulerConfig, authored: &dyn Fn(&str) -> bool) {
         *config = self.config(authored, OtherDomains::of(config));
     }
 
     /// The configuration of these values, none written by an author, the values of the other
     /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
+    /// No registry resolved the class of service: the scheduler takes the rule of its host
+    /// (`service_class_of_host`), the one the setting derives.
     pub(crate) fn defaults_config(&self) -> SchedulerConfig {
-        self.config(&|_| false, OtherDomains::before_the_facade())
+        SchedulerConfig {
+            service_class: None,
+            ..self.config(&|_| false, OtherDomains::before_the_facade())
+        }
     }
 
     /// The whole configuration: every field written here, once, from the settings and from
@@ -2510,8 +2525,7 @@ impl TaskSettingSets {
             attached_inbox_slots: task.attached_inbox_slots,
             frame_class: task.frame_class.class(),
             conductor_class: task.conductor_class.class(),
-            // The class the registry resolved, authored or not: its rule reads the kind of the
-            // host, which the scheduler's own rule does not know.
+            // The class the registry resolved, authored or not.
             service_class: Some(task.service_class.class()),
             dedicated_class: self.dedicated_class.link.class(),
             peripheral_class: self.dedicated_class.peripheral.class(),
@@ -2569,6 +2583,7 @@ impl TaskSettingSets {
             arena_retention: other.arena_retention,
             arena_high_water_window: other.arena_high_water_window,
             clock_resolution: other.clock_resolution,
+            host_kind: other.host_kind,
             initial_frame_period: other.initial_frame_period,
             throttle: self.throttle_config(authored),
             graph: self.graph_config(),

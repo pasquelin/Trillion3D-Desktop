@@ -10,7 +10,7 @@ use core::ops::RangeInclusive;
 
 use t3dd_alloc::settings::ArenaRetention;
 use t3dd_base::noise::NoiseRule;
-use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_base::{HostKind, NS_PER_MS, NanoDuration};
 use t3dd_topology::{Placement, ThreadClass, WorkerRules};
 
 use crate::commands::TaskThrottleSettings;
@@ -186,9 +186,10 @@ impl ThrottleConfig {
 }
 
 /// The values of the settings `task.*` the scheduler runs with, and the few values of other
-/// domains it reads (the arena of each participant, the clock, the period of the image, the
-/// places of the jobs of the commands). `Default` is the configuration of the declared
-/// defaults (`TaskSettingSets::default`), the values of other domains at theirs.
+/// domains it reads (the arena of each participant, the clock, the kind of the host, the
+/// period of the image, the places of the jobs of the commands). `Default` is the
+/// configuration of the declared defaults (`TaskSettingSets::default`), the values of other
+/// domains at theirs, and no class of service: the scheduler takes the rule of its host.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SchedulerConfig {
     /// `task.frame_workers` (0: the caller alone, §3.24 point 6).
@@ -227,7 +228,8 @@ pub struct SchedulerConfig {
     pub frame_class: ThreadClass,
     /// `task.conductor_class`: the conductor and the attached threads that participate.
     pub conductor_class: ThreadClass,
-    /// `task.service_class`; `None`: the rule (`service_class_rule`).
+    /// `task.service_class`; `None` (no registry resolved it: a test, a bench): the rule of
+    /// the host (`service_class_of_host`, on `host_kind`), the one the setting derives.
     pub service_class: Option<ThreadClass>,
     /// `task.dedicated_class.link`: the class of a dedicated thread of the role `Service`
     /// whose spec names none.
@@ -319,6 +321,9 @@ pub struct SchedulerConfig {
     pub arena_high_water_window: NanoDuration,
     /// The fact `clock.resolution_ns`: the step of the monotonic clock.
     pub clock_resolution: NanoDuration,
+    /// The fact `host.kind`: the kind of the host the scheduler runs in, read by the rule of
+    /// `service_class`. `None`: unknown, read as a host that plays images.
+    pub host_kind: Option<HostKind>,
     /// The period of the image until the conductor gives its own (`set_target_frame_period`):
     /// the facade fills it with the rate of the main track (`frame.sim.rate_hz`). `None`: the
     /// period is unknown, and the budgets that are fractions of it do not apply (amendment
