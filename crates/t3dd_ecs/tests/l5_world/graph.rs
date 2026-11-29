@@ -26,6 +26,9 @@ use crate::script::{Census, Keys, Mix, act, drawn, record};
 use crate::support::{CHUNK_SIZES, Outcome, layout};
 use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back};
 
+#[path = "../common/emptied.rs"]
+mod emptied;
+
 #[path = "../common/runner.rs"]
 #[expect(
     dead_code,
@@ -468,28 +471,24 @@ fn store_replay_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-/// A world of `rules` whose ten thousand rows, of a position and of a velocity when
-/// `velocity`, were made, then destroyed.
+/// A world of `rules` whose rows, of a position and of a velocity when `velocity`, were made,
+/// then destroyed.
 fn emptied_world_of(rules: &t3dd_ecs::EcsRules, velocity: bool) -> Result<World, EcsError> {
     let mut world = World::new(&crate::support::types()?, rules)?;
-    let made: Vec<EntityHandle> = (0..10_000_u16)
-        .map(|at| {
-            world.create_now(&mut crate::support::Bundle {
-                velocity: velocity.then_some(crate::support::Velocity { x: 1.0 }),
-                ..crate::support::Bundle::at(f32::from(at))
-            })
+    emptied::empty_after_rows(&mut world, &mut |world, at| {
+        world.create_now(&mut crate::support::Bundle {
+            velocity: velocity.then_some(crate::support::Velocity { x: 1.0 }),
+            ..crate::support::Bundle::at(f32::from(at))
         })
-        .collect::<Result<_, _>>()?;
-    for entity in made {
-        world.destroy_now(entity)?;
-    }
+    })?;
     Ok(world)
 }
 
 #[test]
 fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     let mut runner = Runner::start(2)?;
-    let world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    world.set_trim_requested(true);
     let before = world.status()?.resident_bytes;
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
@@ -522,7 +521,9 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     let mut runner = Runner::start(2)?;
     let mut rules = crate::support::rules(CHUNK_SIZES[0]);
     rules.facts.returns_to_system = false;
-    let world = emptied_world_of(&rules, true)?;
+    let mut world = emptied_world_of(&rules, true)?;
+    // Asked, all the same: the memory that never returns is what keeps the chunks.
+    world.set_trim_requested(true);
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
@@ -596,6 +597,7 @@ fn trimmed_after(
     let mut input;
     let (given, world): (u64, &mut World) = if by_nodes {
         let mut runner = Runner::start(2)?;
+        world.set_trim_requested(true);
         let types = world.types().clone();
         let mut trim = trim_nodes(world.id(), &types);
         let slot = install_spec(

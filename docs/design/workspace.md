@@ -2643,6 +2643,78 @@ Ce que la reprise de `levee-tooling` fait dire à ce design (zéro refus avec le
 3. **Les bancs déclarent toutes les lints de l'espace de travail.** Depuis `base-horloge-hote`, l'espace de travail déclare la lint `unexpected_cfgs` (les conditions de compilation connues) ; aucun banc ne la déclarait, et `dev.bench.check` refusait les 38 projets : l'étape nommée `bench` échouait sur `develop`. La règle du contrôle ne change pas (un banc n'hérite pas des lints : il les écrit toutes) : la ligne est ajoutée à chaque manifeste de banc, telle que l'espace de travail la déclare. Fichiers en plus : cette ligne dans chaque `bench/*/Cargo.toml`. `tools/check.sh bench` repasse sur les 38 projets avant la fusion.
 4. **À `core-LT6`** : la vérification croisée de la couverture des réglages laisse dix-sept constantes `dev.*` des outils et des bancs « non vérifiées » ; le test de couverture lira les déclarations de `xtask` avant que cette vérification devienne bloquante.
 
+### Amendement 22 (2026-11-29, validé par DEC-233)
+
+Ce que la première exécution de l'étape `build-settings` fait dire à ce design (`levee-tooling`, `18e705e8` : la commande trouve onze réglages de build dans sept crates ; trois crates passent aux deux bornes, quatre non). Lots : `levee-tooling`, `build-aux-bornes`.
+
+1. **Les bornes des réglages de build d'une crate s'atteignent ensemble.** `t3dd_reflect`, ses quatre variables à `most`, ne compile pas : la crate refuse elle-même la combinaison (la pile demandée dépasse `reflect.pattern.stack_room_bytes` à sa propre borne haute). Une borne qu'aucune combinaison ne peut atteindre est fausse : la crate revoit ses bornes pour que « tout à `least` » et « tout à `most` » compilent ; la commande ne change pas (jouer chaque variable seule cacherait les combinaisons). Écarté : jouer chaque variable seule, les autres au défaut.
+2. **Un test tient à toute valeur de build.** Six tests supposent le défaut : dans `t3dd_ecs` (`one_walk_serves_every_type`, `the_answers_by_key_are_those_of_a_walk_per_type` : une profondeur de références assez grande), dans `t3dd_profiling` (`the_zone_text_length_is_its_build_setting`, `the_zone_call_stack_depth_is_its_build_setting` : ils relisent la variable comme un entier, alors qu'elle peut porter `least` ou `most`), dans `t3dd_topology` (`probe_loop_stops_at_threshold`, `throttle_probe_detects_injected_slowdown` : assez de morceaux). Chacun est repris pour garder ce que son nom dit à toute valeur dans les bornes.
+3. **La commande rejoue aussi les tests d'une crate qui compile le fichier d'une autre** (`t3dd_reflect_macros` compile le fichier des motifs de `t3dd_reflect` : ses tests sont rejoués avec les mêmes variables).
+4. **Le lot `build-aux-bornes`** (neuf, après la fusion de `levee-tooling`) écrit les points 1 à 3 ; `tools/check.sh build-settings` passe à sa fin, avant la porte de P1. D'ici là l'étape, qui ne tourne que nommée, échoue, et le dit.
+
+### Amendement 23 (2026-11-29, validé par DEC-233)
+
+Ce que la conformité courte de `levee-tooling` fait dire à ce design (« conforme après retouches » : trois majeurs, dix mineurs). Lot : `levee-tooling`.
+
+1. **Le défaut de `dev.hardcoded.paths`, tel qu'il est** (précise l'amendement 16 point 4, qui nommait `tools/*/src`, `bench/*/src` et `examples/*/src`) : `crates/*/src`, `xtask/src`, `tools/*/src` et `bench/shared/src` : le lot écrit `tools/*/src` à la place de `tools/conformity/src` (aucun refus de plus aujourd'hui, et un outil neuf entre au contrôle sans qu'on y pense). `examples/*/src` y entre aussi si le contrôle n'y trouve aucun refus ou une poignée, que le lot lève alors ; sinon l'auteur donne le compte, et un lot à part les lève. Les sources des dix-sept bancs (`bench/*/src`, hors `bench/shared`) restent hors du défaut : les lever est une question posée au mainteneur (les bancs ne sont pas le moteur, mais DEC-236 ne tolère aucune liste) ; d'ici sa réponse le manuel dit ce que le contrôle lit et ne lit pas. Les tables du §15.12 et de `reglages.md` §9 prennent ce défaut à la fusion du lot.
+2. **Un réglage des bancs dit par où il est lu** (corrige l'amendement 21 point 1) : `dev.bench.clock_step_changes`, comme `dev.bench.cooldown_seconds`, est lu par les bancs par sa variable du côté machine ; aucune commande ne leur passe aujourd'hui la valeur du fichier du projet, et une valeur écrite là resterait sans effet sans que rien le dise. La description de chacun le dit en toutes lettres, et sa source déclarée est celle que le code tient. La commande `dev.bench.run`, qui lance un banc avec les réglages `dev.bench.*` résolus, donne leur lecteur à ces réglages : lot `outils-lancer-un-banc` (neuf).
+3. **La tête d'une étude est ce qui précède sa première section** (remplace « les quatorze premières lignes ») : une ancienne référence y est refusée ; au-delà, elle est dans le corps d'une section, où la règle ne la visait pas. Aucune étude du dépôt ne change de verdict ; le corpus garde un cas refusé dans la tête et un cas admis juste après la première section.
+4. **Fichiers en plus, pour ces seules lignes** : la réexportation des deux mots dans `crates/t3dd_base/src/lib.rs` ; l'import et le champ publié de `bench/prep-temps-rationnel` ; le commentaire de `bench/prep-memoire/kernels`.
+5. **Retouches** : la sonde de `bench/prep-commandes-common` refuse une valeur fausse de sa variable au lieu de la taire ; la branche que rien n'atteint dans `bench/shared/src/lib.rs` est retirée ; la borne basse de `dev.conformity.files_per_batch` s'écrit une fois ; le manuel dit ce que `dev.hardcoded.check` lit aujourd'hui, et ne recopie aucune borne hors de la table que le test compare ; plus aucun nom de lot ni numéro d'amendement dans les commentaires neufs.
+6. **Le facteur de la règle du bruit est un réglage** (DEC-236 : un choix du projet n'est ni une loi des maths, ni un format, ni une norme, ni une structure ; la sorte `standard` ne lui allait pas) : `dev.bench.noise_iqr_permille` (entier, en millièmes, comme ses voisins du côté machine ; défaut 2 000, soit deux fois l'écart interquartile, la valeur d'aujourd'hui ; au moins 1 ; variable `T3DD_BENCH_NOISE_IQR_PERMILLE`), lu une fois par processus ; la constante publique devient une fonction, que le seuil, les textes de la règle et les bancs qui redisent la règle avec leurs mots appellent (ces seules lignes des bancs sont au lot) ; chaque résultat publie déjà la règle avec son facteur, donc un rapport dit toujours par quelle valeur ses verdicts sont lus. Aux valeurs par défaut aucun verdict ne change. `ONE_STEP_FACTOR` reste fixe : c'est le milieu entre un pas d'horloge et deux.
+
+### Amendement 24 (2026-11-29, validé par DEC-233)
+
+Ce que les retouches de `levee-tooling` ont compté (`6b599a24`). Lots : `levee-tooling`, `levee-exemples`.
+
+1. **Le défaut final de `dev.hardcoded.paths`** : `crates/*/src`, `xtask/src`, `tools/*/src`, `bench/shared/src` (zéro refus) ; les tables du §15.12 et de `reglages.md` §9 le prennent à la fusion du lot.
+2. **Les exemples** : le contrôle trouve dix refus dans `examples/p0-profilage/src/main.rs` : cinq se lèvent par une phrase, cinq demandent un choix (une pause de 10 ms à passer en option du programme ; quatre défauts de la ligne de commande à déclarer). Le lot `levee-exemples` (neuf) les lève et ajoute `examples/*/src` au défaut : un exemple est un modèle que les auteurs de jeux recopient, il tient la règle n°4 comme le moteur. Tout exemple fusionné ensuite (`examples/p1-settings-host`, `examples/p1-simulation`) passe le contrôle avec ce chemin avant sa fusion.
+3. **Les bancs** : 788 refus dans les sources de seize bancs (`bench/*/src` ; aucun dans `bench/shared`), et 1 034 de plus dans leurs sous-projets (`bench/*/*/src`). Les lever est une question posée au mainteneur ; d'ici sa réponse ils restent hors du défaut, et le manuel le dit.
+4. **À juger par la relecture du lot** : le test qui compare le manuel au code admet la ligne de famille `dev.bench.*` pour tout réglage de la famille ; retirer du manuel la ligne d'un réglage neuf ne le fait pas échouer.
+
+### Amendement 25 (2026-11-29, validé par DEC-233 et DEC-253)
+
+Ce que `ecs.md` amendement 31 point 36 (les motifs préparés à la compilation) fait dire à ce
+design. Lots : `reflect-motifs-a-la-compilation`, `build-aux-bornes`.
+
+1. **Les bornes de `t3dd_reflect` s'atteignent ensemble parce que trois de ses quatre
+   réglages de build disparaissent** (remplace, à l'amendement 22 point 1, « la crate revoit
+   ses bornes ») : il reste `reflect.pattern.program_capacity`, que rien à l'exécution ne
+   lit ; « tout à `least` » et « tout à `most` » compilent. C'est le lot
+   `reflect-motifs-a-la-compilation` qui le fait, plus `build-aux-bornes`. La commande
+   `dev.build_settings.check` trouve trois réglages de build de moins.
+2. **Le point 3 de l'amendement 22 reste** : `t3dd_reflect_macros` compile encore un fichier
+   de `t3dd_reflect` (`src/pattern_tables.rs` : la déclaration de
+   `reflect.pattern.program_capacity` et la forme des tables d'un motif) ; ses tests sont
+   rejoués avec les mêmes variables.
+3. **Le point 4 de l'amendement 22, corrigé** : `build-aux-bornes` écrit le point 2 (les six
+   tests de `t3dd_ecs`, `t3dd_profiling` et `t3dd_topology`) et le point 3 ;
+   `tools/check.sh build-settings` passe quand les deux lots sont fusionnés ; le second
+   fusionné le constate, avant la porte de P1.
+
+### Amendement 26 (2026-11-29, validé par DEC-254)
+
+La réponse du mainteneur sur les nombres en dur des bancs (remplace le point 3 de l'amendement 24). Lot : `levee-exemples`.
+
+1. **Tout banc neuf passe le contrôle** : le défaut de `dev.hardcoded.paths` gagne `bench/*/src` et `bench/*/*/src`. Un banc écrit à partir du 2026-11-29 n'a rien à déclarer pour être lu : ses paramètres d'expérience sont des options de son programme ou des réglages déclarés.
+2. **Les seize bancs préparatoires restent tels quels** : un réglage neuf, `dev.hardcoded.excluded_paths` (liste de chemins, outil ; défaut : les seize dossiers de bancs présents dans `bench/` le 2026-11-29, nommés un par un, sans motif à étoile ; `bench/shared` n'y est pas), retire du contrôle ce qu'il nomme. Un chemin de cette liste qui n'existe plus est un refus, pour qu'elle ne garde rien de mort.
+3. **La liste est fermée** : un essai de l'outil vérifie que tout dossier de `bench/` qui porte des sources est soit lu, soit l'un des seize ; un banc neuf ajouté à la liste fait échouer l'essai, qui dit de lever ses nombres. Aucun dossier hors de `bench/` n'y entre.
+4. **Le manuel** (`docs/manual/workspace-tools.md`) dit quels bancs sont hors du contrôle et pourquoi ; le gabarit d'un banc (`docs/gabarits/banc.md`) dit qu'un banc neuf tient la règle n°4.
+5. Les tables du §15.12 et de `reglages.md` §9 prennent le réglage neuf et le défaut final à la fusion du lot.
+
+### Amendement 27 (2026-11-29, validé par DEC-233)
+
+Ce que le premier tour de la relecture complète de `levee-tooling` fait dire à ce design (trois zones : aucun défaut grave, trois moyens dans les bancs, six faibles). Lot : `levee-tooling`.
+
+1. **Un réglage de banc a ses deux bornes, les mêmes partout** : `dev.bench.clock_step_changes` gagne une borne haute déclarée, avec sa raison (la mémoire réservée d'avance et le temps de la lecture) ; `dev.bench.noise_iqr_permille` a la même borne haute dans le banc et dans l'outil. Une valeur hors bornes est refusée au départ du banc (statut 2), par son nom, avant l'attente d'une machine au repos et avant la compilation. Le test qui compare les bornes des deux côtés couvre ces deux réglages.
+2. **Une mesure des compléments de `prep-memoire` admet les deux réglages neufs** : ni le facteur du bruit ni le nombre de lectures de l'horloge ne touchent au contrôle d'une machine au repos ; ils entrent dans la liste des réglages libres, et le test qui gardait ce refus à tort est corrigé.
+3. **Un résultat ne publie que ce que le banc a employé** : `prep-frame-attente` et `prep-reglages-lecture` prennent le réglage commun comme défaut de leur propre nombre de lectures, si leur défaut ne change pas ; sinon ils gardent le leur et la doc les nomme. La sonde de `prep-ordonnanceur` garde son propre compte. La doc du réglage, le manuel et `bench/shared/README.md` disent quels bancs le lisent.
+4. **La règle `web-expectation-unguarded` voit aussi les groupes** : une attente posée sur un groupe de lints qui contient l'un des lints du web est refusée comme l'attente du lint lui-même ; la liste des groupes est à part de celle que la commande passe au compilateur ; un cas au corpus.
+5. **Une seule source dans `xtask`** : dire une ligne de suivi ; lancer une étape, lire sa sortie, arrêter puis attendre Cargo sur une erreur ; rattacher un fichier au membre le plus profond : chacune est une fonction commune. Le défaut d'un réglage de machine se lit d'une fonction publique de `bench/shared`, pas d'une copie.
+6. **Le manuel et le code se suivent** : dans le test qui compare le manuel au code, la ligne de famille `dev.bench.*` ne couvre que les réglages qui sont aussi un argument d'une série ; les autres ont leur ligne, et la retirer fait échouer le test (répond au point 4 de l'amendement 24). Le manuel écrit les lignes de `dev.build_settings.check` comme le code les écrit. Un essai qui s'arrête net à une borne est dit comme tel, pas comme un échec de compilation.
+7. **Les cibles mobiles sont rejouées avant la fusion** : un avertissement fait maintenant échouer `dev.target.check` ; l'étape `mobile-targets` est rejouée pour les cibles installées sur la machine, et son résultat est au rapport.
+8. Retouches : les commentaires devenus faux (le nombre de caractères du nom d'un en-tête, devenu un réglage ; les variables qu'une série laisse de côté) et les points de style des trois rapports.
+
 
 
 ## 16. Validation
