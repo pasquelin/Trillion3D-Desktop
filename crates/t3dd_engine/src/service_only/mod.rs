@@ -17,6 +17,10 @@
 //! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
 //! simulation pays for no storage. A lot where nothing changes allocates nothing.
 
+#[cfg(test)]
+pub(crate) mod test_host;
+#[cfg(test)]
+mod tests;
 mod world;
 
 use core::any::{Any, TypeId};
@@ -51,7 +55,7 @@ use crate::boot::facts::{energy_facts, topology_facts};
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
-use crate::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
+use crate::settings::command::{CommandPlaySettings, CommandSettings};
 use crate::settings::foundation::{LOT_BUDGET_US_HIGHEST, ServiceOnlySettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{memory_sets, resolved, task_sets};
@@ -230,6 +234,12 @@ pub enum TopologyWait {
     Facts,
     /// Its facts are pushed: the next pass resolves them, then the scheduler takes it.
     Pass,
+    /// Facts the pass left waiting to settle (`setting.fact_settle_ms`): it waits with them,
+    /// without running the loop, which their due wakes.
+    Settling,
+    /// The scheduler refused the configuration that held it: it is given again at the next
+    /// pass that changes a set.
+    Refused,
 }
 
 /// What one lot did.
@@ -283,6 +293,9 @@ pub struct ServiceOnlyLoop {
     pub(crate) active_since_poll: bool,
     /// The rereading of the topology posted and not taken yet.
     pub(crate) reread: Option<Arc<OnceLock<Reread>>>,
+    /// The topology read again, until the scheduler takes it: `topology` stays the one it runs
+    /// on.
+    pub(crate) topology_read: Option<CpuTopology>,
     /// Where the topology read again stands on its way to the scheduler.
     pub(crate) topology_waits: TopologyWait,
     /// Whether the scheduler refused a drain of the journal since the last wake: no lot is run
@@ -353,7 +366,7 @@ impl ServiceOnlyLoop {
         if changed {
             self.put_changes_in_force();
         }
-        self.apply_topology_read();
+        self.apply_topology_read(changed);
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
         let applied = boundary.applied.saturating_add(global.applied);
@@ -380,29 +393,39 @@ impl ServiceOnlyLoop {
         }
         let mut memory = None;
         if parts.foundation_changed() {
-            if parts.scheduler && self.topology_waits == TopologyWait::Pass {
-                // The configuration given now holds the topology read again, its facts
-                // resolved by this pass.
-                self.topology_waits = TopologyWait::None;
-            }
-            match self.socle.apply_changed(
+            // The configuration given now holds the topology read again once its facts are
+            // resolved: never before.
+            let gives_read = parts.scheduler && self.topology_read_ready();
+            let topology = match &self.topology_read {
+                Some(read) if gives_read => read,
+                _ => &self.topology,
+            };
+            let applied = self.socle.apply_changed(
                 registry,
                 Targets {
                     commands: &self.commands,
                     scheduler: &self.scheduler,
-                    topology: &self.topology,
+                    topology,
                     pressure: &mut self.pressure,
                     resolution_ns: self.resolution_ns,
                 },
                 parts,
-            ) {
-                Ok(applied) => memory = applied,
-                Err(refused) => t3dd_journal::journal!(
-                    warn,
-                    "engine",
-                    "the scheduler kept its configuration: {}",
-                    refused.to_string()
-                ),
+            );
+            memory = applied.memory;
+            match applied.scheduler {
+                Ok(()) if gives_read => self.topology_taken(),
+                Ok(()) => {}
+                Err(refused) => {
+                    t3dd_journal::journal!(
+                        warn,
+                        "engine",
+                        "the scheduler kept its configuration: {}",
+                        refused.to_string()
+                    );
+                    if gives_read {
+                        self.topology_waits = TopologyWait::Refused;
+                    }
+                }
             }
         }
         if parts.service_loop {
@@ -465,28 +488,57 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// Gives the scheduler the topology read again, the pass of its facts over: its
-    /// configuration built on the values they resolved. Nothing when a changed set of the
-    /// scheduler gave it already.
-    fn apply_topology_read(&mut self) {
-        if self.topology_waits != TopologyWait::Pass {
-            return;
+    /// Whether the topology read again goes to the scheduler with the configuration built now:
+    /// its facts pushed, none left waiting to settle.
+    fn topology_read_ready(&self) -> bool {
+        matches!(
+            self.topology_waits,
+            TopologyWait::Pass | TopologyWait::Settling | TopologyWait::Refused
+        ) && self.lent.service.registry().next_fact_due().is_none()
+    }
+
+    /// The scheduler took the topology read again: it runs on it.
+    fn topology_taken(&mut self) {
+        if let Some(read) = self.topology_read.take() {
+            self.topology = read;
         }
         self.topology_waits = TopologyWait::None;
+    }
+
+    /// Gives the scheduler the topology read again, the pass of its facts over: its
+    /// configuration built on the values they resolved. While facts settle, it waits with
+    /// them; refused, it waits for the next pass that changes a set (`changed`). Nothing when a
+    /// changed set of the scheduler gave it already.
+    fn apply_topology_read(&mut self, changed: bool) {
+        let tries = match self.topology_waits {
+            TopologyWait::Pass | TopologyWait::Settling => true,
+            TopologyWait::Refused => changed,
+            TopologyWait::None | TopologyWait::Facts => false,
+        };
+        if !tries {
+            return;
+        }
+        if !self.topology_read_ready() {
+            self.topology_waits = TopologyWait::Settling;
+            return;
+        }
+        let Some(read) = &self.topology_read else {
+            self.topology_waits = TopologyWait::None;
+            return;
+        };
         let registry = self.lent.service.registry();
-        let config = scheduler_config(
-            registry,
-            &memory_sets(registry),
-            resolved::<JobSettings>(registry, JobSettings::DECL).max_running,
-            self.resolution_ns,
-        );
-        if let Err(refused) = self.scheduler.apply(&config, &self.topology) {
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the scheduler kept its topology: {}",
-                refused.to_string()
-            );
+        let config = scheduler_config(registry, &memory_sets(registry), self.resolution_ns);
+        match self.scheduler.apply(&config, read) {
+            Ok(_) => self.topology_taken(),
+            Err(refused) => {
+                t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the scheduler kept its topology: {}",
+                    refused.to_string()
+                );
+                self.topology_waits = TopologyWait::Refused;
+            }
         }
     }
 
@@ -574,7 +626,7 @@ impl ServiceOnlyLoop {
                 energy_facts(facts, &energy);
                 // The scheduler takes it once the registry resolved its facts: the classes
                 // its rules read (the workers of service) are those of the new topology.
-                self.topology = topology;
+                self.topology_read = Some(topology);
                 self.topology_waits = TopologyWait::Facts;
             }
             Some(Err(why)) => t3dd_journal::journal!(

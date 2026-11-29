@@ -120,6 +120,16 @@ pub struct SocleInForce {
 /// interval of its reading.
 pub type MemoryInForce = Option<MemorySettingsValues>;
 
+/// What putting in force the sets a pass changed did.
+pub struct Applied {
+    /// The values of the memory put in force, when a set `memory.*` changed: given whatever the
+    /// scheduler said of its configuration.
+    pub memory: MemoryInForce,
+    /// What the scheduler said of its configuration; `Ok` when no set it reads changed. Refused,
+    /// it kept the configuration and the topology it had.
+    pub scheduler: Result<(), t3dd_tasks::TaskError>,
+}
+
 impl SocleInForce {
     /// The values the registry resolved, before any is in force: `commands`, the values of
     /// `t3dd_command` the start computed already.
@@ -137,21 +147,17 @@ impl SocleInForce {
         !self.journal_file.is_empty()
     }
 
-    /// Puts in force the memory, the journal and the names: the crates of layer 0, before the
-    /// scheduler and the commands are made. `memory`: the sets `memory.*` resolved, when
-    /// `parts.memory`. Returns the values of the memory put in force.
-    pub fn apply_layer_zero(
-        &mut self,
-        registry: &SettingsRegistry,
-        memory: Option<&MemorySets>,
-        parts: ChangedParts,
-    ) -> MemoryInForce {
-        let memory = memory
-            .filter(|_| parts.memory)
-            .map(|sets| sets.values(&self.memory_facts));
-        if let Some(values) = &memory {
-            apply_memory_settings(values);
-        }
+    /// Puts in force the values of the memory the sets `memory` give: a crate of layer 0, before
+    /// the scheduler and the commands are made. Returns them.
+    pub fn apply_memory(&self, memory: &MemorySets) -> MemorySettingsValues {
+        let values = memory.values(&self.memory_facts);
+        apply_memory_settings(&values);
+        values
+    }
+
+    /// Puts in force the journal and the names, when `parts` says they changed: the other
+    /// crates of layer 0.
+    pub fn apply_journal_and_names(&mut self, registry: &SettingsRegistry, parts: ChangedParts) {
         if parts.journal {
             let journal = resolved::<JournalSettings>(registry, JournalSettings::DECL);
             t3dd_journal::apply_journal_settings(&journal.values());
@@ -173,7 +179,6 @@ impl SocleInForce {
             // The shards the table took: they change at the next start of the host only.
             let _shards = t3dd_collections::apply_name_settings(&names.values());
         }
-        memory
     }
 
     /// Puts in force the values of the commands that changed.
@@ -187,16 +192,20 @@ impl SocleInForce {
     }
 
     /// Puts in force what `parts` changed, the scheduler and the watcher of the pressure
-    /// included; the values of the memory put in force are returned, and the errors of the
-    /// scheduler, nothing else applied by it. The sets of the memory are resolved once.
+    /// included: the values of the memory put in force are returned whatever the scheduler
+    /// said, with what it said. The sets of the memory are resolved once.
     pub fn apply_changed(
         &mut self,
         registry: &SettingsRegistry,
         targets: Targets<'_>,
         parts: ChangedParts,
-    ) -> Result<MemoryInForce, t3dd_tasks::TaskError> {
+    ) -> Applied {
         let sets = (parts.memory || parts.scheduler).then(|| memory_sets(registry));
-        let memory = self.apply_layer_zero(registry, sets.as_ref(), parts);
+        let memory = sets
+            .as_ref()
+            .filter(|_| parts.memory)
+            .map(|sets| self.apply_memory(sets));
+        self.apply_journal_and_names(registry, parts);
         if let Some(values) = &memory
             && let Err(refused) = targets.pressure.apply_settings(values)
         {
@@ -212,13 +221,13 @@ impl SocleInForce {
         if parts.command {
             self.apply_commands(registry, targets.commands);
         }
-        if parts.scheduler
-            && let Some(sets) = &sets
-        {
-            let running = resolved::<JobSettings>(registry, JobSettings::DECL).max_running;
-            let config = scheduler_config(registry, sets, running, targets.resolution_ns);
-            targets.scheduler.apply(&config, targets.topology)?;
-        }
-        Ok(memory)
+        let scheduler = match &sets {
+            Some(sets) if parts.scheduler => {
+                let config = scheduler_config(registry, sets, targets.resolution_ns);
+                targets.scheduler.apply(&config, targets.topology).map(drop)
+            }
+            _ => Ok(()),
+        };
+        Applied { memory, scheduler }
     }
 }

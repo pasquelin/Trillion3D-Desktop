@@ -17,15 +17,16 @@ use t3dd_topology::{CpuTopology, EnergyState, ThermalLevel};
 use crate::boot::MachineReads;
 use crate::boot::error::{self, EngineError};
 use crate::boot::facts::{energy_of, power_of};
+use crate::settings::command::JobSettings;
 use crate::settings::memory::MemorySets;
-use crate::settings::{authored, task_sets};
+use crate::settings::{authored, resolved, task_sets};
 
 /// The configuration of the scheduler of a host without a track: the resolved values, a rule
-/// of the machine left to the scheduler unless an author wrote it.
+/// of the machine left to the scheduler unless an author wrote it. Every configuration the
+/// host gives is built here.
 pub fn scheduler_config(
     registry: &SettingsRegistry,
     memory: &MemorySets,
-    max_running: u32,
     resolution_ns: u64,
 ) -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
@@ -35,7 +36,7 @@ pub fn scheduler_config(
     config.arena_high_water_window = memory.arena_window();
     config.clock_resolution = NanoDuration(resolution_ns);
     config.initial_frame_period = None;
-    config.jobs.command_places = max_running;
+    config.jobs.command_places = resolved::<JobSettings>(registry, JobSettings::DECL).max_running;
     config
 }
 

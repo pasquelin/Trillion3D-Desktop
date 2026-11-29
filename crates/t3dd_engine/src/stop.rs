@@ -131,97 +131,25 @@ fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::LazyLock;
-
-    use t3dd_base::{HostKind, HostProfile};
-    use t3dd_command::persist::{PendingNames, StorageLock};
-    use t3dd_command::{
-        MemoryStorage, StorageBackend, StorageError, StorageOp, StoragePath, StorageResult,
-        StorageRoot, StorageStart, StorageTicket, StorageWake,
-    };
-
-    use crate::boot::{HostLaunch, start_on};
-
-    /// The files of the test, in memory: nothing of the person running it is read or written.
-    static MEMORY: LazyLock<MemoryStorage> = LazyLock::new(MemoryStorage::new);
-
-    /// The storage of the host of the test: the files in memory, shared by the reader of the
-    /// start and the registry of commands.
-    struct Shared(&'static MemoryStorage);
-
-    impl StorageBackend for Shared {
-        fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-            self.0.begin(op, wake)
-        }
-        fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
-            self.0.take(ticket)
-        }
-        fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
-            self.0.woken(out);
-        }
-        fn answers_at_once(&self) -> bool {
-            self.0.answers_at_once()
-        }
-        fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-            self.0.try_lock(path)
-        }
-        fn write_locked(
-            &self,
-            path: &StoragePath,
-            bytes: &[u8],
-            sync: bool,
-        ) -> Result<Option<StorageLock>, StorageError> {
-            self.0.write_locked(path, bytes, sync)
-        }
-        fn create_locked(
-            &self,
-            path: &StoragePath,
-            attempts: u32,
-        ) -> Result<StorageLock, StorageError> {
-            self.0.create_locked(path, attempts)
-        }
-        fn pending_names(&self) -> Option<&PendingNames> {
-            self.0.pending_names()
-        }
-    }
-
-    /// The storage of the test, on any roots.
-    fn shared(_roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend> {
-        Box::new(Shared(&MEMORY))
-    }
+    use crate::service_only::test_host::{alone, host};
 
     /// A storage that never answers a write (a folder of the network that froze, a disk that no
     /// longer answers): the stop ends past its budget, the file not written counted.
     #[test]
     fn the_stop_ends_past_its_budget_on_a_storage_that_never_answers() {
-        let folder = |name: &str| format!("--fact=os.user_{name}_dir=\"/t3dd-test/{name}\"");
-        let launch = HostLaunch {
-            kind: HostKind::Tool,
-            profile: HostProfile::Headless,
-            arguments: vec![
-                String::from("--project=/t3dd-test/project"),
-                folder("config"),
-                folder("data"),
-                folder("cache"),
-                String::from("--set=memory.pressure.poll_interval_ms=0"),
-                String::from("--set=setting.user_save_delay_ms=60000"),
-                String::from("--set=engine.stop.user_files_budget_ms=0"),
-            ],
-            sets: &[],
-        };
-        let mut host = match start_on(launch, shared) {
-            Ok(host) => host,
-            Err(error) => panic!("the host starts: {}", crate::error_text(&error)),
-        };
+        let _alone = alone();
+        let (files, mut host) = host(&[
+            "--set=setting.user_save_delay_ms=60000",
+            "--set=engine.stop.user_files_budget_ms=0",
+        ]);
         host.service_loop().lot();
         host.settings_service().mark_user_changed(None);
         assert_eq!(host.settings_service().user_saves().len(), 1);
         // From now on, no operation of the storage answers.
-        MEMORY.answer_later(true);
+        files.answer_later(true);
         let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
         assert_eq!(report.user_files_failed, 1, "{report:?}");
         assert_eq!(report.user_files_written, 0, "{report:?}");
-        assert!(MEMORY.held() >= 1, "the write began and never ended");
+        assert!(files.held() >= 1, "the write began and never ended");
     }
 }

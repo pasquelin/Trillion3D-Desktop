@@ -799,13 +799,11 @@ pub(crate) fn start_on(
     steps.push(BootStep::CatalogFrozen);
     // The crates of layer 0 take their values before any thread of the scheduler.
     let memory = memory_sets(&registry);
-    let max_running = commands_sets.job.max_running;
     let mut socle = SocleInForce::resolved(memory_facts, commands_values.clone());
-    let memory_values = socle
-        .apply_layer_zero(&registry, Some(&memory), ChangedParts::ALL)
-        .unwrap_or_else(|| memory.values(&memory_facts));
+    let memory_values = socle.apply_memory(&memory);
+    socle.apply_journal_and_names(&registry, ChangedParts::ALL);
     steps.push(BootStep::LayerZeroApplied);
-    let config = scheduler_config(&registry, &memory, max_running, machine.resolution_ns);
+    let config = scheduler_config(&registry, &memory, machine.resolution_ns);
     let scheduler = start_scheduler(&config, &machine.topology)?;
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
@@ -953,6 +951,7 @@ pub(crate) fn start_on(
         stop_due: None,
         active_since_poll: false,
         reread: None,
+        topology_read: None,
         topology_waits: TopologyWait::None,
         drain_refused: false,
     };
