@@ -7,15 +7,18 @@
 //! chosen again when the display, the rate or a setting changes (`choose_cadence`), and the
 //! instant shown is the start of the image less D, in the simulated time of the track; in the
 //! cases where the phase is locked, the step just published. Constant work per image, and per
-//! step taken; nothing allocated.
+//! step taken; nothing allocated. And the clock of the effects, whose fixed step is apart from
+//! the step of the game and from the image (`EffectClock`).
 
 mod case;
 mod delay;
+mod effect_clock;
 
 pub use case::{CadenceCase, CadenceChoice, CadenceInputs, CadenceLock, choose_cadence};
 pub use delay::{
     DELAY_CLOSED_CLASSES, DELAY_HIGHEST_STEPS, DELAY_LOWEST_DIVISOR, DelayMeter, DelayRules,
 };
+pub use effect_clock::{EffectClock, EffectClockRules};
 
 use t3dd_base::Nanos;
 use t3dd_settings::{PublishedCopies, SettingType};
