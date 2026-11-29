@@ -833,9 +833,14 @@ const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
 
 /// The settings of `bench/shared` left free with the complements: the pause after the build
 /// loads nothing, and the load is checked after it all the same; how many programs the
-/// conditions list changes no check.
-const FREE_SHARED_SETTINGS: [bench_runner::SettingName; 2] =
-    [bench_runner::COOLDOWN, bench_runner::LISTED];
+/// conditions list changes no check; the changes of the clock read for its step and the factor
+/// of the noise rule touch neither the wait for a machine at rest nor its check.
+const FREE_SHARED_SETTINGS: &[bench_runner::SettingName] = &[
+    bench_runner::COOLDOWN,
+    bench_runner::LISTED,
+    bench_runner::CLOCK_STEP_CHANGES,
+    bench_runner::NOISE_IQR,
+];
 
 /// The settings of `bench/shared` that set the wait for a machine at rest or its check: every
 /// one of `bench_runner::SETTINGS` but [`FREE_SHARED_SETTINGS`] (the load under which a run
@@ -3943,6 +3948,14 @@ mod tests {
         for setting in FREE_SHARED_SETTINGS {
             let name = setting.variable;
             assert!(complements(&[(name, "0")], false).is_ok(), "{name}");
+        }
+        // The changes of the clock read for its step and the factor of the noise rule touch
+        // neither the wait for a machine at rest nor its check: a measure takes them.
+        for free in [
+            (bench_runner::CLOCK_STEP_CHANGES.variable, "2000"),
+            (bench_runner::NOISE_IQR.variable, "2500"),
+        ] {
+            assert!(complements(&[free], false).is_ok(), "{free:?}");
         }
         // A trial may leave out what the rules read (they then say « not applied »), not the
         // nudge.
