@@ -16,7 +16,7 @@ Décision du mainteneur : **la fenêtre d'abord**. Ce chemin passe avant tout au
 | 1 | `core-L7a` | P1 | — | **fusionné** le 2026-11-29 (`5e1afcf7`) |
 | 1 | `metal-pont-L1` | P2 | — | second tour de relecture rendu et corrigé en partie (`7bfcce50`) ; un auteur de relais code les trois règles du design et la règle du tableau d'envoi ; puis troisième tour |
 | 1 | `tasks-amorcage` (la préparation de chaque fil avant son premier travail) | P1 | — | né le 2026-11-29 (`ordonnanceur.md` amendement 29) ; conformité de l'amendement en cours, puis auteur |
-| 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | écrit ; premier tour de relecture rendu (aucun grave, huit moyens) ; les neuf points du design tranchés ; un auteur corrige d'abord le contrat, d'où partent `gpu-L1` et `entrees-L1` |
+| 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | écrit ; premier tour de relecture rendu ; **le contrat repris par un architecte** (la conformité de ses neuf points : non conforme, quatre bloquants) ; un auteur code ce qui n'est pas contesté |
 | 2 | `frame-L4` | P1 | `frame-L3b` | écrit (`60b1971e`), auteur neuf après `frame-L3b` |
 | 3 | `gpu-L1` | P2 | `core-L6` | pas lancé |
 | 3 | `entrees-L1` | P2 | `core-L6` | pas lancé |
