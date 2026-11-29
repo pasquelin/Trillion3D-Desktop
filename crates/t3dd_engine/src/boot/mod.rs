@@ -44,14 +44,13 @@ use t3dd_settings::{
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET, TaskEvents, ThrottleEvents};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
-use self::arguments::{Launched, project_given, read_arguments};
+use self::arguments::{Launched, project_folder, read_arguments};
 use self::error::EngineError;
 use self::facts::{
     HostFacts, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts, topology_facts,
 };
 use self::files::{
-    FilesRead, Reader, absolute_in, host_storage, out_of_the_session, session_path,
-    set_aside_player_file,
+    FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
 use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
@@ -233,6 +232,29 @@ struct Written<'a> {
     files: &'a [ParsedSettingsFile],
     /// The names of the settings.
     index: &'a DeclIndex,
+}
+
+/// The limits of a file of settings before the freeze, as the sources written so far set them
+/// (`setting.file_max_depth`, `setting.file_max_bytes`).
+fn limits_before_freeze(written: &Written<'_>, facts: &FactSet) -> FileLimits {
+    let whole = |name| {
+        value_before_freeze(
+            written.index,
+            written.files,
+            &written.launched.read.settings,
+            facts,
+            name,
+        )
+        .and_then(|value| value.as_unsigned())
+        .and_then(|value| u32::try_from(value).ok())
+    };
+    let declared = FileSettings::default();
+    FileSettings {
+        file_max_depth: whole("setting.file_max_depth").unwrap_or(declared.file_max_depth),
+        file_max_bytes: whole("setting.file_max_bytes").unwrap_or(declared.file_max_bytes),
+        ..declared
+    }
+    .file_limits()
 }
 
 /// The place of the file of the player: the file `setting.user_file` names for a shipped game;
@@ -522,19 +544,14 @@ fn freeze(
     inscribe_every_set(&mut builder, launch.sets)?;
     steps.push(BootStep::SetsInscribed);
     let own = RegistrySettings::default();
-    let launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
+    let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
     machine.take_given(&given)?;
     machine.write_given(&given);
     builder.add_facts(machine.facts.clone());
     // The files: of the project, of the player, of the session, through the storage.
     let working = working_folder();
-    // Made absolute by its text: `--project .` is the working folder, its name that of the
-    // project.
-    let project = project_given(&launched.read).map_or_else(
-        || working.to_path_buf(),
-        |given| absolute_in(working, Path::new(given)),
-    );
+    let project = project_folder(&mut launched.read, working);
     let user = match machine.facts.get(USER_CONFIG_DIR) {
         FactValue::Text(folder) => Some(PathBuf::from(&**folder)),
         _ => None,
@@ -564,7 +581,15 @@ fn freeze(
         };
         let place = player_place(&project, &written, &machine.facts, context);
         match &place {
-            Some(place) => reader.player_file(place, &mut files),
+            Some(place) => {
+                // With the limits the sources written so far set: a file the project allows is
+                // never set aside for the limit of the engine.
+                let reader = Reader {
+                    limits: limits_before_freeze(&written, &machine.facts),
+                    ..reader
+                };
+                reader.player_file(place, &mut files);
+            }
             None if context.profile != HostProfile::ShippedGame => t3dd_journal::journal!(
                 warn,
                 "engine",

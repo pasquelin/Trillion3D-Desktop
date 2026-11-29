@@ -1143,28 +1143,26 @@ fn pending_user_files_written_at_stop() {
     );
 }
 
-/// A file of the player that is no file of settings (not UTF-8) does not stop the start: it is
-/// set aside next to itself, under its name, the suffix of `setting.unreadable_user_file_suffix`
-/// and the date of today, its bytes kept; nothing is written out of the folder of the test.
-#[test]
-fn an_unreadable_file_of_the_player_is_set_aside_at_the_start() {
-    let _alone = alone();
-    let project = Project::new(None);
-    let folder = project.user().join(DEV_USER_FOLDER).join("project");
-    if let Err(error) = std::fs::create_dir_all(&folder) {
-        panic!("the folder of the player is made: {error}");
-    }
-    let unreadable: &[u8] = &[0xff, 0xfe, 0xfd];
-    if let Err(error) = std::fs::write(folder.join(PLAYER_FILE_NAME), unreadable) {
+/// Starts and stops a host on `project` whose file of the player holds `bytes`, with `more`:
+/// the names in the folder of the player after it, and the names the file takes when it is set
+/// aside, by the date read on both sides of the start.
+fn start_on_the_file_of_the_player(
+    project: &Project,
+    bytes: &[u8],
+    more: &[&str],
+) -> (Vec<String>, [String; 2]) {
+    let file = player_file(project, DEV_USER_FOLDER);
+    let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let written = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bytes));
+    if let Err(error) = written {
         panic!("the file of the player is written: {error}");
     }
-    // The date of the start, read on both sides of it.
     let before = stamp_of_today();
-    let host = project.launch(&[], &[]);
+    let host = project.launch(more, &[]);
     let after = stamp_of_today();
     drop(host);
     let suffix = FileSettings::default().unreadable_user_file_suffix;
-    let names: Vec<String> = std::fs::read_dir(&folder)
+    let names = std::fs::read_dir(&folder)
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -1173,15 +1171,37 @@ fn an_unreadable_file_of_the_player_is_set_aside_at_the_start() {
         })
         .unwrap_or_default();
     let aside = [before, after].map(|stamp| format!("{PLAYER_FILE_NAME}{suffix}.{stamp}"));
-    assert!(
-        names.len() == 1 && aside.contains(&names[0]),
-        "{}: {names:?}",
-        folder.display()
-    );
-    assert_eq!(
-        std::fs::read(folder.join(&names[0])).ok().as_deref(),
-        Some(unreadable)
-    );
+    (names, aside)
+}
+
+/// A file of the player that is no file of settings (not UTF-8) does not stop the start: it is
+/// set aside next to itself, under its name, the suffix of `setting.unreadable_user_file_suffix`
+/// and the date of today, its bytes kept; nothing is written out of the folder of the test.
+#[test]
+fn an_unreadable_file_of_the_player_is_set_aside_at_the_start() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let unreadable: &[u8] = &[0xff, 0xfe, 0xfd];
+    let (names, aside) = start_on_the_file_of_the_player(&project, unreadable, &[]);
+    assert!(names.len() == 1 && aside.contains(&names[0]), "{names:?}");
+    let file = player_file(&project, DEV_USER_FOLDER);
+    let kept = file.with_file_name(&names[0]);
+    assert_eq!(std::fs::read(kept).ok().as_deref(), Some(unreadable));
+}
+
+/// The file of the player is read with the limits the launch sets: past `setting.file_max_bytes`
+/// given on the command line, it is set aside, though the limit of the engine admits it.
+#[test]
+fn the_file_of_the_player_is_read_with_the_limits_of_the_launch() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let least = *FileSettings::FILE_MAX_BYTES_RANGE.start();
+    // An empty object, its spaces past the least limit: a file of settings but for its size.
+    let mut past = b"{}".to_vec();
+    past.resize(usize::try_from(least).unwrap_or(usize::MAX) + 1, b' ');
+    let limit = format!("setting.file_max_bytes={least}");
+    let (names, aside) = start_on_the_file_of_the_player(&project, &past, &["--set", &limit]);
+    assert!(names.len() == 1 && aside.contains(&names[0]), "{names:?}");
 }
 
 /// The thresholds of the pressure on available memory the registry of `host` resolved:

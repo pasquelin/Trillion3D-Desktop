@@ -8,7 +8,10 @@ use t3dd_settings::file::{
 };
 use t3dd_settings::{CommandLineSetting, DeclIndex, EntryValue, RegistrySettings, SettingValue};
 
+use std::path::{Path, PathBuf};
+
 use super::error::{self, EngineError};
+use super::files::absolute_in;
 use crate::host::LaunchGrants;
 
 /// The flag of the folder of the project.
@@ -123,15 +126,25 @@ pub fn read_arguments(
     Ok(Launched { read, grants })
 }
 
-/// The folder of the project the arguments give, the last one that names it; `None` when none
-/// does.
-pub fn project_given(read: &CommandLineRead) -> Option<&str> {
-    read.settings
-        .iter()
+/// The folder of the project: the last value of the launch that names it (`--project`, or
+/// `--set engine.project_dir`), made absolute on the working folder `working` by its text
+/// (`--project .` is the working folder, its name that of the project); the working folder
+/// when none does. That value of the launch is written as the absolute path, here where it is
+/// made: `engine.project_dir` says the folder the host takes.
+pub fn project_folder(read: &mut CommandLineRead, working: &Path) -> PathBuf {
+    let given = read
+        .settings
+        .iter_mut()
         .rev()
-        .find(|setting| &*setting.target == PROJECT_SETTING)
-        .and_then(|setting| match &setting.value {
-            EntryValue::Value(SettingValue::Text(folder)) => Some(&**folder),
-            _ => None,
-        })
+        .find(|setting| &*setting.target == PROJECT_SETTING);
+    let Some(EntryValue::Value(SettingValue::Text(folder))) =
+        given.map(|setting| &mut setting.value)
+    else {
+        return working.to_path_buf();
+    };
+    let absolute = absolute_in(working, Path::new(&**folder));
+    if let Some(text) = absolute.to_str() {
+        *folder = Box::from(text);
+    }
+    absolute
 }

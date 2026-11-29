@@ -596,6 +596,12 @@ fn the_project_named_dot_keeps_the_file_of_the_player() {
     // `--project .` after the absolute one: the last given wins.
     let mut host = project.launch_in(&folder, &["--project", ".", "--grant", "persist,control"]);
     host.initialize();
+    // The setting says the folder the host takes: absolute, named as the folder of the project.
+    let (given, _) = get(&mut host, "engine.project_dir");
+    let taken = serde_json::from_str::<String>(&given).unwrap_or_default();
+    let taken = std::path::Path::new(&taken);
+    assert!(taken.is_absolute(), "{given}");
+    assert_eq!(taken.file_name(), folder.file_name(), "{given}");
     let written = host.call(
         "setting.user.set",
         json!({"name": "setting.list_page_size", "value": "42"}),

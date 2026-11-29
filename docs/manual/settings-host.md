@@ -37,7 +37,7 @@ instance, in a client that takes a command and its arguments:
 
 | Argument | Effect |
 |----------|--------|
-| `--project <folder>` | the folder of the project, whose `settings/` holds its files; by default, the working folder. A relative path is made absolute on the working folder, by its text: `--project .` is the working folder, and the project is named by that folder. Something that is not a folder there is refused as such |
+| `--project <folder>` | the folder of the project, whose `settings/` holds its files; by default, the working folder. A relative path is made absolute on the working folder, by its text: `--project .` is the working folder, and the project is named by that folder; `engine.project_dir` then says that absolute path. Something that is not a folder there is refused as such |
 | `--set <name>=<value>` | a value of the session, the strongest source; repeated for several settings |
 | `--settings-file <path>` | a file of settings read into the session, TOML or JSON by its extension; a path inside the working folder — relative (`trial.toml`, `./trial.toml`), or absolute, compared to the working folder by its text once both are made absolute (a link is not followed: write it as the system gives the working folder) — or a logical path such as `project:settings/trial.toml`. A path outside is refused, the working folder it was compared to named |
 | `--fact <name>=<value>` | a fact of the machine given instead of the one read (a folder, a count of cores, the low power mode…); it wins over every reading of the start. A fact the engine refuses stops the start (`engine.fact_invalid`): levels of cores the topology refuses, a class of device it does not know |
@@ -82,7 +82,8 @@ A file that cannot be read, or a value out of its bounds, is said on the standar
 the journal, and left out; with `--set setting.strict_files=true`, the start stops instead,
 says the file, the line, the column and the admitted range, and the program returns a failure.
 A start refused writes nothing on the standard output. A player's file that is no file of
-settings at all (too big, or not UTF-8) is also set aside when the host starts, unless
+settings at all (past `setting.file_max_bytes` as the project, the session and the command
+line set it, or not UTF-8) is also set aside when the host starts, unless
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by
 `setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`;
 a second one set aside the same day takes a counter after the date, `.1`, then `.2`), never
