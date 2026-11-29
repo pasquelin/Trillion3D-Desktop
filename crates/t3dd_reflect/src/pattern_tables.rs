@@ -37,14 +37,9 @@ pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 16;
 /// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
 /// pattern may hold, whatever the build. A choice, not the limit of a structure: the derivation
 /// keeps a program in a plain list. It bounds the work and the memory of compiling one pattern,
-/// which grow with its instructions times the states of its automaton: a pattern written to
-/// grow its automaton stays near 0.2 GB at this bound, where 65 536 instructions let it take
-/// gigabytes and seconds. No pattern of the engine comes near it.
-pub const PATTERN_INDEX_LIMIT: u64 = 4_096;
-
-/// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
-/// pattern may hold, `PATTERN_INDEX_LIMIT`, under the name the declarations of the setting read.
-pub const PATTERN_PROGRAM_CAPACITY_MAX: u64 = PATTERN_INDEX_LIMIT;
+/// which grow with its instructions times the states of its automaton, so that a pattern
+/// written to grow its automaton cannot take gigabytes. No pattern of the engine comes near it.
+pub const PATTERN_PROGRAM_CAPACITY_MAX: u64 = 4_096;
 
 /// The build setting `reflect.pattern.program_capacity`, read once, at compile time.
 pub(crate) const PROGRAM_CAPACITY_SETTING: BuildSetting = build_setting!(

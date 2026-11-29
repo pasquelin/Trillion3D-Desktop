@@ -7,9 +7,8 @@ use t3dd_base::{BuildSetting, BuildSettingFault, BuildSettingRefusal};
 use super::automaton::{Tables, tables};
 use super::syntax::{Inst, PATTERN_INTERVALS_MOST, PATTERN_LOOP_MOST, Program, Shorthand, compile};
 use super::tables::{
-    DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_INDEX_LIMIT, PATTERN_PROGRAM_CAPACITY,
-    PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST,
-    PROGRAM_CAPACITY_SETTING, search,
+    DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,
+    PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST, PROGRAM_CAPACITY_SETTING, search,
 };
 use super::{PatternError, compiled, pattern_expression, program_refusal, refusal};
 
@@ -315,16 +314,13 @@ fn alphabet_texts() -> Vec<String> {
     texts
 }
 
-/// Room for every instruction an index reaches, whatever the build setting
-/// `reflect.pattern.program_capacity`: the proofs that hold the automaton to the search, to its
-/// table and to the limits that no setting moves, not to the room the build gives a program.
-fn widest_capacity() -> Result<usize, String> {
-    usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())
-}
-
-/// The program of `pattern`, with the widest room.
+/// The program of `pattern`, with the room of the build setting
+/// `reflect.pattern.program_capacity` at its most, whatever its value in this build: the proofs
+/// that hold the automaton to the search and to its table, not to the room the build gives.
 fn program(pattern: &str) -> Result<Program, String> {
-    compile(pattern, widest_capacity()?).map_err(|error| format!("{pattern}: {error:?}"))
+    let widest =
+        usize::try_from(PATTERN_PROGRAM_CAPACITY_MAX).map_err(|error| error.to_string())?;
+    compile(pattern, widest).map_err(|error| format!("{pattern}: {error:?}"))
 }
 
 #[test]
