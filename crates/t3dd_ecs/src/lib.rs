@@ -68,6 +68,7 @@ pub mod spatial;
 pub mod stage;
 mod storage;
 
+pub use change::step::StepTime;
 pub use deferred::{
     ApplyNodes, ApplyPoint, ApplyReport, AuthorityCheck, BatchProgress, CreationBatch,
     DeferredWriter, EntityTarget, ExtractMode, ExtractReport, ExtractSelection, PendingRange,

@@ -196,7 +196,6 @@ struct Seen {
     last: Option<u64>,
     version: WorldVersion,
     since: WorldVersion,
-    steps: u64,
 }
 
 /// The node of a parallel system of body `B`.
@@ -247,7 +246,7 @@ impl<B: SystemBody> SystemNode<B> {
         match self.activation {
             Activation::Always | Activation::EveryStep => return true,
             Activation::AtDeadline => {
-                if self.deadline_now().min(held) <= share.cells.run_versions.steps() {
+                if self.deadline_now().min(held) <= share.cells.run_versions.tick().0 {
                     return true;
                 }
             }
@@ -346,7 +345,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             // the graph is not woken at each step while the gate is shut.
             if let Some(cell) = &self.deadline {
                 let asked = cell.load(Ordering::Acquire);
-                if asked <= share.cells.run_versions.steps() {
+                if asked <= share.cells.run_versions.tick().0 {
                     state.held = state.held.min(asked);
                     cell.store(NO_DEADLINE, Ordering::Release);
                 }
@@ -396,7 +395,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             last: Some(version.0),
             version,
             since: WorldVersion(state.seen.last.unwrap_or(0)),
-            steps: share.cells.run_versions.steps(),
         };
         work
     }
@@ -433,7 +431,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                         } else {
                             block..block.saturating_add(1)
                         },
-                        steps: state.seen.steps,
                         writer: Cell::new(Some(deferred)),
                     };
                     ran = B::run(&state.states, &ctx);
@@ -446,7 +443,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 version: state.seen.version,
                 since: state.seen.since,
                 blocks: walked,
-                steps: state.seen.steps,
                 writer: Cell::new(None),
             };
             B::run(&state.states, &ctx)
@@ -591,7 +587,6 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
                 last: None,
                 version: WorldVersion(0),
                 since: WorldVersion(0),
-                steps: 0,
             },
             walk: 0,
             began: false,

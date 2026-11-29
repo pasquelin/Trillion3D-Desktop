@@ -8,6 +8,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/track.rs"]
+mod track;
+
 use std::collections::{HashMap, HashSet};
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -155,7 +158,7 @@ fn node(base: u64, rank: u64) -> WorldVersion {
 
 /// Opens the step of base `base`, then enters its first node.
 fn open(world: &mut World, base: u64) -> Result<(), EcsError> {
-    world.open_step(steps(base))?;
+    world.open_step(steps(base), crate::track::next(world))?;
     world.enter_node(node(base, 1))
 }
 

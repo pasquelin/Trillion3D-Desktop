@@ -15,8 +15,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
+use t3dd_base::{TickIndex, tick_after_duration};
 use t3dd_tasks::{NodeRank, WorkPlan};
 
+use crate::change::step::RunVersions;
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
 use crate::deferred::DeferredWriter;
@@ -201,14 +203,13 @@ impl NeedPlan<'_> {
 }
 
 /// What a task of a system gives its parameters: the share of its node, the version of its
-/// run and of the last run, its range of blocks, the step of the world, and the deferred
-/// writer of its block for a system that records changes.
+/// run and of the last run, its range of blocks, and the deferred writer of its block for a
+/// system that records changes.
 pub struct RunCtx<'c, 'b> {
     pub(crate) share: &'c StorageShare,
     pub(crate) version: WorldVersion,
     pub(crate) since: WorldVersion,
     pub(crate) blocks: Range<u32>,
-    pub(crate) steps: u64,
     pub(crate) writer: Cell<Option<&'c mut DeferredWriter<'b>>>,
 }
 
@@ -535,28 +536,47 @@ impl<'w> SystemNeed for Random<'w> {
 }
 
 /// The step at which a system asks to be called back (docs/design/ecs.md §3.6): its plan
-/// gives no block before it, unless a type it reads moved. A step is the number of the step of
-/// the world (`World::steps_opened`), which the systems run alone never move. A run that does
-/// not ask again has no deadline.
+/// gives no block before it, unless a type it reads moved. A step is a step of the track the
+/// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
+/// steps opens the next with its own number, and a deadline among the steps skipped is due at
+/// once. A system run alone reads the step of the last step its track opened. A run that does
+/// not ask again has no deadline; the earliest asked in a run holds.
 pub struct WakeAt<'w> {
     cell: &'w AtomicU64,
-    now: u64,
+    versions: &'w RunVersions,
+    now: TickIndex,
 }
 
 impl WakeAt<'_> {
-    /// The step of the world now.
-    pub fn now(&self) -> u64 {
+    /// The step of the track now.
+    pub fn now(&self) -> TickIndex {
         self.now
     }
 
-    /// Calls the system back at the step `step` (the earliest asked in a run holds).
-    pub fn at(&mut self, step: u64) {
-        self.cell.fetch_min(step, Ordering::AcqRel);
+    /// Calls the system back at the step `tick`.
+    pub fn at(&mut self, tick: TickIndex) {
+        self.cell.fetch_min(tick.0, Ordering::AcqRel);
     }
 
-    /// Calls the system back `steps` steps from now.
-    pub fn after(&mut self, steps: u64) {
-        self.at(self.now.saturating_add(steps));
+    /// Calls the system back `ticks` steps from now. A count of steps changes its meaning with
+    /// the rate: a duration (`after_duration`) does not.
+    pub fn after(&mut self, ticks: u32) {
+        self.at(TickIndex(self.now.0.saturating_add(u64::from(ticks))));
+    }
+
+    /// Calls the system back `duration_ns` nanoseconds of simulated time from the start of this
+    /// step: at the first step that starts at or after that instant, never before the next
+    /// step, by the anchor of the rate in force (`t3dd_base::tick_after_duration`, in integers:
+    /// the same step at every replay). At a fixed rate, the duration of n steps is `after(n)`;
+    /// the same duration is the same instant at every rate. A deadline set keeps its step if
+    /// the rate changes after. A world no track ever stepped knows no rate: the next step, so
+    /// that the call back is never missed.
+    pub fn after_duration(&mut self, duration_ns: u64) {
+        let tick = match self.versions.anchor() {
+            Some(anchor) => tick_after_duration(anchor, self.now, duration_ns),
+            None => TickIndex(self.now.0.saturating_add(1)),
+        };
+        self.at(tick);
     }
 }
 
@@ -589,9 +609,11 @@ impl<'w> SystemNeed for WakeAt<'w> {
         state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        let versions = &ctx.share.cells.run_versions;
         Ok(WakeAt {
             cell: state,
-            now: ctx.steps,
+            versions,
+            now: versions.tick(),
         })
     }
 }

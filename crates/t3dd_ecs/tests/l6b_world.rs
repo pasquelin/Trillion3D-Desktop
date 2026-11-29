@@ -7,6 +7,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/track.rs"]
+mod track;
+
 #[path = "l6b_world/support.rs"]
 mod support;
 

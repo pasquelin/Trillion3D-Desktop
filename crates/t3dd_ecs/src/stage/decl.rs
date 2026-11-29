@@ -357,7 +357,7 @@ impl BuiltSystem {
     }
 
     /// The step it asked to be called back at, if it has `WakeAt` and asked: the least of
-    /// these over a graph is what the end of the step reads (`GraphSystems::next_deadline`).
+    /// these over a graph is what the end of the step reads (`World::next_deadline`).
     pub fn deadline(&self) -> Option<u64> {
         match &self.node {
             StageNode::Parallel(node) => node.deadline(),

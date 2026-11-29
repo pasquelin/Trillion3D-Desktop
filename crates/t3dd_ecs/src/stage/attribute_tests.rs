@@ -2,11 +2,11 @@
 //! shut and of a node whose queries keep the entities predicted, called one by one without a
 //! scheduler, so that their allocations are read exactly; the deadline a shut gate keeps.
 
+use t3dd_base::TickIndex;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::World;
-use crate::change::step::one_version;
 use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::entity::ReflectedValues;
 use crate::identity::Predicted;
@@ -18,6 +18,7 @@ use crate::registry::rules::{EcsFacts, EcsRules};
 use crate::resource::ResourceSet;
 use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
+use crate::stage::tests::open;
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
 
 /// A place a client predicts.
@@ -138,12 +139,12 @@ fn world(count: u32) -> Result<World, EcsError> {
 }
 
 /// The parallel node of `decl` for `world` at rank 0, built for a resimulation when `resim`
-/// says so, the world prepared and the node bound; with the systems of its graph.
+/// says so, the world prepared and the node bound.
 fn bound(
     world: &mut World,
     decl: &'static SystemDecl,
     resim: bool,
-) -> Result<(Box<dyn StageTask>, GraphSystems), EcsError> {
+) -> Result<Box<dyn StageTask>, EcsError> {
     let types = world.types().clone();
     let setup = SystemSetup::new(world.id(), &types, NodeRank(0)).with_resim(resim);
     let built = decl.build_for(&setup)?;
@@ -156,14 +157,7 @@ fn bound(
     let mut binding = world.storage_binding()?;
     task.bind_to(&mut binding)?;
     drop(binding);
-    Ok((task, systems))
-}
-
-/// Opens a step of one node after the boundary; its version.
-fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
-    let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step)?;
-    Ok((step, step.start))
+    Ok(task)
 }
 
 /// Closes the step `step`.
@@ -182,7 +176,7 @@ fn light(world: &mut World, open: bool) -> Result<(), EcsError> {
 #[test]
 fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world(4 * 1024)?;
-    let (task, _) = bound(&mut world, &ADVANCE, false)?;
+    let task = bound(&mut world, &ADVANCE, false)?;
     let frame = |world: &mut World, gate_open: bool| -> Result<(u32, u64), EcsError> {
         light(world, gate_open)?;
         let (step, version) = open(world)?;
@@ -217,7 +211,7 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
 #[test]
 fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
     let mut world = world(4)?;
-    let (task, systems) = bound(&mut world, &DOZE, false)?;
+    let task = bound(&mut world, &DOZE, false)?;
     let frame = |world: &mut World| -> Result<u32, EcsError> {
         let (step, version) = open(world)?;
         let plan = task.plan_at(version).blocks;
@@ -229,7 +223,7 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
     light(&mut world, true)?;
     assert_eq!(frame(&mut world)?, 1);
     let asked = world.steps_opened() + 2;
-    assert_eq!(systems.next_deadline(), Some(asked));
+    assert_eq!(world.next_deadline(GraphSlot(0)), Some(TickIndex(asked)));
     // Off its cadence past its deadline: what the end of the step reads never names a step
     // gone by, so that the graph is not woken at each step.
     light(&mut world, false)?;
@@ -237,16 +231,21 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
         assert_eq!(frame(&mut world)?, 0);
         let now = world.steps_opened();
         assert!(
-            systems.next_deadline().is_none_or(|step| step > now),
+            world
+                .next_deadline(GraphSlot(0))
+                .is_none_or(|step| step.0 > now),
             "{:?} at {now}",
-            systems.next_deadline()
+            world.next_deadline(GraphSlot(0))
         );
     }
     // Its gate open again, the deadline it kept is due: it runs, though nothing it reads moved,
     // and asks again.
     light(&mut world, true)?;
     assert_eq!(frame(&mut world)?, 1);
-    assert_eq!(systems.next_deadline(), Some(world.steps_opened() + 2));
+    assert_eq!(
+        world.next_deadline(GraphSlot(0)),
+        Some(TickIndex(world.steps_opened() + 2))
+    );
     // Not yet due: nothing.
     assert_eq!(frame(&mut world)?, 0);
     Ok(())
@@ -255,7 +254,7 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
 #[test]
 fn a_resimulation_walks_the_predicted_rows_only_and_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world(4 * 1024)?;
-    let (task, _) = bound(&mut world, &DRIFT, true)?;
+    let task = bound(&mut world, &DRIFT, true)?;
     let types = world.types().clone();
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
     let mut reads = Vec::new();

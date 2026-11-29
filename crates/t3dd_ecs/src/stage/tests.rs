@@ -4,10 +4,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use t3dd_base::TickIndex;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{NodeKind, NodeRank};
 
-use crate::change::step::one_version;
+use crate::change::step::{one_version, test_time};
 use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
 use crate::deferred::{ApplyNodes, ApplyPoint, AuthorityCheck, apply_nodes};
 use crate::entity::ReflectedValues;
@@ -238,26 +239,17 @@ fn bound(
     decl: &'static SystemDecl,
     rank: u32,
 ) -> Result<Box<dyn StageTask>, EcsError> {
-    Ok(bound_in(world, decl, rank)?.0)
-}
-
-/// `bound`, with the systems of its graph: what the end of a step reads.
-fn bound_in(
-    world: &mut World,
-    decl: &'static SystemDecl,
-    rank: u32,
-) -> Result<(Box<dyn StageTask>, GraphSystems), EcsError> {
-    let (mut nodes, systems) = bound_all(world, &[(decl, rank)])?;
-    let task = nodes.pop().ok_or(EcsError::WrongType)?;
-    Ok((task, systems))
+    bound_all(world, &[(decl, rank)])?
+        .pop()
+        .ok_or(EcsError::WrongType)
 }
 
 /// The parallel nodes of `decls` for `world`, each at its rank, prepared together for the
-/// graph 0 and bound; with the systems of their graph.
+/// graph 0 and bound.
 fn bound_all(
     world: &mut World,
     decls: &[(&'static SystemDecl, u32)],
-) -> Result<(Vec<Box<dyn StageTask>>, GraphSystems), EcsError> {
+) -> Result<Vec<Box<dyn StageTask>>, EcsError> {
     let types = world.types().clone();
     let mut systems = GraphSystems::new(world.id(), &types);
     let mut built = Vec::new();
@@ -277,7 +269,7 @@ fn bound_all(
         drop(binding);
         nodes.push(task);
     }
-    Ok((nodes, systems))
+    Ok(nodes)
 }
 
 /// The writes of the versions of the types so far.
@@ -289,10 +281,11 @@ fn world_writes(world: &World) -> u64 {
         .load(Ordering::Relaxed)
 }
 
-/// Opens a step of one node after the boundary; its version.
-fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
+/// Opens a step of one node after the boundary, at the step of a track numbered as the steps
+/// the world opened, this one counted; its version.
+pub(super) fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
     let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step)?;
+    world.open_step(step, test_time(world.steps_opened().saturating_add(1)))?;
     Ok((step, step.start))
 }
 
@@ -600,14 +593,14 @@ fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result
 #[test]
 fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     let mut world = world(4)?;
-    let (nap, systems) = bound_in(&mut world, &NAP, 0)?;
+    let nap = bound(&mut world, &NAP, 0)?;
     // Its first run asks for the next step.
     let (step, version) = open(&mut world)?;
     assert_eq!(nap.plan_at(version).blocks, 1);
     nap.run_blocks(0, 0..1)?;
     close(&mut world, step);
-    let asked = systems.next_deadline();
-    assert_eq!(asked, Some(world.steps_opened() + 1));
+    let asked = world.next_deadline(GraphSlot(0));
+    assert_eq!(asked, Some(TickIndex(world.steps_opened() + 1)));
     // At that step it runs and fails, and the step is abandoned: the deadline it had is back
     // at once, before any plan, for the end of the step to read.
     NAP_FAILS.store(true, Ordering::Release);
@@ -615,7 +608,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     assert_eq!(nap.plan_at(version).blocks, 1);
     assert!(nap.run_blocks(0, 0..1).is_err());
     world.abandon_step();
-    assert_eq!(systems.next_deadline(), asked);
+    assert_eq!(world.next_deadline(GraphSlot(0)), asked);
     // The next step calls it again.
     let (step, version) = open(&mut world)?;
     assert_eq!(nap.plan_at(version).blocks, 1);
@@ -709,7 +702,7 @@ fn step_of_two(world: &mut World, nodes: &[Box<dyn StageTask>]) -> Result<Versio
         start: WorldVersion(start),
         end: WorldVersion(start.saturating_add(4)),
     };
-    world.open_step(step)?;
+    world.open_step(step, test_time(world.steps_opened()))?;
     for (node, rank) in nodes.iter().zip(1_u64..) {
         let blocks = node.plan_at(WorldVersion(start + rank)).blocks;
         node.run_blocks(0, 0..blocks)?;
@@ -731,7 +724,7 @@ fn ran_of_two() -> NodeSet {
 fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    let (nodes, _) = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
     // The herald sends an event, the builder makes an entity; the queue of the events read
     // elsewhere, the plan stops at the herald, and the step is abandoned.
@@ -758,7 +751,7 @@ fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), Ecs
 fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    let (nodes, _) = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
     let step = step_of_two(&mut world, &nodes)?;
     {

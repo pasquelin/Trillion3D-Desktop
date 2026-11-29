@@ -15,6 +15,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/track.rs"]
+mod track;
+
 use core::any::TypeId;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -136,7 +139,7 @@ fn step(base: u64) -> VersionRange {
 /// version.
 fn enter_next_step(world: &mut World) -> Outcome<WorldVersion> {
     let base = world.version().0 + 1;
-    world.open_step(step(base))?;
+    world.open_step(step(base), crate::track::next(world))?;
     world.enter_node(WorldVersion(base + 1))?;
     Ok(world.version())
 }

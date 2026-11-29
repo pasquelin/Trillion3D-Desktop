@@ -87,7 +87,7 @@ const PLAYED_STEPS: u64 = 10_000;
 /// The steps the raise of the level writes for, with a few more: past them, nothing writes.
 const RAISE_STEPS: u64 = 2 * LEVEL_TOP + 4;
 
-/// The step a system asks to be called back at, in the steps of its world.
+/// The step a system asks to be called back at, in the steps of its track.
 const CALLED_BACK_AT: u64 = 6;
 
 /// The step a track is put to sleep until in `an_early_wake_plays_the_last_step_due`.
@@ -157,16 +157,16 @@ fn raise_level(echo: ResourceRead<'_, Echo>, mut level: ResourceWrite<'_, Level>
 #[system(module = "idle_test", always)]
 fn keeper() {}
 
-/// The steps of its world the system called back ran at, after its first.
+/// The steps of its track the system called back ran at, after its first.
 static CALLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Asks once, at its first run, to be called back at `CALLED_BACK_AT`; then notes each run.
 #[system(module = "idle_test")]
 fn called_back(mut wake: WakeAt<'_>) {
-    if wake.now() <= 1 {
-        wake.at(CALLED_BACK_AT);
+    if wake.now().0 <= 1 {
+        wake.at(TickIndex(CALLED_BACK_AT));
     } else {
-        locked(&CALLED).push(wake.now());
+        locked(&CALLED).push(wake.now().0);
     }
 }
 

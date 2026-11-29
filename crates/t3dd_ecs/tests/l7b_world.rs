@@ -11,6 +11,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/track.rs"]
+mod track;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -1072,10 +1075,13 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// Opens a step of base 10 and enters its node of rank 2: what is written there is marked at
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
-    world.open_step(t3dd_ecs::change::VersionRange {
-        start: t3dd_ecs::change::WorldVersion(10),
-        end: t3dd_ecs::change::WorldVersion(14),
-    })?;
+    world.open_step(
+        t3dd_ecs::change::VersionRange {
+            start: t3dd_ecs::change::WorldVersion(10),
+            end: t3dd_ecs::change::WorldVersion(14),
+        },
+        track::next(world),
+    )?;
     world.enter_node(t3dd_ecs::change::WorldVersion(12))
 }
 

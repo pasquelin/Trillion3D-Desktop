@@ -1,14 +1,16 @@
 //! The step of a world, seen from its versions (docs/design/ecs.md §3.6, §3.9): open at the
-//! base of its versions by node 1, closed by the node that reads the step's write summary
-//! (`written_in`), or left by a run that fails; the versions of the nodes that make changes
-//! at once; the version of the boundary between two steps, which no step holds; the window of
-//! the readers of the structure log.
+//! base of its versions by node 1, with the step of its track and the anchor of its rate,
+//! closed by the node that reads the step's write summary (`written_in`), or left by a run
+//! that fails; the versions of the nodes that make changes at once; the version of the
+//! boundary between two steps, which no step holds; the window of the readers of the
+//! structure log; the deadlines of the systems of each graph, and the nodes that wrote.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use atomic_refcell::AtomicRefCell;
 
+use t3dd_base::{Rate, RateAnchor, SimInstant, TickIndex};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
@@ -21,6 +23,20 @@ use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
+use crate::stage::deadline_of;
+use crate::storage::Stores;
+
+/// The time of the step a world plays, given by its track when the step opens
+/// (`World::open_step`): the number of the step, of which the track is the one source, and the
+/// anchor of the rate in force. A step the track skipped while it slept is never opened: the
+/// next one opened carries its own number; a step played again carries its own too.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct StepTime {
+    /// The step of the track.
+    pub tick: TickIndex,
+    /// The anchor the instants of the track's steps come from.
+    pub anchor: RateAnchor,
+}
 
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
@@ -120,53 +136,64 @@ impl<T: Default> PerGraph<T> {
     }
 }
 
-/// The types each node of each graph of the world writes: one table per graph prepared.
+/// What a node of a graph brings to the tables of its world when the graph is prepared: its
+/// rank, the types it writes, and the cell of its deadline if it asks to be called back.
+pub(crate) type PreparedNode<'a> = (NodeRank, &'a [ComponentKey], Option<&'a Arc<AtomicU64>>);
+
+/// The types each node of each graph of the world writes, and the cells of the deadlines of
+/// its systems: one table per graph prepared.
 #[derive(Default, Debug)]
 pub(crate) struct NodeWrites {
     graphs: PerGraph<GraphWrites>,
 }
 
 impl NodeWrites {
-    /// Replaces the table of `graph`: the types each of `nodes` writes.
+    /// Replaces the table of `graph`: the types each of `nodes` writes, and their deadlines.
     pub(crate) fn replace_graph<'a>(
         &mut self,
         graph: GraphSlot,
-        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+        nodes: impl Iterator<Item = PreparedNode<'a>>,
     ) -> Result<(), EcsError> {
         let table = self.graphs.get_mut(graph);
         table.clear();
         Self::declare_all(table, nodes)
     }
 
-    /// Declares in the table of `graph` the types each of `nodes` writes, the other ranks
-    /// kept: a system run alone adds its own.
+    /// Declares in the table of `graph` the types each of `nodes` writes and their deadlines,
+    /// the other ranks kept: a system run alone adds its own.
     pub(crate) fn add_to_graph<'a>(
         &mut self,
         graph: GraphSlot,
-        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+        nodes: impl Iterator<Item = PreparedNode<'a>>,
     ) -> Result<(), EcsError> {
         Self::declare_all(self.graphs.get_mut(graph), nodes)
     }
 
-    /// Declares the types of each of `nodes` in `table`.
+    /// Declares the types and the deadline of each of `nodes` in `table`.
     fn declare_all<'a>(
         table: &mut GraphWrites,
-        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+        nodes: impl Iterator<Item = PreparedNode<'a>>,
     ) -> Result<(), EcsError> {
-        for (rank, keys) in nodes {
-            table.declare(usize::try_from(rank.0).map_err(|_| EcsError::Full)?, keys)?;
+        for (rank, keys, deadline) in nodes {
+            let rank = usize::try_from(rank.0).map_err(|_| EcsError::Full)?;
+            table.declare(rank, keys)?;
+            table.set_deadline(rank, deadline);
         }
         Ok(())
     }
 }
 
 /// The types each node of one graph writes, by rank, in one flat table: what `written_in`
-/// reads for the nodes that ran. Filled when a graph is prepared, out of a step.
+/// reads for the nodes that ran; and the cells of the deadlines of its systems, what
+/// `next_deadline` reads. Filled when a graph is prepared, out of a step.
 #[derive(Default, Debug)]
 struct GraphWrites {
     /// For each rank, where its types start in `keys` and how many they are.
     spans: Vec<(u32, u32)>,
     keys: Vec<ComponentKey>,
+    /// The cell of the deadline of each system of the graph that asks to be called back, with
+    /// its rank: the queue of the deadlines, one cell per such system, shared with its node.
+    deadlines: Vec<(usize, Arc<AtomicU64>)>,
 }
 
 impl GraphWrites {
@@ -206,10 +233,28 @@ impl GraphWrites {
         Ok(())
     }
 
+    /// The cell of the deadline of `rank` is `deadline`, in place of the one it had; `None` for
+    /// a node that asks none. Out of a step, when a graph is prepared.
+    fn set_deadline(&mut self, rank: usize, deadline: Option<&Arc<AtomicU64>>) {
+        self.deadlines.retain(|&(held, _)| held != rank);
+        if let Some(cell) = deadline {
+            self.deadlines.push((rank, Arc::clone(cell)));
+        }
+    }
+
+    /// Whether a type the node of rank `rank` writes was marked in `step`: one read per type.
+    fn wrote(&self, step: VersionRange, rank: usize, stores: &Stores) -> bool {
+        self.of(rank).iter().any(|&key| {
+            let version = stores.type_version(key).unwrap_or(0);
+            step.contains(WorldVersion(version))
+        })
+    }
+
     /// Forgets every declaration.
     fn clear(&mut self) {
         self.spans.clear();
         self.keys.clear();
+        self.deadlines.clear();
     }
 }
 
@@ -314,9 +359,18 @@ impl NodeRewind {
 pub(crate) struct RunVersions {
     start: AtomicU64,
     end: AtomicU64,
-    /// The steps of the world: the number of its step, what a system called back at a step
-    /// compares with (`WakeAt`, lot L6a). A step of a system run alone is not one of them.
+    /// The steps the world opened (`World::steps_opened`), a step of a system run alone not
+    /// counted: a count, which no decision reads.
     steps: AtomicU64,
+    /// The step of the track (`StepTime::tick`): what a deadline compares with. 0 before the
+    /// first step; a system run alone reads the one of the last step opened.
+    tick: AtomicU64,
+    /// The anchor of the rate of the track (`StepTime::anchor`), in three words: its step, its
+    /// instant, and its rate (`packed_rate`; 0 before the first step, which no rate is).
+    /// Written only when it changes; read by `WakeAt::after_duration` alone.
+    anchor_tick: AtomicU64,
+    anchor_instant: AtomicU64,
+    anchor_rate: AtomicU64,
     /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
     /// Written when a node is bound, out of a frame; read by `abandon_step`.
     rewinds: AtomicRefCell<Vec<Weak<NodeRewind>>>,
@@ -329,6 +383,10 @@ impl RunVersions {
             start: AtomicU64::new(0),
             end: AtomicU64::new(1),
             steps: AtomicU64::new(0),
+            tick: AtomicU64::new(0),
+            anchor_tick: AtomicU64::new(0),
+            anchor_instant: AtomicU64::new(0),
+            anchor_rate: AtomicU64::new(0),
             rewinds: AtomicRefCell::new(Vec::new()),
         }
     }
@@ -378,6 +436,43 @@ impl RunVersions {
         self.steps.load(Ordering::Acquire)
     }
 
+    /// The step of the track: one read.
+    pub(crate) fn tick(&self) -> TickIndex {
+        TickIndex(self.tick.load(Ordering::Acquire))
+    }
+
+    /// The anchor of the rate of the track; `None` before the first step opened by a track.
+    pub(crate) fn anchor(&self) -> Option<RateAnchor> {
+        let packed = self.anchor_rate.load(Ordering::Acquire);
+        let num = u32::try_from(packed >> u32::BITS).ok()?;
+        let den = u32::try_from(packed & u64::from(u32::MAX)).ok()?;
+        // A rate kept is a rate already reduced: taken again as it is; 0 is refused.
+        let rate = Rate::new(num, den).ok()?;
+        Some(RateAnchor {
+            tick: TickIndex(self.anchor_tick.load(Ordering::Acquire)),
+            instant: SimInstant(self.anchor_instant.load(Ordering::Acquire)),
+            rate,
+        })
+    }
+
+    /// The time of the step that opens is `time`: its step stored, and its anchor when it
+    /// changed (a change of rate or of step mode), compared with three plain reads. Written
+    /// only by the world, as a step opens, when no task of it runs.
+    fn set_time(&self, time: StepTime) {
+        self.tick.store(time.tick.0, Ordering::Release);
+        let anchor = time.anchor;
+        let rate = packed_rate(anchor.rate);
+        if self.anchor_rate.load(Ordering::Relaxed) != rate
+            || self.anchor_tick.load(Ordering::Relaxed) != anchor.tick.0
+            || self.anchor_instant.load(Ordering::Relaxed) != anchor.instant.0
+        {
+            self.anchor_tick.store(anchor.tick.0, Ordering::Release);
+            self.anchor_instant
+                .store(anchor.instant.0, Ordering::Release);
+            self.anchor_rate.store(rate, Ordering::Release);
+        }
+    }
+
     /// The versions are now `range`.
     fn set(&self, range: VersionRange) {
         self.start.store(range.start.0, Ordering::Release);
@@ -395,6 +490,12 @@ impl RunVersions {
         }
         Ok(())
     }
+}
+
+/// A rate in one word: its numerator in the high half, its denominator in the low; never 0,
+/// since neither term of a rate is.
+fn packed_rate(rate: Rate) -> u64 {
+    (u64::from(rate.num()) << u32::BITS) | u64::from(rate.den())
 }
 
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
@@ -417,12 +518,28 @@ impl World {
         WorldVersion(self.version)
     }
 
-    /// The steps of this world (`open_step`): the number of its step, counted from 1 for the
-    /// first, which a system called back at a step compares with (`WakeAt`). The steps of the
-    /// systems run alone (`run_system_alone`, `TestWorld`) do not count: they never move the
-    /// step a system is called back at (amendment 24 point 13).
+    /// The steps this world opened (`open_step`): a count, which no decision reads. The steps of
+    /// the systems run alone (`run_system_alone`, `TestWorld`) do not count. A system called
+    /// back at a step compares with the step of the track (`StepTime::tick`), never with this
+    /// count, which neither follows a track that slept nor goes back with a step played again.
     pub fn steps_opened(&self) -> u64 {
         self.cells.run_versions.steps()
+    }
+
+    /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
+    /// the steps of the track, if one asked: what the end of the last step of a lot reads to
+    /// put its track to sleep. One read per system of the graph that asks to be called back,
+    /// none for the others; nothing allocated. A deadline a system off its cadence holds is not
+    /// in it: it would wake the graph at each step (docs/design/ecs.md §3.6).
+    pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
+        self.node_writes
+            .graphs
+            .get(graph)?
+            .deadlines
+            .iter()
+            .filter_map(|(_, cell)| deadline_of(cell))
+            .min()
+            .map(TickIndex)
     }
 
     /// The versions of the step open, if one is.
@@ -437,19 +554,26 @@ impl World {
         self.cells.type_version(key)
     }
 
-    /// Opens a step whose versions are `step` (node 1 of the step, at its step (f)): the
-    /// world is in a step until `written_in` or `abandon_step`; no share of the storage is
-    /// taken inside it. The segment of the step starts in the structure log, and the oldest
-    /// segments past the window go. Refused: `BindingOpen` while a binding of the storage
-    /// lives (the step is neither played nor opened); `StepOpen` inside a step;
-    /// `VersionOutOfStep` for versions that do not start after the version of the boundary,
-    /// or that hold none.
-    pub fn open_step(&mut self, step: VersionRange) -> Result<(), EcsError> {
-        self.open_step_counted(step, true)
+    /// Opens a step whose versions are `step` (node 1 of the step, at its step (f)), at the
+    /// time `time` its track gives: the step of the track, its one source, and the anchor of its
+    /// rate, kept for the deadlines of the systems (`WakeAt`) and read by no resource, so that
+    /// they wake no system. The world is in a step until `written_in` or `abandon_step`; no
+    /// share of the storage is taken inside it. The segment of the step starts in the structure
+    /// log, and the oldest segments past the window go. Refused, the time not taken:
+    /// `BindingOpen` while a binding of the storage lives (the step is neither played nor
+    /// opened); `StepOpen` inside a step; `VersionOutOfStep` for versions that do not start
+    /// after the version of the boundary, or that hold none. Nothing allocated: the step of the
+    /// track stored, its anchor compared and written only when it changed.
+    pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
+        self.open_step_counted(step, true)?;
+        self.cells.run_versions.set_time(time);
+        Ok(())
     }
 
-    /// `open_step`, the step counted among the steps of the world (`steps_opened`) or not: a
-    /// step of a system run alone is not.
+    /// `open_step` without a time, for a step no track plays, counted among the steps of the
+    /// world (`steps_opened`) or not: a step of a system run alone is not, and keeps the time
+    /// of the last step its track opened; the steps of the world that measures the forms of
+    /// the propagation are.
     pub(crate) fn open_step_counted(
         &mut self,
         step: VersionRange,
@@ -510,19 +634,49 @@ impl World {
         written
     }
 
+    /// The nodes of `executed` that wrote in the step of versions `step`, written in `out`
+    /// (emptied first, of the graph of `executed`): each node one of whose types or resources
+    /// (other than one that changes at each step) was marked in `step`. The walk of
+    /// `written_in`, which does not stop at the first: one read per type and per resource of
+    /// the nodes that ran. What names no node — an event ranged, a record of the structure log,
+    /// a resource written outside the nodes, a version of the settings — `written_in` says.
+    /// Changes nothing and closes nothing: called before `written_in`, under
+    /// `frame.idle.verify` only. Nothing allocated when `out` has room for the ranks of the
+    /// graph (`NodeSet::for_graph`).
+    pub fn writers_in(&self, step: VersionRange, executed: &NodeSet, out: &mut NodeSet) {
+        out.ranks.clear();
+        out.graph = executed.graph;
+        let stores = &self.cells.stores;
+        let types = self.node_writes.graphs.get(executed.graph);
+        let resources = self.node_resources.get(executed.graph);
+        for rank in executed.ranks.iter() {
+            let wrote_type = types.is_some_and(|types| types.wrote(step, rank, stores));
+            let wrote_resource = || {
+                resources
+                    .and_then(|by_rank| by_rank.get(rank))
+                    .is_some_and(|keys| {
+                        keys.iter().any(|&key| {
+                            step.contains(WorldVersion(self.cells.resources.version(key)))
+                        })
+                    })
+            };
+            if wrote_type || wrote_resource() {
+                out.ranks.insert(rank);
+            }
+        }
+    }
+
     /// Whether a type or a resource written by a node of `executed`, an event ranged, or a
     /// record of the log, is in `step`.
     fn wrote(&self, step: VersionRange, executed: &NodeSet) -> bool {
         let stores = &self.cells.stores;
-        let graph = self.node_writes.graphs.get(executed.graph);
-        for rank in executed.ranks.iter() {
-            let keys = graph.map_or(&[][..], |graph| graph.of(rank));
-            for &key in keys {
-                let version = stores.type_version(key).unwrap_or(0);
-                if step.contains(WorldVersion(version)) {
-                    return true;
-                }
-            }
+        if let Some(graph) = self.node_writes.graphs.get(executed.graph)
+            && executed
+                .ranks
+                .iter()
+                .any(|rank| graph.wrote(step, rank, stores))
+        {
+            return true;
         }
         // The resources the nodes that ran write, other than the clock (lot L5).
         if self.resources_written_in(step, executed) {
@@ -763,6 +917,21 @@ impl WorldCells {
             self.log_gaps.fetch_add(1, Ordering::Relaxed);
         }
         Ok(read)
+    }
+}
+
+/// Fixed (test): the rate of the tracks of the tests of the crate, that of the step of the
+/// facts of their machines (8 333 333 ns).
+#[cfg(test)]
+const TEST_RATE: Rate = Rate::whole(120);
+
+/// The step `tick` of a track of `TEST_RATE` born at step 0: the time the tests of the crate
+/// open a step at.
+#[cfg(test)]
+pub(crate) fn test_time(tick: u64) -> StepTime {
+    StepTime {
+        tick: TickIndex(tick),
+        anchor: RateAnchor::at_birth(TEST_RATE),
     }
 }
 

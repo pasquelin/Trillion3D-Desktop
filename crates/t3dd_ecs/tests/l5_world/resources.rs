@@ -40,7 +40,7 @@ fn a_resource_is_one_datum_with_its_version() -> Outcome {
     world.insert_resource(Score { points: 1 })?;
     let key = world.types().resources().key_of::<Score>().ok_or("score")?;
     let first = world.resource_version(key);
-    world.open_step(step(10))?;
+    world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(12))?;
     // A borrow to write that writes nothing raises nothing.
     drop(world.resource_mut::<Score>()?);
@@ -51,7 +51,7 @@ fn a_resource_is_one_datum_with_its_version() -> Outcome {
     // Read and written by a task through a share: one writer at a time, without waiting.
     world.written_in(step(10), &ran());
     let share = world.storage_binding()?.share();
-    world.open_step(step(15))?;
+    world.open_step(step(15), crate::track::next(&world))?;
     {
         let read = share.resource_read::<Score>()?;
         assert_eq!(read.points, 2);
@@ -91,18 +91,18 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
     world.declare_node_resource_writes(NodeRank(1), &[clock])?;
     world.declare_node_resource_writes(NodeRank(2), &[score])?;
     // Only the clock moves: the step wrote nothing.
-    world.open_step(step(10))?;
+    world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
     world.resource_mut::<Clock>()?.tick += 1;
     assert!(!world.written_in(step(10), &ran()));
     // The score is written by node 2, which ran: written.
-    world.open_step(step(15))?;
+    world.open_step(step(15), crate::track::next(&world))?;
     world.enter_node(WorldVersion(17))?;
     world.resource_mut::<Score>()?.points += 1;
     assert!(world.written_in(step(15), &ran()));
     // Written by a task of a node that did not run this step: not this step's.
     let share = world.storage_binding()?.share();
-    world.open_step(step(20))?;
+    world.open_step(step(20), crate::track::next(&world))?;
     share.resource_write::<Score>(WorldVersion(22))?.points += 1;
     let mut only_first = NodeSet::with_capacity(4);
     only_first.insert(NodeRank(1));
@@ -112,7 +112,7 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
     let limits =
         t3dd_command::PlayLimits::with_rules(core::num::NonZeroU32::new(120).ok_or("a rate")?);
     world.insert_resource(t3dd_command::PlayerTable::new(&limits)?)?;
-    world.open_step(step(25))?;
+    world.open_step(step(25), crate::track::next(&world))?;
     world.enter_node(WorldVersion(25))?;
     t3dd_command::with_resource_mut::<t3dd_command::PlayerTable, _>(&mut world, |table| {
         table.add(true)
@@ -127,10 +127,10 @@ fn a_step_that_only_emits_events_has_written() -> Outcome {
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
     let ping = world.types().events().key_of::<Ping>().ok_or("ping")?;
     // Nothing done: nothing written.
-    world.open_step(step(10))?;
+    world.open_step(step(10), crate::track::next(&world))?;
     assert!(!world.written_in(step(10), &ran()));
     // A system that only emits an event: its readers have something to read.
-    world.open_step(step(15))?;
+    world.open_step(step(15), crate::track::next(&world))?;
     world.enter_node(WorldVersion(16))?;
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
@@ -139,12 +139,12 @@ fn a_step_that_only_emits_events_has_written() -> Outcome {
     world.write_queued_now()?;
     assert!(world.written_in(step(15), &ran()));
     // An event ranged at node 1 (`world.event.add`) alone, too.
-    world.open_step(step(20))?;
+    world.open_step(step(20), crate::track::next(&world))?;
     world.enter_node(WorldVersion(20))?;
     world.add_event(ping, &Ping { value: 2 })?;
     assert!(world.written_in(step(20), &ran()));
     // The next step, calm again.
-    world.open_step(step(25))?;
+    world.open_step(step(25), crate::track::next(&world))?;
     assert!(!world.written_in(step(25), &ran()));
     Ok(())
 }
@@ -168,7 +168,7 @@ fn the_key_of_the_draws_follows_the_seed() -> Outcome {
     );
     // Nor by a task of a node.
     let share = set.storage_binding()?.share();
-    set.open_step(step(10))?;
+    set.open_step(step(10), crate::track::next(&set))?;
     assert_eq!(
         share.resource_write::<WorldSeed>(WorldVersion(11)).err(),
         Some(EcsError::WrongType)
@@ -187,7 +187,7 @@ fn written_in_with_resources_allocates_nothing() -> Outcome {
     let ran = ran();
     let mut base = 10;
     for _ in 0..50 {
-        world.open_step(step(base))?;
+        world.open_step(step(base), crate::track::next(&world))?;
         world.enter_node(WorldVersion(base + 1))?;
         world.resource_mut::<Clock>()?.tick += 1;
         world.written_in(step(base), &ran);
@@ -195,11 +195,13 @@ fn written_in_with_resources_allocates_nothing() -> Outcome {
     }
     let mut outcome: Result<bool, EcsError> = Ok(true);
     let allocations = allocation_counter::measure(|| {
-        outcome = world.open_step(step(base)).and_then(|()| {
-            world.enter_node(WorldVersion(base + 1))?;
-            world.resource_mut::<Clock>()?.tick += 1;
-            Ok(world.written_in(step(base), &ran))
-        });
+        outcome = world
+            .open_step(step(base), crate::track::next(&world))
+            .and_then(|()| {
+                world.enter_node(WorldVersion(base + 1))?;
+                world.resource_mut::<Clock>()?.tick += 1;
+                Ok(world.written_in(step(base), &ran))
+            });
     })
     .count_total;
     assert!(!outcome?);
@@ -240,7 +242,7 @@ fn events_keep_the_order_of_the_key_and_count_their_losses() -> Outcome {
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
     let early = world.add_event_reader::<Ping>("test.early")?;
     let ping = world.types().events().key_of::<Ping>().ok_or("ping")?;
-    world.open_step(step(10))?;
+    world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
     // Ranged at node 1, before the systems.
     world.add_event(ping, &Ping { value: 0 })?;
@@ -280,7 +282,7 @@ fn events_keep_the_order_of_the_key_and_count_their_losses() -> Outcome {
     // event of the step 25 and loses those of the steps 15 and 20.
     let late = world.add_event_reader::<Ping>("test.late")?;
     for base in [15, 20, 25] {
-        world.open_step(step(base))?;
+        world.open_step(step(base), crate::track::next(&world))?;
         world.enter_node(WorldVersion(base + 1))?;
         world.add_event(ping, &Ping { value: 9 })?;
         world.written_in(step(base), &ran());
@@ -365,7 +367,7 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
         .take_delta(PublishTarget::Track(track))
         .ok_or("no delta")?;
     // A step that writes nothing but applies a version of the settings: written.
-    world.open_step(step(10))?;
+    world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
     world.apply_delta(&mut delta);
     assert_eq!(read(&world)?, (SettingValue::Unsigned(6), true));
@@ -380,7 +382,7 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
     );
     assert!(world.written_in(step(10), &ran()));
     // The next step, without a version: nothing written.
-    world.open_step(step(15))?;
+    world.open_step(step(15), crate::track::next(&world))?;
     assert!(!world.written_in(step(15), &ran()));
     Ok(())
 }
@@ -495,7 +497,7 @@ fn events_allocate_nothing() -> Outcome {
     let ran = ran();
     // A step that emits 64 events on two lanes and one at node 1, ranges them, reads them.
     let play = |world: &mut World, base: u64| -> Result<u32, EcsError> {
-        world.open_step(step(base))?;
+        world.open_step(step(base), crate::track::next(world))?;
         world.enter_node(WorldVersion(base + 1))?;
         world.add_event(ping, &Ping { value: 0 })?;
         world.begin_writes(writer, 2)?;
@@ -572,14 +574,14 @@ fn settings_copies_allocate_nothing() -> Outcome {
     // Warm up, then the copy at step 1c, measured.
     for (lanes, banner) in [(5, "five"), (6, "six"), (7, "seven")] {
         let mut delta = delta_of(lanes, banner)?;
-        world.open_step(step(base))?;
+        world.open_step(step(base), crate::track::next(&world))?;
         world.enter_node(WorldVersion(base + 1))?;
         world.apply_delta(&mut delta);
         world.written_in(step(base), &ran());
         base += 5;
     }
     let mut delta = delta_of(3, "three")?;
-    world.open_step(step(base))?;
+    world.open_step(step(base), crate::track::next(&world))?;
     world.enter_node(WorldVersion(base + 1))?;
     let info = allocation_counter::measure(|| world.apply_delta(&mut delta));
     world.written_in(step(base), &ran());

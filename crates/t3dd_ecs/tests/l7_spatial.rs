@@ -6,6 +6,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/track.rs"]
+mod track;
+
 #[path = "common/runner.rs"]
 #[expect(
     dead_code,

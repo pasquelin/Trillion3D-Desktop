@@ -445,7 +445,7 @@ fn a_hand_held_reader_is_found_again_after_rekey() -> Outcome {
     assert_eq!(unread_pongs(&world, found)?, [3]);
     // A name no reader has, or a step open: none.
     assert_eq!(world.event_reader::<Pong>("test.reload.nobody"), None);
-    world.open_step(step_after(&world))?;
+    world.open_step(step_after(&world), crate::track::next(&world))?;
     assert_eq!(world.event_reader::<Pong>(LISTENER), None);
     world.abandon_step();
     Ok(())
