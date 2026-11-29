@@ -1,10 +1,10 @@
-//! The program `p1-settings-host` launched as a client of MCP launches it:
-//! a subprocess whose standard input takes the requests and whose standard
-//! output gives the answers, one message of JSON-RPC per line. Each test runs it on a project of
-//! its own, in the temporary folder of the system, its folders of the user given as facts so
-//! that nothing of the person running the tests is read or written; the program is always quit
-//! at the end of a test, and waited for. A test waits for the messages of the program, never
-//! for a delay: the program answers a call as soon as its loop is woken by the deposit.
+//! The program `p1-settings-host` launched as a client of MCP launches it: a subprocess whose
+//! standard input takes the requests and whose standard output gives the answers, one message of
+//! JSON-RPC per line. Each test runs it on a project of its own, in the temporary folder of the
+//! system, its folders of the user given as facts so that nothing of the person running the tests
+//! is read or written; the program is always quit at the end of a test, and waited for. A test
+//! waits for the messages of the program, never for a delay: the program answers a call as soon as
+//! its loop is woken by the deposit.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

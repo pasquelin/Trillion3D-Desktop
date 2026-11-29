@@ -1,7 +1,7 @@
-//! What a server of a host without a track receives, and the state of the host.
-//! The facade does not link a server of MCP (a crate of a tool never enters a game): it
-//! gives the program of the host what it serves with ([`ServedBy`]), and counts what its loop
-//! and its server do ([`HostState`], read by the command `engine.host.status`).
+//! What a server of a host without a track receives, and the state of the host. The facade does not
+//! link a server of MCP (a crate of a tool never enters a game): it gives the program of the host
+//! what it serves with ([`ServedBy`]), and counts what its loop and its server do ([`HostState`],
+//! read by the command `engine.host.status`).
 
 mod serve;
 mod status;

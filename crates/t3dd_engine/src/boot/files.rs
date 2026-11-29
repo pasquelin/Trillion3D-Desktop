@@ -1,10 +1,9 @@
-//! The files of settings read at the start (docs/design/reglages.md
-//! §3.11 and §3.20): `settings/project.toml`, `settings/platforms/*.toml`
-//! and `settings/profiles/*.toml` of the folder of the project, the file of the player, the files
-//! of `--settings-file` and the file of `setting.facts_override`. Every file goes through the
-//! storage of the host, by a logical path, with the limits of the files; nothing of the facade
-//! touches the file system itself. What cannot be read is said after the freeze, which knows
-//! `setting.strict_files`.
+//! The files of settings read at the start (docs/design/reglages.md §3.11 and §3.20):
+//! `settings/project.toml`, `settings/platforms/*.toml` and `settings/profiles/*.toml` of the
+//! folder of the project, the file of the player, the files of `--settings-file` and the file of
+//! `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
+//! with the limits of the files; nothing of the facade touches the file system itself. What cannot
+//! be read is said after the freeze, which knows `setting.strict_files`.
 
 use std::path::{Component, Path, PathBuf};
 

@@ -1,8 +1,8 @@
-//! The values of the foundation put in force: at
-//! the start, then after each pass that changes a set, the facade hands the crates their plain
-//! values: `apply_memory_settings`, `apply_journal_settings`, `apply_name_settings`,
-//! `Registry::apply_settings`, `Scheduler::apply`. Only what a changed set feeds is applied;
-//! nothing is computed again for a set that did not change.
+//! The values of the foundation put in force: at the start, then after each pass that changes a
+//! set, the facade hands the crates their plain values: `apply_memory_settings`,
+//! `apply_journal_settings`, `apply_name_settings`, `Registry::apply_settings`, `Scheduler::apply`.
+//! Only what a changed set feeds is applied; nothing is computed again for a set that did not
+//! change.
 
 use std::path::Path;
 

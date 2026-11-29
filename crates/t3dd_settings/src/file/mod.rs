@@ -229,7 +229,7 @@ impl Default for FileLimits {
 impl FileLimits {
     /// The limits of a depth and a size the settings give in 32 bits: the one conversion of
     /// them, a size past what the machine addresses read as all it addresses.
-    pub(crate) fn of(max_depth: u32, max_bytes: u32) -> Self {
+    pub fn of(max_depth: u32, max_bytes: u32) -> Self {
         Self {
             max_depth: usize::try_from(max_depth).unwrap_or(usize::MAX),
             max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),

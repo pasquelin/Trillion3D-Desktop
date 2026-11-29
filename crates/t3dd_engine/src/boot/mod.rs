@@ -260,13 +260,10 @@ fn limits_before_freeze(written: &Written<'_>) -> FileLimits {
             .and_then(|value| value.as_unsigned())
             .and_then(|value| u32::try_from(value).ok())
     };
-    let declared = FileSettings::default();
-    FileSettings {
-        file_max_depth: whole("setting.file_max_depth").unwrap_or(declared.file_max_depth),
-        file_max_bytes: whole("setting.file_max_bytes").unwrap_or(declared.file_max_bytes),
-        ..declared
-    }
-    .file_limits()
+    FileLimits::of(
+        whole("setting.file_max_depth").unwrap_or(FileSettings::FILE_MAX_DEPTH_DEFAULT),
+        whole("setting.file_max_bytes").unwrap_or(FileSettings::FILE_MAX_BYTES_DEFAULT),
+    )
 }
 
 /// The place of the file of the player: the file `setting.user_file` names for a shipped game;

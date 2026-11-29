@@ -777,12 +777,13 @@ mod tests {
         // A critical threshold on available memory above the warning one.
         let mut crossed = values();
         crossed.pressure_available_critical_bytes = crossed.pressure_available_warning_bytes + 1;
-        assert!(
-            watcher
-                .apply_settings(&crossed)
-                .is_err_and(|refused| refused.settings.first()
-                    == Some(&"memory.pressure.available_critical_bytes"))
-        );
+        assert!(watcher.apply_settings(&crossed).is_err_and(|refused| {
+            refused.settings
+                == [
+                    "memory.pressure.available_critical_bytes",
+                    "memory.pressure.available_warning_bytes",
+                ]
+        }));
         assert_eq!(watcher.next_interval(true), Some(4000));
         Ok(())
     }

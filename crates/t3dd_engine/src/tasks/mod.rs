@@ -1,8 +1,7 @@
-//! The scheduler of the host:
-//! its configuration from the resolved values of
-//! `task.*`, `memory.arena.*`, `job.max_running` and the fact `clock.resolution_ns`; no period
-//! of an image (a host without a track has none); the threads of the system; the energy
-//! state, and the facts it gives back to the registry, written only when they change.
+//! The scheduler of the host: its configuration from the resolved values of `task.*`,
+//! `memory.arena.*`, `job.max_running` and the fact `clock.resolution_ns`; no period of an image (a
+//! host without a track has none); the threads of the system; the energy state, and the facts it
+//! gives back to the registry, written only when they change.
 
 use std::sync::Arc;
 

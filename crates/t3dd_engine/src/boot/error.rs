@@ -1,6 +1,6 @@
-//! Why a host does not start: each refusal has its
-//! code of the domain `engine`, a message that says what is wrong and a hint that says what to
-//! do. The program writes it on its standard error and ends with a failure: nothing is served.
+//! Why a host does not start: each refusal has its code of the domain `engine`, a message that says
+//! what is wrong and a hint that says what to do. The program writes it on its standard error and
+//! ends with a failure: nothing is served.
 
 use std::fmt::Write as _;
 

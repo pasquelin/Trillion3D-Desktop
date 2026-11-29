@@ -1,7 +1,7 @@
-//! The arguments of a launch: `--project <folder>`
-//! and `--grant <scopes>` read here; `--set`, `--fact` and `--settings-file` read by the one
-//! reader of the registry (`t3dd_settings::file::read_command_line`). Any other argument is
-//! refused, named: nothing is ignored in silence.
+//! The arguments of a launch: `--project <folder>` and `--grant <scopes>` read here; `--set`,
+//! `--fact` and `--settings-file` read by the one reader of the registry
+//! (`t3dd_settings::file::read_command_line`). Any other argument is refused, named: nothing is
+//! ignored in silence.
 
 use t3dd_settings::file::{
     CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, flag_value, read_command_line,

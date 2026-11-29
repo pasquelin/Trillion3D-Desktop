@@ -1,9 +1,8 @@
-//! The reader of the boundary:
-//! the budget of the commands of a boundary and the bounds of node 1, read from
-//! the two sets that declare them (`command.*` and `command.play.*`), the rules `auto` of
-//! `command.play.max_per_tick` and `command.play.pending_capacity` those of `t3dd_command`,
-//! played on the rate of the track. The facade hands it to the conductor; node 1 reads the
-//! sets through it when they change, never at a step where nothing changed.
+//! The reader of the boundary: the budget of the commands of a boundary and the bounds of node 1,
+//! read from the two sets that declare them (`command.*` and `command.play.*`), the rules `auto` of
+//! `command.play.max_per_tick` and `command.play.pending_capacity` those of `t3dd_command`, played
+//! on the rate of the track. The facade hands it to the conductor; node 1 reads the sets through it
+//! when they change, never at a step where nothing changed.
 
 use t3dd_base::Rate;
 use t3dd_command::{BoundaryBudget, PlayLimits, PlayValues};

@@ -1,6 +1,5 @@
-//! A host without a track served: the
-//! server on a dedicated thread of the scheduler, the service loop on the thread of the facade,
-//! until the server ends; then the stop, in its order.
+//! A host without a track served: the server on a dedicated thread of the scheduler, the service
+//! loop on the thread of the facade, until the server ends; then the stop, in its order.
 
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;

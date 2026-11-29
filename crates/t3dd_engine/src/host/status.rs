@@ -1,5 +1,4 @@
-//! The command of the state of the host:
-//! what its loop did, and the counters of its server.
+//! The command of the state of the host: what its loop did, and the counters of its server.
 
 pub use set::SET as HOST_SET;
 

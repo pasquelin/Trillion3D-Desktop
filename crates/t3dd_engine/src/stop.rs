@@ -69,9 +69,9 @@ fn write_pending_user_files(
 }
 
 /// Stops the host: what `serve_without_track` does once its server ended. In this order: the
-/// threads of the server asked to stop, then the files of the player that wait written, the settings service let go,
-/// `Scheduler::stop`, the registry of commands let go here; a thread of the server is counted
-/// as left only when it still runs once all this is done.
+/// threads of the server asked to stop, then the files of the player that wait written, the
+/// settings service let go, `Scheduler::stop`, the registry of commands let go here; a thread of
+/// the server is counted as left only when it still runs once all this is done.
 pub fn stop(
     mut service_loop: ServiceOnlyLoop,
     threads: &Arc<Mutex<Vec<DedicatedThread>>>,

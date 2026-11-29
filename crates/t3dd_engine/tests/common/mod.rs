@@ -1,7 +1,7 @@
-//! What the tests of the facade share: the
-//! wait for a fact, bounded by a count of looks, never by a delay; the folder of a test, removed
-//! at its end, with its project and the three folders of the user (configuration, data, cache)
-//! given as facts, so that nothing of the person running the tests is read or written.
+//! What the tests of the facade share: the wait for a fact, bounded by a count of looks, never by a
+//! delay; the folder of a test, removed at its end, with its project and the three folders of the
+//! user (configuration, data, cache) given as facts, so that nothing of the person running the
+//! tests is read or written.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

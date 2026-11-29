@@ -865,11 +865,17 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 /// The combination the registry refuses for a value the watcher of the pressure refuses: the
-/// settings the watcher names, the one refused first.
+/// settings the watcher names, the one refused first, and the reason that fits them.
 fn pressure_refusal(refused: &PressureSettingRefused) -> CombinationError {
+    let reason = match refused.settings {
+        [_refused, _bound, ..] => {
+            "out of the range the watcher of the pressure admits, one of whose bounds the second setting named gives"
+        }
+        _ => "out of the range the watcher of the pressure admits",
+    };
     CombinationError {
         settings: refused.settings,
-        reason: "a value the watcher of the pressure refuses: out of its range, or past the bound the other setting named gives",
+        reason,
     }
 }
 

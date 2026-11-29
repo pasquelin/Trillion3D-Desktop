@@ -1,10 +1,9 @@
-//! The facade: the start of a host
-//! without a track, the sets it inscribes, the files and the command line, the values of the
-//! foundation put in force, the scheduler, the service loop and the stop. Each test starts a
-//! host on a project of its own, in a folder of the temporary folder of the system, its three
-//! folders of the user given as facts (`common::Project`), so that nothing of the person running
-//! the tests is read or written. The hosts share the globals of the foundation: the tests run
-//! one at a time, and never two hosts live together.
+//! The facade: the start of a host without a track, the sets it inscribes, the files and the
+//! command line, the values of the foundation put in force, the scheduler, the service loop and the
+//! stop. Each test starts a host on a project of its own, in a folder of the temporary folder of
+//! the system, its three folders of the user given as facts (`common::Project`), so that nothing of
+//! the person running the tests is read or written. The hosts share the globals of the foundation:
+//! the tests run one at a time, and never two hosts live together.
 
 mod common;
 

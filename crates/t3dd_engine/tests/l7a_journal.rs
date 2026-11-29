@@ -1,8 +1,8 @@
-//! The journal of a host without a track: its
-//! drain is a task of the service, posted by a lot, and the loop asleep is woken by the first
-//! record written. One host in this process: the journal takes the waker of the first host
-//! of a process. The host runs on a project of its own, its three folders of the user given as
-//! facts (`common::Project`): nothing of the person running the test is read or written.
+//! The journal of a host without a track: its drain is a task of the service, posted by a lot, and
+//! the loop asleep is woken by the first record written. One host in this process: the journal
+//! takes the waker of the first host of a process. The host runs on a project of its own, its three
+//! folders of the user given as facts (`common::Project`): nothing of the person running the test
+//! is read or written.
 
 mod common;
 

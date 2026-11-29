@@ -17,8 +17,7 @@ use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
 use t3dd_reflect::Reflect;
 // The facts the rules read, by the names of the catalogue of the facts.
 use t3dd_settings::fact_names::{
-    CPU_ALLOWED_UNITS as ALLOWED_UNITS, CPU_LEVEL_RATIO as LEVEL_RATIO_FACT, CPU_LEVELS as LEVELS,
-    CPU_OCCUPIED_UNITS as OCCUPIED_UNITS, CPU_QUOTA as QUOTA, HOST_KIND, OS,
+    CPU_ALLOWED_UNITS, CPU_LEVEL_RATIO, CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, HOST_KIND, OS,
 };
 use t3dd_settings::{
     CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
@@ -51,7 +50,7 @@ pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
 /// thread per core, no capacity (the fact does not carry it), the count of units allowed and
 /// the share of processor time. `None` when the facts give no level.
 fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
-    let levels = view.levels(LEVELS);
+    let levels = view.levels(CPU_LEVELS);
     if levels.is_empty() {
         return None;
     }
@@ -75,10 +74,10 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     // « not given ».
     let mut description = TopologyDescription::of_levels(described, 0, 0);
     description.units_bound = view
-        .unsigned(ALLOWED_UNITS)
+        .unsigned(CPU_ALLOWED_UNITS)
         .and_then(|units| u32::try_from(units).ok());
     description.quota = view
-        .float(QUOTA)
+        .float(CPU_QUOTA)
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
             // Summed without overflow, whatever a fact given by hand says.
@@ -151,7 +150,7 @@ pub(crate) fn rules_in(registry: &t3dd_settings::SettingsRegistry) -> WorkerRule
 /// a machine that tells nothing, the least machine: one level of one unit.
 fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
     let occupying = view
-        .unsigned(OCCUPIED_UNITS)
+        .unsigned(CPU_OCCUPIED_UNITS)
         .and_then(|units| u32::try_from(units).ok())
         .unwrap_or(0);
     let topology = topology_of_facts(view).or_else(least_machine);
@@ -205,7 +204,7 @@ fn least_plan() -> WorkerPlan {
 /// permitted.
 fn levels_in_use(view: &FactView<'_>) -> u32 {
     let used = view
-        .levels(LEVELS)
+        .levels(CPU_LEVELS)
         .iter()
         .filter(|level| level.available.min(level.max) > 0)
         .count();
@@ -214,7 +213,7 @@ fn levels_in_use(view: &FactView<'_>) -> u32 {
 
 /// The participants the process may ever have: the most units of every level.
 fn participants_possible(view: &FactView<'_>) -> u32 {
-    view.levels(LEVELS)
+    view.levels(CPU_LEVELS)
         .iter()
         .fold(0_u32, |sum, level| sum.saturating_add(level.max))
 }
@@ -562,7 +561,7 @@ fn optional_float(value: Option<f64>) -> SettingValue {
 /// `cpu.level_ratio` on levels without capacity; empty when that fact is absent (§3.25
 /// point 3: no number replaces the measure).
 fn level_ratio_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let measured = view.float(LEVEL_RATIO_FACT);
+    let measured = view.float(CPU_LEVEL_RATIO);
     optional_float(
         topology_of_facts(view).and_then(|topology| level_ratio_rule(&topology, measured)),
     )
@@ -2690,17 +2689,17 @@ mod tests {
 
     fn facts(levels: Vec<CpuLevel>, os: &str) -> FactSet {
         FactSet::new()
-            .with(LEVELS, FactValue::Levels(levels.into_boxed_slice()))
+            .with(CPU_LEVELS, FactValue::Levels(levels.into_boxed_slice()))
             .with(OS, FactValue::Text(os.into()))
     }
 
     const READS: &[&str] = &[
-        LEVELS,
-        ALLOWED_UNITS,
-        QUOTA,
-        OCCUPIED_UNITS,
+        CPU_LEVELS,
+        CPU_ALLOWED_UNITS,
+        CPU_QUOTA,
+        CPU_OCCUPIED_UNITS,
         OS,
-        LEVEL_RATIO_FACT,
+        CPU_LEVEL_RATIO,
         HOST_KIND,
     ];
 
@@ -2734,7 +2733,7 @@ mod tests {
             ],
             "linux",
         )
-        .with(QUOTA, FactValue::Float(0.5));
+        .with(CPU_QUOTA, FactValue::Float(0.5));
         let view = FactView::of_facts(&absurd, READS);
         // No machine has them: the rules fall back to the least machine, without a panic.
         drop(topology_of_facts(&view));
@@ -2882,7 +2881,7 @@ mod tests {
             SettingValue::Float(1.0)
         );
         let two = facts(vec![level("p", 4, 4), level("e", 4, 4)], "macos")
-            .with(LEVEL_RATIO_FACT, FactValue::Float(1.36));
+            .with(CPU_LEVEL_RATIO, FactValue::Float(1.36));
         assert_eq!(
             level_ratio_setting_rule(&FactView::of_facts(&two, READS)),
             SettingValue::Float(1.36)

@@ -1,9 +1,9 @@
-//! The service loop of a host without a track: on
-//! the thread of the facade, it runs a lot when the registry wakes it (a call deposited, the
-//! end of a job, room made for an answer, a boundary that left calls or reads to serve), when
-//! the journal receives its first record, when a task of the service gives back what it read,
-//! or at its next due (the settings, the reading of the pressure), and sleeps otherwise: no
-//! wait that spins, no wake that serves nothing, no timer to see a call (D16).
+//! The service loop of a host without a track: on the thread of the facade, it runs a lot when the
+//! registry wakes it (a call deposited, the end of a job, room made for an answer, a boundary that
+//! left calls or reads to serve), when the journal receives its first record, when a task of the
+//! service gives back what it read, or at its next due (the settings, the reading of the pressure),
+//! and sleeps otherwise: no wait that spins, no wake that serves nothing, no timer to see a call
+//! (D16).
 //!
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `MAIN_TRACK`, no simulation) and the reads of
