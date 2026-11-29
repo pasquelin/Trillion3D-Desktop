@@ -8,8 +8,8 @@ t3dd_base::error_code!(
     pub FINGERPRINT_MISMATCH = "module.fingerprint_mismatch"
 );
 t3dd_base::error_code!(
-    /// A module present misses a fact it needs: it cannot be switched on until the fact
-    /// appears; the error names the capability and why it is missing.
+    /// A module present misses what it needs to run — a fact, a device: it waits, blocked,
+    /// until it can be prepared again; the error says why.
     pub BLOCKED = "module.blocked"
 );
 t3dd_base::error_code!(

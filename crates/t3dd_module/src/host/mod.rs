@@ -66,6 +66,9 @@ enum Phase {
     Prepared(Box<dyn PreparedModule>),
     /// Installed and running.
     On(Box<dyn RunningModule>),
+    /// Its preparation said it blocked: its life stays, with what it kept, until a thread of
+    /// it asks its service.
+    Blocked(Option<Box<dyn core::any::Any + Send>>),
 }
 
 /// One module present, as the host keeps it.
@@ -81,6 +84,8 @@ struct Hosted {
     /// The places of the offers its living life made, held from the outcome of its
     /// preparation until the life ends.
     offered: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// Whether its living life was blocked: its next success is said unblocked.
+    was_blocked: bool,
 }
 
 /// The host of the modules of a program.
@@ -144,6 +149,7 @@ impl ModuleHost {
                 record: StartOutput::new(),
                 instance: 0,
                 offered,
+                was_blocked: false,
             });
         }
         check_names(&modules)?;

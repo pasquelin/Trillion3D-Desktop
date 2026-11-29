@@ -10,7 +10,7 @@ use core::any::Any;
 use std::sync::Arc;
 
 use t3dd_alloc::TaskScratch;
-use t3dd_base::{EngineError, ModuleName, MonotonicClock};
+use t3dd_base::{EngineError, ErrorMessage, ModuleName, MonotonicClock};
 use t3dd_command::Registry;
 use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::TaskContext;
@@ -34,6 +34,19 @@ pub struct PrepareInputs {
     /// The offers the module takes, each with the place of its value when the life of the
     /// module that makes it offered it: posed by the host.
     to_take: Vec<OfferToTake>,
+    /// What the blocked preparation of this life kept, posed by the host when it posts it
+    /// again; taken by the job into the context.
+    pub(crate) kept: Option<Box<dyn Any + Send>>,
+}
+
+/// What a preparation that says itself blocked hands the host.
+pub(crate) struct Blocked {
+    /// The capability it misses.
+    pub(crate) capability: &'static str,
+    /// Why.
+    pub(crate) reason: ErrorMessage,
+    /// What it keeps for its next preparation.
+    pub(crate) keep: Option<Box<dyn Any + Send>>,
 }
 
 /// An offer a preparation may take: the module that makes it, its name, and its place.
@@ -53,6 +66,7 @@ impl PrepareInputs {
             clock: None,
             offers: Vec::new(),
             to_take: Vec::new(),
+            kept: None,
         }
     }
 
@@ -103,6 +117,10 @@ pub struct PrepareContext<'a> {
     clock: MonotonicClock,
     /// The offers made, each in its place, which the host takes with the outcome.
     pub(crate) made: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// What a blocked preparation of this life kept, until `take_kept`.
+    kept: Option<Box<dyn Any + Send>>,
+    /// Set by `blocked`: what the host keeps while the module waits.
+    pub(crate) blocked: Option<Blocked>,
 }
 
 impl<'a> PrepareContext<'a> {
@@ -114,6 +132,7 @@ impl<'a> PrepareContext<'a> {
         handles: (&'a ModuleOpener, &'a FactOutbox),
         task: &'a TaskContext<'a>,
         clock: MonotonicClock,
+        kept: Option<Box<dyn Any + Send>>,
     ) -> Self {
         let (opener, facts_out) = handles;
         Self {
@@ -124,7 +143,36 @@ impl<'a> PrepareContext<'a> {
             task,
             clock: inputs.clock.unwrap_or(clock),
             made: Vec::new(),
+            kept,
+            blocked: None,
         }
+    }
+
+    /// Says the module cannot run yet, missing `capability` (no device good enough, for one),
+    /// and why: the preparation returns the error given. The host keeps `keep` and the life
+    /// of the module — its opener, its outbox, its threads stay — and the module waits,
+    /// blocked. When one of its threads asks its service (`ModuleOpener::request_service`), the
+    /// host posts its preparation again, for the same life, with fresh copies of the facts and
+    /// the settings; it takes back what it kept by `take_kept`. Switched off meanwhile, the
+    /// life ends and `keep` drops. Nothing on a step; a module blocked costs what it keeps.
+    pub fn blocked(
+        &mut self,
+        capability: &'static str,
+        reason: ErrorMessage,
+        keep: Option<Box<dyn Any + Send>>,
+    ) -> EngineError {
+        let error = EngineError::new(codes::BLOCKED, reason.clone());
+        self.blocked = Some(Blocked {
+            capability,
+            reason,
+            keep,
+        });
+        error
+    }
+
+    /// What the blocked preparation of this life kept, once: `None` for a first preparation.
+    pub fn take_kept(&mut self) -> Option<Box<dyn Any + Send>> {
+        self.kept.take()
     }
 
     /// Offers `value` under `name` to the module that requires this one and takes it. The value

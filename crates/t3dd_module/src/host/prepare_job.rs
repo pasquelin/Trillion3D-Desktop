@@ -24,7 +24,7 @@ use crate::contract::{PreparedModule, PresentModule};
 use crate::facts::FactOutbox;
 use crate::offer::OfferPlace;
 use crate::opener::ModuleOpener;
-use crate::prepare::{PrepareContext, PrepareInputs};
+use crate::prepare::{Blocked, PrepareContext, PrepareInputs};
 
 /// What one preparation gave back.
 pub(crate) struct Outcome {
@@ -36,6 +36,8 @@ pub(crate) struct Outcome {
     pub(crate) took: NanoDuration,
     /// The offers it made, each in its place.
     pub(crate) offered: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// What it handed the host as it said itself blocked.
+    pub(crate) blocked: Option<Blocked>,
 }
 
 /// What the preparations of a host share with it.
@@ -110,12 +112,14 @@ impl PrepareJob {
 impl SteppedJob for PrepareJob {
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
         let started = self.clock.now();
+        let kept = self.inputs.kept.take();
         let mut context = PrepareContext::new(
             self.present.name,
             &self.inputs,
             (&self.opener, &self.facts_out),
             ctx,
             self.clock,
+            kept,
         );
         let module = self.present.module;
         // What the panic left half built is dropped with the unwinding; nothing of it is read.
@@ -136,6 +140,11 @@ impl SteppedJob for PrepareJob {
         } else {
             Vec::new()
         };
+        // Only an error the preparation got from `blocked` blocks it.
+        let blocked = match &prepared {
+            Err(error) if error.code == codes::BLOCKED => context.blocked.take(),
+            _ => None,
+        };
         drop(context);
         self.given = true;
         self.outcomes.give(
@@ -145,6 +154,7 @@ impl SteppedJob for PrepareJob {
                 prepared,
                 took,
                 offered,
+                blocked,
             },
         );
         JobStep::Done
@@ -168,6 +178,7 @@ impl Drop for PrepareJob {
                 prepared: Err(interrupted(name)),
                 took: NanoDuration(0),
                 offered: Vec::new(),
+                blocked: None,
             },
         );
     }

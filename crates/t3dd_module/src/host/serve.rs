@@ -86,7 +86,7 @@ impl ModuleHost {
                 }
                 let name = self.modules[place].present.name;
                 self.ask(place, true, 0);
-                if let Err(error) = self.post(place, inputs(name)) {
+                if let Err(error) = self.post(place, inputs(name), false) {
                     self.drop_prepared();
                     return Err(error);
                 }
@@ -120,7 +120,10 @@ impl ModuleHost {
     /// modules already installed stop, in the reverse order of the sort.
     pub fn install_all(&mut self, ctx: &mut ServiceContext<'_>) -> Result<(), EngineError> {
         for place in 0..self.modules.len() {
-            if !matches!(self.modules[place].phase, Phase::Prepared(_)) {
+            // A module whose requirement waits blocked waits with it, prepared.
+            if !matches!(self.modules[place].phase, Phase::Prepared(_))
+                || !self.requirements_run(place)
+            {
                 continue;
             }
             if let Err(error) = self.install_one(place, ctx, ChangeCause::HostStart) {
@@ -248,7 +251,7 @@ impl ModuleHost {
                     let name = self.modules[place].present.name;
                     let posted = self
                         .inputs_now(place, ctx, facts)
-                        .and_then(|inputs| self.post(place, inputs));
+                        .and_then(|inputs| self.post(place, inputs, false));
                     if let Err(error) = posted {
                         t3dd_journal::journal!(
                             warn,
@@ -274,7 +277,24 @@ impl ModuleHost {
                         Err(_) => report.failed += 1,
                     }
                 }
-                Phase::Prepared(_) | Phase::Preparing | Phase::On(_) => {}
+                Phase::Blocked(_) if self.take_service(place) => {
+                    if let Err(error) = self.prepare_again(place, ctx, facts) {
+                        let name = self.modules[place].present.name;
+                        self.end_life(place);
+                        t3dd_journal::journal!(
+                            warn,
+                            "module",
+                            "the blocked module {} could not be prepared again ({}): it goes off",
+                            name.0,
+                            error.code.as_str()
+                        );
+                        self.ask(place, false, invocation);
+                        self.abandon_dependents(place);
+                        self.record_change(place, RecordedState::Off, ChangeCause::Failure);
+                        report.failed += 1;
+                    }
+                }
+                Phase::Prepared(_) | Phase::Preparing | Phase::On(_) | Phase::Blocked(_) => {}
             }
         }
     }
@@ -391,13 +411,46 @@ impl ModuleHost {
         Ok(inputs)
     }
 
-    /// Posts the preparation of the module at `place`, with `inputs`.
-    fn post(&mut self, place: usize, inputs: PrepareInputs) -> Result<(), EngineError> {
-        // A new life of the module: its handles carry its number.
-        self.lives = self.lives.saturating_add(1);
-        let instance = self.lives;
+    /// Takes the flag of service of the module at `place`: whether it was asked.
+    fn take_service(&self, place: usize) -> bool {
+        self.board
+            .entries
+            .get(place)
+            .is_some_and(|entry| entry.take_service())
+    }
+
+    /// Posts again the preparation of the module at `place`, blocked, for the same life: with
+    /// fresh copies of the facts and the settings, and what it kept.
+    fn prepare_again(
+        &mut self,
+        place: usize,
+        ctx: &ServiceContext<'_>,
+        facts: Option<&t3dd_settings::FactSet>,
+    ) -> Result<(), EngineError> {
+        let Phase::Blocked(kept) = core::mem::replace(&mut self.modules[place].phase, Phase::Off)
+        else {
+            return Ok(());
+        };
+        let mut inputs = self.inputs_now(place, ctx, facts)?;
+        inputs.kept = kept;
+        self.post(place, inputs, true)
+    }
+
+    /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
+    /// `again` for its living one, blocked.
+    fn post(
+        &mut self,
+        place: usize,
+        inputs: PrepareInputs,
+        again: bool,
+    ) -> Result<(), EngineError> {
+        if !again {
+            // A new life of the module: its handles carry its number.
+            self.lives = self.lives.saturating_add(1);
+            self.modules[place].instance = self.lives;
+        }
         let module = &mut self.modules[place];
-        module.instance = instance;
+        let instance = module.instance;
         let name = module.present.name;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
             return Err(step_failed(
@@ -409,7 +462,7 @@ impl ModuleHost {
                 ),
             ));
         };
-        if let Some(entry) = self.board.entries.get(place) {
+        if !again && let Some(entry) = self.board.entries.get(place) {
             entry.begin_life(instance);
         }
         let offers = module.declarations.offered().to_vec();
@@ -440,6 +493,7 @@ impl ModuleHost {
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);
         if spawned.is_err()
+            && !again
             && let Some(entry) = self.board.entries.get(place)
         {
             entry.end_life();
@@ -464,6 +518,7 @@ impl ModuleHost {
             prepared,
             took,
             offered,
+            blocked,
         } = outcome;
         let Some(module) = self.modules.get_mut(place) else {
             return Ok(());
@@ -483,6 +538,32 @@ impl ModuleHost {
                 module.phase = Phase::Prepared(prepared);
                 module.offered.clear();
                 module.offered.extend(offered);
+                if core::mem::take(&mut module.was_blocked)
+                    && let Some(commands) = &self.commands
+                {
+                    crate::commands::say_unblocked(commands, place, name, self.clock.now());
+                }
+                Ok(())
+            }
+            Err(_) if let Some(blocked) = blocked => {
+                // Its life stays: its handles, its outbox and its threads live on.
+                module.phase = Phase::Blocked(blocked.keep);
+                module.was_blocked = true;
+                if let Some(entry) = self.board.entries.get(place) {
+                    entry.set_blocked(blocked.capability);
+                }
+                let reason = blocked.reason.to_string();
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "module.blocked: the module {} waits, blocked: it misses {} ({})",
+                    name.0,
+                    blocked.capability,
+                    reason.as_str()
+                );
+                if let Some(commands) = &self.commands {
+                    crate::commands::say_blocked(commands, place, name, blocked.capability);
+                }
                 Ok(())
             }
             Err(error) => {
@@ -611,7 +692,8 @@ impl ModuleHost {
         module.presence.set_absent();
         let phase = core::mem::replace(&mut module.phase, Phase::Off);
         let Phase::On(running) = phase else {
-            if matches!(phase, Phase::Prepared(_)) {
+            if matches!(phase, Phase::Prepared(_) | Phase::Blocked(_)) {
+                // What it prepared or kept drops before its life ends.
                 drop(phase);
                 self.end_life(place);
             }

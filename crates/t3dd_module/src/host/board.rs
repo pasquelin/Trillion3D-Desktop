@@ -7,6 +7,7 @@
 //! node S3 has work: one atomic load while nothing is asked.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName};
 use t3dd_collections::RingReader;
@@ -26,11 +27,18 @@ pub(crate) enum StateByte {
     Starting,
     On,
     Stopping,
+    Blocked,
 }
 
 impl StateByte {
     /// Fixed (structure): every state, at the place of its byte.
-    const ALL: [Self; 4] = [Self::Off, Self::Starting, Self::On, Self::Stopping];
+    const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Starting,
+        Self::On,
+        Self::Stopping,
+        Self::Blocked,
+    ];
 
     /// The byte read back; a byte no state writes reads off.
     fn of(byte: u8) -> Self {
@@ -40,19 +48,20 @@ impl StateByte {
             .unwrap_or(Self::Off)
     }
 
-    /// As a state of a module.
-    fn state(self) -> ModuleState {
+    /// As a state of a module, blocked by `capability`.
+    fn state(self, capability: &'static str) -> ModuleState {
         match self {
             Self::Off => ModuleState::Off,
             Self::Starting => ModuleState::Starting,
             Self::On => ModuleState::On,
             Self::Stopping => ModuleState::Stopping,
+            Self::Blocked => ModuleState::Blocked { capability },
         }
     }
 
-    /// Whether the module is on or switching on.
+    /// Whether the module is on, switching on, or waiting blocked.
     pub(crate) fn is_on_or_starting(self) -> bool {
-        matches!(self, Self::On | Self::Starting)
+        matches!(self, Self::On | Self::Starting | Self::Blocked)
     }
 }
 
@@ -108,6 +117,9 @@ pub(crate) struct BoardEntry {
     /// Whether its service was asked: cleared by node S3 just before it serves the module, or
     /// as it posts again the preparation of a module blocked.
     service: AtomicBool,
+    /// What it misses while it waits blocked: read by the commands only when its state says
+    /// blocked, off the frame.
+    blocked_by: Mutex<&'static str>,
 }
 
 impl BoardEntry {
@@ -134,7 +146,31 @@ impl BoardEntry {
             asked_by: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
+            blocked_by: Mutex::new(""),
         }
+    }
+
+    /// Sets it blocked by `capability`.
+    pub(crate) fn set_blocked(&self, capability: &'static str) {
+        *self
+            .blocked_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = capability;
+        self.set_byte(StateByte::Blocked);
+    }
+
+    /// Its state, with what it misses when it is blocked.
+    fn state(&self) -> ModuleState {
+        let byte = self.byte();
+        let capability = if byte == StateByte::Blocked {
+            *self
+                .blocked_by
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        } else {
+            ""
+        };
+        byte.state(capability)
     }
 
     /// Takes the flag of its service: whether it was asked.
@@ -265,7 +301,7 @@ impl ModuleBoard {
     /// not hold it; `None` when no module of the engine has this name.
     pub fn state_of(&self, name: &str) -> Option<ModuleState> {
         match self.place_of(name) {
-            Some(place) => self.entries.get(place).map(|entry| entry.byte().state()),
+            Some(place) => self.entries.get(place).map(BoardEntry::state),
             None => self.knows(name).then_some(ModuleState::Absent),
         }
     }

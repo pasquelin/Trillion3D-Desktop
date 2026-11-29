@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{ModuleName, TickIndex};
+use t3dd_base::{ModuleName, Nanos, TickIndex};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
 
@@ -15,9 +15,9 @@ use crate::host::{ChangeCause, ModuleBoard, ModuleChange, RecordedState};
 use crate::output::LeftOver;
 
 pub use set::{
-    AccountEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs, ModuleDescription,
+    AccountEntry, BLOCKED, ChangeEntry, ChangeList, ChangesArgs, DisableArgs, ModuleDescription,
     ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET, STARTED, STOP_LEFT_OVER, STOPPED,
-    Switched,
+    Switched, UNBLOCKED,
 };
 
 /// The board of the modules, published with the registry of the commands.
@@ -88,6 +88,24 @@ pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleC
         name,
         (invocation_of(change.cause), change.at.0),
     );
+}
+
+/// Says the module `name` at `place` waits, blocked, missing `capability`: `module.blocked`.
+pub(crate) fn say_blocked(registry: &Registry, place: usize, name: ModuleName, capability: &str) {
+    let place = u64::try_from(place).unwrap_or(u64::MAX);
+    emit(
+        registry,
+        BLOCKED.name,
+        place,
+        name,
+        (name_head(capability), 0),
+    );
+}
+
+/// Says the module `name` at `place`, blocked, was prepared again at `at`: `module.unblocked`.
+pub(crate) fn say_unblocked(registry: &Registry, place: usize, name: ModuleName, at: Nanos) {
+    let place = u64::try_from(place).unwrap_or(u64::MAX);
+    emit(registry, UNBLOCKED.name, place, name, (0, at.0));
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
@@ -607,4 +625,17 @@ mod set {
     /// (`resources`, `timer`, `thread_outlived_stop`) and the count.
     #[event_topic(name = "module.stop_left_over")]
     pub type StopLeftOver = ModuleEventWords;
+
+    /// A module waits, blocked: what it needs to run is missing; the journal says why.
+    ///
+    /// Its place, the head of the hash of its name, the head of the hash of the capability it
+    /// misses, and 0.
+    #[event_topic(name = "module.blocked")]
+    pub type Blocked = ModuleEventWords;
+
+    /// A module that waited blocked was prepared again: it is installed as any switch-on.
+    ///
+    /// Its place, the head of the hash of its name, 0 and the instant.
+    #[event_topic(name = "module.unblocked")]
+    pub type Unblocked = ModuleEventWords;
 }
