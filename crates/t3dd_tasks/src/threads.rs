@@ -440,6 +440,15 @@ impl DedicatedContext {
     }
 }
 
+/// Gives the place of a dedicated thread back when the thread ends, however it ends.
+struct ReleaseOnEnd<'a>(&'a DedicatedContext);
+
+impl Drop for ReleaseOnEnd<'_> {
+    fn drop(&mut self) {
+        self.0.shared.threads.release(self.0.place.at);
+    }
+}
+
 /// The handle of a dedicated thread: asks it to stop, tells whether it ended.
 pub struct DedicatedThread {
     shared: Arc<Shared>,
@@ -587,9 +596,11 @@ pub(crate) fn spawn_dedicated_for(
         spec.name,
         stack_bytes,
         Box::new(move || {
+            // The place is given back as the thread ends, its body returned or unwound by a
+            // panic, which is not caught: the thread dies, its place and its count return.
+            let _ends = ReleaseOnEnd(&context);
             crate::participant::take_class(&context.shared, place, class);
             body(&context);
-            context.shared.threads.release(context.place.at);
         }),
     );
     if let Err(error) = spawned {

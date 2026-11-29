@@ -13,7 +13,8 @@ use l4_common::{one_level, until, within, workers};
 use t3dd_base::{ModuleName, Nanos};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, OwnedReport,
-    Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskPayload, TimerHandle, TimerSpec,
+    Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskPayload, ThreadKind, TimerHandle,
+    TimerSpec,
 };
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
@@ -188,33 +189,82 @@ fn thread_watch_reads_the_same_thread() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A thread ends; another takes its place in the list; a stop asked late through the handle
-/// of the first is not read by the second, in either order: before the stop of the second, it
-/// does not stop it; after, it does not erase it.
+/// The word of the stop of a place only rises, and each thread reads it against its own
+/// generation, in every order of the race: the first thread of a place is born not asked; a
+/// thread asked, then ended, leaves its successor in the same place not asked; a stop asked late
+/// for an ended thread, before the stop of its successor, does not stop the successor, and,
+/// after it, does not erase it.
 #[test]
-fn a_stop_asked_for_an_ended_thread_spares_its_successor() {
+fn stop_requests_in_every_order_reach_only_their_thread() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let first = opener.spawn_dedicated(spec("test-first"), body)?;
+        assert!(
+            !first.watch().stop_requested(),
+            "the first thread of a place was born asked to stop"
+        );
+        first.request_stop();
+        assert!(first.watch().stop_requested());
         drop(release);
         assert!(ended(&first));
+
+        let (release, body) = until_released();
+        let second = opener.spawn_dedicated(spec("test-second"), body)?;
+        assert!(
+            !second.watch().stop_requested(),
+            "the stop of the thread before reached the one in its place"
+        );
+        drop(release);
+        assert!(ended(&second));
+
         let successor = opener.spawn_dedicated(spec("test-successor"), until_asked())?;
         first.request_stop();
-        first.watch().request_stop();
+        second.watch().request_stop();
         assert!(
             !successor.watch().stop_requested(),
-            "the stop of an ended thread reached the one in its place"
+            "a late stop of an ended thread reached the one in its place"
         );
         assert!(!successor.is_finished());
         successor.request_stop();
         first.request_stop();
+        second.request_stop();
         assert!(
             successor.watch().stop_requested(),
             "a late stop of an ended thread erased the stop of the one in its place"
         );
         assert!(ended(&successor));
+        let _ = scheduler.stop();
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A dedicated thread whose body panics dies, and gives its place back: it reads ended, the
+/// list no longer holds it, and its count in `task.max_dedicated_threads` returns.
+#[test]
+fn a_panicking_dedicated_thread_frees_its_place() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let dedicated = |scheduler: &Scheduler| {
+            scheduler
+                .thread_list()
+                .iter()
+                .filter(|record| matches!(record.kind, ThreadKind::Dedicated(_)))
+                .count()
+        };
+        let panicking = opener.spawn_dedicated(
+            spec("test-panicking"),
+            Box::new(|_context| panic!("the thread panics on purpose")),
+        )?;
+        assert!(ended(&panicking), "the panicking thread never read ended");
+        assert_eq!(dedicated(&scheduler), 0);
+        let after = opener.spawn_dedicated(spec("test-after-panic"), until_asked())?;
+        assert_eq!(dedicated(&scheduler), 1);
+        after.request_stop();
+        assert!(ended(&after));
         let _ = scheduler.stop();
         Ok(())
     })
