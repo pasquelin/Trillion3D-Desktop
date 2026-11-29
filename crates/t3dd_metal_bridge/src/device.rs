@@ -342,16 +342,25 @@ pub struct OpenedDevice {
     pub watcher: Watcher,
 }
 
-/// Opens the adapter `adapter` (F2): refused if it is not found (P1), below the floor, or if the
-/// path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3). What the
-/// system gives to be released later (the error of a refused residency set among them) goes in
-/// the call's own pool (P181).
+/// Opens the adapter `adapter` (F2): a system below its floor is refused before any call to Metal
+/// (`gpu.adapter_below_floor`, P2); then refused if the adapter is not found (P1), below the floor,
+/// or if the path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3).
+/// What the system gives to be released later (the error of a refused residency set among them)
+/// goes in the call's own pool (P181).
 pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
-    crate::autorelease::per_call(|| open_in_pool(adapter, options))
+    crate::autorelease::per_call(|| open_on(this_system(), adapter, options))
 }
 
-fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
-    let system = this_system();
+/// The body of [`open`], inside its pool, on a system of verdict `system`.
+fn open_on(
+    system: FloorVerdict,
+    adapter: u64,
+    options: &OpenOptions,
+) -> Result<OpenedDevice, BridgeError> {
+    // P2: the system below its floor is refused before Metal is asked anything.
+    if system != FloorVerdict::Meets {
+        return Err(BridgeError::BelowFloor);
+    }
     let device = MTLCopyAllDevices()
         .iter()
         .find(|device| device.registryID() == adapter)
@@ -1246,6 +1255,18 @@ mod tests {
             );
         }
         assert_eq!(BridgeError::BelowFloor.code(), "gpu.adapter_below_floor");
+    }
+
+    /// A system below its floor is refused before any call to Metal (P2): with an adapter that
+    /// does not exist, a refusal after the list of the adapters would be
+    /// `gpu.adapter_not_found`; it is `gpu.adapter_below_floor`.
+    #[test]
+    fn system_below_its_floor_is_refused_before_metal() {
+        let below = system_verdict(THIS_SYSTEM, major_version(0));
+        assert_eq!(
+            super::open_on(below, u64::MAX, &options(ApiPath::Metal3)).map(|_| ()).err(),
+            Some(BridgeError::BelowFloor)
+        );
     }
 
     /// The largest side of a 2D texture is the value of the highest family of the table the
