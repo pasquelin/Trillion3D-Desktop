@@ -6719,6 +6719,8 @@ Essais ajoutés (§12) : `late_present_thread_takes_the_newest_link_update`,
 `upload_slice_feeds_a_wide_texture_copy`. Code ajouté : aucun. Réglages ajoutés :
 `gpu.readback.max_rings`, `gpu.bind.neutral_buffer_bytes`. Questions ouvertes : aucune.
 
+**Amendement 9 (2026-11-29, DEC-258, décision du mainteneur)** : la fenêtre d'abord. Au §14, « attend la porte de P1 » ne vaut plus pour les lots du chemin de la première fenêtre que ce design possède : `gpu-L1` à `gpu-L4` et `metal-L1`. Chacun part dès que ce qu'il emploie est fusionné dans `develop`, ou depuis la branche du lot dont il dépend une fois ce lot passé par un tour de relecture complète (il ne fusionne alors qu'après lui). Les autres lots de ce design attendent toujours la porte de P1. Rien d'autre ne change : chaque lot garde sa relecture complète, sa conformité et ses contrôles ; l'ordre et l'état de chaque lot du chemin sont dans `docs/plan/P2-lots.md`.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
