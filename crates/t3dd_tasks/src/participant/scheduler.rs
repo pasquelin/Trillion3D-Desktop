@@ -1490,6 +1490,9 @@ impl Scheduler {
             }
             // Nobody waits any more: a worker of service that leaves later wakes no one.
             shared.waiter_waits.store(false, Ordering::SeqCst);
+            // The jobs in steps left in the table fall now, not with the shared state, which
+            // one of them may hold.
+            crate::job::drop_left(shared);
         }
         StopReport {
             workers_left: workers_in_place(shared),

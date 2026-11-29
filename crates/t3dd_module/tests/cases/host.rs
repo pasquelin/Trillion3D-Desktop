@@ -1,7 +1,9 @@
 //! The host of the modules: the order of the start and of the stop, a start that fails, the
 //! switches asked by the commands, what a stop leaves, the trim.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, prepared_host,
@@ -9,11 +11,13 @@ use super::common::{
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
+use t3dd_command::{JobPriority, JobStep};
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PresentModule, ServeReport, ServiceContext, Switch, codes,
 };
+use t3dd_tasks::{Band, JobTraits, LaneSpec, SteppedJob, TaskContext, TaskError, TaskOpener};
 
 static ORDER_LOG: Log = Log::new();
 static BASE: Witness = witness("base", &ORDER_LOG);
@@ -148,6 +152,83 @@ fn panicking_preparation_fails_the_start() -> Outcome {
     prepared_host(&[&P_AFTER_PANIC], true, &scheduler, &commands)?;
     assert_eq!(PANIC_LOG.of(Step::Prepare), ["panicking", "after_panic"]);
     scheduler.stop();
+    Ok(())
+}
+
+/// A job that holds the one worker of service until the scheduler stops: it opens and closes a
+/// lane until the opening is refused, and tells when it began.
+struct HoldsTheWorker {
+    opener: TaskOpener,
+    began: Arc<AtomicBool>,
+}
+
+impl SteppedJob for HoldsTheWorker {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.began.store(true, Ordering::Release);
+        let probe = LaneSpec {
+            name: "test.holds_the_worker",
+            max_concurrent: NonZeroU32::MIN,
+            capacity: NonZeroU32::MIN,
+            band: Band::Deferred,
+        };
+        while !matches!(self.opener.open_lane(probe), Err(TaskError::Stopping)) {
+            std::thread::yield_now();
+        }
+        JobStep::Done
+    }
+}
+
+static QUEUED_LOG: Log = Log::new();
+static QUEUED: Witness = witness("queued", &QUEUED_LOG);
+static P_QUEUED: PresentModule = present("queued", &[], &QUEUED);
+
+/// A preparation still queued when the scheduler stops — its one worker of service held until
+/// then, the registry of the commands running its jobs on that scheduler, as in a game — falls
+/// with the tables of the scheduler: its guard gives « interrupted », which the host takes at
+/// its next service; the module goes back off, and never prepared.
+#[test]
+fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    commands.set_runner(Box::new(scheduler.job_runner(Arc::downgrade(&commands))));
+    let mut host = prepared_host(&[&P_QUEUED], false, &scheduler, &commands)?;
+    let began = Arc::new(AtomicBool::new(false));
+    let blocking = JobTraits {
+        priority: JobPriority::Normal,
+        blocking: true,
+    };
+    scheduler.job_spawner().spawn_job(
+        Box::new(HoldsTheWorker {
+            opener: scheduler.task_opener(),
+            began: Arc::clone(&began),
+        }),
+        blocking,
+    )?;
+    while !began.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let on = Switch {
+        on: true,
+        cascade: false,
+        dry_run: false,
+        invocation: 9,
+    };
+    host.board().request("queued", on)?;
+    host.serve(&mut ctx, unbounded());
+    assert_eq!(host.state_of("queued"), Some(ModuleState::Starting));
+    let stopper = std::thread::spawn(move || scheduler.stop());
+    if stopper.join().is_err() {
+        return Err("the stop of the scheduler panicked".into());
+    }
+    let report = host.serve(&mut ctx, unbounded());
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(host.state_of("queued"), Some(ModuleState::Off));
+    assert!(QUEUED_LOG.of(Step::Prepare).is_empty());
     Ok(())
 }
 
