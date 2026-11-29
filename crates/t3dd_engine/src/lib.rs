@@ -25,6 +25,7 @@ mod service_only;
 pub mod settings;
 mod stop;
 mod tasks;
+mod working;
 
 pub use boot::error::{EngineError, said as error_text};
 pub use boot::{BootStep, HostLaunch, MachineReads, RunningHost, start};

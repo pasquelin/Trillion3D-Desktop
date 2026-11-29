@@ -15,6 +15,11 @@ use core::ops::RangeInclusive;
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
 use t3dd_reflect::Reflect;
+// The facts the rules read, by the names of the catalogue of the facts.
+use t3dd_settings::fact_names::{
+    CPU_ALLOWED_UNITS as ALLOWED_UNITS, CPU_LEVEL_RATIO as LEVEL_RATIO_FACT, CPU_LEVELS as LEVELS,
+    CPU_OCCUPIED_UNITS as OCCUPIED_UNITS, CPU_QUOTA as QUOTA, HOST_KIND, OS,
+};
 use t3dd_settings::{
     CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
     Settings, SettingsBuilder, SettingsError,
@@ -41,19 +46,6 @@ use crate::timer::TimerConfig;
 pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
 
 // ----- the facts the rules read ------------------------------------------------------------
-
-/// The levels of cores, from the fastest.
-const LEVELS: &str = "cpu.levels";
-/// The units the process may use, said as a count.
-const ALLOWED_UNITS: &str = "cpu.allowed_units";
-/// The share of processor time given to the process.
-const QUOTA: &str = "cpu.quota";
-/// The units engine threads occupy during the frame.
-const OCCUPIED_UNITS: &str = "cpu.occupied_units";
-/// The ratio of the levels measured at start.
-const LEVEL_RATIO_FACT: &str = "cpu.level_ratio";
-/// The system.
-const OS: &str = "os";
 
 /// The topology the facts describe: each level with the units the process may use on it, one
 /// thread per core, no capacity (the fact does not carry it), the count of units allowed and
@@ -473,9 +465,6 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
         ThreadClass::Economy
     }
 }
-
-/// The fact of the kind of the host.
-const HOST_KIND: &str = "host.kind";
 
 /// Whether a host of `kind` plays images: every kind but `tool` and `server`; a kind unknown
 /// reads as a host that plays images.

@@ -11,6 +11,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
+use crate::fact::fact_names::CPU_LEVELS;
 use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
@@ -26,9 +27,6 @@ pub const SET_FLAG: &str = "--set";
 pub const FACT_FLAG: &str = "--fact";
 /// The flag of a file of settings for the session.
 pub const FILE_FLAG: &str = "--settings-file";
-/// The fact of the levels of cores, the one fact that is no scalar: an array of objects, one
-/// per level (`docs/design/reglages.md`, amendment 19, point 36).
-const LEVELS_FACT: &str = "cpu.levels";
 /// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
 const LEVELS_DEPTH: usize = 2;
 /// The extension of a file of the author.
@@ -313,11 +311,11 @@ pub(crate) fn read_fact(
     argument: u32,
 ) -> Result<(Box<str>, FactValue), ArgumentError> {
     let (name, text) = split_assignment(given, argument)?;
-    if name == LEVELS_FACT {
+    if name == CPU_LEVELS {
         let value = read_levels(text).map_err(|message| ArgumentError {
             code: codes::ARGUMENT_INVALID,
             argument,
-            message: format!("{LEVELS_FACT}: {message}").into_boxed_str(),
+            message: format!("{CPU_LEVELS}: {message}").into_boxed_str(),
         })?;
         return Ok((Box::from(name), value));
     }
@@ -681,8 +679,8 @@ mod tests {
         }]));
         for (name, value) in [
             ("cpu.level_ratio", FactValue::Absent),
-            (LEVELS_FACT, FactValue::Absent),
-            (LEVELS_FACT, levels),
+            (CPU_LEVELS, FactValue::Absent),
+            (CPU_LEVELS, levels),
             ("power.low_power_mode", FactValue::Bool(true)),
             (
                 "cpu.allowed_units",

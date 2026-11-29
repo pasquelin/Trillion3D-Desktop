@@ -19,7 +19,7 @@ use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
-use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings};
+use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
@@ -912,12 +912,8 @@ impl t3dd_engine::ServerCounters for HeldCounters {
     }
 }
 
-/// The entries of the folder of the checkpoints of `project`: none when it does not exist.
-fn checkpoint_entries(project: &Project) -> Vec<PathBuf> {
-    let folder = project
-        .root
-        .join("data")
-        .join(t3dd_command::settings::defaults::CHECKPOINT_SUBDIR);
+/// The entries of the folder of the checkpoints `folder`: none when it does not exist.
+fn checkpoint_entries(folder: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(folder)
         .map(|entries| {
             entries
@@ -932,8 +928,10 @@ fn a_counted_server_leaves_nothing_at_the_stop() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
+    // The folder the registry resolved, its one source.
+    let folder = PathBuf::from(current::<JobSettings>(&host, JobSettings::DECL).checkpoint_dir);
     assert!(
-        !checkpoint_entries(&project).is_empty(),
+        !checkpoint_entries(&folder).is_empty(),
         "the registry holds its folder of checkpoints, locked, while it runs"
     );
     let (code, report) = host.serve_and_report(Box::new(|served| {
@@ -945,7 +943,7 @@ fn a_counted_server_leaves_nothing_at_the_stop() {
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(report.registry_ended_here, "{report:?}");
-    let left = checkpoint_entries(&project);
+    let left = checkpoint_entries(&folder);
     assert!(left.is_empty(), "nothing is left of the registry: {left:?}");
 }
 
@@ -978,9 +976,14 @@ fn the_last_records_of_the_stop_reach_the_file_of_the_journal() {
     let file = project.root.join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     // A file where the folder of the player goes: its write fails.
-    let folder = project.user().join(DEV_USER_FOLDER);
-    let written = std::fs::create_dir_all(&folder)
-        .and_then(|()| std::fs::write(folder.join("project"), b"not a folder"));
+    let folder = player_file(&project, DEV_USER_FOLDER)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let written = folder
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&folder, b"not a folder"));
     if let Err(error) = written {
         panic!("the place of the player is blocked: {error}");
     }
@@ -1131,21 +1134,9 @@ fn two_files_of_the_session_place_the_file_of_the_player_the_same_in_both_orders
 fn pending_user_files_written_at_stop() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = project.launch(&["--set", "setting.user_save_delay_ms=60000"], &[]);
-    let written = call(
-        &mut host,
-        "setting.user.set",
-        r#"{"name":"setting.list_page_size","value":"42"}"#,
-    );
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
-    assert_eq!(report.user_files_written, 1, "{report:?}");
+    write_a_value_of_the_player(&project, &[]);
     // One file per project under the folder of development, the project named by its folder.
-    let file = project
-        .user()
-        .join(DEV_USER_FOLDER)
-        .join("project")
-        .join(PLAYER_FILE_NAME);
+    let file = player_file(&project, DEV_USER_FOLDER);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(
         text.contains("setting.list_page_size"),

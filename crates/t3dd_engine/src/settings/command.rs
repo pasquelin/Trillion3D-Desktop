@@ -17,7 +17,7 @@ use t3dd_command::{
     CommandSettingsValues, FIELDS, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, SHIPPED_SYNONYMS,
     parse_synonyms,
 };
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{
     CombinationError, FactView, SettingChoice, SettingList, SettingSetDecl, SettingSetValue,
     SettingValue, Settings,
@@ -329,20 +329,13 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         });
     }
     // The rule of the weights is that of `t3dd_command`, called, never written again here.
-    if let SettingValue::List(items) = set.read(CommandSearchSettings::FIELD_WEIGHTS.field) {
-        let mut weights = [b::SEARCH_FIELD_WEIGHT_LEAST; FIELDS];
-        for (weight, given) in weights
-            .iter_mut()
-            .zip(items.iter().filter_map(SettingValue::as_float))
-        {
-            *weight = given;
-        }
-        if field_weights_refusal(&weights).is_some() {
-            return Err(CombinationError {
-                settings: &["command.search.field_weights"],
-                reason: "a weight of the search is out of its range, or none is above zero",
-            });
-        }
+    if let Some(search) = value_as::<CommandSearchSettings>(set)
+        && field_weights_refusal(&weights_of(&search.field_weights)).is_some()
+    {
+        return Err(CombinationError {
+            settings: &["command.search.field_weights"],
+            reason: "a weight of the search is out of its range, or none is above zero",
+        });
     }
     Ok(())
 }
@@ -718,14 +711,21 @@ fn path_of(text: &str) -> Option<PathBuf> {
     (!text.is_empty()).then(|| PathBuf::from(text))
 }
 
+/// The weights of the fields of the search `given` holds, as `t3dd_command` takes them: each
+/// field in its place, its default where none is given.
+fn weights_of(given: &SettingList<f64>) -> [f64; FIELDS] {
+    let mut weights = d::SEARCH_FIELD_WEIGHTS;
+    for (weight, given) in weights.iter_mut().zip(given.iter()) {
+        *weight = given;
+    }
+    weights
+}
+
 impl CommandCoreSettings {
     /// The plain values `t3dd_command` takes.
     pub fn values(&self) -> CommandSettingsValues {
         let search = &self.search;
-        let mut weights = d::SEARCH_FIELD_WEIGHTS;
-        for (weight, given) in weights.iter_mut().zip(search.field_weights.iter()) {
-            *weight = given;
-        }
+        let weights = weights_of(&search.field_weights);
         CommandSettingsValues {
             max_waiting_calls: self.command.max_waiting_calls,
             inbound_capacity: self.command.inbound_capacity,

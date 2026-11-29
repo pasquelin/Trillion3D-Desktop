@@ -864,55 +864,13 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     Ok(())
 }
 
-/// The combination the registry refuses for a value the watcher of pressure refuses: the
-/// setting refused with the one its bound reads, and why.
+/// The combination the registry refuses for a value the watcher of the pressure refuses: the
+/// settings the watcher names, the one refused first.
 fn pressure_refusal(refused: &PressureSettingRefused) -> CombinationError {
-    let (settings, reason): (&'static [&'static str], &'static str) = match refused.setting {
-        "memory.pressure.poll_interval_ms" => (
-            &["memory.pressure.poll_interval_ms"],
-            "the interval of the reading of the pressure is 0, which turns it off, or at least its least interval",
-        ),
-        "memory.pressure.idle_poll_max_ms" => (
-            &[
-                "memory.pressure.idle_poll_max_ms",
-                "memory.pressure.poll_interval_ms",
-            ],
-            "the longest interval at rest is at least the interval of the reading",
-        ),
-        "memory.pressure.available_critical_bytes" => (
-            &[
-                "memory.pressure.available_critical_bytes",
-                "memory.pressure.available_warning_bytes",
-            ],
-            "the critical threshold is at most the threshold of the warning",
-        ),
-        "memory.pressure.idle_backoff_factor" => (
-            &["memory.pressure.idle_backoff_factor"],
-            "the backoff factor is within its range",
-        ),
-        "memory.pressure.psi_warning_percent" => (
-            &["memory.pressure.psi_warning_percent"],
-            "the share of stalled time that warns is within its range",
-        ),
-        "memory.pressure.psi_critical_percent" => (
-            &["memory.pressure.psi_critical_percent"],
-            "the critical share of stalled time is within its range",
-        ),
-        // A setting the watcher names that this list does not: every one it reads.
-        _ => (
-            &[
-                "memory.pressure.poll_interval_ms",
-                "memory.pressure.idle_poll_max_ms",
-                "memory.pressure.idle_backoff_factor",
-                "memory.pressure.psi_warning_percent",
-                "memory.pressure.psi_critical_percent",
-                "memory.pressure.available_warning_bytes",
-                "memory.pressure.available_critical_bytes",
-            ],
-            "a value the watcher of pressure refuses",
-        ),
-    };
-    CombinationError { settings, reason }
+    CombinationError {
+        settings: refused.settings,
+        reason: "a value the watcher of the pressure refuses: out of its range, or past the bound the other setting named gives",
+    }
 }
 
 /// The settings `memory.block.*`: the buffers taken straight from the system.

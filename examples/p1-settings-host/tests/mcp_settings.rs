@@ -34,6 +34,16 @@ struct Project {
 }
 
 impl Project {
+    /// The file of the player of the project, under the folder `folder` of the configuration
+    /// folder of the user: one file per project, named by the folder of the project.
+    fn player_file(&self, folder: &str) -> PathBuf {
+        self.root
+            .join("user")
+            .join(folder)
+            .join("project")
+            .join(PLAYER_FILE_NAME)
+    }
+
     /// A project whose file of settings holds `project_toml`, when given.
     fn new(project_toml: Option<&str>) -> Self {
         let root = std::env::temp_dir().join(format!(
@@ -610,12 +620,7 @@ fn the_project_named_dot_keeps_the_file_of_the_player() {
     let (status, errors, _) = host.finish();
     assert!(status.success(), "{errors}");
     // The file of the player of the project, named by its folder, written at the stop.
-    let file = project
-        .root
-        .join("user")
-        .join(DEV_USER_FOLDER)
-        .join("project")
-        .join(PLAYER_FILE_NAME);
+    let file = project.player_file(DEV_USER_FOLDER);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(
         text.contains("setting.list_page_size"),
@@ -670,12 +675,7 @@ fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
     assert_eq!(written["status"], json!("done"), "{written}");
     let (status, errors, _) = host.finish();
     assert!(status.success(), "{errors}");
-    let file = project
-        .root
-        .join("user")
-        .join("elsewhere")
-        .join("project")
-        .join(PLAYER_FILE_NAME);
+    let file = project.player_file("elsewhere");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(
         text.contains("setting.list_page_size"),

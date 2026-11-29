@@ -21,8 +21,8 @@ use t3dd_settings::{
     SettingSetValue, SettingValue, Settings,
 };
 
-use crate::boot::working_folder;
 use crate::settings::memory::{allowed_of, real, whole};
+use crate::working::working_folder;
 
 /// The set of keys of `journal.level.*`: the channels of the journal, known at the freeze.
 pub const JOURNAL_CHANNELS: &str = "journal_channels";

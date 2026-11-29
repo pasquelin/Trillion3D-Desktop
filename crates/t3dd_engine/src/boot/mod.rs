@@ -16,7 +16,7 @@ pub mod folders;
 
 use std::hash::{BuildHasher, Hasher as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use t3dd_settings::fact_names::{
     CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
@@ -67,6 +67,7 @@ use crate::tasks::{
     EnergyFollower, FIRST_SAME_LEVEL_RATIO, SchedulerFacts, scheduler_config, start_scheduler,
     topology_after_freeze,
 };
+use crate::working::working_folder;
 
 /// What the program of a host gives the facade at launch.
 pub struct HostLaunch {
@@ -465,14 +466,6 @@ fn rule_facts(facts: &FactSet, memory: &MachineMemoryFacts) -> MemoryRuleFacts {
         device_class,
         os: std::env::consts::OS,
     }
-}
-
-/// The working folder of the process at its launch: the root `local` of the storage, and the
-/// default of `engine.project_dir`. Read once per process. Empty where the system gives none:
-/// no path of the root `local` is then found.
-pub(crate) fn working_folder() -> &'static Path {
-    static WORKING: OnceLock<PathBuf> = OnceLock::new();
-    WORKING.get_or_init(|| std::env::current_dir().unwrap_or_default())
 }
 
 /// The roots of the storage known before the freeze: the project, the user, the working
