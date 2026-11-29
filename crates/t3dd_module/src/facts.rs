@@ -8,7 +8,44 @@
 //! A fact is a state: the last value published of a name wins, so a box never fills and asks
 //! no capacity. The lock is never taken on a step, and the gathering never waits for it: a
 //! box its module writes at that instant stays, with its flag, for the next lot.
+//!
+//! The outbox is `Send` but not `Sync`: no step can hold it, as the handle that opens
+//! (`crate::opener`). The compiler refuses it placed straight in the world
+//! (`outbox_cannot_be_held_by_the_world`):
+//!
+//! ```compile_fail,E0277
+//! // A resource that holds the outbox.
+//! #[derive(t3dd_reflect::Reflect, t3dd_ecs::Resource)]
+//! #[reflect(name = "test.kept_outbox")]
+//! struct Kept {
+//!     #[reflect(skip)]
+//!     outbox: Option<t3dd_module::FactOutbox>,
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! // A component that holds the outbox.
+//! #[derive(t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "test.kept_outbox")]
+//! #[component(no_same_bits)]
+//! struct Kept {
+//!     #[reflect(skip)]
+//!     outbox: Option<t3dd_module::FactOutbox>,
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! // An event that holds the outbox.
+//! #[derive(t3dd_reflect::Reflect, t3dd_ecs::Event)]
+//! #[reflect(name = "test.kept_outbox")]
+//! struct Kept {
+//!     #[reflect(skip)]
+//!     outbox: Option<t3dd_module::FactOutbox>,
+//! }
+//! ```
 
+use core::cell::Cell;
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
@@ -117,17 +154,21 @@ impl ModuleBoard {
             board: Arc::clone(self),
             place,
             module,
+            not_shared: PhantomData,
         }
     }
 }
 
-/// What a module publishes its facts through: clonable, `Send` and `Sync`, kept by the module
-/// wherever it needs it. Anywhere out of a step.
+/// What a module publishes its facts through: clonable and `Send`, never `Sync`, kept by the
+/// module in its prepared value, its running state or one of its threads. Anywhere out of a
+/// step.
 #[derive(Clone)]
 pub struct FactOutbox {
     board: Arc<ModuleBoard>,
     place: usize,
     module: ModuleName,
+    /// Takes `Sync` away, and nothing else: no step can hold the outbox.
+    not_shared: PhantomData<Cell<()>>,
 }
 
 impl FactOutbox {
