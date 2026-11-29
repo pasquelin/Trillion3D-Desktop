@@ -1,0 +1,11 @@
+//! The settings of the input, each declared once with its default, its bounds, its sources
+//! and when it takes effect (`docs/design/presentation.md` §9; `reglages.md` §3.3). Each part
+//! of the module declares, in its own file, the settings its code reads.
+
+mod base;
+
+pub use base::{
+    InputBaseSettings, InputDevicesSettings, InputFocusLossSettings, InputInjectSettings,
+    InputTimestampSettings, InputTouchSettings, OsTimestamp, RING_RECORDS_LEAST, RING_RECORDS_MOST,
+    ring_records,
+};

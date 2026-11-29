@@ -1,0 +1,611 @@
+//! What is kept beside the rings, to read without consuming (`InputStateBoard`): one slot per
+//! device, reserved when the module starts.
+//!
+//! - the monotonic sums of the relative motions (mouse, wheel), in fixed point on 64 bits at
+//!   `MOTION_SUM_SCALE`: a reader reads a difference of two readings, so two readers of one
+//!   image read the same thing and neither hinders the other;
+//! - the last values of the absolute axes and their times: for a real device, under a
+//!   sequence number its one producer writes; for an injected device, each value and its
+//!   number of injection in one word, written by any thread;
+//! - the held buttons, in words of bits changed by atomic « or » and « and »;
+//! - the word of the kinds served natively, read by the other producer before it writes.
+//!
+//! Everything is atomic words: no lock, no `unsafe`. A read under a sequence number that
+//! crosses a write starts again at most `input.read_retries` times, then gives the previous
+//! reading back and counts it (`read_stale`): a read is always bounded.
+
+use core::num::NonZeroU16;
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
+
+use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
+use t3dd_base::Nanos;
+
+use crate::record::{InputKind, PAIR};
+
+/// Fixed (format): the bits of the fraction of the sums of motion. A step of a sum is 2⁻¹⁶ of
+/// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
+/// years at 8 000 Hz. The boundary and the glance of an image read the same sums at the same
+/// scale.
+pub const MOTION_SUM_FRACTION_BITS: u32 = 16;
+
+/// Fixed (format): the steps of a sum of motion in one unit of the device.
+pub const MOTION_SUM_SCALE: f64 = (1_u64 << MOTION_SUM_FRACTION_BITS) as f64;
+
+/// Fixed (format): the bits of a word of held buttons.
+const BITS_PER_WORD: usize = u64::BITS as usize;
+
+/// Fixed (math): the bytes of an atomic word.
+const WORD_BYTES: usize = core::mem::size_of::<u64>();
+
+/// Fixed (format): the bits of the value of an injected axis in its word; the number of the
+/// injection takes the others.
+const INJECTED_VALUE_BITS: u32 = 32;
+
+/// Fixed (math): what a write moves the sequence number of a slot by: odd while the write is
+/// open, even again once it is whole.
+const WRITE_SPAN: u64 = 2;
+
+/// Fixed (format): the four sums of motion of a device, two per kind of motion.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum MotionSum {
+    /// The relative motion, across.
+    RelativeX = 0,
+    /// The relative motion, down.
+    RelativeY = 1,
+    /// The wheel, across.
+    WheelX = 2,
+    /// The wheel, down.
+    WheelY = 3,
+}
+
+impl MotionSum {
+    /// Fixed (format): the sums of a slot, two per kind of motion (relative, wheel).
+    pub const COUNT: usize = 4;
+
+    /// The two sums of `kind`: `None` unless it is a relative motion or a wheel.
+    pub const fn of_kind(kind: InputKind) -> Option<[Self; PAIR]> {
+        match kind {
+            InputKind::Relative => Some([Self::RelativeX, Self::RelativeY]),
+            InputKind::Wheel => Some([Self::WheelX, Self::WheelY]),
+            _ => None,
+        }
+    }
+}
+
+/// A displacement in the steps of a sum of motion: rounded to the nearest step, saturated
+/// at the ends of 64 bits; not a number counts as no motion.
+#[inline]
+pub fn to_sum_steps(delta: f64) -> i64 {
+    // `as` from a float saturates and sends not-a-number to zero: the conversion named here.
+    (delta * MOTION_SUM_SCALE).round() as i64
+}
+
+/// A difference of two sums of motion, back in the unit of the device.
+#[inline]
+pub fn from_sum_steps(steps: i64) -> f64 {
+    // Exact below 2⁵³ steps: far beyond the motion of one step or one image.
+    steps as f64 / MOTION_SUM_SCALE
+}
+
+/// The shape of a board: what each slot reserves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BoardShape {
+    /// The slots, one per device (`input.devices.max`).
+    pub slots: NonZeroU16,
+    /// The codes of buttons and keys a slot holds a bit for: a code at or past it is unknown.
+    pub button_codes: NonZeroU16,
+    /// The absolute axes of a slot: an axis at or past it is unknown.
+    pub axes: NonZeroU16,
+}
+
+impl BoardShape {
+    /// The words of held buttons of a slot, rounded up to whole lines of cache so that two
+    /// slots written by two producers never share one.
+    fn held_words(self) -> usize {
+        let words = usize::from(self.button_codes.get()).div_ceil(BITS_PER_WORD);
+        words.next_multiple_of(words_per_line())
+    }
+
+    /// The words of axes of a slot, rounded up the same way.
+    fn axis_words(self) -> usize {
+        usize::from(self.axes.get()).next_multiple_of(words_per_line())
+    }
+}
+
+/// The atomic words of one line of cache.
+const fn words_per_line() -> usize {
+    // A u32 of bytes always fits a usize on the targets of the engine.
+    let words = CACHE_ALIGNMENT_BYTES as usize / WORD_BYTES;
+    if words == 0 { 1 } else { words }
+}
+
+/// The words of a slot that are not arrays, alone on their line.
+#[derive(Default)]
+struct SlotHeader {
+    sums: [AtomicI64; MotionSum::COUNT],
+    sequence: AtomicU64,
+    newest_at: AtomicU64,
+    injected: AtomicBool,
+    stale_reads: AtomicU64,
+}
+
+/// How a read of the axes of a slot ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AxisRead {
+    /// A whole reading, after this many tries.
+    Fresh {
+        /// The tries, one at least.
+        tries: u32,
+    },
+    /// Every try crossed a write: the previous reading is kept, and counted.
+    Stale {
+        /// The tries made.
+        tries: u32,
+    },
+}
+
+/// A reading of the axes of a slot, reserved by its reader once: the values, their times,
+/// and the scratch a try reads into, so that a failed try leaves the previous reading whole.
+pub struct AxisSnapshot {
+    values: Box<[f32]>,
+    times: Box<[u64]>,
+    scratch_values: Box<[f32]>,
+    scratch_times: Box<[u64]>,
+}
+
+impl AxisSnapshot {
+    /// A reading of `axes` axes, all at rest.
+    pub fn new(axes: NonZeroU16) -> Self {
+        let count = usize::from(axes.get());
+        Self {
+            values: vec![0.0; count].into_boxed_slice(),
+            times: vec![0; count].into_boxed_slice(),
+            scratch_values: vec![0.0; count].into_boxed_slice(),
+            scratch_times: vec![0; count].into_boxed_slice(),
+        }
+    }
+
+    /// The value of each axis.
+    pub fn values(&self) -> &[f32] {
+        &self.values
+    }
+
+    /// The instant of each value, in nanoseconds of the engine's clock.
+    pub fn times(&self) -> &[u64] {
+        &self.times
+    }
+}
+
+/// The board: a slot per device, reserved when the module starts.
+pub struct InputStateBoard {
+    shape: BoardShape,
+    headers: Box<[CacheAligned<SlotHeader>]>,
+    held: Box<[AtomicU64]>,
+    axis_values: Box<[AtomicU64]>,
+    axis_times: Box<[AtomicU64]>,
+    native_kinds: AtomicU32,
+}
+
+impl InputStateBoard {
+    /// A board of `shape`, every slot at rest.
+    pub fn new(shape: BoardShape) -> Self {
+        let slots = usize::from(shape.slots.get());
+        let atomics = |count: usize| (0..count).map(|_| AtomicU64::new(0)).collect();
+        Self {
+            shape,
+            headers: (0..slots)
+                .map(|_| CacheAligned(SlotHeader::default()))
+                .collect(),
+            held: atomics(slots * shape.held_words()),
+            axis_values: atomics(slots * shape.axis_words()),
+            axis_times: atomics(slots * shape.axis_words()),
+            native_kinds: AtomicU32::new(0),
+        }
+    }
+
+    /// What each slot reserves.
+    pub fn shape(&self) -> BoardShape {
+        self.shape
+    }
+
+    /// Whether `code` names a button or a key a slot holds.
+    #[inline]
+    pub fn knows_button(&self, code: u16) -> bool {
+        code < self.shape.button_codes.get()
+    }
+
+    /// Whether `axis` names an axis a slot holds.
+    #[inline]
+    pub fn knows_axis(&self, axis: u16) -> bool {
+        axis < self.shape.axes.get()
+    }
+
+    /// Readies slot `slot` for a device just attached: no button held, every axis at rest,
+    /// written by one producer or, `injected`, by any thread. The sums are not reset: they
+    /// only grow, and a reader reads their differences.
+    pub fn ready_slot(&self, slot: usize, injected: bool) {
+        let Some(header) = self.headers.get(slot) else {
+            return;
+        };
+        header.injected.store(injected, Ordering::Release);
+        for word in self.held_of(slot) {
+            word.store(0, Ordering::Relaxed);
+        }
+        for word in self
+            .axis_values_of(slot)
+            .iter()
+            .chain(self.axis_times_of(slot))
+        {
+            word.store(0, Ordering::Relaxed);
+        }
+        header.newest_at.store(0, Ordering::Release);
+    }
+
+    /// Whether slot `slot` is written by any thread (an injected device).
+    pub fn is_injected(&self, slot: usize) -> bool {
+        self.headers
+            .get(slot)
+            .is_some_and(|header| header.injected.load(Ordering::Acquire))
+    }
+
+    // ----- the writers ------------------------------------------------------------------
+
+    /// Adds a motion of `kind` (relative or wheel) to the sums of `slot`: an atomic addition,
+    /// right whatever the order of the writers.
+    #[inline]
+    pub fn add_motion(&self, slot: usize, kind: InputKind, delta: [f64; PAIR]) {
+        let (Some(header), Some(sums)) = (self.headers.get(slot), MotionSum::of_kind(kind)) else {
+            return;
+        };
+        for (sum, delta) in sums.into_iter().zip(delta) {
+            header.sums[sum as usize].fetch_add(to_sum_steps(delta), Ordering::Release);
+        }
+    }
+
+    /// Holds or releases button `code` of `slot`; returns whether it was held before. An
+    /// atomic « or » or « and » on its bit: right whatever the order of the writers.
+    #[inline]
+    pub fn set_held(&self, slot: usize, code: u16, down: bool) -> bool {
+        let Some(word) = self.held_word(slot, code) else {
+            return false;
+        };
+        let bit = 1_u64 << (usize::from(code) % BITS_PER_WORD);
+        let before = if down {
+            word.fetch_or(bit, Ordering::AcqRel)
+        } else {
+            word.fetch_and(!bit, Ordering::AcqRel)
+        };
+        before & bit != 0
+    }
+
+    /// Writes the value of axis `axis` of the real device of `slot`, at `at`: its one
+    /// producer only, under the sequence number of the slot.
+    #[inline]
+    pub fn write_axis(&self, slot: usize, axis: u16, value: f32, at: Nanos) {
+        if !self.knows_axis(axis) {
+            return;
+        }
+        let Some(header) = self.headers.get(slot) else {
+            return;
+        };
+        let sequence = self.begin_write(header);
+        let at_axis = usize::from(axis);
+        if let (Some(word), Some(time)) = (
+            self.axis_values_of(slot).get(at_axis),
+            self.axis_times_of(slot).get(at_axis),
+        ) {
+            word.store(u64::from(value.to_bits()), Ordering::Relaxed);
+            time.store(at.0, Ordering::Relaxed);
+        }
+        header
+            .sequence
+            .store(sequence + WRITE_SPAN, Ordering::Release);
+        header.newest_at.fetch_max(at.0, Ordering::AcqRel);
+    }
+
+    /// Marks the start of a write under the sequence number of a slot: its number goes odd.
+    /// Returns the number it had.
+    fn begin_write(&self, header: &SlotHeader) -> u64 {
+        let sequence = header.sequence.load(Ordering::Relaxed);
+        header.sequence.store(sequence + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        sequence
+    }
+
+    /// Writes the value of axis `axis` of the injected device of `slot`, with the number of
+    /// its injection, in one word: any thread may call it.
+    #[inline]
+    pub fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32, at: Nanos) {
+        let (Some(header), Some(word)) = (
+            self.headers.get(slot),
+            self.axis_values_of(slot).get(usize::from(axis)),
+        ) else {
+            return;
+        };
+        if !self.knows_axis(axis) {
+            return;
+        }
+        let packed = u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS);
+        word.store(packed, Ordering::Release);
+        header.newest_at.fetch_max(at.0, Ordering::AcqRel);
+    }
+
+    /// Notes an event of `slot` at `at`: the newest instant of the slot only grows.
+    #[inline]
+    pub fn note_time(&self, slot: usize, at: Nanos) {
+        if let Some(header) = self.headers.get(slot) {
+            header.newest_at.fetch_max(at.0, Ordering::AcqRel);
+        }
+    }
+
+    /// Puts every axis of the real device of `slot` at rest, at `at`, under its sequence
+    /// number: its producer does it when the device leaves.
+    pub fn rest_axes(&self, slot: usize, at: Nanos) {
+        let Some(header) = self.headers.get(slot) else {
+            return;
+        };
+        let sequence = self.begin_write(header);
+        for (word, time) in self
+            .axis_values_of(slot)
+            .iter()
+            .zip(self.axis_times_of(slot))
+        {
+            word.store(0, Ordering::Relaxed);
+            time.store(at.0, Ordering::Relaxed);
+        }
+        header
+            .sequence
+            .store(sequence + WRITE_SPAN, Ordering::Release);
+    }
+
+    /// Publishes the kinds served natively, a word of `InputKind::bit`.
+    pub fn set_native_kinds(&self, kinds: u32) {
+        self.native_kinds.store(kinds, Ordering::Release);
+    }
+
+    // ----- the readers ------------------------------------------------------------------
+
+    /// The kinds served natively now: the other producer writes no record of them.
+    #[inline]
+    pub fn native_kinds(&self) -> u32 {
+        self.native_kinds.load(Ordering::Acquire)
+    }
+
+    /// A sum of motion of `slot`, in steps of `MOTION_SUM_SCALE`.
+    #[inline]
+    pub fn motion_sum(&self, slot: usize, sum: MotionSum) -> i64 {
+        self.headers.get(slot).map_or(0, |header| {
+            header.sums[sum as usize].load(Ordering::Acquire)
+        })
+    }
+
+    /// Whether button `code` of `slot` is held.
+    #[inline]
+    pub fn is_held(&self, slot: usize, code: u16) -> bool {
+        self.held_word(slot, code).is_some_and(|word| {
+            word.load(Ordering::Acquire) & (1_u64 << (usize::from(code) % BITS_PER_WORD)) != 0
+        })
+    }
+
+    /// The word `word` of held buttons of `slot`: bit `b` is the code `64 × word + b`.
+    #[inline]
+    pub fn held_bits(&self, slot: usize, word: usize) -> u64 {
+        self.held_of(slot)
+            .get(word)
+            .map_or(0, |bits| bits.load(Ordering::Acquire))
+    }
+
+    /// The words of held buttons of a slot.
+    pub fn held_words_per_slot(&self) -> usize {
+        self.shape.held_words()
+    }
+
+    /// The newest instant of an event of `slot`.
+    pub fn newest_at(&self, slot: usize) -> Nanos {
+        Nanos(
+            self.headers
+                .get(slot)
+                .map_or(0, |header| header.newest_at.load(Ordering::Acquire)),
+        )
+    }
+
+    /// The reads of `slot` that gave the previous reading back (`input.read_stale`).
+    pub fn stale_reads(&self, slot: usize) -> u64 {
+        self.headers
+            .get(slot)
+            .map_or(0, |header| header.stale_reads.load(Ordering::Relaxed))
+    }
+
+    /// Reads the axes of `slot` into `snapshot`: for a real device, under its sequence
+    /// number, at most `1 + retries` tries (`input.read_retries`), then the previous reading
+    /// is kept and counted; for an injected device, one load per axis. Never waits, never
+    /// allocates.
+    pub fn read_axes(&self, slot: usize, snapshot: &mut AxisSnapshot, retries: u32) -> AxisRead {
+        let Some(header) = self.headers.get(slot) else {
+            return AxisRead::Stale { tries: 0 };
+        };
+        let values = self.axis_values_of(slot);
+        let times = self.axis_times_of(slot);
+        if header.injected.load(Ordering::Acquire) {
+            for (out, word) in snapshot.values.iter_mut().zip(values) {
+                *out = injected_value(word.load(Ordering::Acquire));
+            }
+            let newest = header.newest_at.load(Ordering::Acquire);
+            snapshot.times.fill(newest);
+            return AxisRead::Fresh { tries: 1 };
+        }
+        let mut tries = 0;
+        while tries <= retries {
+            tries += 1;
+            let before = header.sequence.load(Ordering::Acquire);
+            if before & 0b1 != 0 {
+                continue;
+            }
+            for (out, word) in snapshot.scratch_values.iter_mut().zip(values) {
+                *out = f32::from_bits(low_bits(word.load(Ordering::Relaxed)));
+            }
+            for (out, time) in snapshot.scratch_times.iter_mut().zip(times) {
+                *out = time.load(Ordering::Relaxed);
+            }
+            fence(Ordering::Acquire);
+            if header.sequence.load(Ordering::Relaxed) == before {
+                snapshot.values.copy_from_slice(&snapshot.scratch_values);
+                snapshot.times.copy_from_slice(&snapshot.scratch_times);
+                return AxisRead::Fresh { tries };
+            }
+        }
+        header.stale_reads.fetch_add(1, Ordering::Relaxed);
+        AxisRead::Stale { tries }
+    }
+
+    // ----- the places -------------------------------------------------------------------
+
+    fn held_of(&self, slot: usize) -> &[AtomicU64] {
+        let words = self.shape.held_words();
+        self.held
+            .get(slot * words..(slot + 1) * words)
+            .unwrap_or(&[])
+    }
+
+    fn held_word(&self, slot: usize, code: u16) -> Option<&AtomicU64> {
+        if !self.knows_button(code) {
+            return None;
+        }
+        self.held_of(slot).get(usize::from(code) / BITS_PER_WORD)
+    }
+
+    fn axis_values_of(&self, slot: usize) -> &[AtomicU64] {
+        let words = self.shape.axis_words();
+        let axes = usize::from(self.shape.axes.get());
+        self.axis_values
+            .get(slot * words..slot * words + axes)
+            .unwrap_or(&[])
+    }
+
+    fn axis_times_of(&self, slot: usize) -> &[AtomicU64] {
+        let words = self.shape.axis_words();
+        let axes = usize::from(self.shape.axes.get());
+        self.axis_times
+            .get(slot * words..slot * words + axes)
+            .unwrap_or(&[])
+    }
+
+    /// Leaves the sequence number of `slot` odd, as a producer stopped in the middle of a
+    /// write would: for the test that proves a read stays bounded.
+    #[cfg(test)]
+    fn hold_write_open(&self, slot: usize) {
+        if let Some(header) = self.headers.get(slot) {
+            self.begin_write(header);
+        }
+    }
+}
+
+/// The value of an injected axis from its word.
+fn injected_value(word: u64) -> f32 {
+    f32::from_bits(low_bits(word))
+}
+
+/// The low 32 bits of a word.
+fn low_bits(word: u64) -> u32 {
+    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU16;
+
+    use t3dd_base::Nanos;
+
+    use super::{
+        AxisRead, AxisSnapshot, BoardShape, InputStateBoard, MotionSum, from_sum_steps,
+        to_sum_steps,
+    };
+    use crate::record::InputKind;
+
+    fn shape() -> BoardShape {
+        BoardShape {
+            slots: NonZeroU16::MIN.saturating_add(3),
+            button_codes: NonZeroU16::MIN.saturating_add(299),
+            axes: NonZeroU16::MIN.saturating_add(5),
+        }
+    }
+
+    #[test]
+    fn board_read_is_bounded() {
+        let board = InputStateBoard::new(shape());
+        let mut snapshot = AxisSnapshot::new(shape().axes);
+        board.write_axis(1, 2, 0.5, Nanos(10));
+        assert_eq!(
+            board.read_axes(1, &mut snapshot, 4),
+            AxisRead::Fresh { tries: 1 }
+        );
+        assert_eq!(snapshot.values()[2], 0.5);
+        assert_eq!(snapshot.times()[2], 10);
+        // A producer stopped in the middle of a write: the reader tries 1 + retries times,
+        // then keeps the previous reading and counts it.
+        board.hold_write_open(1);
+        assert_eq!(
+            board.read_axes(1, &mut snapshot, 4),
+            AxisRead::Stale { tries: 5 }
+        );
+        assert_eq!(
+            board.read_axes(1, &mut snapshot, 0),
+            AxisRead::Stale { tries: 1 }
+        );
+        assert_eq!(snapshot.values()[2], 0.5);
+        assert_eq!(board.stale_reads(1), 2);
+        assert_eq!(board.stale_reads(0), 0);
+    }
+
+    #[test]
+    fn readers_read_differences_of_monotonic_sums() {
+        let board = InputStateBoard::new(shape());
+        let before = board.motion_sum(0, MotionSum::RelativeX);
+        board.add_motion(0, InputKind::Relative, [1.5, -2.0]);
+        board.add_motion(0, InputKind::Relative, [0.25, 0.0]);
+        board.add_motion(0, InputKind::Wheel, [0.0, 3.0]);
+        let after = board.motion_sum(0, MotionSum::RelativeX);
+        assert_eq!(from_sum_steps(after - before), 1.75);
+        assert_eq!(
+            from_sum_steps(board.motion_sum(0, MotionSum::RelativeY)),
+            -2.0
+        );
+        assert_eq!(from_sum_steps(board.motion_sum(0, MotionSum::WheelY)), 3.0);
+        assert_eq!(to_sum_steps(f64::NAN), 0);
+    }
+
+    #[test]
+    fn held_bits_and_injected_axes_take_several_writers() {
+        let board = InputStateBoard::new(shape());
+        board.ready_slot(3, true);
+        std::thread::scope(|scope| {
+            for writer in 0..4_u16 {
+                let board = &board;
+                scope.spawn(move || {
+                    for code in (writer * 70)..(writer * 70 + 70) {
+                        board.set_held(3, code, true);
+                    }
+                    board.inject_axis(3, writer, f32::from(writer), u32::from(writer), Nanos(5));
+                    board.add_motion(3, InputKind::Relative, [1.0, 0.0]);
+                });
+            }
+        });
+        assert!((0..280).all(|code| board.is_held(3, code)));
+        assert!(!board.is_held(3, 280));
+        assert!(!board.set_held(3, 299, true));
+        assert!(board.set_held(3, 299, false));
+        assert!(!board.knows_button(300));
+        assert_eq!(
+            from_sum_steps(board.motion_sum(3, MotionSum::RelativeX)),
+            4.0
+        );
+        let mut snapshot = AxisSnapshot::new(shape().axes);
+        assert_eq!(
+            board.read_axes(3, &mut snapshot, 0),
+            AxisRead::Fresh { tries: 1 }
+        );
+        assert_eq!(&snapshot.values()[..4], &[0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(board.newest_at(3), Nanos(5));
+    }
+}

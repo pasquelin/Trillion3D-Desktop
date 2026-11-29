@@ -1,0 +1,450 @@
+//! The table of the devices, attached and detached while the engine runs.
+//!
+//! A slot is free, attached or detached. A producer that sees a device arrive takes a free
+//! slot (attached); when it sees it leave, it writes its releases and its detach record, and
+//! marks the slot detached; the boundary that reads the detach record confirms it, and the
+//! slot comes back free at its next generation. A detached slot is never taken again before
+//! that confirmation: a record still in a ring cannot be given to the next device.
+//!
+//! Each slot is one atomic word (its state and generation) and one word of description:
+//! several producers attach from their own threads without a lock.
+
+use core::num::{NonZeroU16, NonZeroU32};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use t3dd_base::{RawHandle, define_handle};
+use t3dd_collections::NameId;
+
+use crate::producer::ProducerKind;
+
+define_handle! {
+    /// An input device: its slot in the table and the generation of the slot. A slot taken
+    /// again has a new generation, so an old handle is refused.
+    pub struct InputDeviceId;
+}
+
+/// Fixed (format): the bits of the slot in the compact form of a device (the field `device`
+/// of a record); the generation takes the others. The bound of `input.devices.max`, 4 096,
+/// fits in them.
+pub const COMPACT_SLOT_BITS: u32 = 16;
+
+/// Fixed (format): the mask of the slot in the compact form.
+const COMPACT_SLOT_MASK: u32 = (1 << COMPACT_SLOT_BITS) - 1;
+
+impl InputDeviceId {
+    /// The compact form a record carries: the slot in the low bits, the low bits of the
+    /// generation above. A slot is never taken again while one of its records may be in a
+    /// ring, so the bits of the generation kept tell an old record from a new one.
+    #[inline]
+    pub fn compact(self) -> u32 {
+        let raw = self.raw();
+        (raw.index() & COMPACT_SLOT_MASK) | (raw.generation().get() << COMPACT_SLOT_BITS)
+    }
+
+    /// The slot of a compact form.
+    #[inline]
+    pub fn slot_of_compact(compact: u32) -> usize {
+        // A u32 masked to 16 bits always fits a usize.
+        usize::try_from(compact & COMPACT_SLOT_MASK).unwrap_or(usize::MAX)
+    }
+
+    /// The slot of this device.
+    #[inline]
+    pub fn slot(self) -> usize {
+        usize::try_from(self.raw().index()).unwrap_or(usize::MAX)
+    }
+}
+
+/// Fixed (format): what a device is; its number is written in the description of a slot.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DeviceKind {
+    /// A keyboard.
+    Keyboard = 0,
+    /// A mouse or a touchpad that moves a pointer.
+    Mouse = 1,
+    /// A gamepad.
+    Gamepad = 2,
+    /// A touch surface.
+    Touch = 3,
+    /// A device of the injection by command: it plays any kind.
+    Injected = 4,
+}
+
+impl DeviceKind {
+    /// The kind of its number.
+    pub const fn from_number(number: u8) -> Option<Self> {
+        match number {
+            0 => Some(Self::Keyboard),
+            1 => Some(Self::Mouse),
+            2 => Some(Self::Gamepad),
+            3 => Some(Self::Touch),
+            4 => Some(Self::Injected),
+            _ => None,
+        }
+    }
+}
+
+/// Fixed (format): the path a device is read by; its number is written in the description of
+/// a slot.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum InputPath {
+    /// The events of the window system, on the main thread.
+    WindowEvents = 0,
+    /// The raw input of the system, on its own thread.
+    RawInput = 1,
+    /// gilrs, on the thread of the gamepads.
+    Gilrs = 2,
+    /// XInput, read by the thread of the raw input.
+    XInput = 3,
+    /// GameController, through its handlers on the main queue.
+    GameController = 4,
+    /// The injection by command.
+    Injection = 5,
+}
+
+impl InputPath {
+    /// The path of its number.
+    pub const fn from_number(number: u8) -> Option<Self> {
+        match number {
+            0 => Some(Self::WindowEvents),
+            1 => Some(Self::RawInput),
+            2 => Some(Self::Gilrs),
+            3 => Some(Self::XInput),
+            4 => Some(Self::GameController),
+            5 => Some(Self::Injection),
+            _ => None,
+        }
+    }
+}
+
+/// What is said of a device when it is attached.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeviceDescription {
+    /// What it is.
+    pub kind: DeviceKind,
+    /// The path it is read by.
+    pub path: InputPath,
+    /// The producer whose ring carries its records.
+    pub producer: ProducerKind,
+    /// Its name, interned.
+    pub name: NameId,
+}
+
+impl DeviceDescription {
+    fn to_word(self) -> u64 {
+        u64::from(self.kind as u8)
+            | (u64::from(self.path as u8) << 8)
+            | (u64::from(self.producer as u8) << 16)
+            | (u64::from(self.name.raw()) << 32)
+    }
+
+    fn from_word(word: u64) -> Option<Self> {
+        let bytes = word.to_le_bytes();
+        Some(Self {
+            kind: DeviceKind::from_number(bytes[0])?,
+            path: InputPath::from_number(bytes[1])?,
+            producer: ProducerKind::from_number(bytes[2])?,
+            name: NameId::from_raw(u32::try_from(word >> 32).ok()?)?,
+        })
+    }
+}
+
+/// Fixed (format): the state of a slot; its number is written in the word of the slot.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DeviceState {
+    /// No device: a producer may take it.
+    Free = 0,
+    /// Taken by a producer that writes its description; not yet present.
+    Claiming = 1,
+    /// A device present: counted.
+    Attached = 2,
+    /// Its producer saw it leave and wrote its detach record; waits for the boundary.
+    Detached = 3,
+}
+
+impl DeviceState {
+    const fn from_number(number: u64) -> Self {
+        match number {
+            1 => Self::Claiming,
+            2 => Self::Attached,
+            3 => Self::Detached,
+            _ => Self::Free,
+        }
+    }
+}
+
+/// Fixed (format): the bits of the state in the word of a slot; the generation is above.
+const STATE_BITS: u32 = 8;
+
+/// A word of a slot: its state and its generation.
+fn slot_word(state: DeviceState, generation: NonZeroU32) -> u64 {
+    u64::from(state as u8) | (u64::from(generation.get()) << STATE_BITS)
+}
+
+/// The state and the generation of a word of a slot.
+fn split_word(word: u64) -> (DeviceState, NonZeroU32) {
+    let generation = u32::try_from(word >> STATE_BITS).unwrap_or(1);
+    (
+        DeviceState::from_number(word & ((1 << STATE_BITS) - 1)),
+        NonZeroU32::new(generation).unwrap_or(NonZeroU32::MIN),
+    )
+}
+
+/// The generation after `generation`, never zero.
+fn next_generation(generation: NonZeroU32) -> NonZeroU32 {
+    generation.checked_add(1).unwrap_or(NonZeroU32::MIN)
+}
+
+/// A device seen by a reader.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DeviceView {
+    /// The device.
+    pub id: InputDeviceId,
+    /// Its state: attached or detached.
+    pub state: DeviceState,
+    /// What it is.
+    pub description: DeviceDescription,
+}
+
+/// Why the table refused a device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeviceRefusal {
+    /// Every slot is taken (`input.device_table_full`): the device is not read, and counted.
+    TableFull,
+    /// The handle names no device of this generation.
+    Stale,
+}
+
+/// One slot.
+struct DeviceSlot {
+    word: AtomicU64,
+    description: AtomicU64,
+}
+
+/// The table of the devices: `input.devices.max` slots, reserved when the module starts.
+pub struct DeviceTable {
+    slots: Box<[DeviceSlot]>,
+    present: AtomicU32,
+    full_refusals: AtomicU64,
+}
+
+impl DeviceTable {
+    /// A table of `slots` slots, all free at their first generation.
+    pub fn new(slots: NonZeroU16) -> Self {
+        let first = slot_word(DeviceState::Free, NonZeroU32::MIN);
+        Self {
+            slots: (0..slots.get())
+                .map(|_| DeviceSlot {
+                    word: AtomicU64::new(first),
+                    description: AtomicU64::new(0),
+                })
+                .collect(),
+            present: AtomicU32::new(0),
+            full_refusals: AtomicU64::new(0),
+        }
+    }
+
+    /// The slots of the table.
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The devices present now.
+    pub fn present(&self) -> u32 {
+        self.present.load(Ordering::Relaxed)
+    }
+
+    /// The devices refused because every slot was taken (`input.device_table_full`).
+    pub fn full_refusals(&self) -> u64 {
+        self.full_refusals.load(Ordering::Relaxed)
+    }
+
+    /// Takes a free slot for a device seen arriving. Off the frame: a producer calls it on
+    /// its thread, a scan of the slots at most.
+    ///
+    /// # Errors
+    ///
+    /// `DeviceRefusal::TableFull` when no slot is free: counted.
+    pub fn attach(&self, description: DeviceDescription) -> Result<InputDeviceId, DeviceRefusal> {
+        for (at, slot) in self.slots.iter().enumerate() {
+            let word = slot.word.load(Ordering::Acquire);
+            let (state, generation) = split_word(word);
+            if state != DeviceState::Free {
+                continue;
+            }
+            if slot
+                .word
+                .compare_exchange(
+                    word,
+                    slot_word(DeviceState::Claiming, generation),
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            slot.description
+                .store(description.to_word(), Ordering::Relaxed);
+            slot.word.store(
+                slot_word(DeviceState::Attached, generation),
+                Ordering::Release,
+            );
+            self.present.fetch_add(1, Ordering::Relaxed);
+            let index = u32::try_from(at).unwrap_or(u32::MAX);
+            return Ok(InputDeviceId::from_raw(RawHandle::new(index, generation)));
+        }
+        self.full_refusals.fetch_add(1, Ordering::Relaxed);
+        Err(DeviceRefusal::TableFull)
+    }
+
+    /// Marks an attached device detached: called by its producer after it wrote its
+    /// releases and before its detach record.
+    ///
+    /// # Errors
+    ///
+    /// `DeviceRefusal::Stale` when the handle names no attached device.
+    pub fn mark_detached(&self, id: InputDeviceId) -> Result<(), DeviceRefusal> {
+        let slot = self.slots.get(id.slot()).ok_or(DeviceRefusal::Stale)?;
+        let generation = id.raw().generation();
+        slot.word
+            .compare_exchange(
+                slot_word(DeviceState::Attached, generation),
+                slot_word(DeviceState::Detached, generation),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .map_err(|_| DeviceRefusal::Stale)?;
+        self.present.fetch_sub(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Confirms the detach of the slot `slot` whose compact generation is `compact`: called by
+    /// the boundary that read its detach record. The slot comes back free at its next
+    /// generation. Returns the device freed; `None` when the slot was not detached at that
+    /// generation (an old record).
+    pub fn confirm_detached(&self, compact: u32) -> Option<InputDeviceId> {
+        let at = InputDeviceId::slot_of_compact(compact);
+        let slot = self.slots.get(at)?;
+        let word = slot.word.load(Ordering::Acquire);
+        let (state, generation) = split_word(word);
+        if state != DeviceState::Detached || !same_compact_generation(generation, compact) {
+            return None;
+        }
+        slot.word
+            .compare_exchange(
+                word,
+                slot_word(DeviceState::Free, next_generation(generation)),
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .ok()?;
+        let index = u32::try_from(at).unwrap_or(u32::MAX);
+        Some(InputDeviceId::from_raw(RawHandle::new(index, generation)))
+    }
+
+    /// The device of slot `at` now, attached or detached; `None` when free.
+    pub fn view_slot(&self, at: usize) -> Option<DeviceView> {
+        let slot = self.slots.get(at)?;
+        let (state, generation) = split_word(slot.word.load(Ordering::Acquire));
+        if !matches!(state, DeviceState::Attached | DeviceState::Detached) {
+            return None;
+        }
+        let description = DeviceDescription::from_word(slot.description.load(Ordering::Relaxed))?;
+        let index = u32::try_from(at).unwrap_or(u32::MAX);
+        Some(DeviceView {
+            id: InputDeviceId::from_raw(RawHandle::new(index, generation)),
+            state,
+            description,
+        })
+    }
+
+    /// The device `id`, while its slot holds its generation.
+    ///
+    /// # Errors
+    ///
+    /// `DeviceRefusal::Stale` when the slot is free or at another generation.
+    pub fn view(&self, id: InputDeviceId) -> Result<DeviceView, DeviceRefusal> {
+        self.view_slot(id.slot())
+            .filter(|view| view.id == id)
+            .ok_or(DeviceRefusal::Stale)
+    }
+
+    /// Whether a record of compact device `compact` belongs to the device that holds its
+    /// slot now, attached or detached: one load of the word of the slot.
+    #[inline]
+    pub fn holds_compact(&self, compact: u32) -> bool {
+        self.slots
+            .get(InputDeviceId::slot_of_compact(compact))
+            .is_some_and(|slot| {
+                let (state, generation) = split_word(slot.word.load(Ordering::Acquire));
+                matches!(state, DeviceState::Attached | DeviceState::Detached)
+                    && same_compact_generation(generation, compact)
+            })
+    }
+}
+
+/// Whether the low bits of `generation` are those a compact form carries.
+fn same_compact_generation(generation: NonZeroU32, compact: u32) -> bool {
+    generation.get() & (u32::MAX >> COMPACT_SLOT_BITS) == compact >> COMPACT_SLOT_BITS
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU16;
+
+    use t3dd_collections::intern;
+
+    use super::{
+        DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, InputPath,
+    };
+    use crate::producer::ProducerKind;
+
+    fn pad() -> Result<DeviceDescription, Box<dyn std::error::Error>> {
+        Ok(DeviceDescription {
+            kind: DeviceKind::Gamepad,
+            path: InputPath::Gilrs,
+            producer: ProducerKind::Pads,
+            name: intern("test pad")?,
+        })
+    }
+
+    #[test]
+    fn device_slot_reused_with_new_generation() -> Result<(), Box<dyn std::error::Error>> {
+        let table = DeviceTable::new(NonZeroU16::MIN);
+        let first = table
+            .attach(pad()?)
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        assert_eq!(table.present(), 1);
+        assert_eq!(table.attach(pad()?), Err(DeviceRefusal::TableFull));
+        assert_eq!(table.full_refusals(), 1);
+        table
+            .mark_detached(first)
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        assert_eq!(table.present(), 0);
+        // Detached and not yet confirmed: the slot is not taken again.
+        assert_eq!(table.attach(pad()?), Err(DeviceRefusal::TableFull));
+        assert_eq!(
+            table.view(first).map(|view| view.state),
+            Ok(DeviceState::Detached)
+        );
+        assert!(table.holds_compact(first.compact()));
+        assert_eq!(table.confirm_detached(first.compact()), Some(first));
+        // A second confirmation of the same record frees nothing.
+        assert_eq!(table.confirm_detached(first.compact()), None);
+        let second = table
+            .attach(pad()?)
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        assert_eq!(second.slot(), first.slot());
+        assert_ne!(second, first);
+        assert_ne!(second.compact(), first.compact());
+        assert_eq!(table.view(first), Err(DeviceRefusal::Stale));
+        assert!(!table.holds_compact(first.compact()));
+        assert!(table.holds_compact(second.compact()));
+        assert_eq!(table.mark_detached(first), Err(DeviceRefusal::Stale));
+        Ok(())
+    }
+}
