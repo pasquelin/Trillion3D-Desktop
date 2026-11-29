@@ -19,6 +19,7 @@ use t3dd_frame::track::FrameError;
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::commands::test_settings_service;
+use super::service::service_lots;
 use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
 };
@@ -350,6 +351,37 @@ fn graphs_of(rig: &mut Rig, track: TrackId, mode: Option<AuthorityCheck>) -> Com
     }
     let step = StepTemplate::ordinary().assemble(&target, &[core(&SECOND)]);
     track_graphs(rig, step, mode)
+}
+
+#[test]
+fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
+    within(|| {
+        let (mut rig, mut facade, _) = main_rig();
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (track, _) =
+            add_served_track(&mut rig, "l3b.mode_retry", &[core(&SECOND)], false, service);
+        let start = rig.conductor.time();
+        for step in 0..3 {
+            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        // The world held bound: the lot that brings the graphs of the mode is refused it.
+        let _held = match rig.home_lot(track).world.storage_binding() {
+            Ok(binding) => binding,
+            Err(error) => panic!("a binding of the storage: {error}"),
+        };
+        let graphs = graphs_of(&mut rig, track, Some(AuthorityCheck::Remote));
+        facade.graphs = Some((track, graphs));
+        let at = Nanos(start.0 + 3 * STEP_120);
+        let before = service_lots(&rig, track);
+        // That lot, and no other at the same instant, however many cycles go by.
+        for _ in 0..4 {
+            settle_with(&mut rig, &mut facade, at);
+            assert_eq!(service_lots(&rig, track), before + 1);
+        }
+        // Its retry is due one step later: one lot then.
+        settle_with(&mut rig, &mut facade, Nanos(at.0 + STEP_120));
+        assert_eq!(service_lots(&rig, track), before + 2);
+    });
 }
 
 #[test]

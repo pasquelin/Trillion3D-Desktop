@@ -2700,7 +2700,15 @@ impl FrameConductor {
                 && self
                     .entry(track)
                     .is_some_and(|entry| entry.costs_seen != self.costs_measure);
-            let wants = costs_stale || self.track_lot(track).is_some_and(|lot| lot.wants_service);
+            // A lot of service that waits for a mode of authority, or for a graph of steps kept
+            // after a refused installation, goes again once its retry is due, as a lot refused
+            // does: never in a loop. One the facade asks for goes all the same.
+            let waiting = self.entry(track).is_some_and(|entry| {
+                (entry.mode_wait_said || entry.step_kept.is_some())
+                    && entry.retry_at.is_some_and(|retry| retry.holds(now))
+            });
+            let wants = costs_stale
+                || (!waiting && self.track_lot(track).is_some_and(|lot| lot.wants_service));
             let wanted = if is_main {
                 let due = self.service_due.is_some_and(|due| due <= now);
                 let asked = !demand.is_empty() || wants || due || self.returns_over_half_at_home();
