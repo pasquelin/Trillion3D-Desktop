@@ -4,8 +4,8 @@
 //! **The adapters** ([`adapters`]) are read off the image: their name, their identity, their
 //! memory, their family, whether they take Metal 4, and their verdict against the floor
 //! (DEC-241: the family Apple7 at least, and the systems that have residency sets, macOS 15,
-//! iOS and iPadOS 18). A device below the floor is refused by name, never opened. tvOS and
-//! visionOS have no floor decided: their opening is refused by its name, before any native call.
+//! iOS and iPadOS 18, tvOS 18, visionOS 2). A device below the floor, or on a system below its
+//! version, is refused by name, never opened.
 //!
 //! **The opening** ([`open`]) makes the device's queues of the chosen path, one shared event
 //! per queue, the residency set set on every queue, the table of the native objects, the epochs,
@@ -79,10 +79,11 @@ enum AppleSystem {
 }
 
 /// Fixed (standard): the first version of each system that has residency sets, the floor of the
-/// systems (DEC-241, question 5 of §13.4; `docs/design/gpu.md` §9; fiche `MTLResidencySet`, read
-/// on 2026-11-27): macOS 15, iOS and iPadOS 18. tvOS and visionOS have no floor decided: they are
-/// not in this table (question 10 of §13.4).
-const APPLE_SYSTEM_FLOOR: [(AppleSystem, NSOperatingSystemVersion); 2] = [
+/// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; fiche
+/// `MTLResidencySet`, read on 2026-11-27 and 2026-11-29): macOS 15, iOS and iPadOS 18, tvOS 18,
+/// visionOS 2. One entry per system, in the order of [`AppleSystem`] (checked when the crate
+/// compiles), read by [`system_floor`].
+const APPLE_SYSTEM_FLOOR: [(AppleSystem, NSOperatingSystemVersion); 4] = [
     (
         AppleSystem::MacOs,
         NSOperatingSystemVersion {
@@ -99,7 +100,45 @@ const APPLE_SYSTEM_FLOOR: [(AppleSystem, NSOperatingSystemVersion); 2] = [
             patchVersion: 0,
         },
     ),
+    (
+        AppleSystem::TvOs,
+        NSOperatingSystemVersion {
+            majorVersion: 18,
+            minorVersion: 0,
+            patchVersion: 0,
+        },
+    ),
+    (
+        AppleSystem::VisionOs,
+        NSOperatingSystemVersion {
+            majorVersion: 2,
+            minorVersion: 0,
+            patchVersion: 0,
+        },
+    ),
 ];
+
+// Each entry of the floor names its system, in the order `system_floor` reads them.
+const _: () = assert!(matches!(
+    APPLE_SYSTEM_FLOOR,
+    [
+        (AppleSystem::MacOs, _),
+        (AppleSystem::Ios, _),
+        (AppleSystem::TvOs, _),
+        (AppleSystem::VisionOs, _)
+    ]
+));
+
+/// The floor of `system`: a match on the system, which misses none.
+fn system_floor(system: AppleSystem) -> NSOperatingSystemVersion {
+    let [(_, macos), (_, ios), (_, tvos), (_, visionos)] = APPLE_SYSTEM_FLOOR;
+    match system {
+        AppleSystem::MacOs => macos,
+        AppleSystem::Ios => ios,
+        AppleSystem::TvOs => tvos,
+        AppleSystem::VisionOs => visionos,
+    }
+}
 
 /// The system the crate is built for.
 const THIS_SYSTEM: AppleSystem = if cfg!(target_os = "tvos") {
@@ -112,18 +151,12 @@ const THIS_SYSTEM: AppleSystem = if cfg!(target_os = "tvos") {
     AppleSystem::MacOs
 };
 
-/// What the floor says of a system and its version (P2): it meets it, it is below, or no floor is
-/// decided for it. Decided from the system and the version alone, so that it is tried on any
-/// machine.
+/// What the floor says of a system and its version (P2): it meets it, or it is below. Decided from
+/// the system and the version alone, so that it is tried on any machine.
 fn system_verdict(system: AppleSystem, running: NSOperatingSystemVersion) -> FloorVerdict {
-    let Some((_, floor)) = APPLE_SYSTEM_FLOOR
-        .iter()
-        .find(|(named, _)| *named == system)
-    else {
-        return FloorVerdict::Undecided;
-    };
+    let floor = system_floor(system);
     let version = |v: &NSOperatingSystemVersion| (v.majorVersion, v.minorVersion, v.patchVersion);
-    if version(&running) >= version(floor) {
+    if version(&running) >= version(&floor) {
         FloorVerdict::Meets
     } else {
         FloorVerdict::Below {
@@ -172,9 +205,6 @@ pub enum FloorVerdict {
         /// The name of what is missing.
         missing: &'static str,
     },
-    /// The system has no floor decided (tvOS, visionOS: question 10 of §13.4): the opening is
-    /// refused by its name (`gpu.system_floor_undecided`).
-    Undecided,
 }
 
 /// An adapter, as read off the image (F1).
@@ -231,12 +261,11 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) ->
         .find(|(native, _)| device.supportsFamily(*native))
         .map(|(_, family)| *family)
         .filter(|family| *family >= APPLE_FAMILY_FLOOR);
-    let floor = match (family, system) {
-        (_, FloorVerdict::Undecided) => FloorVerdict::Undecided,
-        (None, _) => FloorVerdict::Below {
+    let floor = match family {
+        None => FloorVerdict::Below {
             missing: "gpu.family.apple7",
         },
-        (Some(_), verdict) => verdict,
+        Some(_) => system,
     };
     AdapterInfo {
         registry_id: device.registryID(),
@@ -311,11 +340,7 @@ pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeE
 }
 
 fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
-    // Before any native call: a system without a floor decided is refused by its name (P2).
     let system = this_system();
-    if system == FloorVerdict::Undecided {
-        return Err(BridgeError::SystemFloorUndecided);
-    }
     let device = MTLCopyAllDevices()
         .iter()
         .find(|device| device.registryID() == adapter)
@@ -1111,38 +1136,37 @@ mod tests {
             .must()
     }
 
-    /// `undecided_apple_system_is_refused_by_name` (P2): the decision, from the system and its
-    /// version alone, tried on any machine: tvOS and visionOS have no floor and are said so;
-    /// macOS 15 and iOS 18 meet it, older versions are below; on the machine, the adapters say
-    /// the verdict of the running system.
+    /// `apple_system_below_its_floor_is_refused_by_name` (P2): the decision, from the system and
+    /// its version alone, tried on any machine: each of the four systems meets the floor at its
+    /// version (macOS 15, iOS 18, tvOS 18, visionOS 2) and is below it, by its version, at the
+    /// version before; below, the opening is refused by `gpu.adapter_below_floor`.
     #[test]
-    fn undecided_apple_system_is_refused_by_name() {
+    fn apple_system_below_its_floor_is_refused_by_name() {
         let version = |major| NSOperatingSystemVersion {
             majorVersion: major,
             minorVersion: 0,
             patchVersion: 0,
         };
-        for system in [AppleSystem::TvOs, AppleSystem::VisionOs] {
-            assert_eq!(system_verdict(system, version(99)), FloorVerdict::Undecided);
+        for (system, floor, before) in [
+            (AppleSystem::MacOs, 15, 14),
+            (AppleSystem::Ios, 18, 17),
+            (AppleSystem::TvOs, 18, 17),
+            (AppleSystem::VisionOs, 2, 1),
+        ] {
+            assert_eq!(
+                system_verdict(system, version(floor)),
+                FloorVerdict::Meets,
+                "{system:?}"
+            );
+            assert_eq!(
+                system_verdict(system, version(before)),
+                FloorVerdict::Below {
+                    missing: "system.version"
+                },
+                "{system:?}"
+            );
         }
-        assert_eq!(
-            system_verdict(AppleSystem::MacOs, version(15)),
-            FloorVerdict::Meets
-        );
-        assert_eq!(
-            system_verdict(AppleSystem::Ios, version(18)),
-            FloorVerdict::Meets
-        );
-        for (system, below) in [(AppleSystem::MacOs, 14), (AppleSystem::Ios, 17)] {
-            assert!(matches!(
-                system_verdict(system, version(below)),
-                FloorVerdict::Below { .. }
-            ));
-        }
-        assert_eq!(
-            BridgeError::SystemFloorUndecided.code(),
-            "gpu.system_floor_undecided"
-        );
+        assert_eq!(BridgeError::BelowFloor.code(), "gpu.adapter_below_floor");
     }
 
     /// The largest side of a 2D texture is the value of the highest family of the table the

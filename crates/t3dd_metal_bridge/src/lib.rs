@@ -313,9 +313,6 @@ pub enum BridgeError {
     AdapterNotFound,
     /// The adapter or the system is below the floor (`gpu.adapter_below_floor`).
     BelowFloor,
-    /// The system has no floor decided, tvOS and visionOS (`gpu.system_floor_undecided`,
-    /// question 10 of §13.4).
-    SystemFloorUndecided,
     /// The path asked is not taken by the adapter (`gpu.path_blocked`).
     PathBlocked,
     /// Metal refused to make the object: it gave none (`gpu.native_refused`).
@@ -385,7 +382,6 @@ impl BridgeError {
             Self::WaitNotSubmitted => "gpu.wait_not_submitted",
             Self::AdapterNotFound => "gpu.adapter_not_found",
             Self::BelowFloor => "gpu.adapter_below_floor",
-            Self::SystemFloorUndecided => "gpu.system_floor_undecided",
             Self::PathBlocked => "gpu.path_blocked",
             Self::NativeRefused => "gpu.native_refused",
             Self::OutOfBounds => "gpu.out_of_bounds",
