@@ -171,13 +171,14 @@ fn born_track_has_its_graphs_before_step_0() {
         // Born paused: it waits for its first step until it is resumed, then plays on the
         // graphs installed when it was added.
         let start = rig.conductor.time();
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            assert!(matches!(
-                sim.state,
-                t3dd_frame::track::TrackState::Paused { .. }
-            ));
-            sim.resume(start);
-        }
+        let Some(sim) = rig.conductor.tracks_mut().get_mut(track) else {
+            panic!("the track born");
+        };
+        assert!(matches!(
+            sim.state,
+            t3dd_frame::track::TrackState::Paused { .. }
+        ));
+        sim.resume(start);
         for step in 0..3 {
             rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
         }

@@ -1049,7 +1049,9 @@ fn a_clock_setting_change_wakes_the_track_first() {
         }
         play(&mut rig, start, 0..STEPS_TO_SLEEP);
         let state = |rig: &Rig| rig.conductor.tracks().get(track).map(|sim| sim.state);
-        assert!(matches!(state(&rig), Some(TrackState::Asleep { .. })));
+        let Some(TrackState::Asleep { since, .. }) = state(&rig) else {
+            panic!("the track asleep");
+        };
         let slept = rig.conductor.tracks().get(track).map(|sim| sim.clock);
         // Much later, the lot of service of the main track hands the value that waits: the
         // conductor follows the settings of the clock of the track, which set its speed back.
@@ -1068,14 +1070,15 @@ fn a_clock_setting_change_wakes_the_track_first() {
             .take_while(|&tick| slept.due_at(tick) <= later)
             .last()
             .map_or(0, |tick| tick.0);
+        // At the same instant, the step it was woken at is played: the steps before it were
+        // slept, none skipped nor played twice.
+        rig.settle(later);
         let next = rig
             .conductor
             .tracks()
             .get(track)
             .map(|sim| sim.clock.next_tick().0);
-        assert!(
-            next.is_some_and(|next| next >= due && next <= due + 1),
-            "{next:?} {due}"
-        );
+        assert_eq!(next, Some(due + 1));
+        assert_eq!(rig.conductor.steps_slept(track), Some(due - since.0));
     });
 }

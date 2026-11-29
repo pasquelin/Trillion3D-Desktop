@@ -203,10 +203,15 @@ impl Bench {
     }
 }
 
-/// The tally of the world of `track`, at home.
+/// The digits of the tally of the world of `track`, at home.
 pub(crate) fn tally_of(rig: &mut Rig, track: TrackId) -> u64 {
+    tally_in(rig, track).digits
+}
+
+/// The tally of the world of `track`, at home.
+fn tally_in(rig: &mut Rig, track: TrackId) -> Tally {
     match rig.home_lot(track).world.resource::<Tally>() {
-        Ok(tally) => tally.digits,
+        Ok(tally) => *tally,
         Err(error) => panic!("the tally: {error}"),
     }
 }
@@ -238,9 +243,10 @@ fn played(registry: &Registry, track: TrackId) -> Played {
 const ORDER_ROWS: u32 = 20_000;
 
 /// Three steps of a track whose three systems send at each step, without a constraint of order
-/// between them, one of them a digit per block of its rows, a surface calling one digit before
-/// steps 1 and 2: the tally and the calls recorded.
-fn order_on(workers: u32) -> (u64, Played) {
+/// between them, one of them a value of its own per block of its rows, a surface calling one
+/// digit before steps 1 and 2: the tally, its fold of every value in its order, and the calls
+/// recorded.
+fn order_on(workers: u32) -> (Tally, Played) {
     let mut bench = Bench::new(workers);
     let systems = [core(&SEND), core(&SEND_TOO), core(&SEND_BY_BLOCKS)];
     let world = tally_world_of(ORDER_ROWS);
@@ -250,14 +256,18 @@ fn order_on(workers: u32) -> (u64, Played) {
     bench.step();
     bench.call(track, "tally.digit.add", r#"{"digit": 4}"#);
     bench.step();
-    (bench.tally(track), played(&bench.registry, track))
+    (
+        tally_in(&mut bench.rig, track),
+        played(&bench.registry, track),
+    )
 }
 
 #[test]
 fn system_commands_order_is_total() {
     let one = within(|| order_on(1));
     let four = within(|| order_on(4));
-    // The same calls in the same order, whatever the workers and whichever of them sent.
+    // The same calls in the same order, whatever the workers and whichever of them sent: the
+    // same values, each block's its own, folded in the same order.
     assert_eq!(one, four);
     let (_, played) = one;
     let system = CallOrigin::System as u8;

@@ -21,18 +21,29 @@ use t3dd_settings::{SettingValue, Settings};
 use super::commands::commands_of;
 use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep};
 
-/// The digits a call appends, in the order they came: the order of a few calls is read in it;
-/// a long run of calls wraps around.
+/// The digits a call appends, in the order they came: the order of a few calls is read in its
+/// digits, which a long run of calls wraps around; the order of a long run in its fold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
     /// The digits, the first one highest.
     pub digits: u64,
+    /// Every value appended, folded in its order by an odd factor: no value is lost however
+    /// many came after it, and two values that change places change it.
+    pub order: u64,
 }
 
+/// Fixed (structure): the factor of the fold of a tally, odd so that the fold never forgets a
+/// value: the golden ratio of 64 bits.
+const ORDER_FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+
 impl Tally {
-    /// Appends `digit`, wrapping around past the digits a tally holds.
+    /// Appends `digit`, wrapping around past the digits a tally holds, and folds it.
     pub fn append(&mut self, digit: u32) {
         self.digits = self.digits.wrapping_mul(10).wrapping_add(u64::from(digit));
+        self.order = self
+            .order
+            .wrapping_mul(ORDER_FACTOR)
+            .wrapping_add(u64::from(digit));
     }
 }
 
@@ -179,9 +190,6 @@ pub static TALLY_TYPES: ComponentSet = component_set!(tally: Row);
 /// The digit `tally.send_too` sends at each step.
 pub const SENT_TOO: u32 = 3;
 
-/// The digits a block of rows may send: the place of the block, in this base.
-const BLOCK_DIGITS: u32 = 10;
-
 /// Sends one digit at each step, with no constraint of order with `tally.send`.
 #[system(module = "tally", always)]
 pub fn send_too(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
@@ -189,9 +197,9 @@ pub fn send_too(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Sends one digit for each block of rows it walks, the place of the block (its first row over
-/// its length, in `BLOCK_DIGITS`): its tasks run on several participants, and an order of
-/// blocks other than theirs changes the tally.
+/// Sends one value for each block of rows it walks, the place of the block (its first row over
+/// its length), its own: its tasks run on several participants, and an order of blocks other
+/// than theirs changes the fold of the tally.
 #[system(module = "tally", always)]
 pub fn send_by_blocks(
     mut rows: Query<'_, &Row>,
@@ -200,9 +208,7 @@ pub fn send_by_blocks(
     rows.for_each_chunk(|view| {
         let len = u32::try_from(view.len()).unwrap_or(u32::MAX).max(1);
         let first = view.split().first().map_or(0, |row| row.value);
-        deferred.send::<calls::AddDigitCommand>(DigitArgs {
-            digit: first / len % BLOCK_DIGITS,
-        });
+        deferred.send::<calls::AddDigitCommand>(DigitArgs { digit: first / len });
     })
 }
 

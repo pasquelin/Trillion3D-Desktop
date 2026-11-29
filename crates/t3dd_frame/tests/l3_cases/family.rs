@@ -1,6 +1,5 @@
-//! The families of systems with a cadence and a budget (`docs/design/frame.md` §3.16 point 9,
-//! amendment 10 point 36, amendment 12 points 66, 67 and 70 (c), (f)): one step in n spread
-//! entity by entity, n passes per step in their order and read from the module's setting, the
+//! The families of systems with a cadence and a budget (`docs/design/frame.md` §3.16): one step
+//! in n spread entity by entity, n passes per step in their order and read from the module's setting, the
 //! quota of the family shared among its nodes, its weight read at the boundary, a name taken
 //! twice refused.
 
@@ -359,16 +358,37 @@ fn family_duplicate_refused() {
     assert!(matches!(again, Err(error) if error.code == codes::FAMILY_DUPLICATE));
     assert_eq!(declared.iter().count(), 1);
     // A budget out of its bounds is refused, by its code; its two bounds are admitted.
-    for (name, budget, admitted) in [
-        ("trial_none", 0, false),
-        ("trial_least", *FAMILY_BUDGET_PERMILLE.start(), true),
-        ("trial_most", *FAMILY_BUDGET_PERMILLE.end(), true),
-        ("trial_past", FAMILY_BUDGET_PERMILLE.end() + 1, false),
+    // Each default made by hand, the expression that gives it as its text: no constant holds
+    // a value out of the bounds.
+    for (name, budget, text, admitted) in [
+        ("trial_none", 0, "0", false),
+        (
+            "trial_least",
+            *FAMILY_BUDGET_PERMILLE.start(),
+            "FAMILY_BUDGET_PERMILLE.start()",
+            true,
+        ),
+        (
+            "trial_most",
+            *FAMILY_BUDGET_PERMILLE.end(),
+            "FAMILY_BUDGET_PERMILLE.end()",
+            true,
+        ),
+        (
+            "trial_past",
+            FAMILY_BUDGET_PERMILLE.end() + 1,
+            "FAMILY_BUDGET_PERMILLE.end() + 1",
+            false,
+        ),
     ] {
         let declared_now = declared.declare(SystemFamily {
             name: key(name),
             cadence: FamilyCadence::EveryStep,
-            default_budget: t3dd_settings::key_default!(t3dd_base::ModuleName("trial"), budget),
+            default_budget: t3dd_settings::KeyDefault {
+                value: t3dd_settings::SettingType::to_value(&budget),
+                module: t3dd_base::ModuleName("trial"),
+                text,
+            },
             passes: None,
         });
         match declared_now {

@@ -149,9 +149,10 @@ pub(crate) fn served(
 /// Pauses `track` at the time of the conductor.
 pub(crate) fn pause(rig: &mut Rig, track: TrackId) {
     let now = rig.conductor.time();
-    if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-        let _ = sim.pause(now);
-    }
+    let Some(sim) = rig.conductor.tracks_mut().get_mut(track) else {
+        panic!("the track {} to pause", track.to_raw());
+    };
+    let _ = sim.pause(now);
 }
 
 #[test]
@@ -170,21 +171,22 @@ fn fanout_gets_the_dated_step() {
         play(&mut rig, start, 0..3);
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + 2 * STEP_120));
-        let told = locked(&TOLD).clone();
-        let of_other: Vec<TickIndex> = told
+        let told: Vec<(u64, TickIndex)> = locked(&TOLD)
             .iter()
             .filter(|(track, ..)| *track == other)
-            .map(|&(_, _, at)| at)
+            .map(|&(_, version, at)| (version, at))
             .collect();
-        assert_eq!(of_other, vec![TickIndex(3)]);
+        assert_eq!(
+            told.iter().map(|&(_, at)| at).collect::<Vec<_>>(),
+            [TickIndex(3)]
+        );
         // The step it was told is the step the buffer waits for in the mailbox of the track.
         let waiting = rig
             .conductor
             .track_lot(other)
             .and_then(|lot| lot.mailbox.pop())
             .map(|(delta, at)| (delta.version(), at));
-        let version = told.first().map(|&(_, version, _)| version);
-        assert_eq!(waiting, version.map(|version| (version, TickIndex(3))));
+        assert_eq!(waiting, told.first().copied());
     });
 }
 
