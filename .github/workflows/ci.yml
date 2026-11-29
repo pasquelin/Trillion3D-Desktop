@@ -193,6 +193,30 @@ jobs:
           # the invariant time-stamp counter the profiler client checks at start-up.
           TRACY_NO_INVARIANT_CHECK: "1"
 
+  # The tests of each crate that reads a numeric build setting, every one of its build
+  # settings at the least value it admits, then at the most (`dev.build_settings.check`): the
+  # other jobs compile each build setting at its default only. A job of its own: it builds
+  # those crates, and what their tests take, twice more, in a build directory of its own.
+  build-settings:
+    name: Build settings at their bounds (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - name: Build settings at their bounds
+        run: tools/check.sh build-settings
+        env:
+          # The tests run with every feature permitted on the system on, the profiler client
+          # among them: as for the tests with every feature, the virtual machines of GitHub may
+          # hide the invariant time-stamp counter it checks at start-up.
+          TRACY_NO_INVARIANT_CHECK: "1"
+
   # The targets the machines of the jobs above do not run: the crates of the foundation
   # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates marked
   # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets

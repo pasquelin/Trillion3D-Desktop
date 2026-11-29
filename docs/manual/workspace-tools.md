@@ -18,6 +18,7 @@ of the workspace in one go.
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
 | `dev.hardcoded.check` | check that the code of the engine holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
+| `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
 | `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
@@ -1163,6 +1164,47 @@ ten runs of the step leave nothing on the disk, and an interruption stops the sc
 other step. A report to keep is written by a call by hand, in the folder of
 `dev.settings_coverage.report_dir`.
 
+## Check the build settings at their bounds: `dev.build_settings.check`
+
+```
+cargo xtask call dev.build_settings.check
+```
+
+A numeric build setting is fixed when a crate compiles: its variable of the build,
+`T3DD_` and its key in capitals, each dot an underscore (`T3DD_SCENE_QUERY_ANCESTOR_WINDOW`
+for `scene.query.ancestor_window`), gives its value, or its default when it is not set. Besides
+a whole number, the variable takes two words: `least`, the least value the setting admits, and
+`most`, the most. The crate resolves them when it compiles, and a build reads the bound as it
+would read the number: it costs nothing when the program runs. Any other text that is not a whole
+number stops the compilation, the key, the variable, the bounds and the two words in the
+message.
+
+```
+T3DD_SCENE_QUERY_ANCESTOR_WINDOW=most cargo test --package t3dd_scene
+```
+
+The ordinary steps compile every build setting at its default. This command plays the tests
+of each crate that reads one at both bounds. It reads the calls of `build_setting!` under the
+paths of `dev.hardcoded.paths`, as `dev.hardcoded.check` reads them, and, for each, the key,
+the variable, and the crate: the member of the workspace whose folder holds the file. The list
+is never written in the tool. Then, crate by crate, in the order of their names, it runs `cargo
+test --locked --no-fail-fast --package <crate>`, every feature of the crate permitted on this
+system on (as `dev.features.list` gives them), every variable of the crate set to `least`, then
+the same with every variable set to `most`. What Cargo and the tests say goes to standard error
+as it comes; a line `-- <crate> with <variables> at <bound>` announces each run, and a line
+`<crate> at <bound>: passed` (or `FAILED`, with the tests that failed) ends it. The builds go to
+`target/build-settings`, so that the build of the workspace is not compiled again afterwards.
+
+The result lists each crate (`package`), its `variables`, and one entry per bound in `runs`: the
+`bound`, whether its tests built and `passed`, and the `failed_tests`, by the names the test
+harness gives them. The command fails (`dev.build_settings.tests_failed`, status `1`) when the
+tests of a crate fail or do not build at a bound; its message names each crate, the bound and
+the tests that failed, or says that the build failed when no test did. A test that fails at a
+bound but passes at the default supposes the default: the crate that holds it must hold at
+either bound. The command fails with `dev.build_settings.check_failed` when the declarations or
+the workspace cannot be read, or when a build setting is declared outside every member of the
+workspace: no test would read it. The step `build-settings` of `tools/check.sh` is its call.
+
 ## Check a graph without options: `dev.bare_graph.check`
 
 ```
@@ -1475,7 +1517,7 @@ tools/check.sh --cargo-deny-install
 
 ### Steps that run only when named
 
-Seven steps are left out of a plain run:
+Eight steps are left out of a plain run:
 
 | Step | What it checks | Why it is left out |
 |------|----------------|--------------------|
@@ -1486,6 +1528,7 @@ Seven steps are left out of a plain run:
 | `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded (`dev.ignored_test.run`) | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 | `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
+| `build-settings` | the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most: `cargo xtask call dev.build_settings.check` | it builds those crates, and what their tests take, twice more, in a build directory of its own; the CI runs it in a job of its own |
 
 `build-time-tool` runs `dev.build_time.measure` once for each measure, with one trial. Its
 results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes the
@@ -1502,6 +1545,7 @@ tools/check.sh fmt clippy
 tools/check.sh advisories
 tools/check.sh build-time-tool
 tools/check.sh bench
+tools/check.sh build-settings
 tools/check.sh --help
 ```
 
@@ -1517,6 +1561,7 @@ runs on a push to `main` and on a pull request.
 | `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
 | `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `hardcoded`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
+| `build-settings` | macOS, Linux and Windows, in a job of its own |
 
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does

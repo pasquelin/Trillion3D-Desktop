@@ -17,6 +17,9 @@
 #   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
 #     that bound a duration of real time, played on a machine at rest (frame.md amendment 9,
 #     point 34); a loaded machine would fail them for no fault of the code;
+#   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
+#     crates that read a numeric build setting twice more, with what their tests take, in a
+#     build directory of its own;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines. A step that is
 # not a command of Cargo is a call of a command of the tooling, `cargo xtask call dev.<name>`
@@ -67,7 +70,9 @@ default_steps="fmt clippy clippy-all-features test test-all-features settings-no
 # `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C
 # compiler of the Android kit (see the head of this file). `profiler-capture` needs the
 # capture tools of Tracy on the PATH. `frame-realtime` needs a machine at rest.
-on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime"
+# `build-settings` builds the crates that read a numeric build setting twice more, at either
+# bound.
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime build-settings"
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -338,6 +343,9 @@ step() {
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"
             set -- cargo xtask call dev.bench.check ;;
+        build-settings)
+            description="the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most"
+            set -- cargo xtask call dev.build_settings.check ;;
         *)
             return 3 ;;
     esac
