@@ -2663,6 +2663,15 @@ Ce que la conformité courte de `levee-tooling` fait dire à ce design (« confo
 5. **Retouches** : la sonde de `bench/prep-commandes-common` refuse une valeur fausse de sa variable au lieu de la taire ; la branche que rien n'atteint dans `bench/shared/src/lib.rs` est retirée ; la borne basse de `dev.conformity.files_per_batch` s'écrit une fois ; le manuel dit ce que `dev.hardcoded.check` lit aujourd'hui, et ne recopie aucune borne hors de la table que le test compare ; plus aucun nom de lot ni numéro d'amendement dans les commentaires neufs.
 6. **Le facteur de la règle du bruit est un réglage** (DEC-236 : un choix du projet n'est ni une loi des maths, ni un format, ni une norme, ni une structure ; la sorte `standard` ne lui allait pas) : `dev.bench.noise_iqr_permille` (entier, en millièmes, comme ses voisins du côté machine ; défaut 2 000, soit deux fois l'écart interquartile, la valeur d'aujourd'hui ; au moins 1 ; variable `T3DD_BENCH_NOISE_IQR_PERMILLE`), lu une fois par processus ; la constante publique devient une fonction, que le seuil, les textes de la règle et les bancs qui redisent la règle avec leurs mots appellent (ces seules lignes des bancs sont au lot) ; chaque résultat publie déjà la règle avec son facteur, donc un rapport dit toujours par quelle valeur ses verdicts sont lus. Aux valeurs par défaut aucun verdict ne change. `ONE_STEP_FACTOR` reste fixe : c'est le milieu entre un pas d'horloge et deux.
 
+### Amendement 24 (2026-11-29, validé par DEC-233)
+
+Ce que les retouches de `levee-tooling` ont compté (`6b599a24`). Lots : `levee-tooling`, `levee-exemples`.
+
+1. **Le défaut final de `dev.hardcoded.paths`** : `crates/*/src`, `xtask/src`, `tools/*/src`, `bench/shared/src` (zéro refus) ; les tables du §15.12 et de `reglages.md` §9 le prennent à la fusion du lot.
+2. **Les exemples** : le contrôle trouve dix refus dans `examples/p0-profilage/src/main.rs` : cinq se lèvent par une phrase, cinq demandent un choix (une pause de 10 ms à passer en option du programme ; quatre défauts de la ligne de commande à déclarer). Le lot `levee-exemples` (neuf) les lève et ajoute `examples/*/src` au défaut : un exemple est un modèle que les auteurs de jeux recopient, il tient la règle n°4 comme le moteur. Tout exemple fusionné ensuite (`examples/p1-settings-host`, `examples/p1-simulation`) passe le contrôle avec ce chemin avant sa fusion.
+3. **Les bancs** : 788 refus dans les sources de seize bancs (`bench/*/src` ; aucun dans `bench/shared`), et 1 034 de plus dans leurs sous-projets (`bench/*/*/src`). Les lever est une question posée au mainteneur ; d'ici sa réponse ils restent hors du défaut, et le manuel le dit.
+4. **À juger par la relecture du lot** : le test qui compare le manuel au code admet la ligne de famille `dev.bench.*` pour tout réglage de la famille ; retirer du manuel la ligne d'un réglage neuf ne le fait pas échouer.
+
 
 
 ## 16. Validation
