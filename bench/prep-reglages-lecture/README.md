@@ -232,7 +232,7 @@ arrête le lancement avant le moindre build (sortie 2). Ceux de la partie « mac
 | `T3DD_PREP_REGLAGES_LECTURE_ROUNDS` | 5 | tours entre lesquels les passes gardées se partagent ; pas plus que les passes |
 | `T3DD_PREP_REGLAGES_LECTURE_SERIES_LIMIT_S` | 60 | passé ce temps de passes gardées, une série ne lance plus de passe (partagé entre les tours) |
 | `T3DD_PREP_REGLAGES_LECTURE_SEED` | 20261118 | graine des colonnes et de l'ordre des séries |
-| `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES` | 1000 (`DEFAULT_CLOCK_STEP_CHANGES`) | changements de l'horloge lus pour son pas |
+| `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES` | la valeur de `T3DD_BENCH_CLOCK_STEP_CHANGES` (1000 par défaut) | changements de l'horloge lus pour son pas ; de 1 à 1000000, les bornes du réglage commun : une valeur hors bornes est refusée au départ (statut 2), par son nom |
 
 Le résultat écrit tous les réglages effectifs, ceux du banc (`bench_settings`) et ceux de la
 partie « machine » (`settings`), les niveaux de cœurs lus (`bench_settings.topology`) et les

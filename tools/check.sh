@@ -17,6 +17,9 @@
 #   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
 #     that bound a duration of real time, played on a machine at rest (frame.md amendment 9,
 #     point 34); a loaded machine would fail them for no fault of the code;
+#   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
+#     crates that read a numeric build setting twice more, with what their tests take, in a
+#     build directory of its own;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines. A step that is
 # not a command of Cargo is a call of a command of the tooling, `cargo xtask call dev.<name>`
@@ -56,18 +59,20 @@ export CARGO_BUILD_WARNINGS=deny
 # before its merge: none of them depends on data that changes without a commit.
 default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api hardcoded release"
 
-# Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
-# `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
-# head of this file). `advisories` reads live data, the advisory database and the
-# registry, through the network: an advisory published on an unrelated dependency, or a
-# tree without network, would block a lot. `build-time-tool` builds a copy of the
-# workspace three times and holds the machine. `bench` checks the projects of bench/,
+# Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
+# `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
+# in the CI (see the head of this file). `advisories` reads live data, the advisory
+# database and the registry, through the network: an advisory published on an unrelated
+# dependency, or a tree without network, would block a lot. `build-time-tool` builds a
+# copy of the workspace three times and holds the machine. `bench` checks the projects of bench/,
 # outside the workspace (`dev.bench.check`); the loops of prep-maths read the maths
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
 # `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C
 # compiler of the Android kit (see the head of this file). `profiler-capture` needs the
 # capture tools of Tracy on the PATH. `frame-realtime` needs a machine at rest.
-on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime"
+# `build-settings` builds the crates that read a numeric build setting twice more, at either
+# bound.
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime build-settings"
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -302,7 +307,7 @@ step() {
         hardcoded)
             # Blocking from its entry (DEC-108, DEC-224): no argument, so the values of the
             # project, versioned and reviewed (docs/design/workspace.md §15.4).
-            description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths, the tests left out"
+            description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths (the engine, the tooling, the machine side of the benches), the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
             description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the games checked by the tool t3dd once a game and the tool exist, the constants of settings joined; no report written, the result holding what it holds"
@@ -338,6 +343,9 @@ step() {
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"
             set -- cargo xtask call dev.bench.check ;;
+        build-settings)
+            description="the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most"
+            set -- cargo xtask call dev.build_settings.check ;;
         *)
             return 3 ;;
     esac

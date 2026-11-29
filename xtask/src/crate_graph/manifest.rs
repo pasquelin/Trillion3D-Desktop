@@ -164,6 +164,33 @@ pub struct Package {
     pub malformed: Vec<Malformed>,
 }
 
+/// The folders of the members of a workspace, relative to its root, deepest first: a file
+/// belongs to the deepest member whose folder holds it ([`MemberFolders::member_of`]).
+pub struct MemberFolders<'a>(Vec<(PathBuf, &'a str)>);
+
+impl<'a> MemberFolders<'a> {
+    /// The folders of `members`, relative to `root`; a member outside it holds no file of it.
+    pub fn of(root: &Path, members: &'a [Package]) -> Self {
+        let mut folders: Vec<(PathBuf, &str)> = members
+            .iter()
+            .filter_map(|member| {
+                let folder = member.manifest.parent()?.strip_prefix(root).ok()?;
+                Some((folder.to_path_buf(), member.name.as_str()))
+            })
+            .collect();
+        folders.sort_by_key(|(folder, _)| std::cmp::Reverse(folder.components().count()));
+        Self(folders)
+    }
+
+    /// The name of the member that holds `file`, relative to the root: the deepest one.
+    pub fn member_of(&self, file: &Path) -> Option<&'a str> {
+        self.0
+            .iter()
+            .find(|(folder, _)| file.starts_with(folder))
+            .map(|&(_, name)| name)
+    }
+}
+
 impl Package {
     /// Whether the package declares the kind `kind`.
     pub fn is_kind(&self, kind: &str) -> bool {
