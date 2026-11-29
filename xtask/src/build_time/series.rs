@@ -92,13 +92,18 @@ pub struct SeriesOptions {
     pub machine: Vec<(&'static str, String)>,
 }
 
-/// The settings of the machine side a series reads: all but the pause after the builds of a
-/// bench, which a series does not make (no build comes before its wait). Each is an argument of
-/// `dev.build_time.run_series`, named by its key.
+/// The settings of the machine side a series does not read: the pause after the builds of a
+/// bench, which a series does not make (no build comes before its wait), and the changes of the
+/// clock read for its step, which a series does not read.
+const NOT_READ_BY_A_SERIES: &[bench_runner::SettingName] =
+    &[bench_runner::COOLDOWN, bench_runner::CLOCK_STEP_CHANGES];
+
+/// The settings of the machine side a series reads: all but [`NOT_READ_BY_A_SERIES`]. Each is an
+/// argument of `dev.build_time.run_series`, named by its key.
 pub fn series_machine_settings() -> impl Iterator<Item = &'static bench_runner::SettingName> {
     bench_runner::SETTINGS
         .iter()
-        .filter(|setting| **setting != bench_runner::COOLDOWN)
+        .filter(|setting| !NOT_READ_BY_A_SERIES.contains(setting))
 }
 
 /// The setting of the machine side whose value is a list of names, written in a variable with
@@ -532,7 +537,9 @@ mod variables {
             !message.contains("T3DD_BENCH_COOLDOWN_SECONDS"),
             "{message}"
         );
-        assert!(refuse_bench_variables(&|name| name == bench_runner::COOLDOWN.variable).is_ok());
+        for left_alone in NOT_READ_BY_A_SERIES {
+            assert!(refuse_bench_variables(&|name| name == left_alone.variable).is_ok());
+        }
     }
 }
 

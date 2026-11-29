@@ -264,6 +264,12 @@ const LISTED_DEFAULT: u32 = machine_number(&bench_runner::LISTED);
 /// The default of `dev.bench.thermal_pressure_limit`, that of the machine side.
 const THERMAL_LIMIT_DEFAULT: u32 = machine_number(&bench_runner::THERMAL_LIMIT);
 
+/// The default of `dev.bench.same_level_percent`, that of the machine side.
+const SAME_LEVEL_DEFAULT: u32 = machine_number(&bench_runner::SAME_LEVEL);
+
+/// The default of `dev.bench.clock_step_changes`, that of the machine side.
+const CLOCK_STEP_CHANGES_DEFAULT: u32 = machine_number(&bench_runner::CLOCK_STEP_CHANGES);
+
 /// The bound `bound` of a setting of the machine side of the benches, in 32 bits: its width
 /// checked at compile time, so that the conversion never cuts it.
 const fn machine_bound(bound: u64) -> u32 {
@@ -282,6 +288,12 @@ const POLL_LEAST: u32 = machine_bound(bench_runner::LEAST_POLL_SECONDS);
 
 /// The most of `dev.bench.thermal_pressure_limit`, that of the machine side.
 const THERMAL_LIMIT_MOST: u32 = machine_bound(bench_runner::MOST_THERMAL_PRESSURE_LIMIT);
+
+/// The most of `dev.bench.same_level_percent`, that of the machine side.
+const SAME_LEVEL_MOST: u32 = machine_bound(bench_runner::MOST_SAME_LEVEL_PERCENT);
+
+/// The least of `dev.bench.clock_step_changes`, that of the machine side.
+const CLOCK_STEP_CHANGES_LEAST: u32 = machine_bound(bench_runner::LEAST_CLOCK_STEP_CHANGES);
 
 /// The least of `dev.bench.listed_processes`, that of the machine side.
 const LISTED_LEAST: u32 = machine_bound(bench_runner::LEAST_LISTED_PROCESSES);
@@ -345,6 +357,10 @@ pub fn machine_value(
         bench.listed_processes.to_string()
     } else if *setting == bench_runner::THERMAL_LIMIT {
         bench.thermal_pressure_limit.to_string()
+    } else if *setting == bench_runner::SAME_LEVEL {
+        bench.same_level_percent.to_string()
+    } else if *setting == bench_runner::CLOCK_STEP_CHANGES {
+        bench.clock_step_changes.to_string()
     } else {
         return Err(crate::error::Error::Failed {
             message: format!(
@@ -402,7 +418,9 @@ pub struct BenchSettings {
     pub poll_seconds: u32,
 
     /// The pause for the chip to cool after the builds of a bench, before the wait; read by
-    /// the benches of `bench-runner`, not by a series, which builds nothing before its wait.
+    /// the benches of `bench-runner` from the variable of the machine side,
+    /// `T3DD_BENCH_COOLDOWN_SECONDS` (no command of the tool runs a bench), never by a series,
+    /// which builds nothing before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
@@ -450,6 +468,25 @@ pub struct BenchSettings {
               origin = "standard: the levels of the thermal pressure the systems give, com.apple.system.thermalpressurelevel on macOS, the passive trip points of the thermal zones on Linux and Android (bench/shared/src/thermal.rs)",
               sources = "project, session", writer = author)]
     pub thermal_pressure_limit: u32,
+
+    /// How close, in percent, a value read for a core (its capacity, its highest frequency)
+    /// must be to the greatest of a level to be of that level, where the system gives a value
+    /// for each core rather than its level (Linux, Android): the levels the rule of the load
+    /// limit reads.
+    #[reflect(range(0..=SAME_LEVEL_MOST), unit = "percent")]
+    #[setting(default = SAME_LEVEL_DEFAULT, machine = none,
+              origin = "reasoning: the favoured cores of a chip boost a few percent higher than their level, the levels of a hybrid chip differ by a fifth and over (bench/shared/src/load_limit.rs)",
+              sources = "project, session", writer = author)]
+    pub same_level_percent: u32,
+
+    /// The changes of the clock a bench reads for the step of its clock; read by the benches
+    /// from the variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`, in every process
+    /// of a run (no command of the tool runs a bench), never by a series, which reads no step.
+    #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=u32::MAX), unit = "count(changes)")]
+    #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
+              origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
+              sources = "project", writer = author)]
+    pub clock_step_changes: u32,
 }
 
 /// The settings of `dev.conformity.check`.
@@ -1049,6 +1086,12 @@ mod tests {
                 BenchSettings::THERMAL_PRESSURE_LIMIT,
                 0,
                 bench_runner::MOST_THERMAL_PRESSURE_LIMIT,
+            ),
+            (
+                bench_runner::SAME_LEVEL,
+                BenchSettings::SAME_LEVEL_PERCENT,
+                0,
+                bench_runner::MOST_SAME_LEVEL_PERCENT,
             ),
         ] {
             for value in [

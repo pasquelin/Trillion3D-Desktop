@@ -490,7 +490,7 @@ pub fn describe() -> Value {
         "counts_allocations": COUNTS_ALLOCATIONS,
         "target_arch": std::env::consts::ARCH,
         "target_features": features,
-        "clock_resolution_ns": bench_runner::clock_step_ns(bench_runner::DEFAULT_CLOCK_STEP_CHANGES),
+        "clock_resolution_ns": bench_runner::clock_step_changes().ok().and_then(bench_runner::clock_step_ns),
         "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
         "pid": std::process::id(),

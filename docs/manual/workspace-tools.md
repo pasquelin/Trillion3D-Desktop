@@ -122,7 +122,8 @@ format = "t3dd.settings.v1"
 | `dev.build_time.trials` | the timed builds of a measure | `5` | `1` to `4294967295` | project, session |
 | `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | `0` to `4294967295` | project |
 | `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
-| `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait; read by the benches, not by a series | `60` | `0` to `4294967295` | project |
+| `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait; read by the benches from the variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS` (no command of the tool runs a bench), not by a series | `60` | `0` to `4294967295` | project |
+| `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step; read by the benches from the variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`, in every process of a run, never by a series | `1000` | `1` to `4294967295` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
@@ -518,6 +519,7 @@ required. The arguments are those of the measure, plus these:
 | `tools` | programs that always stop a series: another bench | that of the setting `dev.bench.tools` |
 | `listed_processes` | busiest programs written in the conditions | that of the setting `dev.bench.listed_processes` |
 | `thermal_pressure_limit` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux and Android, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise; a zone counts only when a cooling device is bound to one of its passive points at least (a file `cdev<m>_trip_point` of the zone holds the number of the point), and it is then compared to its lowest passive point, bound or not (on ARM, the first passive point starts the power regulator of Linux and has no device bound to it; the next has one). A zone with no device bound to any of its passive points, as on the package zone of Intel processors, gives thresholds of alert and is left aside. A reading that fails (on macOS, or on Linux and Android when no temperature of such a zone reads) leaves the machine not at rest. On Windows and every other system, or on Linux and Android without such a zone, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | that of the setting `dev.bench.thermal_pressure_limit` |
+| `same_level_percent` | how close, in percent, a value read for a core (its capacity, its highest frequency) must be to the greatest of a level to be of that level, `0` to `100`, where the system gives a value for each core rather than its level (Linux, Android): the levels the rule of the load limit reads | that of the setting `dev.bench.same_level_percent` |
 
 These settings of the machine are the same as those of the benches (`dev.bench.<name>`),
 with the same defaults; a bench outside the workspace reads them from its `T3DD_BENCH_*`
@@ -540,7 +542,8 @@ What a series does, in order:
      arguments only. The message names the argument that replaces each one (`poll_seconds`
      for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
      `T3DD_BENCH_COOLDOWN_SECONDS`, the pause after the builds of a bench, which a series
-     does not make, is left alone.
+     does not make, and `T3DD_BENCH_CLOCK_STEP_CHANGES`, the changes of the clock a bench reads
+     for its step, which a series does not read, are left alone.
 2. It refuses (status `3`) a file of the series that exists already, and a results folder
    that git sees: the measure copies the tree as git sees it, and would copy the results.
 3. It takes the **lock of the machine**, shared by every bench: the file `t3dd-bench.flock`

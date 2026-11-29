@@ -48,6 +48,8 @@
 //! | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programs that stop a measure unless allowed |
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
+//! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, 0 to 100, where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
+//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`]), at least 1; read by the benches, in each process of a run ([`clock_step_changes`]), never by a series |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
@@ -63,12 +65,14 @@ mod thermal;
 mod variables;
 mod variant;
 
-pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
+pub use clock::{
+    DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns,
+};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
-    CoreLevels, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT,
-    load_limit_rule, machine_core_levels,
+    CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
+    MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
@@ -403,6 +407,23 @@ pub const THERMAL_LIMIT: SettingName = SettingName {
     default: MachineDefault::Whole(DEFAULT_THERMAL_PRESSURE_LIMIT),
 };
 
+/// How close, in percent, a value read for a core must be to the greatest of a level to be of
+/// that level, where the system gives a value for each core rather than its level
+/// ([`DEFAULT_SAME_LEVEL_PERCENT`] by default): the levels the load limit is derived from.
+pub const SAME_LEVEL: SettingName = SettingName {
+    variable: "T3DD_BENCH_SAME_LEVEL_PERCENT",
+    key: "same_level_percent",
+    default: MachineDefault::Whole(DEFAULT_SAME_LEVEL_PERCENT),
+};
+/// The changes of the clock a bench reads for the step of its clock ([`clock_step_ns`],
+/// [`DEFAULT_CLOCK_STEP_CHANGES`] by default): read by the benches, in every process of a run,
+/// never by a series, which reads no step.
+pub const CLOCK_STEP_CHANGES: SettingName = SettingName {
+    variable: "T3DD_BENCH_CLOCK_STEP_CHANGES",
+    key: "clock_step_changes",
+    default: MachineDefault::Whole(DEFAULT_CLOCK_STEP_CHANGES),
+};
+
 /// Every setting of the machine side.
 pub const SETTINGS: &[SettingName] = &[
     LOAD_LIMIT,
@@ -414,7 +435,21 @@ pub const SETTINGS: &[SettingName] = &[
     TOOLS,
     LISTED,
     THERMAL_LIMIT,
+    SAME_LEVEL,
+    CLOCK_STEP_CHANGES,
 ];
+
+/// The changes of the clock a bench reads for its step: the setting [`CLOCK_STEP_CHANGES`], from
+/// the variable the process inherits from its run, or its default. For a process a bench runs,
+/// which has no [`Context`]; a value its variable holds wrongly is said, never replaced.
+pub fn clock_step_changes() -> Result<u64, String> {
+    whole_setting(
+        CLOCK_STEP_CHANGES.variable,
+        DEFAULT_CLOCK_STEP_CHANGES,
+        LEAST_CLOCK_STEP_CHANGES,
+    )
+    .map_err(|stop| stop.message().to_owned())
+}
 
 /// The value of [`ALLOW_COMPILERS`] that allows them.
 pub const ALLOWED: &str = "1";
@@ -446,6 +481,8 @@ pub struct MachineSettings {
     tools: Vec<String>,
     listed: usize,
     thermal_limit: u64,
+    same_level: u64,
+    clock_step_changes: u64,
 }
 
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
@@ -536,7 +573,7 @@ impl MachineSettings {
     }
 
     /// [`MachineSettings::read`], the levels of cores read by `levels` when they are needed.
-    fn read_on(lookup: Lookup, levels: &dyn Fn() -> CoreLevels) -> Result<Self, Stop> {
+    fn read_on(lookup: Lookup, levels: &dyn Fn(u64) -> CoreLevels) -> Result<Self, Stop> {
         let whole_of = |setting: SettingName, least: u64| -> Result<u64, Stop> {
             let default = match setting.default {
                 MachineDefault::Whole(value) => value,
@@ -562,11 +599,18 @@ impl MachineSettings {
                 )));
             }
         };
+        let same_level = at_most(
+            SAME_LEVEL,
+            whole_of(SAME_LEVEL, 0)?,
+            MOST_SAME_LEVEL_PERCENT,
+        )?;
         Ok(MachineSettings {
             levels: match load_limit {
-                LoadLimit::Derived => levels(),
+                LoadLimit::Derived => levels(same_level),
                 LoadLimit::Given(_) => CoreLevels::default(),
             },
+            same_level,
+            clock_step_changes: whole_of(CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES)?,
             load_limit,
             wait_limit: whole_of(WAIT_LIMIT, 0)?,
             poll: whole_of(POLL, LEAST_POLL_SECONDS)?,
@@ -607,6 +651,8 @@ impl MachineSettings {
                 TOOLS => self.tools.join(LIST_SEPARATOR),
                 LISTED => self.listed.to_string(),
                 THERMAL_LIMIT => self.thermal_limit.to_string(),
+                SAME_LEVEL => self.same_level.to_string(),
+                CLOCK_STEP_CHANGES => self.clock_step_changes.to_string(),
                 // Every setting is named above; a test reads each one back.
                 other => other.default.written(),
             }
@@ -632,6 +678,11 @@ impl MachineSettings {
         self.cooldown
     }
 
+    /// The changes of the clock a bench reads for its step ([`clock_step_ns`]).
+    pub fn clock_step_changes(&self) -> u64 {
+        self.clock_step_changes
+    }
+
     /// The settings as a result writes them: the load limit in force, and how it came.
     pub fn to_json(&self) -> Value {
         json!({
@@ -649,6 +700,8 @@ impl MachineSettings {
             "tools": self.tools,
             "listed_processes": self.listed,
             "thermal_pressure_limit": self.thermal_limit,
+            "same_level_percent": self.same_level,
+            "clock_step_changes": self.clock_step_changes,
         })
     }
 }
@@ -2995,7 +3048,7 @@ mod tests {
     }
 
     /// The levels of the measuring machine of the moment, for a test.
-    fn eight_and_four() -> CoreLevels {
+    fn eight_and_four(_same_level_percent: u64) -> CoreLevels {
         CoreLevels {
             logical_cores: vec![8, 4],
             read_with: "synthetic",
@@ -3033,6 +3086,8 @@ mod tests {
         for (name, value) in [
             ("T3DD_BENCH_ALLOW_COMPILERS", "yes"),
             ("T3DD_BENCH_POLL_SECONDS", "0"),
+            ("T3DD_BENCH_SAME_LEVEL_PERCENT", "101"),
+            ("T3DD_BENCH_CLOCK_STEP_CHANGES", "0"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "-1"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "0"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "Auto"),
@@ -3052,6 +3107,24 @@ mod tests {
         ));
     }
 
+    /// The levels of cores the rule of the load limit reads are read at the closeness of a level
+    /// the setting gives, its default when unset.
+    #[test]
+    fn the_levels_are_read_at_the_closeness_the_setting_gives() {
+        for (pairs, expected) in [
+            (&[(SAME_LEVEL.variable, "20")][..], 20),
+            (&[][..], DEFAULT_SAME_LEVEL_PERCENT),
+        ] {
+            let given = std::cell::Cell::new(None);
+            let levels = |percent: u64| {
+                given.set(Some(percent));
+                eight_and_four(percent)
+            };
+            assert!(MachineSettings::read_on(&table(pairs), &levels).is_ok());
+            assert_eq!(given.get(), Some(expected));
+        }
+    }
+
     /// Each setting written reads back the same: defaults and values given alike.
     #[test]
     fn the_settings_written_read_back_the_same() {
@@ -3068,6 +3141,8 @@ mod tests {
             (TOOLS, " a , b "),
             (LISTED, "3"),
             (THERMAL_LIMIT, "2"),
+            (SAME_LEVEL, "20"),
+            (CLOCK_STEP_CHANGES, "50"),
         ];
         let given_names: HashSet<&str> = given.iter().map(|(s, _)| s.variable).collect();
         assert_eq!(

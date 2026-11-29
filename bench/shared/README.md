@@ -142,8 +142,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   Le nombre de changements lus par défaut est `DEFAULT_CLOCK_STEP_CHANGES` (1 000) : assez pour
   voir bien des fois les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes
   (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure au moins 1 000 pas
-  (environ 42 µs pour un pas de 41,67 ns), une fois, hors de ce qui est mesuré. Il décrit
-  l'horloge, pas la mesure : ce n'est pas un réglage. Le prennent : `prep-ecs`, le programme
+  (environ 42 µs pour un pas de 41,67 ns), une fois, hors de ce qui est mesuré. C'est le défaut
+  du réglage `T3DD_BENCH_CLOCK_STEP_CHANGES` (`dev.bench.clock_step_changes`, au moins 1), lu
+  dans chaque processus d'un lancement par `clock_step_changes` (ou `Context::settings`). Le
+  prennent : `prep-ecs`, le programme
   mesuré de `prep-memoire` (`kernels/`), celui de `prep-temps-rationnel` (`timed/`), celui des
   bancs de `commandes.md` (`prep-commandes-common/probe`, qui dépend de cette bibliothèque),
   celui de `prep-pistes` (`timed/`), `prep-frame-attente` (défaut de son réglage
@@ -184,7 +186,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   échouer la lecture) : le type de chaque cœur quand le système le donne
   (`/sys/devices/cpu_core/cpus` et `/sys/devices/cpu_atom/cpus`, les puces hybrides
   d'Intel), sinon la capacité de chaque cœur, `cpu_capacity`, sinon sa fréquence la plus
-  haute, les valeurs à `SAME_LEVEL_PERCENT` (10 %) près de la plus haute d'un niveau
+  haute, les valeurs à `T3DD_BENCH_SAME_LEVEL_PERCENT` (10 % par défaut) près de la plus haute d'un niveau
   comptées dans ce niveau : quelques cœurs préférés qui montent un peu plus haut que les
   autres ne coupent plus un niveau en deux ; sous Windows et ailleurs, les niveaux ne sont
   pas lus : un seul niveau, donc 100 %). Des tests lisent un
@@ -512,6 +514,8 @@ refuser aussi.
 | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programmes qui arrêtent une mesure, sauf si permis |
 | `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
+| `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | écart, en %, sous lequel la valeur lue pour un cœur (capacité, fréquence la plus haute) le range dans le niveau de la plus haute ; 0 à 100 ; sert à la règle de la limite de charge, là où le système donne une valeur par cœur plutôt que son niveau (Linux, Android) |
+| `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changements de l'horloge lus pour son pas (`clock_step_ns`) ; au moins 1 ; lu par les bancs, jamais par une série |
 | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone dont un point `passive` a un appareil de refroidissement rattaché atteint le plus bas de ses points `passive`) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une telle zone ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans telle zone) est dite non lue, et ne compte pas |
 
 Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la
