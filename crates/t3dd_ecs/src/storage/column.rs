@@ -89,6 +89,26 @@ impl ChunkMeta {
         }
         true
     }
+
+    /// The flip of a switch (docs/design/ecs.md §3.5), the one rule of every write that sets
+    /// one, a query or the world: the switch of `offset` set to `on`, the count of rows on
+    /// kept, and the row marked at `version`, once (`marked` says whether it is already), only
+    /// when the bit changes; whether it did.
+    #[inline]
+    pub(crate) fn flip_switch(
+        &mut self,
+        offset: u32,
+        on: bool,
+        version: u64,
+        marked: &mut bool,
+    ) -> bool {
+        let changed = self.set_switch(offset, on);
+        if changed && !*marked {
+            *marked = true;
+            self.marks.mark(as_index(offset), version);
+        }
+        changed
+    }
 }
 
 /// One chunk of a column: its rows, and what it holds beside them.
@@ -665,10 +685,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         }
         let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
         // A switch flipped marks its row, as any write; one that changes nothing marks
-        // nothing (docs/design/ecs.md §3.5).
-        let changed = chunk.meta.set_switch(offset, on);
+        // nothing. The world sets one switch per call: its row is not marked yet.
+        let changed = chunk.meta.flip_switch(offset, on, version, &mut false);
         if changed {
-            chunk.meta.marks.mark(as_index(offset), version);
             raise(column_version, version);
         }
         Ok(changed)

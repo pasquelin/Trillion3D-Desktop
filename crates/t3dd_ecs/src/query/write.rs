@@ -38,9 +38,9 @@ fn mark_once(meta: &mut ChunkMeta, row: usize, version: u64, marked: &mut bool) 
     }
 }
 
-/// The flip of a switch (docs/design/ecs.md §3.5), the one rule of every access that sets one:
-/// the switch of the row `row` of the chunk set to `on`, the count of rows on kept, and the row
-/// marked at `version`, once (`marked`), only when the bit changes; whether it did.
+/// The flip of the switch of the row `row` of the chunk by an access (`ChunkMeta::flip_switch`,
+/// the one rule): set to `on`, the row marked at `version`, once (`marked`), only when the bit
+/// changes; whether it did.
 pub(crate) fn set_row_switch(
     meta: &mut ChunkMeta,
     row: usize,
@@ -53,11 +53,7 @@ pub(crate) fn set_row_switch(
     // query hands it, so that a switch costs no conversion where the row is made; and were it
     // ever too large, `u32::MAX` names no word of the switches: nothing is written.
     let offset = u32::try_from(row).unwrap_or(u32::MAX);
-    let changed = meta.set_switch(offset, on);
-    if changed {
-        mark_once(meta, row, version, marked);
-    }
-    changed
+    meta.flip_switch(offset, on, version, marked)
 }
 
 impl<T: Component> TrackedMut<'_, T> {
