@@ -1250,12 +1250,18 @@ impl BridgeSurface {
     /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
     /// the surface: its format, its path, its range and its color space; the images taken before
     /// belong to the chain before, and are refused at their presentation (the generation moves
-    /// on). A color space the system does not make is refused, nothing changed
-    /// (`gpu.path_blocked`). Off the image: the color space is made here, in a pool of its own
-    /// (P181).
+    /// on). A change of the color space or of the range takes off the metadata of extended range
+    /// set before (P112): none stays on a space it does not describe. A color space the system
+    /// does not make is refused, nothing changed (`gpu.path_blocked`). Off the image: the color
+    /// space is made here, in a pool of its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
         crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc))?;
+        // Metadata of extended range describe one space: none stays on another (P112).
+        if desc.color_space != self.desc.color_space || desc.extended_range != self.desc.extended_range
+        {
+            self.layer.0.setEDRMetadata(None);
+        }
         self.desc = *desc;
         self.next_generation();
         Ok(())
@@ -1486,7 +1492,8 @@ impl BridgeSurface {
                     optical_output_scale,
                 } => {
                     let fine = |value: f32| value.is_finite() && value >= 0.0;
-                    if !(fine(min_nits) && fine(max_nits) && fine(optical_output_scale))
+                    let positive = |value: f32| fine(value) && value > 0.0;
+                    if !(fine(min_nits) && positive(max_nits) && positive(optical_output_scale))
                         || min_nits > max_nits
                     {
                         return Err(BridgeError::InvalidDescription);

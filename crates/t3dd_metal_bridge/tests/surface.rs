@@ -136,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 22] = [
+    const TESTS: [Test; 23] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -176,6 +176,11 @@ mod apple {
             name: "image_of_a_reformatted_layer_is_presented",
             allocation: false,
             body: image_of_a_reformatted_layer_is_presented,
+        },
+        Test {
+            name: "color_space_change_clears_hdr_metadata",
+            allocation: false,
+            body: color_space_change_clears_hdr_metadata,
         },
         Test {
             name: "layer_takes_its_color_space",
@@ -1124,6 +1129,60 @@ mod apple {
                 )?;
             }
         }
+        Ok(Outcome::Passed)
+    }
+
+    /// `color_space_change_clears_hdr_metadata` (P112): metadata of HDR10 set on a space of PQ, a
+    /// `configure` to another space leaves the layer without metadata; a largest luminance or an
+    /// output scale of zero is refused. On each path; skipped where the system has no such
+    /// metadata.
+    fn color_space_change_clears_hdr_metadata(main: MainThreadMarker) -> Ran {
+        each_path(main, hdr_cleared_on)
+    }
+
+    fn hdr_cleared_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        if !CAEDRMetadata::isAvailable() {
+            return Ok(Outcome::Skipped(
+                "no metadata of extended range on this system",
+            ));
+        }
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let pq = LayerDesc {
+            color_space: LayerColorSpace::Pq,
+            extended_range: true,
+            ..WIDE_LAYER
+        };
+        must(surface.configure(&pq), "configure")?;
+        for (max_nits, optical_output_scale) in [(0.0, 100.0), (1000.0, 0.0)] {
+            check(
+                surface.set_hdr_metadata(&HdrMetadata::Hdr10 {
+                    min_nits: 0.0,
+                    max_nits,
+                    optical_output_scale,
+                }) == Err(BridgeError::InvalidDescription),
+                "a luminance or a scale of zero is refused",
+            )?;
+        }
+        let hdr10 = HdrMetadata::Hdr10 {
+            min_nits: 0.0,
+            max_nits: 1000.0,
+            optical_output_scale: 100.0,
+        };
+        must(surface.set_hdr_metadata(&hdr10), "metadata on PQ")?;
+        check(layer.EDRMetadata().is_some(), "the metadata set")?;
+        let hlg = LayerDesc {
+            color_space: LayerColorSpace::Hlg,
+            ..pq
+        };
+        must(surface.configure(&hlg), "configure")?;
+        check(
+            layer.EDRMetadata().is_none(),
+            "no metadata stays on another space",
+        )?;
         Ok(Outcome::Passed)
     }
 
