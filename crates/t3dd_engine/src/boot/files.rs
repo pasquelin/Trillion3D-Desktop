@@ -1,5 +1,5 @@
-//! The files of settings read at the start (docs/design/core.md amendment 25 point 2 (3),
-//! point 16 (d); reglages.md §3.11 and §3.20): `settings/project.toml`, `settings/platforms/*.toml`
+//! The files of settings read at the start (docs/design/reglages.md
+//! §3.11 and §3.20): `settings/project.toml`, `settings/platforms/*.toml`
 //! and `settings/profiles/*.toml` of the folder of the project, the file of the player, the files
 //! of `--settings-file` and the file of `setting.facts_override`. Every file goes through the
 //! storage of the host, by a logical path, with the limits of the files; nothing of the facade

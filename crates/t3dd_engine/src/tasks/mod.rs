@@ -1,5 +1,5 @@
-//! The scheduler of the host (docs/design/core.md amendment 25 point 5; ordonnanceur.md
-//! amendment 26 points 5, 9, 11 and 16 (c)): its configuration from the resolved values of
+//! The scheduler of the host:
+//! its configuration from the resolved values of
 //! `task.*`, `memory.arena.*`, `job.max_running` and the fact `clock.resolution_ns`; no period
 //! of an image (a host without a track has none); the threads of the system; the energy
 //! state, and the facts it gives back to the registry, written only when they change.
@@ -55,8 +55,8 @@ pub fn start_scheduler(
 pub const FIRST_SAME_LEVEL_RATIO: f64 = TaskTopologySettings::SAME_LEVEL_RATIO_DEFAULT;
 
 /// The topology read again once the registry froze, when the author changed
-/// `task.topology.same_level_ratio` from the default the first reading took (amendment 26
-/// point 5); never for `task.throttle.calibration_runs` (point 16 (c)). `None` when nothing
+/// `task.topology.same_level_ratio` from the default the first reading took; never
+/// for `task.throttle.calibration_runs`. `None` when nothing
 /// is to read again, or when the topology was given rather than read.
 pub fn topology_after_freeze(
     registry: &SettingsRegistry,

@@ -1,5 +1,5 @@
-//! The program `p1-settings-host` launched as a client of MCP launches it (docs/design/core.md
-//! amendment 25): a subprocess whose standard input takes the requests and whose standard
+//! The program `p1-settings-host` launched as a client of MCP launches it:
+//! a subprocess whose standard input takes the requests and whose standard
 //! output gives the answers, one message of JSON-RPC per line. Each test runs it on a project of
 //! its own, in the temporary folder of the system, its folders of the user given as facts so
 //! that nothing of the person running the tests is read or written; the program is always quit

@@ -1,6 +1,6 @@
 //! Engine facade assembling the runtime crates.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.7, §9, §14; amendments 24 and 25).
+//! Work package P1. Design: `docs/design/core.md` (§3.7, §9, §14).
 //!
 //! The facade starts a host: it reads the machine once, builds the registry of settings with
 //! every set, reads the files of the project, of the player and of the session, then the

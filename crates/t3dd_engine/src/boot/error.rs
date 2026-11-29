@@ -1,4 +1,4 @@
-//! Why a host does not start (docs/design/core.md amendment 25 point 2): each refusal has its
+//! Why a host does not start: each refusal has its
 //! code of the domain `engine`, a message that says what is wrong and a hint that says what to
 //! do. The program writes it on its standard error and ends with a failure: nothing is served.
 
@@ -58,7 +58,10 @@ macro_rules! refusal {
     };
 }
 
-refusal!(ARGUMENT, "correct the argument the message names");
+refusal!(
+    ARGUMENT,
+    "the host takes these arguments only: --project <folder>, --set <name>=<value>, --settings-file <path>, --fact <name>=<value>, --grant <scopes>"
+);
 refusal!(
     TWICE,
     "two crates declare the same setting: rename one of them"

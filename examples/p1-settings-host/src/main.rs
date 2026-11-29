@@ -1,5 +1,5 @@
-//! A host without a window that serves its settings over MCP (docs/design/core.md amendment
-//! 25 point 8, commandes.md amendment 33): the facade starts the host, of the kind `tool` and
+//! A host without a window that serves its settings over MCP:
+//! the facade starts the host, of the kind `tool` and
 //! the profile `headless`, and its service loop serves the registry; the server of MCP of
 //! `t3dd_mcp` reads its requests on the standard input and writes its answers on the standard
 //! output, which nothing else writes. What the program says otherwise goes to the standard
@@ -80,7 +80,6 @@ fn serve(served: ServedBy) -> io::Result<()> {
     let outcome = serve_lines_on(&mut server, input, &mut output, &threads);
     // The input ended: the calls still waiting hear the end, the router ends.
     gate.close();
-    drop(counters);
     outcome
 }
 

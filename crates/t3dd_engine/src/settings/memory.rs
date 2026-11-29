@@ -1,7 +1,7 @@
-//! The settings `memory.*` (docs/design/core.md §9, amendments 24 and 25): declared here for
+//! The settings `memory.*` (docs/design/core.md §9): declared here for
 //! `t3dd_alloc`, which cannot see the registry, each default and each bound named by the
 //! constant of the crate that reads it, a bound the crate neither reads nor checks written
-//! once here (amendment 24 point 26 (a)). One set per domain; the closed choices are ours,
+//! once here. One set per domain; the closed choices are ours,
 //! turned into the types of `t3dd_alloc` when the values are handed over.
 
 use core::time::Duration;

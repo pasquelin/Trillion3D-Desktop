@@ -1,5 +1,5 @@
-//! The command of the state of the host (docs/design/commandes.md amendment 33 points 12 (e),
-//! 13 (e) and 14 (a)): what its loop did, and the counters of its server.
+//! The command of the state of the host:
+//! what its loop did, and the counters of its server.
 
 pub use set::SET as HOST_SET;
 

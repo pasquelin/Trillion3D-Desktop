@@ -1,4 +1,4 @@
-//! A host without a track served (docs/design/core.md amendment 25 points 7, 8 and 10): the
+//! A host without a track served: the
 //! server on a dedicated thread of the scheduler, the service loop on the thread of the facade,
 //! until the server ends; then the stop, in its order.
 
@@ -49,8 +49,8 @@ impl Drop for EndsOnDrop {
 
 impl RunningHost {
     /// Runs `serve` on a dedicated thread of the role `Service` and the service loop on the
-    /// calling thread, until `serve` returns; then stops in order (docs/design/core.md
-    /// amendment 25 point 10). The status is a success when the server returned one.
+    /// calling thread, until `serve` returns; then stops in order.
+    /// The status is a success when the server returned one.
     pub fn serve_without_track(self, serve: Serve) -> ExitCode {
         let (code, _report) = self.serve_and_report(serve);
         code

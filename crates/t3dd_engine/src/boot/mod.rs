@@ -1,4 +1,4 @@
-//! The start of a host (docs/design/core.md §3.7, amendment 25 points 2 and 16 (a)), in this
+//! The start of a host (docs/design/core.md §3.7), in this
 //! order: the clocks before any thread, the seed of the tables, the facts of the machine read
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
@@ -583,12 +583,16 @@ fn freeze(
                 };
                 reader.player_file(place, &mut files);
             }
-            None if context.profile != HostProfile::ShippedGame => t3dd_journal::journal!(
+            None => t3dd_journal::journal!(
                 warn,
                 "engine",
-                "this host has no place for the file of the player (setting.dev_user_dir empty, or a folder of the project without a name): its values are neither read nor written"
+                "this host has no place for the file of the player ({}): its values are neither read nor written",
+                if context.profile == HostProfile::ShippedGame {
+                    "setting.user_file empty, or not a path of the folder of the user"
+                } else {
+                    "setting.dev_user_dir empty, or a folder of the project without a name, or whose name is no text"
+                }
             ),
-            None => {}
         }
         place
     };
@@ -707,8 +711,7 @@ fn freeze(
     })
 }
 
-/// The start of a host: the steps of §3.7 in the order of docs/design/core.md amendment 25
-/// point 16 (a).
+/// The start of a host: the steps of §3.7, in the order said at the head of this module.
 ///
 /// # Errors
 ///

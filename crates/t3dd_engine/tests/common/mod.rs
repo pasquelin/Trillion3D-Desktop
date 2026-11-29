@@ -1,4 +1,4 @@
-//! What the tests of the facade share (docs/design/core.md amendment 25 point 21 (c)): the
+//! What the tests of the facade share: the
 //! wait for a fact, bounded by a count of looks, never by a delay; the folder of a test, removed
 //! at its end, with its project and the three folders of the user (configuration, data, cache)
 //! given as facts, so that nothing of the person running the tests is read or written.
@@ -15,9 +15,15 @@ pub const LOOKS: usize = 1 << 26;
 
 /// Waits for `fact`, the thread yielding between two looks; fails past `LOOKS` looks.
 pub fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
+    wait_for_value(what, || fact().then_some(()));
+}
+
+/// Waits for the value `look` gives, the thread yielding between two looks; fails past
+/// `LOOKS` looks.
+pub fn wait_for_value<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     for _ in 0..LOOKS {
-        if fact() {
-            return;
+        if let Some(value) = look() {
+            return value;
         }
         std::thread::yield_now();
     }

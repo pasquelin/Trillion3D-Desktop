@@ -1,4 +1,4 @@
-//! The arguments of a launch (docs/design/core.md amendment 25 point 9): `--project <folder>`
+//! The arguments of a launch: `--project <folder>`
 //! and `--grant <scopes>` read here; `--set`, `--fact` and `--settings-file` read by the one
 //! reader of the registry (`t3dd_settings::file::read_command_line`). Any other argument is
 //! refused, named: nothing is ignored in silence.
@@ -89,9 +89,7 @@ pub fn read_arguments(
             }
             None => {
                 return Err(error::argument(format!(
-                    "argument {rank}, `{argument}`, is not an argument of the host, which takes \
-                     {PROJECT_FLAG} <folder>, {SET_FLAG} <name>=<value>, {FILE_FLAG} <path>, \
-                     {FACT_FLAG} <name>=<value> and {GRANT_FLAG} <scopes>"
+                    "argument {rank}, `{argument}`, is not an argument of the host"
                 )));
             }
         }

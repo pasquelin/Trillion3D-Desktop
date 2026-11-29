@@ -1,5 +1,5 @@
-//! The two sets of the facade and what it inscribes (docs/design/core.md §3.7, §9, amendments
-//! 24 and 25 points 3, 4, 6, 11 to 14): `EngineCoreSettings` for the crates of layer 0,
+//! The two sets of the facade and what it inscribes (docs/design/core.md §3.7,
+//! §9): `EngineCoreSettings` for the crates of layer 0,
 //! `CommandCoreSettings` for `t3dd_command`, both declared here; inscribed as their crates
 //! declare them, the sets `setting.*`, `task.*`, `ecs.*`, `frame.*` and those the program of
 //! a host passes. A key inscribed twice stops the start, both sets named.

@@ -1,6 +1,5 @@
-//! What a server of a host without a track receives, and the state of the host
-//! (docs/design/core.md amendment 25 points 8 and 9; commandes.md amendment 33 points 10 to
-//! 14). The facade does not link a server of MCP (a crate of a tool never enters a game): it
+//! What a server of a host without a track receives, and the state of the host.
+//! The facade does not link a server of MCP (a crate of a tool never enters a game): it
 //! gives the program of the host what it serves with ([`ServedBy`]), and counts what its loop
 //! and its server do ([`HostState`], read by the command `engine.host.status`).
 
@@ -147,7 +146,7 @@ const ADMIN_SCOPE: &str = "admin";
 /// source the facade keeps for the writes of the files of the player (`SAVES_SOURCE`).
 const AGENT_SOURCE: u32 = crate::service_only::SAVES_SOURCE + 1;
 
-/// What a server of the host receives (docs/design/core.md amendment 25 point 8): the frozen
+/// What a server of the host receives: the frozen
 /// registry, the source of calls of an agent, dedicated threads, and the resolved values of
 /// the sets the program passed.
 pub struct ServedBy {

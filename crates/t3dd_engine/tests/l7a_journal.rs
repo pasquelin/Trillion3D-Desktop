@@ -1,4 +1,4 @@
-//! The journal of a host without a track (docs/design/core.md amendment 25 point 16 (b)): its
+//! The journal of a host without a track: its
 //! drain is a task of the service, posted by a lot, and the loop asleep is woken by the first
 //! record written. One host in this process: the journal takes the waker of the first host
 //! of a process. The host runs on a project of its own, its three folders of the user given as

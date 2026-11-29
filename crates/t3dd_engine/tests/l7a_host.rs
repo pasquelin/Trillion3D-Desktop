@@ -1,4 +1,4 @@
-//! The facade (docs/design/core.md amendment 25): the start of a host
+//! The facade: the start of a host
 //! without a track, the sets it inscribes, the files and the command line, the values of the
 //! foundation put in force, the scheduler, the service loop and the stop. Each test starts a
 //! host on a project of its own, in a folder of the temporary folder of the system, its three
@@ -29,7 +29,7 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
-use self::common::{Project, text, wait_for};
+use self::common::{Project, text, wait_for, wait_for_value};
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -66,19 +66,15 @@ fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
         CallTicket::Queued(invocation) => {
             // A job runs on a worker meanwhile: the lots go on until its answer comes.
             let mut answer = None;
-            wait_for(name, || {
+            wait_for_value(name, || {
                 host.service_loop().lot();
                 while let Some(envelope) = commands.take_outbound() {
                     if envelope.invocation == invocation && envelope.status != Status::Pending {
                         answer = Some(*envelope);
                     }
                 }
-                answer.is_some()
-            });
-            match answer {
-                Some(envelope) => envelope,
-                None => panic!("{name}: no answer"),
-            }
+                answer.take()
+            })
         }
     }
 }
@@ -193,7 +189,7 @@ fn every_declared_set_inscribed_once() {
         t3dd_ecs::settings::EcsSettings::SETS,
         &PROBE_SETS,
         &[
-            t3dd_settings::commands::FileSettings::DECL,
+            FileSettings::DECL,
             t3dd_settings::commands::UserSettings::DECL,
         ],
     ]
@@ -415,9 +411,9 @@ fn kept_settings_resolve_without_their_reader() {
     }
 }
 
-/// A value of a build setting as `setting.get` writes it: a count, or empty where the build has
+/// A value of a build setting as `setting.get` writes it: a count, or `null` where the build has
 /// none.
-fn built(value: Option<u64>) -> String {
+fn built(value: Option<impl ToString>) -> String {
     value.map_or_else(|| String::from("null"), |value| value.to_string())
 }
 
@@ -426,7 +422,6 @@ fn build_settings_read_and_refused_on_write() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
-    let wide = |value: usize| u64::try_from(value).ok();
     // Each build setting reads the constant of the crate compiled with this build.
     let expected = [
         (
@@ -439,19 +434,19 @@ fn build_settings_read_and_refused_on_write() {
         ),
         (
             "reflect.pattern.kept_on_stack",
-            built(wide(t3dd_reflect::PATTERN_KEPT_ON_STACK)),
+            built(Some(t3dd_reflect::PATTERN_KEPT_ON_STACK)),
         ),
         (
             "reflect.pattern.stack_room_bytes",
-            built(wide(t3dd_reflect::PATTERN_STACK_ROOM_BYTES)),
+            built(Some(t3dd_reflect::PATTERN_STACK_ROOM_BYTES)),
         ),
         (
             "reflect.pattern.program_capacity",
-            built(wide(t3dd_reflect::PATTERN_PROGRAM_CAPACITY)),
+            built(Some(t3dd_reflect::PATTERN_PROGRAM_CAPACITY)),
         ),
         (
             "reflect.pattern.interval_capacity",
-            built(wide(t3dd_reflect::PATTERN_INTERVAL_CAPACITY)),
+            built(Some(t3dd_reflect::PATTERN_INTERVAL_CAPACITY)),
         ),
         (
             "profiling.instrumentation",
@@ -467,11 +462,11 @@ fn build_settings_read_and_refused_on_write() {
         ),
         (
             "profiling.zone_text_max_bytes",
-            built(t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT.and_then(wide)),
+            built(t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT),
         ),
         (
             "profiling.zone_call_stack_depth",
-            built(t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT.map(u64::from)),
+            built(t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT),
         ),
         (
             "command.envelope.max_warnings",
@@ -1346,13 +1341,21 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     }
 }
 
+/// The memory allowed the tests of the rules give: 8 GiB.
+const ALLOWED_FOR_THE_RULES: u64 = 8 * t3dd_base::GIB;
+
+/// The fact that gives `ALLOWED_FOR_THE_RULES`.
+fn allowed_for_the_rules() -> String {
+    format!("memory.allowed_bytes={ALLOWED_FOR_THE_RULES}")
+}
+
 /// The sets `memory.*` the registry resolves with `values` in the file of the project, 8 GiB of
 /// memory allowed given, and the page the facts give.
 fn memory_with(values: &str) -> (t3dd_engine::settings::memory::MemorySets, u32) {
     let project = Project::new(Some(&format!(
         "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
     )));
-    let host = project.launch(&["--fact", "memory.allowed_bytes=8589934592"], &[]);
+    let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
     let page = match host.settings().facts().get("memory.page_bytes") {
         FactValue::Unsigned(page) => u32::try_from(*page).unwrap_or(u32::MAX),
         other => panic!("the page is a fact: {other:?}"),
@@ -1380,7 +1383,7 @@ fn memory_rules_follow_each_of_their_factors() {
     use t3dd_alloc::rules as r;
     use t3dd_alloc::settings as a;
     let _alone = alone();
-    let allowed = 8 * t3dd_base::GIB;
+    let allowed = ALLOWED_FOR_THE_RULES;
     let mib = t3dd_base::MIB;
     let (sets, page) = memory_with("\"memory.arena.initial_pages\" = 3");
     assert_eq!(sets.arena.initial_bytes, r::arena_initial_rule(page, 3));
@@ -1473,7 +1476,7 @@ fn rings_budget(values: &str) -> u64 {
     let project = Project::new(Some(&format!(
         "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
     )));
-    let host = project.launch(&["--fact", "memory.allowed_bytes=8589934592"], &[]);
+    let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
     current::<JournalSettings>(&host, JournalSettings::DECL).rings_max_bytes
 }
 

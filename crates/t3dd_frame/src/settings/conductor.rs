@@ -319,7 +319,7 @@ pub struct FrameConductorSettings {
 }
 
 /// Every set the conductor reads, as this crate declares them: the list a host inscribes, never
-/// copied (docs/design/core.md amendment 25 point 20 (h)).
+/// copied.
 pub const CONDUCTOR_SETS: &[&t3dd_settings::SettingSetDecl] = &[
     FrameTimeSettings::DECL,
     FrameTracksSettings::DECL,

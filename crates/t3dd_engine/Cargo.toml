@@ -21,15 +21,14 @@ kind = "socle"
 # bounds. t3dd_reflect is public: the resolved values of a set are a reflected value.
 public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect"]
 
-# The texts of the reflection (DEC-234, docs/design/core.md amendment 24 point 16): the
+# The texts of the reflection (DEC-234): the
 # descriptions of every command, setting and type, for a development or test output; a
 # shipped game is built without them. The marks of the build read it in the resolved graph.
 [features]
 descriptions = ["t3dd_reflect/descriptions"]
 
 # The registry of settings, its application to the foundation and to the scheduler, and what
-# a host without a track serves MCP with (docs/design/core.md amendment 25,
-# DEC-234): the foundation and its maths, its allocator, its tables and its journal; the
+# a host without a track serves MCP with (DEC-234): the foundation and its maths, its allocator, its tables and its journal; the
 # topology of the cores and the scheduler; the commands and the settings; the reflection of
 # the sets; the profiler, whose build settings are read; the sets of the world and of the
 # conductor, inscribed and kept until their readers come.

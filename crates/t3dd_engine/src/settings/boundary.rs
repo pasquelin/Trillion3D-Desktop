@@ -1,5 +1,5 @@
-//! The reader of the boundary (docs/design/core.md amendment 25 point 14, frame.md amendment
-//! 12 point 59): the budget of the commands of a boundary and the bounds of node 1, read from
+//! The reader of the boundary:
+//! the budget of the commands of a boundary and the bounds of node 1, read from
 //! the two sets that declare them (`command.*` and `command.play.*`), the rules `auto` of
 //! `command.play.max_per_tick` and `command.play.pending_capacity` those of `t3dd_command`,
 //! played on the rate of the track. The facade hands it to the conductor; node 1 reads the

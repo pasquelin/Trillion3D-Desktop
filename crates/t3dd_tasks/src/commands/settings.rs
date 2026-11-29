@@ -1606,19 +1606,19 @@ pub const SERVICE_STACK_DECLARED: u64 = MIB;
 /// `task.stack_bytes.dedicated.peripheral_clock` too.
 pub const DEDICATED_STACK_DECLARED: u64 = 256 * KIB;
 
-/// Fixed (format): the room the check of a reflected value takes on the stack of its thread,
-/// the build setting `reflect.pattern.stack_room_bytes` this build was compiled with
-/// (`t3dd_reflect::PATTERN_STACK_ROOM_BYTES`), in the width of a setting of a stack.
+/// The build setting `reflect.pattern.stack_room_bytes` as this build was compiled with it
+/// (`t3dd_reflect::PATTERN_STACK_ROOM_BYTES`), in the width of a setting of a stack: the room
+/// the check of a reflected value takes on the stack of its thread.
 const PATTERN_ROOM_BYTES: u64 = {
     assert!(t3dd_reflect::PATTERN_STACK_ROOM_BYTES as u128 <= u64::MAX as u128);
     t3dd_reflect::PATTERN_STACK_ROOM_BYTES as u64
 };
 
-/// The default of a stack (ordonnanceur.md amendment 27 point 9 (a)): the larger of its
-/// declared default and the least of its range plus `room`, the room of a pattern. One rule for
-/// every stack, computed when the engine is compiled: no value of the build makes a default
-/// refused; a value written under the least plus the room stays refused.
-pub const fn stack_default(declared: u64, least: u64, room: u64) -> u64 {
+/// The default of a stack: the larger of its declared default and the least of its range plus
+/// `room`, the room of a pattern. One rule for every stack, computed when the engine is
+/// compiled: no value of the build makes a default refused; a value written under the least
+/// plus the room stays refused.
+const fn stack_default(declared: u64, least: u64, room: u64) -> u64 {
     let held = least.saturating_add(room);
     if declared > held { declared } else { held }
 }
@@ -2368,7 +2368,7 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
 }
 
 /// Every set `task.*` this crate declares, in the order `declare_sets` inscribes them: the
-/// list a host reads, never copied (docs/design/core.md amendment 25 point 20 (h)).
+/// list a host reads, never copied.
 pub const TASK_SETS: &[&SettingSetDecl] = &[
     TaskSettings::DECL,
     TaskServiceSettings::DECL,
@@ -2827,7 +2827,7 @@ mod tests {
         assert!(dedicated_stacks_valid(&TaskDedicatedStackSettings::default()).is_ok());
     }
 
-    /// Amendment 27 point 9 (a): at the least, the default and the most room of a pattern the
+    /// At the least, the default and the most room of a pattern the
     /// build admits, the default of each stack holds it, within its range, and its set is not
     /// refused.
     #[test]

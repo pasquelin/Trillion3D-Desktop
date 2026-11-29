@@ -1,4 +1,4 @@
-//! The service loop of a host without a track (docs/design/core.md amendment 25 point 7): on
+//! The service loop of a host without a track: on
 //! the thread of the facade, it runs a lot when the registry wakes it (a call deposited, the
 //! end of a job, room made for an answer, a boundary that left calls or reads to serve), when
 //! the journal receives its first record, when a task of the service gives back what it read,
@@ -10,7 +10,7 @@
 //! node 2; S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
 //! `SchedulerHandle`); `close_pass`, `give_back_version`, the changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
-//! gives back. Nothing else runs in a lot (docs/design/core.md amendment 25 point 16 (b)): the
+//! gives back. Nothing else runs in a lot: the
 //! drain of the journal and the rereading of the topology and of the energy are tasks of the
 //! band `Service`, which a lot posts; the journal wakes the loop asleep when a record comes
 //! (its armed wake). No file is written on the path of a lot. The main track has a state of
@@ -152,23 +152,25 @@ static JOURNAL_DRAIN: TaskKind = TaskKind {
 /// topology could not be read.
 type Reread = Result<(CpuTopology, EnergyState), String>;
 
+/// Fixed (math): the microseconds in a second, in the width of a rate.
+const US_PER_SECOND_32: u32 = {
+    assert!(US_PER_SECOND <= u32::MAX as u64);
+    US_PER_SECOND as u32
+};
+
 /// Fixed (structure): the rate of the longest lot `engine.service_only.lot_budget_us` admits,
 /// its highest bound: the rate of a budget that gives none.
 const SLOWEST_LOT_RATE: Rate = {
-    assert!(US_PER_SECOND <= u32::MAX as u64 && LOT_BUDGET_US_HIGHEST <= u32::MAX as u64);
-    Rate::new_const(US_PER_SECOND as u32, LOT_BUDGET_US_HIGHEST as u32)
+    assert!(LOT_BUDGET_US_HIGHEST <= u32::MAX as u64);
+    Rate::new_const(US_PER_SECOND_32, LOT_BUDGET_US_HIGHEST as u32)
 };
 
 /// The rate of the steps of a lot of `us` microseconds: the step the budget of the boundary
-/// reads. A rate of one step a second when the budget gives no rate.
+/// reads. The rate of the longest lot admitted when the budget gives no rate.
 pub fn lot_rate(us: u64) -> Rate {
     u32::try_from(us)
         .ok()
-        .and_then(|us| {
-            u32::try_from(US_PER_SECOND)
-                .ok()
-                .and_then(|per_second| Rate::new(per_second, us).ok())
-        })
+        .and_then(|us| Rate::new(US_PER_SECOND_32, us).ok())
         .unwrap_or(SLOWEST_LOT_RATE)
 }
 

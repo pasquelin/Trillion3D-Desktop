@@ -1,5 +1,4 @@
-//! The settings fixed by the build (docs/design/core.md amendment 24 points 7 and 18,
-//! amendment 25 points 11 and 12): read by `setting.get`, refused on a write with
+//! The settings fixed by the build (docs/design/core.md §9): read by `setting.get`, refused on a write with
 //! `setting.build_time`. Each holds the value this build was compiled with, read from the
 //! constant of the crate that compiles it: the option of a crate, or the variable of the build
 //! its crate reads.

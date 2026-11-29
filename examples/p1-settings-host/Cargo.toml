@@ -10,7 +10,7 @@ publish.workspace = true
 chantier = "P1"
 design = "docs/design/core.md"
 
-# A host of the kind `tool`, never a game (docs/design/core.md amendment 25 point 8): the facade
+# A host of the kind `tool`, never a game: the facade
 # starts it, the server of MCP of `t3dd_mcp`, without the option `rmcp`, serves its registry on
 # the standard input and output. The sets of `mcp.*` are those the program passes.
 [dependencies]

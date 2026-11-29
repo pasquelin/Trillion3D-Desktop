@@ -1,5 +1,5 @@
 //! The settings of the journal, the names, the identities, the modules and the engine
-//! (docs/design/core.md §9, amendments 24 and 25): declared here for `t3dd_journal`,
+//! (docs/design/core.md §9): declared here for `t3dd_journal`,
 //! `t3dd_collections` and `t3dd_base`, which cannot see the registry, each default and each
 //! bound named by the constant of its crate.
 
