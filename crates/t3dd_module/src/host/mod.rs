@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
-use t3dd_command::Registry;
+use t3dd_command::{Capabilities, Registry};
 use t3dd_frame::family::Families;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::DeclaredKey;
@@ -332,7 +332,8 @@ pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -
 }
 
 /// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
-/// channel, a memory account, a family of systems, a set of keys, an error code.
+/// channel, a memory account, a family of systems, a set of keys, an error code; and a fact, a
+/// capability or a `stop_wait` that a module may not declare.
 fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     // At the start of the program only: the names are copied into the table.
     let mut seen: FastMap<(&'static str, String), ModuleName> = FastMap::default();
@@ -372,6 +373,9 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         }
         for code in declared.codes() {
             note("error code", code.as_str(), name)?;
+        }
+        for &capability in declared.capabilities() {
+            check_capability(capability, name)?;
         }
         // Each fact names one provider and the names of the modules differ: two modules that
         // pass this check never give the same fact.
@@ -433,6 +437,24 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
         }
     }
     Ok(())
+}
+
+/// Refuses a capability `module` declares it gives that is none of the capabilities of a host
+/// (`Capabilities::NAMES`): a name mistyped is refused at the launch, never left unannounced.
+fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineError> {
+    if Capabilities::NAMES.contains(&capability) {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        codes::CAPABILITY_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} declares it gives the capability {capability}, which no host has; a host has: {names}",
+            module = module.0,
+            capability = capability,
+            names = Capabilities::NAMES.join(", ");
+            hint = "name one of the capabilities a host has"
+        ),
+    ))
 }
 
 /// Refuses a `stop_wait` of `module` that names a setting none of its sets declares.

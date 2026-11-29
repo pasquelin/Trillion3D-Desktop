@@ -537,16 +537,18 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     Ok(())
 }
 
-/// A module that gives two capabilities and withholds `withholds` at its installation.
+/// A module that gives the capabilities `gives` and withholds `withholds` at its installation.
 struct Capable {
+    gives: &'static [&'static str],
     withholds: &'static str,
 }
 
 impl ModuleDefinition for Capable {
     fn declare(&self) -> Result<ModuleDeclarations, t3dd_base::EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.capability("test_draw");
-        declared.capability("test_sound");
+        for &capability in self.gives {
+            declared.capability(capability);
+        }
         Ok(declared)
     }
 
@@ -555,6 +557,7 @@ impl ModuleDefinition for Capable {
         _context: &mut t3dd_module::PrepareContext<'_>,
     ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
         Ok(Box::new(Capable {
+            gives: self.gives,
             withholds: self.withholds,
         }))
     }
@@ -577,12 +580,17 @@ impl t3dd_module::RunningModule for Capable {
     fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
 }
 
+/// The capabilities the capable modules of the tests give.
+const GIVEN_CAPABILITIES: &[&str] = &["gpu", "audio_device"];
+
 static WITHHOLDING: Capable = Capable {
-    withholds: "test_draw",
+    gives: GIVEN_CAPABILITIES,
+    withholds: "gpu",
 };
 static P_WITHHOLDING: PresentModule = present("withholding", &[], &WITHHOLDING);
 static OVERREACHING: Capable = Capable {
-    withholds: "test_fly",
+    gives: GIVEN_CAPABILITIES,
+    withholds: "window",
 };
 static P_OVERREACHING: PresentModule = present("overreaching", &[], &OVERREACHING);
 
@@ -602,7 +610,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
     host.install_all(&mut ctx)?;
     let mut given = Vec::new();
     host.capabilities(&mut given);
-    assert_eq!(given, ["test_sound"]);
+    assert_eq!(given, ["audio_device"]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     given.clear();
     host.capabilities(&mut given);
@@ -617,4 +625,24 @@ fn a_withheld_capability_is_absent() -> Outcome {
     assert_eq!(host.state_of("overreaching"), Some(ModuleState::Off));
     scheduler.stop();
     Ok(())
+}
+
+static MISTYPED: Capable = Capable {
+    gives: &["gpu", "gpus"],
+    withholds: "gpu",
+};
+static P_MISTYPED: PresentModule = present("mistyped", &[], &MISTYPED);
+
+/// A capability declared that no host has — a name mistyped — refuses the launch, naming the
+/// module and the name.
+#[test]
+fn an_unknown_capability_is_refused_at_launch() {
+    let refused = ModuleHost::declare(&[&P_MISTYPED], DIRECTORY, values(), MonotonicClock::start())
+        .err()
+        .map(|error| (error.code, error.to_string()));
+    let Some((code, text)) = refused else {
+        panic!("a capability no host has was accepted");
+    };
+    assert_eq!(code, codes::CAPABILITY_UNKNOWN);
+    assert!(text.contains("mistyped") && text.contains("gpus"), "{text}");
 }
