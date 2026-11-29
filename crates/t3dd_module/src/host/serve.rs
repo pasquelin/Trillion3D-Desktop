@@ -401,8 +401,11 @@ impl ModuleHost {
                 ),
             ));
         };
-        let mut inputs =
-            PrepareInputs::new(Arc::clone(commands), facts.cloned().unwrap_or_default());
+        let mut inputs = PrepareInputs::new(
+            Arc::clone(commands),
+            facts.cloned().unwrap_or_default(),
+            self.clock,
+        );
         for set in module.declarations.setting_sets() {
             if let Ok(Some(copy)) = copy_of(ctx, set) {
                 inputs = inputs.with_settings(copy);
@@ -471,7 +474,7 @@ impl ModuleHost {
         let job = PrepareJob::new(
             place,
             module.present,
-            inputs.with_clock(self.clock).with_offers(offers, to_take),
+            inputs.with_offers(offers, to_take),
             (
                 ModuleOpener::new(
                     opener.clone(),

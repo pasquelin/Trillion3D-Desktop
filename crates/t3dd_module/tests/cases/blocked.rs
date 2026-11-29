@@ -260,7 +260,8 @@ fn head_of(text: &str) -> u64 {
 #[test]
 fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let scheduler = scheduler()?;
-    let mut host = ModuleHost::declare(&[&P_SAYING], DIRECTORY, values(), MonotonicClock::start())?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_SAYING], DIRECTORY, values(), clock)?;
     let settings = command_settings();
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
     builder.add_set(&t3dd_module::commands::SET)?;
@@ -270,7 +271,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
         &|_| false,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default()),
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
     )?;
     host.attach_commands(Arc::clone(&commands));
     let topics = [

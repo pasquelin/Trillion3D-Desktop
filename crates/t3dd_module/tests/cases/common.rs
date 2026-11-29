@@ -349,12 +349,13 @@ pub fn prepared_host(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
-    let mut host = ModuleHost::declare(present, DIRECTORY, values(), MonotonicClock::start())?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
     host.prepare_all(
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
         &|_| all_on,
-        &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default()),
+        &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default(), clock),
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(host)

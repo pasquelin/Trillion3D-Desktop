@@ -38,8 +38,8 @@ pub struct PrepareInputs {
     commands: Arc<Registry>,
     facts: FactSet,
     settings: Vec<Box<dyn SettingSetValue>>,
-    /// The clock of the engine, which the host poses; until then, the clock of the job.
-    clock: Option<MonotonicClock>,
+    /// The clock of the engine.
+    clock: MonotonicClock,
     /// The offers the module makes, as it declared them: posed by the host.
     offers: Vec<&'static str>,
     /// The offers the module takes, each with the place of its value when the life of the
@@ -68,13 +68,15 @@ pub(crate) struct OfferToTake {
 }
 
 impl PrepareInputs {
-    /// The inputs of a preparation: the frozen registry of the commands and the facts.
-    pub fn new(commands: Arc<Registry>, facts: FactSet) -> Self {
+    /// The inputs of a preparation: the frozen registry of the commands, the facts, and the
+    /// clock of the engine — the one the facade starts and gives the scheduler, so that the
+    /// instants a module reads compare with those of the frame, of the journal, of the events.
+    pub fn new(commands: Arc<Registry>, facts: FactSet, clock: MonotonicClock) -> Self {
         Self {
             commands,
             facts,
             settings: Vec::new(),
-            clock: None,
+            clock,
             offers: Vec::new(),
             to_take: Vec::new(),
             kept: None,
@@ -89,14 +91,6 @@ impl PrepareInputs {
     ) -> Self {
         self.offers = offers;
         self.to_take = to_take;
-        self
-    }
-
-    /// Poses the clock of the engine, the one the facade starts and gives the scheduler: the
-    /// instants a module reads compare with those of the frame, of the journal, of the events.
-    #[must_use]
-    pub fn with_clock(mut self, clock: MonotonicClock) -> Self {
-        self.clock = Some(clock);
         self
     }
 
@@ -125,7 +119,6 @@ pub struct PrepareContext<'a> {
     opener: &'a ModuleOpener,
     facts_out: &'a FactOutbox,
     task: &'a TaskContext<'a>,
-    clock: MonotonicClock,
     /// The offers made, each in its place, which the host takes with the outcome.
     pub(crate) made: Vec<(&'static str, Arc<OfferPlace>)>,
     /// What a blocked preparation of this life kept, until `take_kept`.
@@ -136,13 +129,12 @@ pub struct PrepareContext<'a> {
 
 impl<'a> PrepareContext<'a> {
     /// The context of the preparation of `module`, from `inputs`, opening through `opener`,
-    /// publishing through `facts_out`, in the task `task`; `clock`, when `inputs` poses none.
+    /// publishing through `facts_out`, in the task `task`.
     pub(crate) fn new(
         module: ModuleName,
         inputs: &'a PrepareInputs,
         handles: (&'a ModuleOpener, &'a FactOutbox),
         task: &'a TaskContext<'a>,
-        clock: MonotonicClock,
         kept: Option<Box<dyn Any + Send>>,
     ) -> Self {
         let (opener, facts_out) = handles;
@@ -152,7 +144,6 @@ impl<'a> PrepareContext<'a> {
             opener,
             facts_out,
             task,
-            clock: inputs.clock.unwrap_or(clock),
             made: Vec::new(),
             kept,
             blocked: None,
@@ -265,7 +256,7 @@ impl<'a> PrepareContext<'a> {
     /// those of the frame. Nothing for a module that does not read it; a read of the clock of
     /// the system per read.
     pub fn clock(&self) -> MonotonicClock {
-        self.clock
+        self.inputs.clock
     }
 
     /// The module prepared.

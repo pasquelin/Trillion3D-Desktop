@@ -389,7 +389,7 @@ impl ModuleDefinition for Timed {
 static TIMED: Timed = Timed;
 static P_TIMED: PresentModule = present("timed", &[], &TIMED);
 
-/// The clock a preparation keeps is the clock of the engine the host was given: an instant
+/// The clock a preparation keeps is the clock of the engine its inputs were given: an instant
 /// read on it falls between two read on the clock of the engine around it.
 #[test]
 fn a_module_clock_reads_the_engine_clock() -> Outcome {
@@ -401,7 +401,7 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
         &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default()),
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), engine),
     )?;
     let kept = TIMED_CLOCK
         .lock()

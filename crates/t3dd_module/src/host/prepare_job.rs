@@ -118,7 +118,6 @@ impl SteppedJob for PrepareJob {
             &self.inputs,
             (&self.opener, &self.facts_out),
             ctx,
-            self.clock,
             kept,
         );
         let module = self.present.module;
