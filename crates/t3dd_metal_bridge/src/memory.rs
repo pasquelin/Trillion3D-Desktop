@@ -594,7 +594,7 @@ pub(crate) fn new_neutral_texture(
 /// of a view of a buffer holds once emptied (§3.7, §3.8: a shader that reads a stale index reads
 /// it, never a resource given back). Its creation fills it with zeros (fiche
 /// `makeBuffer(length:options:)`); nothing writes it after, but a view a shader writes through.
-/// Private to the GPU.
+/// Private to the GPU; held under the mark P171 (`SharedBuffer`), as the neutral texture.
 fn new_neutral_buffer(
     device: &ProtocolObject<dyn MTLDevice>,
     bytes: u64,
