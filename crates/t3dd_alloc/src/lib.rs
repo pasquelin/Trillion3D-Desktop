@@ -56,7 +56,8 @@ pub use pool::{
 };
 pub use pressure::{
     MemoryPressure, PressurePoll, PressureReading, PressureSettingRefused, PressureSource,
-    PressureThresholds, PressureWatcher, pressure, pressure_parts, simulate_pressure,
+    PressureThresholds, PressureWatcher, check_pressure_values, pressure, pressure_parts,
+    simulate_pressure,
 };
 pub use settings::{
     ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages, MemoryRuleFacts,

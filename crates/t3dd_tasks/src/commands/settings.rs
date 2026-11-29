@@ -15,9 +15,13 @@ use core::ops::RangeInclusive;
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
 use t3dd_reflect::Reflect;
+// The facts the rules read, by the names of the catalogue of the facts.
+use t3dd_settings::fact_names::{
+    CPU_ALLOWED_UNITS, CPU_LEVEL_RATIO, CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, HOST_KIND, OS,
+};
 use t3dd_settings::{
-    CombinationError, FactView, SettingSetValue, SettingType, SettingValue, Settings,
-    SettingsBuilder, SettingsError,
+    CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
+    Settings, SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
@@ -42,24 +46,11 @@ pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
 
 // ----- the facts the rules read ------------------------------------------------------------
 
-/// The levels of cores, from the fastest.
-const LEVELS: &str = "cpu.levels";
-/// The units the process may use, said as a count.
-const ALLOWED_UNITS: &str = "cpu.allowed_units";
-/// The share of processor time given to the process.
-const QUOTA: &str = "cpu.quota";
-/// The units engine threads occupy during the frame.
-const OCCUPIED_UNITS: &str = "cpu.occupied_units";
-/// The ratio of the levels measured at start.
-const LEVEL_RATIO_FACT: &str = "cpu.level_ratio";
-/// The system.
-const OS: &str = "os";
-
 /// The topology the facts describe: each level with the units the process may use on it, one
 /// thread per core, no capacity (the fact does not carry it), the count of units allowed and
 /// the share of processor time. `None` when the facts give no level.
 fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
-    let levels = view.levels(LEVELS);
+    let levels = view.levels(CPU_LEVELS);
     if levels.is_empty() {
         return None;
     }
@@ -83,10 +74,10 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     // « not given ».
     let mut description = TopologyDescription::of_levels(described, 0, 0);
     description.units_bound = view
-        .unsigned(ALLOWED_UNITS)
+        .unsigned(CPU_ALLOWED_UNITS)
         .and_then(|units| u32::try_from(units).ok());
     description.quota = view
-        .float(QUOTA)
+        .float(CPU_QUOTA)
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
             // Summed without overflow, whatever a fact given by hand says.
@@ -159,7 +150,7 @@ pub(crate) fn rules_in(registry: &t3dd_settings::SettingsRegistry) -> WorkerRule
 /// a machine that tells nothing, the least machine: one level of one unit.
 fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
     let occupying = view
-        .unsigned(OCCUPIED_UNITS)
+        .unsigned(CPU_OCCUPIED_UNITS)
         .and_then(|units| u32::try_from(units).ok())
         .unwrap_or(0);
     let topology = topology_of_facts(view).or_else(least_machine);
@@ -213,7 +204,7 @@ fn least_plan() -> WorkerPlan {
 /// permitted.
 fn levels_in_use(view: &FactView<'_>) -> u32 {
     let used = view
-        .levels(LEVELS)
+        .levels(CPU_LEVELS)
         .iter()
         .filter(|level| level.available.min(level.max) > 0)
         .count();
@@ -222,7 +213,7 @@ fn levels_in_use(view: &FactView<'_>) -> u32 {
 
 /// The participants the process may ever have: the most units of every level.
 fn participants_possible(view: &FactView<'_>) -> u32 {
-    view.levels(LEVELS)
+    view.levels(CPU_LEVELS)
         .iter()
         .fold(0_u32, |sum, level| sum.saturating_add(level.max))
 }
@@ -453,22 +444,50 @@ fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
     per_participant(view, rule, TaskSettings::JOB_SLOTS_RANGE)
 }
 
-/// The class of the service family on `system` with `levels` levels in use (`service_class_rule`,
-/// TM-1): `standard` on one level; with slower levels, `idle` under macOS, where the measure
-/// read it, `economy` elsewhere (designed, not measured).
+/// The class of the service family of a host that plays images, on `system` with `levels`
+/// levels in use: `service_class_of_host` for such a host.
 pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
+    service_class_of_host(system, levels, true)
+}
+
+/// The class of the service family on `system` with `levels` levels in use, for a host that
+/// plays images or not (`plays_images`; TM-1): `standard` on one level; with slower levels,
+/// `economy` for a host that plays no image, on every system — nothing then bounds the wait of
+/// a task of service, and no speed of image is to keep —; for a host that plays images, `idle`
+/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured).
+pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
     if levels <= 1 {
         ThreadClass::Standard
-    } else if system == SystemKind::MacOs {
+    } else if plays_images && system == SystemKind::MacOs {
         ThreadClass::Idle
     } else {
         ThreadClass::Economy
     }
 }
 
+/// Whether a host of `kind` plays images: every kind but `tool` and `server`; a kind unknown
+/// reads as a host that plays images.
+pub(crate) fn host_plays_images(kind: Option<HostKind>) -> bool {
+    !matches!(kind, Some(HostKind::Tool | HostKind::Server))
+}
+
+/// Whether the host the facts describe plays images (`host_plays_images`); a fact absent or
+/// unreadable is a kind unknown.
+fn plays_images(view: &FactView<'_>) -> bool {
+    host_plays_images(
+        view.text(HOST_KIND)
+            .and_then(|kind| HostKind::parse(kind).ok()),
+    )
+}
+
 /// `task.service_class`, on the facts.
 fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
-    ServiceClass::of(service_class_rule(system_of(view), levels_in_use(view))).to_value()
+    ServiceClass::of(service_class_of_host(
+        system_of(view),
+        levels_in_use(view),
+        plays_images(view),
+    ))
+    .to_value()
 }
 
 /// Whether the service family steals in the bands of a frame on `topology`: its cores are
@@ -542,7 +561,7 @@ fn optional_float(value: Option<f64>) -> SettingValue {
 /// `cpu.level_ratio` on levels without capacity; empty when that fact is absent (§3.25
 /// point 3: no number replaces the measure).
 fn level_ratio_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let measured = view.float(LEVEL_RATIO_FACT);
+    let measured = view.float(CPU_LEVEL_RATIO);
     optional_float(
         topology_of_facts(view).and_then(|topology| level_ratio_rule(&topology, measured)),
     )
@@ -959,9 +978,10 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the table of the lanes is made at start"))]
     pub max_lanes: u32,
 
-    /// The class of the service family: idle under macOS with slower levels (TM-1), economy on
-    /// the other systems with slower levels, standard on one level.
-    #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels"]),
+    /// The class of the service family: with slower levels, economy for a host that plays no
+    /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
+    /// standard on one level.
+    #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels", "host.kind"]),
               origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1)",
               sources = "project, platform", writer = author)]
     pub service_class: ServiceClass,
@@ -1574,21 +1594,59 @@ pub struct TaskSpinCalibrationSettings {
     pub max_ms: u32,
 }
 
+/// Setting default (task.stack_bytes.frame): 2 MiB, before the room of a pattern is held
+/// (`stack_default`).
+pub const FRAME_STACK_DECLARED: u64 = 2 * MIB;
+/// Setting default (task.stack_bytes.service): 1 MiB, before the room of a pattern is held
+/// (`stack_default`).
+pub const SERVICE_STACK_DECLARED: u64 = MIB;
+/// Setting default (task.stack_bytes.dedicated.link): 256 KiB, before the room of a pattern is
+/// held (`stack_default`); that of `task.stack_bytes.dedicated.peripheral` and
+/// `task.stack_bytes.dedicated.peripheral_clock` too.
+pub const DEDICATED_STACK_DECLARED: u64 = 256 * KIB;
+
+/// The build setting `reflect.pattern.stack_room_bytes` as this build was compiled with it
+/// (`t3dd_reflect::PATTERN_STACK_ROOM_BYTES`), in the width of a setting of a stack: the room
+/// the check of a reflected value takes on the stack of its thread.
+const PATTERN_ROOM_BYTES: u64 = {
+    assert!(t3dd_reflect::PATTERN_STACK_ROOM_BYTES as u128 <= u64::MAX as u128);
+    t3dd_reflect::PATTERN_STACK_ROOM_BYTES as u64
+};
+
+/// The default of a stack: the larger of its declared default and the least of its range plus
+/// `room`, the room of a pattern. One rule for every stack, computed when the engine is
+/// compiled: no value of the build makes a default refused; a value written under the least
+/// plus the room stays refused.
+const fn stack_default(declared: u64, least: u64, room: u64) -> u64 {
+    let held = least.saturating_add(room);
+    if declared > held { declared } else { held }
+}
+
 /// The settings of the domain `task.stack_bytes`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.stack_settings", version = 1, default)]
-#[settings(domain = "task.stack_bytes", group = none)]
+#[settings(domain = "task.stack_bytes", group = none, check = stacks_valid)]
 pub struct TaskStackSettings {
-    /// The stack of a frame worker; taken when the thread is made.
+    /// The stack of a frame worker; taken when the thread is made. The room of the check of a
+    /// reflected value (`reflect.pattern.stack_room_bytes`) adds to the least of its range:
+    /// a value under the two together is refused, and its default holds them.
     #[reflect(range(65536..=67108864), unit = "bytes")]
-    #[setting(default = 2 * MIB, machine = none,
+    #[setting(default = stack_default(FRAME_STACK_DECLARED,
+                                      *TaskStackSettings::FRAME_RANGE.start(),
+                                      PATTERN_ROOM_BYTES),
+              machine = none,
               origin = "to_measure: deepest stack seen on p1-simulation, times four",
               sources = "project", writer = author)]
     pub frame: u64,
 
-    /// The stack of a service worker; taken when the thread is made.
+    /// The stack of a service worker; taken when the thread is made. The room of the check of
+    /// a reflected value (`reflect.pattern.stack_room_bytes`) adds to the least of its range:
+    /// a value under the two together is refused, and its default holds them.
     #[reflect(range(65536..=67108864), unit = "bytes")]
-    #[setting(default = MIB, machine = none,
+    #[setting(default = stack_default(SERVICE_STACK_DECLARED,
+                                      *TaskStackSettings::SERVICE_RANGE.start(),
+                                      PATTERN_ROOM_BYTES),
+              machine = none,
               origin = "to_measure: the same reading, on the tasks of service and of background",
               sources = "project", writer = author)]
     pub service: u64,
@@ -1597,29 +1655,127 @@ pub struct TaskStackSettings {
 /// The settings of the domain `task.stack_bytes.dedicated`, one per role.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.dedicated_stack_settings", version = 1, default)]
-#[settings(domain = "task.stack_bytes.dedicated", group = none)]
+#[settings(domain = "task.stack_bytes.dedicated", group = none, check = dedicated_stacks_valid)]
 pub struct TaskDedicatedStackSettings {
-    /// The stack of the thread of the link; taken when the thread is made.
+    /// The stack of the thread of the link; taken when the thread is made. The room of the
+    /// check of a reflected value (`reflect.pattern.stack_room_bytes`) adds to the least of its
+    /// range: a value under the two together is refused, and its default holds them.
     #[reflect(range(65536..=67108864), unit = "bytes")]
-    #[setting(default = 256 * KIB, machine = none,
+    #[setting(default = stack_default(DEDICATED_STACK_DECLARED,
+                                      *TaskDedicatedStackSettings::LINK_RANGE.start(),
+                                      PATTERN_ROOM_BYTES),
+              machine = none,
               origin = "reasoning: a small stack for the thread of the link",
               sources = "project", writer = author)]
     pub link: u64,
 
-    /// The stack of a thread that waits for a device; taken when the thread is made.
+    /// The stack of a thread that waits for a device; taken when the thread is made. The room
+    /// of the check of a reflected value (`reflect.pattern.stack_room_bytes`) adds to the least
+    /// of its range: a value under the two together is refused, and its default holds them.
     #[reflect(range(65536..=67108864), unit = "bytes")]
-    #[setting(default = 256 * KIB, machine = none,
+    #[setting(default = stack_default(DEDICATED_STACK_DECLARED,
+                                      *TaskDedicatedStackSettings::PERIPHERAL_RANGE.start(),
+                                      PATTERN_ROOM_BYTES),
+              machine = none,
               origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
               sources = "project, platform", writer = author)]
     pub peripheral: u64,
 
     /// The stack of a thread of a device whose clock leads the loop; taken when the thread
-    /// is made.
+    /// is made. The room of the check of a reflected value (`reflect.pattern.stack_room_bytes`)
+    /// adds to the least of its range: a value under the two together is refused, and its
+    /// default holds them.
     #[reflect(range(65536..=67108864), unit = "bytes")]
-    #[setting(default = 256 * KIB, machine = none,
+    #[setting(default = stack_default(DEDICATED_STACK_DECLARED,
+                                      *TaskDedicatedStackSettings::PERIPHERAL_CLOCK_RANGE.start(),
+                                      PATTERN_ROOM_BYTES),
+              machine = none,
               origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
               sources = "project, platform", writer = author)]
     pub peripheral_clock: u64,
+}
+
+/// The setting of the room the check of a reflected value takes on the stack of its thread: a
+/// setting of the build, whose value is the constant of `t3dd_reflect`.
+const PATTERN_ROOM: &str = "reflect.pattern.stack_room_bytes";
+
+/// Why a stack is refused under the room of a pattern.
+const STACK_ROOM_REASON: &str =
+    "a stack holds the least of its own setting and the room of the check of a reflected value";
+
+/// One stack of a set of stacks: its field, the least of its declared range, and the two
+/// settings a refusal names.
+struct StackFloor {
+    /// The field of the stack.
+    field: t3dd_settings::FieldIndex,
+    /// The least of its declared range.
+    least: u64,
+    /// The stack and the room of a pattern, by their full names.
+    named: &'static [&'static str],
+}
+
+/// The stacks of the workers.
+const WORKER_STACKS: &[StackFloor] = &[
+    StackFloor {
+        field: TaskStackSettings::FRAME.field,
+        least: *TaskStackSettings::FRAME_RANGE.start(),
+        named: &["task.stack_bytes.frame", PATTERN_ROOM],
+    },
+    StackFloor {
+        field: TaskStackSettings::SERVICE.field,
+        least: *TaskStackSettings::SERVICE_RANGE.start(),
+        named: &["task.stack_bytes.service", PATTERN_ROOM],
+    },
+];
+
+/// The stacks of the dedicated threads.
+const DEDICATED_STACKS: &[StackFloor] = &[
+    StackFloor {
+        field: TaskDedicatedStackSettings::LINK.field,
+        least: *TaskDedicatedStackSettings::LINK_RANGE.start(),
+        named: &["task.stack_bytes.dedicated.link", PATTERN_ROOM],
+    },
+    StackFloor {
+        field: TaskDedicatedStackSettings::PERIPHERAL.field,
+        least: *TaskDedicatedStackSettings::PERIPHERAL_RANGE.start(),
+        named: &["task.stack_bytes.dedicated.peripheral", PATTERN_ROOM],
+    },
+    StackFloor {
+        field: TaskDedicatedStackSettings::PERIPHERAL_CLOCK.field,
+        least: *TaskDedicatedStackSettings::PERIPHERAL_CLOCK_RANGE.start(),
+        named: &["task.stack_bytes.dedicated.peripheral_clock", PATTERN_ROOM],
+    },
+];
+
+/// Each stack of `stacks` in `set` holds at least the least of its own range and `room`, the
+/// room a check of a reflected value takes on the stack: the one check of every set of stacks,
+/// at the freeze and at each write.
+fn stacks_hold_pattern_room(
+    set: &dyn SettingSetValue,
+    stacks: &[StackFloor],
+    room: u64,
+) -> Result<(), CombinationError> {
+    match stacks.iter().find(|stack| {
+        set.read(stack.field)
+            .as_unsigned()
+            .is_some_and(|bytes| bytes < stack.least.saturating_add(room))
+    }) {
+        Some(stack) => Err(CombinationError {
+            settings: stack.named,
+            reason: STACK_ROOM_REASON,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The stacks of the workers hold the room of a pattern of this build.
+fn stacks_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    stacks_hold_pattern_room(set, WORKER_STACKS, PATTERN_ROOM_BYTES)
+}
+
+/// The stacks of the dedicated threads hold the room of a pattern of this build.
+fn dedicated_stacks_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    stacks_hold_pattern_room(set, DEDICATED_STACKS, PATTERN_ROOM_BYTES)
 }
 
 /// The settings of the domain `task.dedicated_class`, one per role.
@@ -2204,37 +2360,41 @@ pub struct TaskSettingSets {
 ///
 /// What the builder refuses (a name declared twice).
 pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
-    for decl in [
-        TaskSettings::DECL,
-        TaskServiceSettings::DECL,
-        TaskSpinRatioSettings::DECL,
-        TaskSpinCalibrationSettings::DECL,
-        TaskStackSettings::DECL,
-        TaskDedicatedStackSettings::DECL,
-        TaskDedicatedClassSettings::DECL,
-        GraphTableSettings::DECL,
-        TaskPortsSettings::DECL,
-        TaskTimerSettings::DECL,
-        TaskBackgroundSettings::DECL,
-        TaskStealSettings::DECL,
-        TaskPerfHintSettings::DECL,
-        TaskEditorSettings::DECL,
-        TaskThrottleSettings::DECL,
-        TaskPanicSettings::DECL,
-        TaskTopologySettings::DECL,
-        TaskTestSettings::DECL,
-        TaskRuleSettings::DECL,
-        TaskJobSlotsSettings::DECL,
-        TaskGlobalQueueSlotsSettings::DECL,
-        TaskFixedTaskSlotsSettings::DECL,
-        TaskNoiseSettings::DECL,
-        TaskSpinSettings::DECL,
-        TaskThreadsSettings::DECL,
-    ] {
+    for decl in TASK_SETS {
         builder.add_set(TASK_MODULE, decl)?;
     }
     Ok(())
 }
+
+/// Every set `task.*` this crate declares, in the order `declare_sets` inscribes them: the
+/// list a host reads, never copied.
+pub const TASK_SETS: &[&SettingSetDecl] = &[
+    TaskSettings::DECL,
+    TaskServiceSettings::DECL,
+    TaskSpinRatioSettings::DECL,
+    TaskSpinCalibrationSettings::DECL,
+    TaskStackSettings::DECL,
+    TaskDedicatedStackSettings::DECL,
+    TaskDedicatedClassSettings::DECL,
+    GraphTableSettings::DECL,
+    TaskPortsSettings::DECL,
+    TaskTimerSettings::DECL,
+    TaskBackgroundSettings::DECL,
+    TaskStealSettings::DECL,
+    TaskPerfHintSettings::DECL,
+    TaskEditorSettings::DECL,
+    TaskThrottleSettings::DECL,
+    TaskPanicSettings::DECL,
+    TaskTopologySettings::DECL,
+    TaskTestSettings::DECL,
+    TaskRuleSettings::DECL,
+    TaskJobSlotsSettings::DECL,
+    TaskGlobalQueueSlotsSettings::DECL,
+    TaskFixedTaskSlotsSettings::DECL,
+    TaskNoiseSettings::DECL,
+    TaskSpinSettings::DECL,
+    TaskThreadsSettings::DECL,
+];
 
 /// A count the author set, or the scheduler's rule.
 fn count(authored: bool, value: u32) -> Count {
@@ -2261,23 +2421,24 @@ fn millis(value: u32) -> NanoDuration {
 }
 
 /// What the scheduler runs with that is no setting of this crate (§9): the arena of each
-/// participant (`memory.arena.*`), the fact `clock.resolution_ns`, the period of the image
-/// and `job.max_running`. The facade gives them; `apply_to` keeps those a configuration
-/// holds.
+/// participant (`memory.arena.*`), the facts `clock.resolution_ns` and `host.kind`, the
+/// period of the image and `job.max_running`. The facade gives them; `apply_to` keeps those a
+/// configuration holds.
 #[derive(Clone, Copy)]
 struct OtherDomains {
     arena_initial_bytes: Option<usize>,
     arena_retention: t3dd_alloc::settings::ArenaRetention,
     arena_high_water_window: NanoDuration,
     clock_resolution: NanoDuration,
+    host_kind: Option<HostKind>,
     initial_frame_period: Option<NanoDuration>,
     command_places: u32,
 }
 
 impl OtherDomains {
     /// Their values before the facade gives any: the rule of the arena on the page read,
-    /// the policy of the arenas in force, a clock of one nanosecond, no period of the image
-    /// (amendment 26 point 9), the default of `job.max_running`.
+    /// the policy of the arenas in force, a clock of one nanosecond, no kind of host, no
+    /// period of the image, the default of `job.max_running`.
     fn before_the_facade() -> Self {
         let arena = t3dd_alloc::settings::arena_policy_in_force();
         Self {
@@ -2285,6 +2446,7 @@ impl OtherDomains {
             arena_retention: arena.retention,
             arena_high_water_window: arena.high_water_window,
             clock_resolution: NanoDuration(1),
+            host_kind: None,
             initial_frame_period: None,
             command_places: t3dd_command::settings::defaults::JOB_MAX_RUNNING,
         }
@@ -2297,6 +2459,7 @@ impl OtherDomains {
             arena_retention: config.arena_retention,
             arena_high_water_window: config.arena_high_water_window,
             clock_resolution: config.clock_resolution,
+            host_kind: config.host_kind,
             initial_frame_period: config.initial_frame_period,
             command_places: config.jobs.command_places,
         }
@@ -2307,17 +2470,23 @@ impl TaskSettingSets {
     /// Writes the settings `task.*` into `config` (§9, amendment 5 point 6): a setting whose
     /// default is a rule of the machine reaches the scheduler only when `authored(name)` says
     /// a source other than the declared default gave it — the scheduler resolves the rule
-    /// itself, on the topology it reads, otherwise. What is not a setting of this crate
-    /// (`memory.arena.*`, the fact `clock.resolution_ns`, the period of the image,
-    /// `job.max_running`) is left as `config` holds it.
+    /// itself, on the topology it reads, otherwise. `task.service_class` reaches it as the
+    /// registry resolved it, authored or not: its rule reads the fact `host.kind`. What is
+    /// not a setting of this crate (`memory.arena.*`, the facts `clock.resolution_ns` and
+    /// `host.kind`, the period of the image, `job.max_running`) is left as `config` holds it.
     pub fn apply_to(&self, config: &mut SchedulerConfig, authored: &dyn Fn(&str) -> bool) {
         *config = self.config(authored, OtherDomains::of(config));
     }
 
     /// The configuration of these values, none written by an author, the values of the other
     /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
+    /// No registry resolved the class of service: the scheduler takes the rule of its host
+    /// (`service_class_of_host`), the one the setting derives.
     pub(crate) fn defaults_config(&self) -> SchedulerConfig {
-        self.config(&|_| false, OtherDomains::before_the_facade())
+        SchedulerConfig {
+            service_class: None,
+            ..self.config(&|_| false, OtherDomains::before_the_facade())
+        }
     }
 
     /// The whole configuration: every field written here, once, from the settings and from
@@ -2344,7 +2513,8 @@ impl TaskSettingSets {
             attached_inbox_slots: task.attached_inbox_slots,
             frame_class: task.frame_class.class(),
             conductor_class: task.conductor_class.class(),
-            service_class: authored_or(authored("task.service_class"), task.service_class.class()),
+            // The class the registry resolved, authored or not.
+            service_class: Some(task.service_class.class()),
             dedicated_class: self.dedicated_class.link.class(),
             peripheral_class: self.dedicated_class.peripheral.class(),
             peripheral_clock_class: self.dedicated_class.peripheral_clock.class(),
@@ -2401,6 +2571,7 @@ impl TaskSettingSets {
             arena_retention: other.arena_retention,
             arena_high_water_window: other.arena_high_water_window,
             clock_resolution: other.clock_resolution,
+            host_kind: other.host_kind,
             initial_frame_period: other.initial_frame_period,
             throttle: self.throttle_config(authored),
             graph: self.graph_config(),
@@ -2518,17 +2689,18 @@ mod tests {
 
     fn facts(levels: Vec<CpuLevel>, os: &str) -> FactSet {
         FactSet::new()
-            .with(LEVELS, FactValue::Levels(levels.into_boxed_slice()))
+            .with(CPU_LEVELS, FactValue::Levels(levels.into_boxed_slice()))
             .with(OS, FactValue::Text(os.into()))
     }
 
     const READS: &[&str] = &[
-        LEVELS,
-        ALLOWED_UNITS,
-        QUOTA,
-        OCCUPIED_UNITS,
+        CPU_LEVELS,
+        CPU_ALLOWED_UNITS,
+        CPU_QUOTA,
+        CPU_OCCUPIED_UNITS,
         OS,
-        LEVEL_RATIO_FACT,
+        CPU_LEVEL_RATIO,
+        HOST_KIND,
     ];
 
     #[test]
@@ -2561,7 +2733,7 @@ mod tests {
             ],
             "linux",
         )
-        .with(QUOTA, FactValue::Float(0.5));
+        .with(CPU_QUOTA, FactValue::Float(0.5));
         let view = FactView::of_facts(&absurd, READS);
         // No machine has them: the rules fall back to the least machine, without a panic.
         drop(topology_of_facts(&view));
@@ -2585,20 +2757,120 @@ mod tests {
 
     #[test]
     fn service_class_follows_system_and_levels() {
+        let systems = [
+            ("macos", SystemKind::MacOs),
+            ("ios", SystemKind::AppleMobile),
+            ("linux", SystemKind::Linux),
+            ("android", SystemKind::Android),
+            ("windows", SystemKind::Windows),
+            ("web", SystemKind::Web),
+        ];
+        for (os, system) in systems {
+            for host in HostKind::ALL {
+                let images = matches!(host, HostKind::Game | HostKind::Editor);
+                let one = facts(vec![level("all", 8, 8)], os)
+                    .with(HOST_KIND, FactValue::Text(host.as_str().into()));
+                let two = facts(vec![level("p", 4, 4), level("e", 4, 4)], os)
+                    .with(HOST_KIND, FactValue::Text(host.as_str().into()));
+                let slower = if images && system == SystemKind::MacOs {
+                    ServiceClass::Idle
+                } else {
+                    ServiceClass::Economy
+                };
+                assert_eq!(
+                    service_class_setting_rule(&FactView::of_facts(&one, READS)),
+                    ServiceClass::Standard.to_value(),
+                    "{os}, {host:?}, one level"
+                );
+                assert_eq!(
+                    service_class_setting_rule(&FactView::of_facts(&two, READS)),
+                    slower.to_value(),
+                    "{os}, {host:?}, two levels"
+                );
+            }
+        }
+        // The kind of the host absent: a host that plays images.
+        let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], "macos");
+        assert_eq!(
+            service_class_setting_rule(&FactView::of_facts(&unknown, READS)),
+            ServiceClass::Idle.to_value()
+        );
         assert_eq!(service_class_rule(SystemKind::MacOs, 2), ThreadClass::Idle);
-        assert_eq!(
-            service_class_rule(SystemKind::Linux, 2),
-            ThreadClass::Economy
-        );
-        assert_eq!(
-            service_class_rule(SystemKind::MacOs, 1),
-            ThreadClass::Standard
-        );
-        let hybrid = facts(vec![level("p", 4, 4), level("e", 4, 4)], "windows");
-        assert_eq!(
-            service_class_setting_rule(&FactView::of_facts(&hybrid, READS)),
-            ServiceClass::Economy.to_value()
-        );
+    }
+
+    #[test]
+    fn a_host_without_frames_never_takes_idle() {
+        let systems = [
+            SystemKind::MacOs,
+            SystemKind::AppleMobile,
+            SystemKind::Linux,
+            SystemKind::Android,
+            SystemKind::Windows,
+            SystemKind::Web,
+            SystemKind::Other,
+        ];
+        for system in systems {
+            for levels in 1..=4 {
+                assert_ne!(
+                    service_class_of_host(system, levels, false),
+                    ThreadClass::Idle,
+                    "{system:?}, {levels} levels"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_stacks_hold_the_pattern_room() {
+        assert!(stacks_valid(&TaskStackSettings::default()).is_ok());
+        assert!(dedicated_stacks_valid(&TaskDedicatedStackSettings::default()).is_ok());
+    }
+
+    /// At the least, the default and the most room of a pattern the
+    /// build admits, the default of each stack holds it, within its range, and its set is not
+    /// refused.
+    #[test]
+    fn the_default_stacks_hold_the_pattern_room_at_every_build_value() {
+        let rooms = [
+            t3dd_reflect::PATTERN_STACK_ROOM_BYTES_MIN,
+            t3dd_reflect::DEFAULT_PATTERN_STACK_ROOM_BYTES,
+            t3dd_reflect::PATTERN_STACK_ROOM_BYTES_MAX,
+        ];
+        for room in rooms {
+            let held = |declared: u64, range: &RangeInclusive<u64>| {
+                let default = stack_default(declared, *range.start(), room);
+                assert!(default >= range.start() + room, "{range:?}, room {room}");
+                assert!(default >= declared, "{range:?}, room {room}");
+                assert!(range.contains(&default), "{range:?}, room {room}");
+                default
+            };
+            let workers = TaskStackSettings {
+                frame: held(FRAME_STACK_DECLARED, &TaskStackSettings::FRAME_RANGE),
+                service: held(SERVICE_STACK_DECLARED, &TaskStackSettings::SERVICE_RANGE),
+            };
+            let dedicated = TaskDedicatedStackSettings {
+                link: held(
+                    DEDICATED_STACK_DECLARED,
+                    &TaskDedicatedStackSettings::LINK_RANGE,
+                ),
+                peripheral: held(
+                    DEDICATED_STACK_DECLARED,
+                    &TaskDedicatedStackSettings::PERIPHERAL_RANGE,
+                ),
+                peripheral_clock: held(
+                    DEDICATED_STACK_DECLARED,
+                    &TaskDedicatedStackSettings::PERIPHERAL_CLOCK_RANGE,
+                ),
+            };
+            assert!(
+                stacks_hold_pattern_room(&workers, WORKER_STACKS, room).is_ok(),
+                "room {room}"
+            );
+            assert!(
+                stacks_hold_pattern_room(&dedicated, DEDICATED_STACKS, room).is_ok(),
+                "room {room}"
+            );
+        }
     }
 
     #[test]
@@ -2609,7 +2881,7 @@ mod tests {
             SettingValue::Float(1.0)
         );
         let two = facts(vec![level("p", 4, 4), level("e", 4, 4)], "macos")
-            .with(LEVEL_RATIO_FACT, FactValue::Float(1.36));
+            .with(CPU_LEVEL_RATIO, FactValue::Float(1.36));
         assert_eq!(
             level_ratio_setting_rule(&FactView::of_facts(&two, READS)),
             SettingValue::Float(1.36)

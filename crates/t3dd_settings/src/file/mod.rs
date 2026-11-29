@@ -55,8 +55,8 @@ pub use author::{
     new_settings_file, parse_settings_file, schema_directive,
 };
 pub use command_line::{
-    ArgumentError, CommandLineRead, SettingsFileArgument, SettingsFileFormat, read_command_line,
-    settings_file_format,
+    ArgumentError, CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, SettingsFileArgument,
+    SettingsFileFormat, flag_value, read_command_line, settings_file_format,
 };
 #[cfg(feature = "author-files")]
 pub use merge::{MergeConflict, MergeOutcome, merge3};
@@ -66,7 +66,7 @@ pub use player::{
 };
 pub use storage::{
     PLAYER_FILE_NAME, SettingsText, USER_PROFILES_FOLDER, UserFilePlace, check_unchanged,
-    origin_of, read_settings_text, set_aside_unreadable,
+    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today,
 };
 
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
@@ -229,7 +229,7 @@ impl Default for FileLimits {
 impl FileLimits {
     /// The limits of a depth and a size the settings give in 32 bits: the one conversion of
     /// them, a size past what the machine addresses read as all it addresses.
-    pub(crate) fn of(max_depth: u32, max_bytes: u32) -> Self {
+    pub fn of(max_depth: u32, max_bytes: u32) -> Self {
         Self {
             max_depth: usize::try_from(max_depth).unwrap_or(usize::MAX),
             max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),
