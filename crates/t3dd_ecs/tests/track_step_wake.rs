@@ -223,6 +223,20 @@ fn after_duration_is_the_same_instant_at_every_rate() -> Outcome {
 /// The nominal rate of the track of the test of the variable step.
 const NOMINAL_RATE: Rate = Rate::whole(60);
 
+/// The variable step `tick` of a track of `NOMINAL_RATE`, which starts at `start_ns`: the
+/// anchor of a variable step follows the end of each step.
+fn variable_at(tick: u64, start_ns: u64) -> StepTime {
+    StepTime {
+        tick: TickIndex(tick),
+        anchor: RateAnchor {
+            tick: TickIndex(tick),
+            instant: SimInstant(start_ns),
+            rate: NOMINAL_RATE,
+        },
+        variable_step: true,
+    }
+}
+
 /// The durations of the steps of a track of variable step, in milliseconds: shorter and longer
 /// than the nominal step (16.7 ms at 60 a second).
 const VARIABLE_STEPS_MS: [u64; 15] = [4, 30, 5, 40, 2, 3, 3, 3, 3, 3, 40, 50, 40, 40, 40];
@@ -254,18 +268,7 @@ fn after_duration_is_exact_in_variable_step() -> Outcome {
     let mut world = test_world()?;
     let mut start = 0_u64;
     for (tick, duration_ms) in (0_u64..).zip(VARIABLE_STEPS_MS) {
-        // The anchor of a variable step follows the end of each step.
-        let anchor = RateAnchor {
-            tick: TickIndex(tick),
-            instant: SimInstant(start),
-            rate: NOMINAL_RATE,
-        };
-        let time = StepTime {
-            tick: TickIndex(tick),
-            anchor,
-            variable_step: true,
-        };
-        track_step(&mut world, time)?;
+        track_step(&mut world, variable_at(tick, start))?;
         world.run(&VARIABLE_WAIT)?;
         assert_eq!(
             world.next_deadline(GraphSlot::TESTS),
@@ -328,18 +331,7 @@ fn step_first(mut wake: WakeAt<'_>) {
 fn a_step_and_a_duration_wake_at_the_first_of_the_two() -> Outcome {
     let mut world = test_world()?;
     for tick in 0..=EVEN_STEPS {
-        let start = tick * EVEN_STEP_MS * NS_PER_MS;
-        let anchor = RateAnchor {
-            tick: TickIndex(tick),
-            instant: SimInstant(start),
-            rate: NOMINAL_RATE,
-        };
-        let time = StepTime {
-            tick: TickIndex(tick),
-            anchor,
-            variable_step: true,
-        };
-        track_step(&mut world, time)?;
+        track_step(&mut world, variable_at(tick, tick * EVEN_STEP_MS * NS_PER_MS))?;
         world.run(&DURATION_FIRST)?;
         world.run(&STEP_FIRST)?;
     }
@@ -378,26 +370,18 @@ fn turned_wait(mut wake: WakeAt<'_>) {
 #[test]
 fn a_duration_set_under_a_variable_step_turns_into_a_step_when_the_step_is_fixed() -> Outcome {
     let mut world = test_world()?;
+    // Steps of 10 ms either way; the fixed steps from an anchor at the first of them.
+    let fixed = RateAnchor {
+        tick: TickIndex(VARIABLE_BEFORE_FIXED),
+        instant: SimInstant(VARIABLE_BEFORE_FIXED * EVEN_STEP_MS * NS_PER_MS),
+        rate: FIXED_RATE,
+    };
     for tick in 0..=TURNED_AT {
         let variable_step = tick < VARIABLE_BEFORE_FIXED;
-        // Steps of 10 ms either way; the fixed steps from an anchor at the first of them.
-        let anchor = if variable_step {
-            RateAnchor {
-                tick: TickIndex(tick),
-                instant: SimInstant(tick * EVEN_STEP_MS * NS_PER_MS),
-                rate: NOMINAL_RATE,
-            }
+        let time = if variable_step {
+            variable_at(tick, tick * EVEN_STEP_MS * NS_PER_MS)
         } else {
-            RateAnchor {
-                tick: TickIndex(VARIABLE_BEFORE_FIXED),
-                instant: SimInstant(VARIABLE_BEFORE_FIXED * EVEN_STEP_MS * NS_PER_MS),
-                rate: FIXED_RATE,
-            }
-        };
-        let time = StepTime {
-            tick: TickIndex(tick),
-            anchor,
-            variable_step,
+            on(fixed, tick)
         };
         track_step(&mut world, time)?;
         let expected = if variable_step { tick + 1 } else { TURNED_AT };

@@ -173,6 +173,16 @@ impl NodeWrites {
         Self::declare_all(self.graphs.get_mut(graph), nodes, true)
     }
 
+    /// Turns each deadline kept as an instant, in every graph, into the step it falls on by
+    /// `anchor`, the anchor of the first fixed step after a variable one.
+    fn instants_into_ticks(&self, anchor: RateAnchor) {
+        for (_, table) in &self.graphs.graphs {
+            for (_, cell) in &table.deadlines {
+                cell.instant_into_tick(anchor);
+            }
+        }
+    }
+
     /// Declares the types and the deadline of each of `nodes` in `table`; `kept`: the table
     /// keeps the ranks declared before, whose deadlines a node of the same rank replaces.
     fn declare_all<'a>(
@@ -592,13 +602,8 @@ impl World {
     pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
         self.open_step_untimed(step)?;
         if self.cells.run_versions.set_time(time) {
-            // The first fixed step after a variable one: each deadline kept as an instant
-            // becomes the step it falls on, by the anchor of this step.
-            for (_, table) in &self.node_writes.graphs.graphs {
-                for (_, cell) in &table.deadlines {
-                    cell.instant_into_tick(time.anchor);
-                }
-            }
+            // The first fixed step after a variable one.
+            self.node_writes.instants_into_ticks(time.anchor);
         }
         Ok(())
     }

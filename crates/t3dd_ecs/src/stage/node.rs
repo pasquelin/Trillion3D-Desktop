@@ -111,8 +111,8 @@ pub(crate) trait StageTask: Send + Sync {
     fn run_blocks(&self, participant: u32, blocks: Range<u32>) -> Result<(), EcsError>;
     /// Takes the share of the binding.
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError>;
-    /// The step the system asked to be called back at; none for an instant kept under a
-    /// variable step, whose step is known only when it comes.
+    /// The step the system asked to be called back at, if it asked one; an instant kept under
+    /// a variable step, whose step is known only when it comes, is not in it.
     fn deadline(&self) -> Option<u64>;
     /// The cell of its deadline, for a system that asks to be called back.
     fn deadline_cell(&self) -> Option<Arc<DeadlineCell>>;
@@ -185,7 +185,7 @@ struct NodeState<S> {
     failure: Option<EcsError>,
     /// A deadline passed while the gate was shut, taken out of the cell the end of the step
     /// reads (so that it does not wake the graph at each step) and kept for the next plan
-    /// whose gate is open; none for none (docs/design/ecs.md §3.9).
+    /// whose gate is open; `DeadlineWords::NONE` for none (docs/design/ecs.md §3.9).
     held: DeadlineWords,
 }
 
@@ -230,7 +230,8 @@ pub(crate) struct SystemNode<B: SystemBody> {
 }
 
 impl<B: SystemBody> SystemNode<B> {
-    /// The deadline it asked (a step, and an instant under a variable step), none for none.
+    /// The deadline it asked (a step, and an instant under a variable step),
+    /// `DeadlineWords::NONE` for none.
     fn deadline_now(&self) -> DeadlineWords {
         self.deadline
             .as_ref()
