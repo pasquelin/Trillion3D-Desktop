@@ -1180,4 +1180,169 @@ pub(super) mod tests {
         );
         Ok(())
     }
+
+    fn primed(_: crate::fixed::TaskPayload) -> Result<(), t3dd_base::ErrorCode> {
+        Ok(())
+    }
+
+    /// A priming task that does nothing.
+    static PRIMED: crate::priming::PrimingKind = crate::priming::PrimingKind {
+        name: "test.primed",
+        run: primed,
+    };
+
+    /// Its enlistment.
+    fn primed_spec() -> crate::priming::PrimingSpec {
+        crate::priming::PrimingSpec {
+            kind: &PRIMED,
+            payload: TaskPayload::default(),
+            module: t3dd_base::ModuleName("test.priming"),
+        }
+    }
+
+    /// The tasks a test of the reads posts, and those that ran.
+    static COUNTED_RAN: AtomicU64 = AtomicU64::new(0);
+
+    fn counted(_: &TaskContext<'_>, _: TaskPayload) {
+        COUNTED_RAN.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNTED: TaskKind = TaskKind {
+        name: "test.counted",
+        run: counted,
+    };
+
+    /// The rounds of the test of the reads, each a burst of tasks then a rest of every worker.
+    const ROUNDS: u64 = 100;
+    /// The tasks of a round.
+    const PER_ROUND: u64 = 100;
+
+    /// Without an enlistment, nothing is read for priming beyond the word of a departure and
+    /// the number a birth reads: ten thousand tasks, a hundred rests, workers added.
+    #[test]
+    fn no_priming_reads_nothing() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 8)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let asleep = |scheduler: &Scheduler| {
+            until(|| {
+                let status = scheduler.status();
+                status.asleep.iter().sum::<u32>() == status.live_workers
+            })
+        };
+        for round in 1..=ROUNDS {
+            for at in 0..PER_ROUND {
+                let band = if at % 2 == 0 {
+                    Band::Frame
+                } else {
+                    Band::Service
+                };
+                scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), band)?;
+            }
+            assert!(until(
+                || COUNTED_RAN.load(Ordering::Acquire) == round * PER_ROUND
+            ));
+            assert!(asleep(&scheduler));
+            if round == ROUNDS / 2 {
+                config.frame_workers = Count::Set(4);
+                config.service_workers = Count::Set(2);
+                scheduler.apply(&config, &topology)?;
+                assert!(until(|| scheduler.status().live_workers == 6));
+            }
+        }
+        assert_eq!(
+            scheduler.shared.priming.looks.load(Ordering::Relaxed),
+            0,
+            "a read made for priming without an enlistment"
+        );
+        Ok(())
+    }
+
+    /// Let go of the hold of the test of a request during a run.
+    static CHAIN_GO: AtomicBool = AtomicBool::new(false);
+    static CHAIN_HOLDING: AtomicBool = AtomicBool::new(false);
+    /// The tasks of the chain left to run.
+    static CHAIN_LEFT: AtomicU64 = AtomicU64::new(0);
+    /// What the last task of the chain read: the reads made for priming, plus one, and whether
+    /// the request was still posed on its worker.
+    static CHAIN_LOOKS: AtomicU64 = AtomicU64::new(0);
+    static CHAIN_ASKED: AtomicBool = AtomicBool::new(false);
+
+    /// The tasks of an image the chain runs, each posting the next in its own queue.
+    const CHAIN: u64 = 1_000;
+
+    fn chain(ctx: &TaskContext<'_>, payload: TaskPayload) {
+        if CHAIN_LEFT.fetch_sub(1, Ordering::AcqRel) > 1 {
+            let _ = ctx.spawn_fixed(&CHAIN_KIND, payload, Band::Frame);
+        } else {
+            CHAIN_LOOKS.store(
+                ctx.shared.priming.looks.load(Ordering::Relaxed) + 1,
+                Ordering::Release,
+            );
+            CHAIN_ASKED.store(
+                ctx.shared.slots[ctx.participant]
+                    .state
+                    .departure
+                    .load(Ordering::Acquire)
+                    & crate::participant::PRIMING_ASKED
+                    != 0,
+                Ordering::Release,
+            );
+        }
+    }
+
+    static CHAIN_KIND: TaskKind = TaskKind {
+        name: "test.chain",
+        run: chain,
+    };
+
+    /// Holds its worker until the test lets go, its chain posted in its own queue.
+    fn chain_hold(ctx: &TaskContext<'_>, payload: TaskPayload) {
+        let _ = ctx.spawn_fixed(&CHAIN_KIND, payload, Band::Frame);
+        CHAIN_HOLDING.store(true, Ordering::Release);
+        let _ = until(|| CHAIN_GO.load(Ordering::Acquire));
+    }
+
+    static CHAIN_HOLD: TaskKind = TaskKind {
+        name: "test.chain_hold",
+        run: chain_hold,
+    };
+
+    /// A worker of frame asked to play while it runs a chain of tasks of an image, a run open:
+    /// a thousand tasks read nothing more for priming — not the table, not the runs open — and
+    /// its request stays posed; it plays at its rest.
+    #[test]
+    fn a_frame_worker_with_a_request_reads_nothing_more_per_task() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        CHAIN_LEFT.store(CHAIN, Ordering::Release);
+        scheduler.open_frame_run();
+        scheduler.spawn_fixed(&CHAIN_HOLD, TaskPayload::default(), Band::Frame)?;
+        assert!(until(|| CHAIN_HOLDING.load(Ordering::Acquire)));
+        let priming = scheduler.enlist_priming(primed_spec())?;
+        let before = scheduler.shared.priming.looks.load(Ordering::Relaxed);
+        CHAIN_GO.store(true, Ordering::Release);
+        assert!(until(|| CHAIN_LOOKS.load(Ordering::Acquire) != 0));
+        assert_eq!(
+            CHAIN_LOOKS.load(Ordering::Acquire) - 1,
+            before,
+            "a task of the chain read for priming"
+        );
+        assert!(
+            CHAIN_ASKED.load(Ordering::Acquire),
+            "played between two tasks of an image"
+        );
+        assert!(until(
+            || priming.state() == crate::priming::PrimingState::Played
+        ));
+        scheduler.close_frame_run();
+        Ok(())
+    }
 }
