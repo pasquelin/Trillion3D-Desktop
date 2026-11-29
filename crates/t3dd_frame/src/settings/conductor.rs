@@ -318,9 +318,10 @@ pub struct FrameConductorSettings {
     pub wait: FrameWaitSettings,
 }
 
-/// Every set the conductor reads, as this crate declares them: the list a host inscribes, never
-/// copied.
-pub const CONDUCTOR_SETS: &[&t3dd_settings::SettingSetDecl] = &[
+/// Every set the conductor reads when it is made, as this crate declares them: inside the crate
+/// alone, read by the tests that check each of its settings; a host reads `SETTING_SETS`.
+#[cfg(test)]
+pub(crate) const CONDUCTOR_SETS: &[&t3dd_settings::SettingSetDecl] = &[
     FrameTimeSettings::DECL,
     FrameTracksSettings::DECL,
     FramePipelineSettings::DECL,

@@ -183,7 +183,7 @@ fn every_declared_set_inscribed_once() {
         FOUNDATION_SETS,
         BUILD_SETS,
         COMMAND_SETS,
-        t3dd_frame::settings::CONDUCTOR_SETS,
+        t3dd_frame::SETTING_SETS,
         t3dd_tasks::TASK_SETS,
         t3dd_ecs::settings::EcsSettings::SETS,
         &PROBE_SETS,

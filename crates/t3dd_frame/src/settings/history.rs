@@ -127,10 +127,11 @@ mod tests {
     use t3dd_base::{HostKind, HostProfile};
     use t3dd_settings::SettingsBuilder;
 
+    use super::super::conductor::CONDUCTOR_SETS;
     use super::{SETTING_SETS, declare_sets_to_show};
 
-    /// The published list holds each set once, and the inscription to show them inscribes it
-    /// whole, and nothing else.
+    /// The published list holds each set once, among them every set the conductor reads, and
+    /// the inscription to show them inscribes it whole, and nothing else.
     #[test]
     fn sets_to_show_are_all_declared() {
         for (rank, set) in SETTING_SETS.iter().enumerate() {
@@ -139,6 +140,15 @@ mod tests {
                 .skip(rank + 1)
                 .any(|other| other.type_name == set.type_name);
             assert!(!twice, "{} is listed once", set.type_name);
+        }
+        for set in CONDUCTOR_SETS {
+            assert!(
+                SETTING_SETS
+                    .iter()
+                    .any(|listed| listed.type_name == set.type_name),
+                "{}, which the conductor reads, is listed",
+                set.type_name
+            );
         }
         let frozen = |show: bool| {
             let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);

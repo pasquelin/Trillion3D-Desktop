@@ -13,7 +13,6 @@ pub mod memory;
 
 use t3dd_base::ModuleName;
 use t3dd_ecs::settings::EcsSettings;
-use t3dd_frame::settings::CONDUCTOR_SETS;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
@@ -120,7 +119,7 @@ pub(crate) fn inscribe_every_set(
     for set in EcsSettings::SETS {
         inscribe(builder, ECS_MODULE, set)?;
     }
-    for set in CONDUCTOR_SETS {
+    for set in t3dd_frame::SETTING_SETS {
         inscribe(builder, FRAME_MODULE, set)?;
     }
     for set in host_sets {
