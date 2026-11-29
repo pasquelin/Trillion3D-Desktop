@@ -1458,35 +1458,80 @@ mod tests {
         settle(&mut opened);
     }
 
-    /// `metal3_release_at_value_passes_validation` (amendment 6, lines 1 and 2): a texture cleared,
-    /// then retired and given back as soon as the GPU reached the value of its batch, round after
-    /// round, so that its release falls in the moment between the signal and the end of the command
-    /// buffer. Run under the validation of Metal (`MTL_DEBUG_LAYER=1`), which stops the process on
-    /// an object given back while a command buffer still needs it; without it, it shows the
-    /// releases go through. On each path.
+    /// `metal3_release_at_value_passes_validation` (§3.11, §3.12; P4, P27): each round, on a device
+    /// of its own, a texture cleared by a pass, a buffer written by a copy from a buffer placed in
+    /// a heap, and a view in the table on a texture of its own, reached by the table only (no
+    /// command names it); the reading of the texture waits for them on the other queue. Once that
+    /// queue reached its value, every object is retired, then each is given back at the first
+    /// service point that lets it go, the heap at the same service point as the buffer placed in
+    /// it: a release falls in the moment between the signal and the end of the command buffer.
+    /// Run under the validation of Metal (`MTL_DEBUG_LAYER=1`, posed by the command), which stops
+    /// the process on an object given back while a command buffer still needs it; without it, it
+    /// shows the releases go through. On each path.
     #[test]
     fn metal3_release_at_value_passes_validation() {
-        /// The rounds: enough for a release to fall in that moment, at the rate it did.
-        const RELEASES: usize = 64;
+        /// The rounds: enough for a release to fall in that moment, at the rate it did (§12: at
+        /// least 80).
+        const RELEASES: usize = 80;
+        /// The case of the table the view takes.
+        const VIEW_CASE: u32 = 1;
+        let bytes = 256;
         for (_, api) in paths() {
             for _ in 0..RELEASES {
                 // A device of its own each round: the first command buffers of a queue are those
                 // whose end lags most behind their signal.
                 let mut opened = open_on(api);
-                let (queue, other) = (opened.device.queue(0).must(), opened.device.queue(1).must());
-                let mut pool = opened.device.create_pool(queue).must();
-                let mut after = opened.device.create_pool(other).must();
+                let device = &opened.device;
+                let (queue, other) = (device.queue(0).must(), device.queue(1).must());
+                let mut pool = device.create_pool(queue).must();
+                let mut after = device.create_pool(other).must();
                 let texture = target(
-                    &opened.device,
+                    device,
                     TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
                 );
+                let copied = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
+                let seen = target(device, TextureUsage::SHADER_READ);
+                let view = device
+                    .create_view(&ViewDesc {
+                        resource: seen,
+                        case: VIEW_CASE,
+                        writable: false,
+                    })
+                    .must();
+                let heap = device.create_heap(&WAY_BACK_HEAP).must();
+                let mut creator = opened.service.make_resident(&opened.device, heap).must();
+                let placed = opened
+                    .device
+                    .place_buffer(
+                        &mut creator,
+                        &BufferDesc {
+                            bytes,
+                            kind: MemoryKind::Device,
+                            usage: BufferUsage::COPY_SOURCE,
+                            upload_ring: false,
+                        },
+                        0,
+                    )
+                    .must();
                 opened.service.service(&opened.device).must();
                 let device = &opened.device;
                 let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                 batch.clear(device, texture, [1.0, 1.0, 0.0, 1.0]).must();
+                batch
+                    .copy_buffer(
+                        device,
+                        &BufferCopy {
+                            source: placed,
+                            source_offset: 0,
+                            destination: copied,
+                            destination_offset: 0,
+                            bytes,
+                        },
+                    )
+                    .must();
                 let cleared = send(device, batch, &[]);
-                // Read back on the other queue, which waits for it: the texture is given back once
-                // that queue reached its value.
+                // Read back on the other queue, which waits for it: every object is given back
+                // once that queue reached its value.
                 let wait = NativeWait {
                     queue,
                     value: cleared.value,
@@ -1502,9 +1547,37 @@ mod tests {
                 assert!(matches!(device.try_take(slot), Ok(ReadOutcome::Ready(_))));
                 pool.recycle(cleared.spent).must();
                 after.recycle(waited.spent).must();
-                opened.device.retire(texture).must();
-                settle(&mut opened);
-                release_fully(&mut opened, texture);
+                // The view before its texture, which waits for it.
+                let mut left = vec![view, seen, texture, copied, placed];
+                for &slot in &left {
+                    opened.device.retire(slot).must();
+                }
+                // The first try retires the heap's anchor.
+                let (_, creator) = opened
+                    .service
+                    .release_heap(&opened.device, creator)
+                    .err()
+                    .must();
+                let mut heap = Some(creator);
+                let began = std::time::Instant::now();
+                while !left.is_empty() || heap.is_some() {
+                    assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never given back");
+                    opened.service.service(&opened.device).must();
+                    left.retain(|&slot| match opened.service.release(&opened.device, slot) {
+                        Ok(()) => false,
+                        Err(ReleaseRefusal::NotYet(_)) => true,
+                        Err(refusal) => panic!("{api:?}: {refusal:?}"),
+                    });
+                    if !left.contains(&placed)
+                        && let Some(creator) = heap.take()
+                    {
+                        match opened.service.release_heap(&opened.device, creator) {
+                            Ok(()) => {}
+                            Err((ReleaseRefusal::NotYet(_), back)) => heap = Some(back),
+                            Err((refusal, _)) => panic!("{api:?}: {refusal:?}"),
+                        }
+                    }
+                }
             }
         }
     }
