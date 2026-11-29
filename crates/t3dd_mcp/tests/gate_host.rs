@@ -963,7 +963,7 @@ fn a_call_cancelled_before_its_place_never_passes_the_gate() -> Outcome {
         Arc::new(AtomicBool::new(false)),
     ];
     let cancelled = [
-        cancellable_call(&gate, "job.wait", wait_args(&job, LONG_WAIT_MS), &flags[0]),
+        cancellable_wait(&gate, &job, &flags[0]),
         cancellable_call(&gate, "relay.value.set", value_args(places + 1), &flags[1]),
     ];
     until("the two calls waiting for a place", || {
