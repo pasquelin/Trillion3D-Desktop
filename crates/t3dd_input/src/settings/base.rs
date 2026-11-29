@@ -116,7 +116,7 @@ pub struct InputTouchSettings {
     #[setting(default = 16, machine = none,
               origin = "reasoning: ten fingers, and the margin of the tablets",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the points are reserved when the module starts"))]
+              takes_effect = reload(module, reason = "the bound of the fingers is read when the module starts"))]
     pub max_points: u16,
 }
 
