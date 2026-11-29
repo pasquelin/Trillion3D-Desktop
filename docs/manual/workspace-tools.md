@@ -111,7 +111,7 @@ format = "t3dd.settings.v1"
 | Setting | What it says | Default | Bounds | Sources |
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
-| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/conformity/src","bench/shared/src"]` | `1` to `256` items | project, session |
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
@@ -932,10 +932,11 @@ cargo xtask call dev.hardcoded.check
 cargo xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_base/src"], "allowed_literals": [0, 1, 2]}'
 ```
 
-No value of behaviour is written as a bare number in the code of the engine: a value is a
-setting, or a constant with a name and a reason. The check reads every file of Rust under the
-paths of `dev.hardcoded.paths` (by default the code of the crates of the engine, as the table
-of the settings of the tooling says; `*` stands for any text within one part of a path), in
+No value of behaviour is written as a bare number in the code of the engine, of the tooling or
+of the benches: a value is a setting, or a constant with a name and a reason. The check reads
+every file of Rust under the paths of `dev.hardcoded.paths` (by default the code of the crates
+of the engine, of `xtask`, of the conformity check and of the machine side of the benches,
+`bench/shared`, as the table of the settings of the tooling says; `*` stands for any text within one part of a path), in
 parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
 never more than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
@@ -1459,7 +1460,7 @@ Without an argument, the script runs these steps in this order:
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
-| `hardcoded` | no value of behaviour written as a literal in the code of the engine, blocking | `cargo xtask call dev.hardcoded.check` |
+| `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling and of the machine side of the benches, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that

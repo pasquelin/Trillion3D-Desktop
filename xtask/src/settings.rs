@@ -75,11 +75,17 @@ pub struct HardcodedSettings {
     pub allowed_literals: SettingList<i64>,
 
     /// The paths of the code the check reads, relative to the root of the repository, `*`
-    /// standing for any text within one part: by default the code of the crates of the
-    /// engine; the tests, the benches and the tooling have their own data.
+    /// standing for any text within one part: by default the code of the crates of the engine,
+    /// of the tooling (`xtask`, the conformity check) and of the machine side of the benches;
+    /// the tests have their own data.
     #[reflect(length(1..=256), path)]
-    #[setting(default = SettingList::of(&[String::from("crates/*/src")]), machine = none,
-              origin = "reasoning: rule n°4 aims at the engine; the tests, the benches and the tooling have their own data (docs/design/reglages.md §9)",
+    #[setting(default = SettingList::of(&[
+                  String::from("crates/*/src"),
+                  String::from("xtask/src"),
+                  String::from("tools/conformity/src"),
+                  String::from("bench/shared/src"),
+              ]), machine = none,
+              origin = "reasoning: rule n°4 holds for the engine, the tooling and the benches; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md, amendment 16, point 4)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
@@ -829,7 +835,15 @@ mod tests {
             hardcoded.allowed_literals.iter().collect::<Vec<_>>(),
             [0, 1]
         );
-        assert_eq!(super::texts(&hardcoded.paths), ["crates/*/src"]);
+        assert_eq!(
+            super::texts(&hardcoded.paths),
+            [
+                "crates/*/src",
+                "xtask/src",
+                "tools/conformity/src",
+                "bench/shared/src"
+            ]
+        );
         let check: CheckSettings = resolved.set();
         assert_eq!(check.shell, crate::commands::check::SHELL_AUTO);
         // The machine side takes the defaults of `bench_runner`, written once there: each of
