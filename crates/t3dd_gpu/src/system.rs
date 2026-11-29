@@ -3,6 +3,7 @@
 //! here runs off the frame.
 
 use core::any::Any;
+use core::cmp::Reverse;
 use core::fmt;
 
 use t3dd_base::DisplayKey;
@@ -168,7 +169,8 @@ impl GpuSystem {
     /// The adapter `choice` names. A rank or an identifier opens the adapter it names at the
     /// floor, one on the processor included: the choice is explicit. `auto` takes an adapter
     /// on the processor only if `allow_software`, and prefers the adapter that drives
-    /// `window_display` among those of highest performance.
+    /// `window_display` among those of highest performance; between equals, the lowest rank,
+    /// the one the system lists first.
     ///
     /// # Errors
     ///
@@ -196,13 +198,15 @@ impl GpuSystem {
                     .iter()
                     .filter(|adapter| adapter.floor == FloorVerdict::Meets);
                 let software = |adapter: &&GpuAdapterInfo| adapter.kind == AdapterKind::Software;
+                // `min_by_key` keeps the first of equals: at a tie, the lowest rank, the one
+                // the system lists first because it prefers it.
                 usable
                     .clone()
                     .filter(|adapter| allow_software || !software(adapter))
-                    .max_by_key(|adapter| {
+                    .min_by_key(|adapter| {
                         let drives_window = window_display
                             .is_some_and(|display| adapter.displays.contains(&display));
-                        (performance(adapter.kind), drives_window)
+                        Reverse((performance(adapter.kind), drives_window))
                     })
                     .map(|adapter| adapter.id)
                     .ok_or_else(|| GpuError::NoUsableAdapter {
@@ -388,9 +392,16 @@ mod tests {
         drives.displays = Box::new([DisplayKey(8)]);
         let other = plain(4, AdapterKind::Discrete);
         let system = system(vec![integrated, software.clone(), other, drives], None);
-        // The window's adapter is integrated: a high performance one is taken instead.
-        let taken = system.choose(AdapterChoice::Auto, false, Some(DisplayKey(7)));
-        assert!(matches!(taken, Ok(AdapterId(3 | 4))), "{taken:?}");
+        // The window's adapter is integrated: a high performance one is taken instead, and of
+        // the two equals the one listed first.
+        assert_eq!(
+            system.choose(AdapterChoice::Auto, false, Some(DisplayKey(7))),
+            Ok(AdapterId(4))
+        );
+        assert_eq!(
+            system.choose(AdapterChoice::Auto, false, None),
+            Ok(AdapterId(4))
+        );
         // Two high performance ones: the one that drives the window.
         assert_eq!(
             system.choose(AdapterChoice::Auto, false, Some(DisplayKey(8))),
