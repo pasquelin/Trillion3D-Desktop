@@ -329,10 +329,13 @@ impl MainServiceLoad {
     /// the steady state.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
-        reserve_total(&mut self.returned, owners);
-        reserve_total(&mut self.first_unplanned, owners);
-        reserve_total(&mut self.reloaded, reloads_for(tracks));
-        reserve_total(&mut self.clock_waits, tracks);
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+        }
+        .reserve_for(owners, tracks);
     }
 
     /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
@@ -343,6 +346,26 @@ impl MainServiceLoad {
         exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
         exchange_room(&mut self.reloaded, &mut spare.reloaded);
         exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
+    }
+}
+
+/// The lists the main service state keeps beside its route, borrowed (its own, or the spare
+/// ones): the lists of returns, the first steps not planned, the rings and clocks said
+/// reloaded, the waits of the clocks.
+struct BesideRoute<'a> {
+    returned: &'a mut Vec<SettingsReturns>,
+    first_unplanned: &'a mut Vec<TickIndex>,
+    reloaded: &'a mut Vec<SettingsEntry>,
+    clock_waits: &'a mut Vec<(TrackId, ClockWaits)>,
+}
+
+impl BesideRoute<'_> {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks.
+    fn reserve_for(self, owners: usize, tracks: usize) {
+        reserve_total(self.returned, owners);
+        reserve_total(self.first_unplanned, owners);
+        reserve_total(self.reloaded, reloads_for(tracks));
+        reserve_total(self.clock_waits, tracks);
     }
 }
 
@@ -369,10 +392,13 @@ impl SpareOwnerLists {
     /// list left smaller from an exchange (always empty) is replaced here.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
-        reserve_total(&mut self.returned, owners);
-        reserve_total(&mut self.first_unplanned, owners);
-        reserve_total(&mut self.reloaded, reloads_for(tracks));
-        reserve_total(&mut self.clock_waits, tracks);
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+        }
+        .reserve_for(owners, tracks);
     }
 }
 
