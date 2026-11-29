@@ -272,6 +272,46 @@ fn a_project_folder_absent_is_refused_at_start() {
     );
 }
 
+/// `engine.project_dir` comes from the command line only, read before any file: written in a
+/// file of the session, its line is refused by its name, and the setting keeps saying the folder
+/// the host serves.
+#[test]
+fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let elsewhere = project.root.join("elsewhere");
+    let line = format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"engine.project_dir\" = {}\n",
+        text(&elsewhere)
+    );
+    let written = std::fs::create_dir_all(&elsewhere)
+        .and_then(|()| std::fs::write(project.user().join("session.toml"), line));
+    if let Err(error) = written {
+        panic!("the file of the session is written: {error}");
+    }
+    let session = ["--settings-file", "user:session.toml"];
+    let strict = [&session[..], &["--set", "setting.strict_files=true"]].concat();
+    let refused = match start(project.launching(&strict, &[])) {
+        Ok(_) => panic!("the line stops a strict start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.file_refused"), "{refused}");
+    assert!(refused.contains("setting.source_not_allowed"), "{refused}");
+    assert!(refused.contains("engine.project_dir"), "{refused}");
+    // Without `--project` and without strict files: the host serves the working folder, and
+    // says it.
+    let mut launch = project.launching(&session, &[]);
+    launch.arguments.retain(|argument| {
+        argument != "--project" && *argument != project.folder().display().to_string()
+    });
+    let mut host = match start(launch) {
+        Ok(host) => host,
+        Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
+    };
+    let working = std::env::current_dir().unwrap_or_default();
+    assert_eq!(get(&mut host, "engine.project_dir").0, text(&working));
+}
+
 #[test]
 fn command_line_wins_over_files() {
     let _alone = alone();
@@ -293,7 +333,7 @@ fn file_value_out_of_bounds_reported_with_its_range() {
     ));
     let strict = ["--set", "setting.strict_files=true"];
     let refused = match start(project.launching(&strict, &[])) {
-        Ok(_) => panic!("a value out of its bounds stops a strict start"),
+        Ok(_) => panic!("a value out of its bounds stops a strict start_"),
         Err(error) => t3dd_engine::error_text(&error),
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");

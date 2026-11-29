@@ -20,8 +20,8 @@ const PROJECT_FLAG: &str = "--project";
 const GRANT_FLAG: &str = "--grant";
 /// The flags the registry reads.
 const REGISTRY_FLAGS: &[&str] = &[SET_FLAG, FACT_FLAG, FILE_FLAG];
-/// The setting `--project` gives.
-const PROJECT_SETTING: &str = "engine.project_dir";
+/// The setting `--project` gives: admitted from the command line only.
+pub(super) const PROJECT_SETTING: &str = "engine.project_dir";
 
 /// What the arguments of a launch give.
 pub struct Launched {

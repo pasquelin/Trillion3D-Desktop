@@ -14,8 +14,12 @@ use t3dd_settings::file::{
     origin_of, parse_player_file, parse_settings_file, read_settings_text, set_aside_unreadable,
     stamp_of_today,
 };
-use t3dd_settings::{DeclIndex, FileLayer, ParsedSettingsFile, RegistrySettings};
+use t3dd_settings::{
+    DeclIndex, FileError, FileLayer, Lookup, ParsedSettingsFile, RegistrySettings, SettingKey,
+    codes,
+};
 
+use super::arguments::PROJECT_SETTING;
 use super::error::{self, EngineError};
 
 /// The file of the project.
@@ -258,8 +262,12 @@ impl Reader<'_> {
         self.read(FileLayer::User, place.file(), SettingsFileFormat::Json, out);
     }
 
-    /// The files `--settings-file` names, into the session, in the order of the arguments.
+    /// The files `--settings-file` names, into the session, in the order of the arguments. A
+    /// line of `engine.project_dir` is refused there by its name, as a source the setting does
+    /// not admit: the folder of the project comes from the command line only, read before any
+    /// file.
     pub fn session_files(&self, files: &[SettingsFileArgument], out: &mut FilesRead) {
+        let first = out.parsed.len();
         for file in files {
             match session_path(&file.path, self.working) {
                 Some(path) => self.read(FileLayer::Session, &path, file.format, out),
@@ -268,5 +276,28 @@ impl Reader<'_> {
                     .push((file.path.to_string(), out_of_the_session(self.working))),
             }
         }
+        if let Lookup::Found { key, .. } = self.index.lookup(PROJECT_SETTING) {
+            for parsed in &mut out.parsed[first..] {
+                refuse_lines_of(parsed, key, PROJECT_SETTING);
+            }
+        }
     }
+}
+
+/// Moves the lines of the setting `key`, named `name`, out of `parsed`: each is an error of the
+/// file, a source the setting does not admit, at its place.
+fn refuse_lines_of(parsed: &mut ParsedSettingsFile, key: SettingKey, name: &str) {
+    let errors = &mut parsed.errors;
+    parsed.values.retain(|entry| {
+        let admitted = entry.key != key;
+        if !admitted {
+            errors.push(FileError {
+                code: codes::SOURCE_NOT_ALLOWED,
+                at: entry.at,
+                message: Box::from(name),
+                key: Some(key),
+            });
+        }
+        admitted
+    });
 }
