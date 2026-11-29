@@ -183,9 +183,11 @@ impl Answers {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Wakes the router: lock-free, allocates nothing.
+    /// Wakes the router: lock-free, allocates nothing. Raised by an exchange, as the router
+    /// lowers it: every write of the flag reads the one before, so that the exchange of the
+    /// router takes what each wake before it published, not only what the last one did.
     fn wake_router(&self) {
-        self.router.woken.store(true, Ordering::SeqCst);
+        let _raised = self.router.woken.swap(true, Ordering::SeqCst);
         if let Some(thread) = self.router.thread.get() {
             thread.unpark();
         }
