@@ -1,7 +1,6 @@
 //! The host of the commands of the tests of the crate and their registry, the settings service
 //! of a registry, and the entry of a file of the project, written once: read by the tests of
-//! L3 and by the tests of the crate itself, which take this file by its path (amendment 13
-//! point 87).
+//! L3 and by the tests of the crate itself, which take this file by its path.
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, SessionSeed};
 use t3dd_collections::ContentHash;
@@ -71,16 +70,27 @@ pub fn project_write(
     value: SettingValue,
     made: u64,
 ) -> SettingsEntry {
+    project_writes(index, [(name, value)], made)
+}
+
+/// `project_write`, the file holding each of `values` for its name, one per line.
+pub fn project_writes<'a>(
+    index: &DeclIndex,
+    values: impl IntoIterator<Item = (&'a str, SettingValue)>,
+    made: u64,
+) -> SettingsEntry {
     let mut file = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
         path: Box::from("settings/project.toml"),
         content: ContentHash::of(&made.to_le_bytes()),
     });
-    file.push_value(
-        index,
-        name,
-        EntryValue::Value(value),
-        FilePosition { line: 1, column: 1 },
-    );
+    for (line, (name, value)) in (1..).zip(values) {
+        file.push_value(
+            index,
+            name,
+            EntryValue::Value(value),
+            FilePosition { line, column: 1 },
+        );
+    }
     SettingsEntry::SwapSource(Box::new(prepare_source(&SourceSnapshot::default(), file)))
 }

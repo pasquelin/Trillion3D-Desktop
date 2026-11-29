@@ -29,7 +29,7 @@ use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, Ta
 
 use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
-use super::commands::project_write;
+use super::commands::{project_write, project_writes};
 use super::service::{home_service, pause, served, two_tracks_of, two_tracks_with};
 use super::trial::{
     SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
@@ -38,8 +38,8 @@ use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    Excl, ImageProbe, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, lot, settle_but_held,
-    wait_for, within,
+    Excl, ImageProbe, ImageSeen, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, locked, lot,
+    settle_but_held, wait_for, within,
 };
 
 /// The five sets of the clock of a track, and one set beside them.
@@ -592,6 +592,155 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
 /// The steps a test of the ring plays at most once the slots of its ring may come home: past
 /// them, the value never ran.
 const CATCH_STEPS: u64 = 16;
+
+#[test]
+fn a_stage_added_while_a_ring_reload_waits_or_is_out_loses_nothing() {
+    within(|| {
+        stage_added_while_a_ring_reload_waits();
+        stage_added_while_a_ring_reload_is_out();
+    });
+}
+
+/// The rings of `track` and of `main`, the track whose reload never waited, alike: as many
+/// slots, the same order of the stages.
+fn rings_alike(rig: &Rig, track: TrackId, main: TrackId) {
+    let shape = |track| {
+        rig.conductor
+            .ring(track)
+            .map(|ring| (ring.slots(), ring.order()))
+    };
+    assert!(shape(track).is_some());
+    assert_eq!(shape(track), shape(main));
+}
+
+/// A first stage, of 60 images a second, then a second one, of 30, added to `rig` while the ring
+/// of a reload waits or is out.
+fn first_stage(rig: &mut Rig, images: &Arc<ImageProbe>) {
+    let start = rig.conductor.time();
+    let graph = rig.install(image_graph(&rig.scheduler, images));
+    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+}
+
+/// The second stage.
+fn second_stage(rig: &mut Rig, images: &Arc<ImageProbe>) {
+    let start = rig.conductor.time();
+    let graph = rig.install(image_graph(&rig.scheduler, images));
+    rig.add_stage(key("side"), TestStage::new(graph, 30, start));
+}
+
+/// The steps pending of `track` are 5: its ring is in place.
+fn five_pending(rig: &Rig, track: TrackId) -> bool {
+    limits(rig, track).is_some_and(|limits| limits.max_pending_ticks == 5)
+}
+
+/// The reload of a ring of 5 steps pending waits at home, refused by the world of the track, when
+/// the second stage comes: the ring put in place has the slots and the order of the two stages.
+fn stage_added_while_a_ring_reload_waits() {
+    let open = Arc::new(AtomicBool::new(false));
+    let (mut rig, main, track) = two_tracks_with(
+        &SETS,
+        |service| {
+            let values = [
+                ("frame.sim.max_backlog_ticks", SettingValue::Unsigned(30)),
+                (
+                    "frame.pipeline.max_pending_ticks",
+                    SettingValue::Unsigned(5),
+                ),
+            ];
+            let entry = project_writes(service.registry().decl_index(), values, 1);
+            assert!(service.push(entry).is_ok());
+        },
+        None,
+        &[core(&SECOND)],
+        |rig| service_opening_a_step(rig, &open),
+    );
+    // Paused: no lot of steps meets the step its lot of service leaves open.
+    pause(&mut rig, track);
+    let images = Arc::new(ImageProbe::default());
+    first_stage(&mut rig, &images);
+    open.store(true, Ordering::Release);
+    rig.ask_service(main);
+    let at = rig.conductor.time();
+    rig.settle(at);
+    assert_eq!(
+        rig.conductor.status().clock_reloads_refused,
+        1,
+        "the reload waits"
+    );
+    second_stage(&mut rig, &images);
+    open.store(false, Ordering::Release);
+    rig.ask_service(track);
+    rig.settle(at);
+    assert!(five_pending(&rig, track));
+    rings_alike(&rig, track, main);
+}
+
+/// The reload of a ring of 5 steps pending is out in the lot of service of the track, held, when
+/// the second stage comes: the ring put in place has the slots and the order of the two stages,
+/// and both stages take the steps of the track.
+fn stage_added_while_a_ring_reload_is_out() {
+    let hold = Arc::new(AtomicBool::new(false));
+    let (mut rig, main, track) = two_tracks_with(
+        &SETS,
+        |_| {},
+        None,
+        &[core(&AWAKE)],
+        |rig| service_held(rig, &hold),
+    );
+    let first = Arc::new(ImageProbe::default());
+    let second = Arc::new(ImageProbe::default());
+    first_stage(&mut rig, &first);
+    let start = rig.conductor.time();
+    served(&mut rig, &[main, track], start, 0..2);
+    let at = Nanos(start.0 + 2 * STEP_120);
+    let served_before = service_lots(&rig, track);
+    {
+        let _held = Lift::holding(&hold);
+        let service = home_service(&mut rig);
+        let index = service.registry().decl_index();
+        let value = SettingValue::Unsigned(5);
+        let write = project_write(index, "frame.pipeline.max_pending_ticks", value, 1);
+        assert!(service.push(write).is_ok());
+        // The lot of service of the main track reads the value that waits; the lot of service of
+        // the track leaves with the reload, held before node S6 reserves its ring.
+        serve_main(&mut rig, main, at);
+        wait_for(
+            "the lot of service of the track out with its reload",
+            || {
+                rig.cycle(at);
+                service_lots(&rig, track) > served_before && rig.conductor.in_flight_of(track)
+            },
+        );
+        second_stage(&mut rig, &second);
+    }
+    // Paused, its slots come home through the images: the ring takes its place then.
+    pause(&mut rig, track);
+    let mut step = 2;
+    while !five_pending(&rig, track) && step < 2 + CATCH_STEPS {
+        step += 1;
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+    assert!(five_pending(&rig, track), "the ring never took its place");
+    assert_eq!(
+        service_lots(&rig, track),
+        served_before + 1,
+        "reloaded by the lot that was out"
+    );
+    rings_alike(&rig, track, main);
+    let taken = |probe: &ImageProbe| {
+        locked(&probe.images)
+            .iter()
+            .map(ImageSeen::ticks)
+            .sum::<u32>()
+    };
+    let before = [taken(&first), taken(&second)];
+    let now = rig.conductor.time();
+    if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+        sim.resume(now);
+    }
+    play(&mut rig, start, step + 1..step + 1 + CATCH_STEPS);
+    assert!(taken(&first) > before[0] && taken(&second) > before[1]);
+}
 
 /// The graph of service of a track, the frame's, after a node `run` plays first.
 fn service_after(

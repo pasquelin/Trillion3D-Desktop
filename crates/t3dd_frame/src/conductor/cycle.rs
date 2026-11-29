@@ -886,6 +886,9 @@ impl FrameConductor {
             if let Some((_, ring)) = entry.pending_raise.as_mut() {
                 ring.reorder(ring_order, &moved);
             }
+            if let Some((_, asked)) = asked_ring(entry) {
+                *asked = ring_order;
+            }
         }
     }
 
@@ -1557,6 +1560,10 @@ impl FrameConductor {
                 if let Some((_, ring)) = entry.pending_raise.as_mut() {
                     ring.grow_to(slots);
                 }
+                // A ring a reload that waits asks is reserved with these slots.
+                if let Some((asked, _)) = asked_ring(entry) {
+                    *asked = (*asked).max(slots);
+                }
             }
         }
     }
@@ -2182,7 +2189,7 @@ impl FrameConductor {
             Self::take_reload(
                 track,
                 (sim, entry),
-                (reload, new_ring),
+                (reload, new_ring, self.ring_order),
                 (&mut self.status, &mut self.reloaded, &mut self.rest, now),
             );
         }
@@ -2307,11 +2314,13 @@ impl FrameConductor {
     /// it, the clock takes its bounds and its steps per image, and the ring node S6 reserved
     /// takes the place of the ring before once its slots are home, with the new
     /// `max_pending_ticks`; the values that waited for it are then said reloaded, into
-    /// `reloaded`. Refused, it stays waiting for the next lot of service, counted.
+    /// `reloaded`. Refused, it stays waiting for the next lot of service, counted. The ring is
+    /// given the slots of the ring that runs and the order of the stages `order` first: a stage
+    /// added since it was asked loses nothing.
     fn take_reload(
         track: TrackId,
         (sim, entry): (&mut SimTrack, &mut TrackEntry),
-        (reload, ring): (ClockReload, Option<FrameRing>),
+        (reload, ring, order): (ClockReload, Option<FrameRing>, RingOrder),
         (status, reloaded, rest, now): (
             &mut ConductorStatus,
             &mut Vec<SettingsEntry>,
@@ -2332,7 +2341,15 @@ impl FrameConductor {
         let wanted = reload.limits.max_pending_ticks;
         let replaced = match ring {
             // A ring for the steps pending wanted: it waits to take the place of the ring.
-            Some(ring) => entry.pending_raise.replace((wanted, ring)),
+            Some(mut ring) => {
+                // Reserved with the slots and the order asked: grown and ordered as the ring
+                // that runs when a stage was added since. A move otherwise.
+                ring.grow_to(entry.ring.slots());
+                if ring.order() != order {
+                    ring.reorder(order, &[]);
+                }
+                entry.pending_raise.replace((wanted, ring))
+            }
             // The steps pending the ring runs: a ring that waited is no longer wanted.
             None if wanted == running => entry.pending_raise.take(),
             // Those of the ring that waits already.
@@ -3651,6 +3668,12 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
 /// Fixed (structure): the rings one reload retires at most, so the room each track keeps for
 /// them: the ring it ran, and the one reserved that waited to take its place.
 const RINGS_A_RELOAD_RETIRES: usize = 2;
+
+/// The slots and the order of the ring a reload of the clock of `entry` that waits asks, if
+/// it asks one.
+fn asked_ring(entry: &mut TrackEntry) -> Option<&mut (usize, RingOrder)> {
+    entry.clock_reload.as_mut()?.ring.as_mut()
+}
 
 /// Marks the clock of `entry` to be read again at its next cycle at home (`follow_clock_waits`);
 /// `fresh` counts the tracks marked.
