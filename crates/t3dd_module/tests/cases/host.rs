@@ -4,8 +4,8 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present,
-    scheduler, unbounded, values, witness, world,
+    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, prepared_host,
+    present, scheduler, unbounded, values, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
@@ -124,13 +124,17 @@ fn failed_preparation_installs_nothing() -> Outcome {
     Ok(())
 }
 
-/// `declare` gives the same value at each call.
+/// `declare` gives the same value at each call, its systems included.
 #[test]
 fn declare_replays_identically() -> Outcome {
     let first = BASE.declare()?;
     let again = BASE.declare()?;
     assert!(first.same_as(&again));
+    assert_eq!(first.systems().len(), 1);
     assert!(!first.same_as(&ModuleDeclarations::new()));
+    let mut one_more = BASE.declare()?;
+    one_more.system(&WITNESS_SYSTEM);
+    assert!(!first.same_as(&one_more), "a system more is another value");
     Ok(())
 }
 
@@ -215,8 +219,8 @@ fn switch_and_serve(
 }
 
 /// A witness stopped and started again a hundred times leaves nothing: its record is empty
-/// after each stop; a witness that gives nothing back at its stop has its system and its
-/// resource removed by the host, which says so.
+/// after each stop, and its systems leave the step with it; a witness that gives nothing back
+/// at its stop has its resource removed by the host, which says so.
 #[test]
 fn module_restart_leaves_nothing() -> Outcome {
     let scheduler = scheduler()?;
@@ -235,18 +239,12 @@ fn module_restart_leaves_nothing() -> Outcome {
         assert_eq!(
             host.step_systems().len(),
             1,
-            "only the leaky witness keeps a system"
+            "only the systems of the leaky witness, still on"
         );
         switch_and_serve(&mut host, &mut ctx, "pulse", true)?;
     }
     let left = switch_and_serve(&mut host, &mut ctx, "leaky", false)?;
-    assert_eq!(
-        left,
-        LeftOver {
-            systems: 1,
-            resources: 1
-        }
-    );
+    assert_eq!(left, LeftOver { resources: 1 });
     assert_eq!(RESTART_LOG.of(Step::Stop).len(), 101);
     // The pulse witness took its resource out itself at each stop; the host took the leaky
     // one's.

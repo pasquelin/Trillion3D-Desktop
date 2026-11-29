@@ -105,6 +105,9 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
     }
 }
 
+/// Fixed (format): the hexadecimal digits that write one byte of a load fingerprint.
+const HEX_DIGITS_PER_BYTE: usize = 2;
+
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
@@ -114,7 +117,7 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
-    use super::{board_of, invocation_number, invocation_of};
+    use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_number, invocation_of};
     use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
     use crate::host::{ModuleBoard, Switch};
     use crate::state::ModuleState;
@@ -336,11 +339,13 @@ mod set {
             ]
             .iter()
             .map(|part| {
-                part.iter()
-                    .fold(String::with_capacity(2 * part.len()), |mut text, byte| {
+                part.iter().fold(
+                    String::with_capacity(HEX_DIGITS_PER_BYTE * part.len()),
+                    |mut text, byte| {
                         let _ = write!(text, "{byte:02x}");
                         text
-                    })
+                    },
+                )
             })
             .collect(),
         })
@@ -599,7 +604,7 @@ mod set {
     /// A module left something after its stop, which the host removed itself.
     ///
     /// Its place, the head of the hash of its name, the head of the hash of the kind
-    /// (`systems`, `resources`) and the count.
+    /// (`resources`) and the count.
     #[event_topic(name = "module.stop_left_over")]
     pub type StopLeftOver = ModuleEventWords;
 }

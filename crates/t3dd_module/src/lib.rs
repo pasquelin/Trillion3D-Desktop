@@ -35,7 +35,8 @@ pub mod service;
 pub mod state;
 
 pub use contract::{
-    BuildMark, ModuleDefinition, PreparedModule, PresentModule, RunningModule, ServiceContext,
+    BuildMark, InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
 };
 pub use declarations::{DeclaredAccount, DeclaredChannel, ModuleDeclarations};
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};

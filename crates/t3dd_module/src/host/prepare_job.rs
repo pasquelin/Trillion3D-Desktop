@@ -45,10 +45,10 @@ pub(crate) struct PrepareJob {
 }
 
 impl SteppedJob for PrepareJob {
-    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         let started = self.clock.now();
-        let context = PrepareContext::new(self.present.name, &self.inputs, ctx);
-        let prepared = self.present.module.prepare(&context);
+        let mut context = PrepareContext::new(self.present.name, &self.inputs);
+        let prepared = self.present.module.prepare(&mut context);
         let took = self.clock.now().saturating_since(started);
         let outcome = Outcome {
             place: self.place,

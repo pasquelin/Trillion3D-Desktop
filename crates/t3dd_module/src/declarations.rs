@@ -5,7 +5,7 @@
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_command::CommandSet;
-use t3dd_ecs::ComponentSet;
+use t3dd_ecs::{ComponentSet, SystemDecl};
 use t3dd_frame::family::SystemFamily;
 use t3dd_journal::JournalLevel;
 use t3dd_settings::SettingSetDecl;
@@ -39,6 +39,7 @@ pub struct ModuleDeclarations {
     components: Vec<&'static ComponentSet>,
     accounts: Vec<DeclaredAccount>,
     channels: Vec<DeclaredChannel>,
+    systems: Vec<&'static SystemDecl>,
     families: Vec<SystemFamily>,
 }
 
@@ -93,6 +94,13 @@ impl ModuleDeclarations {
         });
     }
 
+    /// A system the module adds to the graphs of the steps, in the order of its declaration:
+    /// every system it may ever run — a module of several variants declares the systems of
+    /// each. They enter the graphs compiled for the modules on, and run once it is installed.
+    pub fn system(&mut self, decl: &'static SystemDecl) {
+        self.systems.push(decl);
+    }
+
     /// A family of the module's systems, with its cadence and its budget by default.
     pub fn family(&mut self, family: SystemFamily) {
         self.families.push(family);
@@ -123,19 +131,26 @@ impl ModuleDeclarations {
         &self.channels
     }
 
+    /// The systems, in the order declared.
+    pub fn systems(&self) -> &[&'static SystemDecl] {
+        &self.systems
+    }
+
     /// The families of systems, in the order declared.
     pub fn families(&self) -> &[SystemFamily] {
         &self.families
     }
 
     /// Whether `other` declares the same things, in the same order: the same sets (the same
-    /// statics), accounts, channels and families. What a replayed `declare` must give.
+    /// statics), accounts, channels, systems and families. What a replayed `declare` must
+    /// give.
     pub fn same_as(&self, other: &Self) -> bool {
         same_statics(&self.commands, &other.commands)
             && same_statics(&self.settings, &other.settings)
             && same_statics(&self.components, &other.components)
             && self.accounts == other.accounts
             && self.channels == other.channels
+            && same_statics(&self.systems, &other.systems)
             && self.families.len() == other.families.len()
             && self
                 .families

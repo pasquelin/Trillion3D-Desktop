@@ -64,7 +64,7 @@ impl ModuleDefinition for Tuned {
 
     fn prepare(
         &self,
-        _context: &PrepareContext<'_>,
+        _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         Ok(Box::new(Tuned))
     }

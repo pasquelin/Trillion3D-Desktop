@@ -15,7 +15,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_module::{
-    HeldResource, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
+    HeldResource, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
     ModuleHostValues, PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule,
     ServeLent, ServiceContext, StartOutput, StopContext,
 };
@@ -153,12 +153,13 @@ impl ModuleDefinition for Witness {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.journal_channel(self.name, t3dd_journal::JournalLevel::Info);
+        declared.system(&WITNESS_SYSTEM);
         Ok(declared)
     }
 
     fn prepare(
         &self,
-        _context: &PrepareContext<'_>,
+        _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         // A length drawn from the seed and the name: the order the preparations end in changes
         // from one launch to the next.
@@ -185,7 +186,6 @@ impl PreparedModule for Witness {
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
         self.log.write(Step::Install, self.name);
-        output.system(&WITNESS_SYSTEM);
         output.resource(HeldResource {
             name: self.name,
             remove: self.remove,
@@ -206,7 +206,6 @@ impl RunningModule for Witness {
         self.log.write(Step::Stop, self.name);
         if self.fault != Fault::Leaves {
             context.remove_resource(self.name);
-            context.remove_systems();
         }
     }
 }
@@ -223,6 +222,11 @@ pub const fn present(
         requires,
         hosts: HostSet::of(&[HostKind::Game]),
         switch_needs_admin: false,
+        needs: &[],
+        initial_state: InitialState {
+            development: true,
+            shipped: true,
+        },
         module,
         reloadable: false,
         fingerprint: LoadFingerprint {

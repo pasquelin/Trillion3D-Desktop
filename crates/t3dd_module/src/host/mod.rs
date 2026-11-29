@@ -202,18 +202,22 @@ impl ModuleHost {
             .map(|module| &module.presence)
     }
 
-    /// The systems of the modules installed, as the template of the step receives them: the
-    /// modules in the order of the project, the systems of each in the order of their
+    /// The systems the modules installed declared, as the template of the step receives them:
+    /// the modules in the order of the project, the systems of each in the order of their
     /// declaration, each with the flag of presence of its module.
     pub fn step_systems(&self) -> Vec<StepSystem> {
         self.modules
             .iter()
             .filter(|module| matches!(module.phase, Phase::On(_)))
             .flat_map(|module| {
-                module.record.systems().iter().map(|&decl| StepSystem {
-                    decl,
-                    presence: Some(module.presence.clone()),
-                })
+                module
+                    .declarations
+                    .systems()
+                    .iter()
+                    .map(|&decl| StepSystem {
+                        decl,
+                        presence: Some(module.presence.clone()),
+                    })
             })
             .collect()
     }
