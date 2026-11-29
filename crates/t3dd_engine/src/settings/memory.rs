@@ -535,6 +535,10 @@ fn nanos_of_seconds(seconds: f64) -> NanoDuration {
     NanoDuration(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
+/// Setting default (memory.arena.high_water_window_s): the window of `t3dd_alloc`, as a real,
+/// computed when the engine is compiled.
+pub const HIGH_WATER_WINDOW_S_DEFAULT: f64 = seconds(alloc::DEFAULT_ARENA_HIGH_WATER_WINDOW_S);
+
 // ----- the sets ----------------------------------------------------------------------------
 
 /// The settings `memory.arena.*`: the task arenas of the workers.
@@ -568,7 +572,7 @@ pub struct MemoryArenaSettings {
 
     /// The window of the high-water mark an arena shrinks to.
     #[reflect(range(HIGH_WATER_WINDOW_S_LOWEST..=HIGH_WATER_WINDOW_S_HIGHEST), unit = "s")]
-    #[setting(default = seconds(alloc::DEFAULT_ARENA_HIGH_WATER_WINDOW_S), machine = none,
+    #[setting(default = HIGH_WATER_WINDOW_S_DEFAULT, machine = none,
               origin = "reasoning: long enough to cover the peaks of a scene that alternates",
               sources = "project, session", writer = author)]
     pub high_water_window_s: f64,
