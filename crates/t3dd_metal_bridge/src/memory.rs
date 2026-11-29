@@ -217,6 +217,29 @@ impl TextureFormat {
         largest
     };
 
+    /// The least common multiple of `bytes` and of the bytes of a texel of every format admitted:
+    /// an offset that is a multiple of it is a multiple of `bytes` and suits a copy from a buffer to
+    /// a texture of any format. No power of two is assumed. `bytes` is not zero.
+    pub(crate) const fn texel_multiple(bytes: u64) -> u64 {
+        /// The greatest common divisor of `a` and `b`, by Euclid's algorithm.
+        const fn divisor(mut a: u64, mut b: u64) -> u64 {
+            while b != 0 {
+                let rest = a % b;
+                a = b;
+                b = rest;
+            }
+            a
+        }
+        let mut multiple = bytes;
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            let texel = Self::ALL[index].texel_bytes();
+            multiple = multiple / divisor(multiple, texel) * texel;
+            index += 1;
+        }
+        multiple
+    }
+
     /// Whether the bytes of a texel of every format admitted divide `bytes`: an offset that is a
     /// multiple of `bytes` suits a copy from a buffer to a texture of any format.
     pub(crate) const fn every_texel_divides(bytes: u64) -> bool {

@@ -29,16 +29,10 @@ use crate::table::NativeSlot;
 /// Fixed (standard), computed: the multiple of bytes every slice starts at, so that a slice may be
 /// the source of any copy (§9): a copy between buffers starts at a multiple of
 /// `APPLE_BUFFER_COPY_ALIGNMENT`, a copy from a buffer to a texture at a multiple of the bytes of
-/// its pixel; the larger of the two and of the largest pixel of the formats admitted, which a
-/// wider format raises by itself.
-const UPLOAD_SLICE_ALIGNMENT: usize = {
-    let largest = if TextureFormat::LARGEST_TEXEL > APPLE_BUFFER_COPY_ALIGNMENT {
-        TextureFormat::LARGEST_TEXEL
-    } else {
-        APPLE_BUFFER_COPY_ALIGNMENT
-    };
-    largest as usize
-};
+/// its pixel; the least common multiple of the first and of the pixel of every format admitted,
+/// which a format added raises by itself. A slice is padded by less than this alignment.
+const UPLOAD_SLICE_ALIGNMENT: usize =
+    TextureFormat::texel_multiple(APPLE_BUFFER_COPY_ALIGNMENT) as usize;
 
 // Every copy from a slice starts at a multiple of its own alignment.
 const _: () = assert!(
@@ -339,6 +333,16 @@ mod tests {
             );
             assert!(ring.upload_slice(REGIONS.get(), 1).is_err());
         }
+    }
+
+    /// The alignment of a slice is a least common multiple, not the largest of its terms (§3.8):
+    /// with the pixels of the formats admitted (4, 8 and 16 bytes), a start of 12 or of 3 bytes
+    /// gives 48, where the largest would give 16 and miss a term; the alignment of today, 16.
+    #[test]
+    fn slice_alignment_is_a_least_common_multiple() {
+        assert_eq!(TextureFormat::texel_multiple(12), 48);
+        assert_eq!(TextureFormat::texel_multiple(3), 48);
+        assert_eq!(UPLOAD_SLICE_ALIGNMENT, 16);
     }
 
     /// `upload_slice_feeds_a_wide_texture_copy` (§3.8): a slice is the source of a copy to a
