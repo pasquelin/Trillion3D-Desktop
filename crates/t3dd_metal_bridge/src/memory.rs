@@ -870,9 +870,7 @@ impl BindTable {
             neutral_buffer: neutral_buffer.native.0.gpuAddress(),
             neutral_buffer_object: neutral_buffer.native,
         };
-        for case in 0..cases {
-            table.write(case, neutral_texture)?;
-        }
+        table.write_each((0..cases).map(|case| (case, neutral_texture)))?;
         Ok(table)
     }
 
@@ -970,28 +968,34 @@ impl BindTable {
     /// table and one write.
     pub(crate) fn serve_waiting<T>(&self, table: &NativeTable<T>) {
         let mut case = self.waiting.swap(NO_CASE, Ordering::Acquire);
-        while let Some(next) = self.waiting_next.get(case as usize) {
-            let index = case as usize;
-            let following = next.load(Ordering::Relaxed);
-            let view = self.waiting_view[index].load(Ordering::Relaxed);
-            match table.view_wait(view) {
-                ViewWait::Ready => {
-                    let value = self.waiting_value[index].load(Ordering::Relaxed);
-                    // Inside the table: the index came from a case taken by its view, so the
-                    // write is never refused; said by an assertion of development.
-                    let written = self.write(index, value);
-                    debug_assert!(written.is_ok(), "a waiting case is inside the table");
-                }
-                ViewWait::NotYet => {
-                    if let Some(slot) = table.slot_of_packed(view) {
-                        let value = self.waiting_value[index].load(Ordering::Relaxed);
-                        self.wait_for_residency(index, slot, value);
-                    }
-                }
-                ViewWait::Gone => {}
-            }
-            case = following;
+        if case == NO_CASE {
+            return;
         }
+        // The cases to write, as the stack gives them; a case that still waits goes back on it.
+        let ready = core::iter::from_fn(|| {
+            while let Some(next) = self.waiting_next.get(case as usize) {
+                let index = case as usize;
+                case = next.load(Ordering::Relaxed);
+                let view = self.waiting_view[index].load(Ordering::Relaxed);
+                match table.view_wait(view) {
+                    ViewWait::Ready => {
+                        return Some((index, self.waiting_value[index].load(Ordering::Relaxed)));
+                    }
+                    ViewWait::NotYet => {
+                        if let Some(slot) = table.slot_of_packed(view) {
+                            let value = self.waiting_value[index].load(Ordering::Relaxed);
+                            self.wait_for_residency(index, slot, value);
+                        }
+                    }
+                    ViewWait::Gone => {}
+                }
+            }
+            None
+        });
+        // Inside the table: each index came from a case taken by its view, so no write is
+        // refused; said by an assertion of development.
+        let written = self.write_each(ready);
+        debug_assert!(written.is_ok(), "a waiting case is inside the table");
     }
 
     /// Writes the empty descriptor in the case of `view`: the address of the neutral buffer for a
@@ -1010,19 +1014,29 @@ impl BindTable {
     /// by the caller, which alone writes it. A case past the table, or not aligned, is refused
     /// (`gpu.out_of_bounds`), nothing written.
     pub(crate) fn write(&self, case: usize, value: u64) -> Result<(), BridgeError> {
+        self.write_each(core::iter::once((case, value)))
+    }
+
+    /// Writes each value of `writes` in its case, as [`BindTable::write`] does, the contents of
+    /// the buffer read once (one message) for them all; the first case refused stops the writes.
+    fn write_each(
+        &self,
+        writes: impl IntoIterator<Item = (usize, u64)>,
+    ) -> Result<(), BridgeError> {
         let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
-        let target = cases.wrapping_add(case);
-        if case >= self.taken.len() || !target.is_aligned() {
-            return Err(BridgeError::OutOfBounds);
+        for (case, value) in writes {
+            let target = cases.wrapping_add(case);
+            if case >= self.taken.len() || !target.is_aligned() {
+                return Err(BridgeError::OutOfBounds);
+            }
+            // SAFETY: P15 — `case` is inside the table and the case aligned (both compared
+            // above), the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is
+            // in shared memory, its contents pointer valid while the table holds the buffer; the
+            // case is written by its holder alone, or at the opening before any view exists. The
+            // GPU may read it meanwhile: a stale index reads the old or the new identifier, never
+            // memory of the processor (P16, not held for a shader that reads a stale index).
+            unsafe { target.write_volatile(value) };
         }
-        // SAFETY: P15 — `case` is inside the table and the case aligned (both compared above),
-        // the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is in shared
-        // memory, its contents pointer valid
-        // while the table holds the buffer; the case is written by its holder alone, or at the
-        // opening before any view exists. The GPU may read it meanwhile: a stale index reads the
-        // old or the new identifier, never memory of the processor (P16, not held for a shader
-        // that reads a stale index).
-        unsafe { target.write_volatile(value) };
         Ok(())
     }
 
