@@ -13,7 +13,7 @@ use crate::participant::{
     ASKED_TO_LEAVE, DEPARTURE_BITS, LEAVING, PRIMING_ASKED, STAYING, ask_priming_in,
     ask_to_leave_in, decide_to_leave_in, departure_of, keep_in, take_priming_request_in,
 };
-use crate::priming::{CaseWords, Look, announce, take_place};
+use crate::priming::{CaseWords, FAILED, Look, announce, take_place};
 
 /// The word of the departure of one worker, and what its look did.
 struct Departure {
@@ -269,16 +269,22 @@ impl Case {
 
     /// The task of the enlistment 1 failed: its fault written in its content, during `failing`.
     fn fail(&self) -> bool {
+        self.fail_and(|| {})
+    }
+
+    /// The same, `also` run after the fault written, still during `failing`.
+    fn fail_and(&self, also: impl FnOnce()) -> bool {
         self.words.fail(1, || {
             let held = self.content.load(Ordering::Acquire);
             self.content.store(held | FAULTED, Ordering::Release);
+            also();
         })
     }
 }
 
 /// The pump tells a live case played everywhere while its task fails on a late thread: the
 /// fault is still to tell after both — reopened by the pump or by the failer, once — and the
-/// count of the ends untold holds it, one.
+/// count of the ends untold holds it, one; a pump that sees the case failed sees it counted.
 #[test]
 fn a_fault_after_played_is_told_too() {
     checker().check(|| {
@@ -289,15 +295,17 @@ fn a_fault_after_played_is_told_too() {
             thread::spawn(move || {
                 if case.words.tell_played(1) {
                     untold.fetch_sub(1, Ordering::AcqRel);
-                    if case.words.reopen_if_failed(1) {
-                        untold.fetch_add(1, Ordering::AcqRel);
-                    }
+                    case.words.reopen_if_failed(1, &untold);
+                }
+                if phase_of(case.words.seen()) == FAILED {
+                    assert!(
+                        untold.load(Ordering::Acquire) >= 1,
+                        "a fault seen failed before it was counted"
+                    );
                 }
             })
         };
-        if case.fail() && case.words.reopen_after_fault(1) {
-            untold.fetch_add(1, Ordering::AcqRel);
-        }
+        let _kept = case.fail_and(|| case.words.reopen_while_failing(1, &untold));
         assert!(pump.join().is_ok());
         assert!(
             !case.words.is_told(1, phase_of(case.words.seen())),

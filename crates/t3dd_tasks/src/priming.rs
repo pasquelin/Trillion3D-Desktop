@@ -149,7 +149,7 @@ const LIVE: u64 = 2;
 /// Fixed (structure): an enlistment whose task failed, its fault being written.
 const FAILING: u64 = 3;
 /// Fixed (structure): an enlistment whose task failed: played by nobody, freed when withdrawn.
-const FAILED: u64 = 4;
+pub(crate) const FAILED: u64 = 4;
 
 /// Fixed (format): the low bits of the longest play of a case that hold its participant; above
 /// them, the mark of a play longer than the budget written to the journal; above it, the
@@ -297,7 +297,7 @@ impl<A: Atomics> CaseWords<A> {
 
     /// Marks the end « played everywhere » of the enlistment `number` told: whether it was not
     /// yet — the first to mark it gives its count of untold ends back. A fault kept since is
-    /// seen by `reopen_if_failed`, or by its failer (`reopen_after_fault`).
+    /// seen by `reopen_if_failed`, or by its failer (`reopen_while_failing`).
     pub(crate) fn tell_played(&self, number: u64) -> bool {
         self.told
             .fetch_max(told_mark(number, TOLD_PLAYED), Ordering::AcqRel)
@@ -315,30 +315,39 @@ impl<A: Atomics> CaseWords<A> {
     }
 
     /// After `tell_played`, a barrier, then the word read: a fault kept since the case was read
-    /// live reopens its end, so that the fault is told too. Whether it did: one end more to
-    /// tell. Facing `reopen_after_fault`, one of the two sees the other.
-    pub(crate) fn reopen_if_failed(&self, number: u64) -> bool {
+    /// live reopens its end, counted in `untold`, so that the fault is told too. Facing
+    /// `reopen_while_failing`, one of the two sees the other.
+    pub(crate) fn reopen_if_failed(&self, number: u64, untold: &A::U32) {
         A::fence(Ordering::SeqCst);
-        self.seen() != word(number, LIVE) && self.reopen(number)
+        if self.seen() != word(number, LIVE) {
+            self.reopen(number, untold);
+        }
     }
 
-    /// After a fault kept, a barrier: an enlistment told played already is reopened, so that
-    /// its fault is told too. Whether it did: one end more to tell.
-    pub(crate) fn reopen_after_fault(&self, number: u64) -> bool {
+    /// While its fault is written, before the case is seen failed, a barrier: an enlistment told
+    /// played already is reopened, counted in `untold`, so that its fault is told too. Who sees
+    /// the case failed sees the fault counted.
+    pub(crate) fn reopen_while_failing(&self, number: u64, untold: &A::U32) {
         A::fence(Ordering::SeqCst);
-        self.reopen(number)
+        self.reopen(number, untold);
     }
 
-    /// Reopens the end of the enlistment `number` told played only: whether it did.
-    fn reopen(&self, number: u64) -> bool {
-        self.told
+    /// Reopens the end of the enlistment `number` told played only, counted in `untold` before
+    /// it can be told: the count given back when it was not to reopen.
+    fn reopen(&self, number: u64, untold: &A::U32) {
+        untold.fetch_add(1, Ordering::AcqRel);
+        if self
+            .told
             .compare_exchange(
                 told_mark(number, TOLD_PLAYED),
                 told_mark(number, TOLD_REOPENED),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
-            .is_ok()
+            .is_err()
+        {
+            untold.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     /// Whether every end of the enlistment `number` in phase `phase` is told already: its last
@@ -494,8 +503,9 @@ pub(crate) struct PrimingTable {
     published: AtomicU64,
     /// The ends of the enlistments the pump of the topics has not told — played everywhere, a
     /// fault, a fault after played — read alone when none. Each end is counted up before it can
-    /// be told; a count given back by one thread while another counts up may leave it off for a
-    /// moment, which costs one walk of the table, never an end untold.
+    /// be told, a fault after played included, so that a count is never given back before it
+    /// was counted; a reopening that finds nothing to reopen gives its own count back, which
+    /// leaves it one too high for a moment: one walk of the table, never an end untold.
     untold: AtomicU32,
     /// Tests only: the reads made for priming beyond the word of a departure and the number a
     /// birth or an attach reads.
@@ -756,7 +766,8 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
         panicked,
     };
     // The case still holds the content played: nothing writes it while it is live. The readers
-    // hold it for one copy, waited out.
+    // hold it for one copy, waited out. Told played already, its fault is one end more to tell,
+    // counted before the case is seen failed.
     if case.words.fail(number, || {
         put_cell(
             &case.content,
@@ -765,11 +776,9 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
                 ..content
             }),
         );
+        case.words
+            .reopen_while_failing(number, &shared.priming.untold);
     }) {
-        // Told played already, its fault is one end more to tell.
-        if case.words.reopen_after_fault(number) {
-            shared.priming.untold.fetch_add(1, Ordering::AcqRel);
-        }
         let fault = if panicked {
             TaskError::PrimingPanicked
         } else {
@@ -973,9 +982,7 @@ pub(crate) fn tell_ends(shared: &Shared, mut tell: impl FnMut(PrimingEnd)) {
                         workers: reading.played,
                     });
                     // A fault kept since the reading is told at a later call.
-                    if case.words.reopen_if_failed(number) {
-                        table.untold.fetch_add(1, Ordering::AcqRel);
-                    }
+                    case.words.reopen_if_failed(number, &table.untold);
                 }
             }
             PrimingState::Failed {
