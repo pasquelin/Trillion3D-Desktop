@@ -3745,8 +3745,27 @@ mod tests {
     /// lets its blocks go when it dies; one that dies with a notification still armed gives its
     /// listener and blocks to the device; the device gives them back after its one wait if
     /// nothing is in flight any more, and keeps them otherwise (a wait that lasts nothing, here).
+    /// Metal may hold a block a moment after it ran, and nothing it says tells when it lets it go:
+    /// the count of what the blocks share never falls under its floor, and reaches it, read again
+    /// under the bound of a fault alone, once the watcher is dead, then once the device is.
     #[test]
     fn watcher_outlives_its_armed_notifications() {
+        /// Waits until the holders of `shared` are `floor`, never fewer.
+        fn settles_at<T>(shared: &Arc<T>, floor: usize, what: &str) {
+            let start = std::time::Instant::now();
+            loop {
+                let holders = Arc::strong_count(shared);
+                assert!(holders >= floor, "{what}: {holders} holders, under {floor}");
+                if holders == floor {
+                    return;
+                }
+                assert!(
+                    start.elapsed() < FAULT_DELAY,
+                    "{what}: {holders} holders, not {floor}"
+                );
+                std::thread::yield_now();
+            }
+        }
         for reached in [true, false] {
             let Some(adapter) = adapter() else {
                 return;
@@ -3780,11 +3799,11 @@ mod tests {
             drop(watcher);
             // The test and the device; and every block given back to the device.
             let given = if reached { 2 } else { 2 + blocks };
-            assert_eq!(Arc::strong_count(&shared), given);
+            settles_at(&shared, given, "the watcher dead");
             drop(device);
             // The test alone; or also every block kept.
             let kept = if reached { 1 } else { 1 + blocks };
-            assert_eq!(Arc::strong_count(&shared), kept);
+            settles_at(&shared, kept, "the device destroyed");
         }
     }
 
