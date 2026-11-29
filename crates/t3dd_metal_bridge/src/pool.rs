@@ -539,7 +539,7 @@ mod tests {
     use crate::device::{OpenOptions, open};
     use crate::epoch::BatchKind;
     use crate::queue::ApiPath;
-    use crate::test_support::Must;
+    use crate::test_support::{Must, metal4_adapter};
 
     /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
     /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
@@ -694,26 +694,16 @@ mod tests {
         }
     }
 
-    /// The adapter and the path of Metal 4, or `None`, said, on a machine whose adapter does not
-    /// take it.
-    fn metal4() -> Option<(u64, ApiPath)> {
-        let found = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal4);
-        if found.is_none() {
-            eprintln!("skipped: no adapter of this machine takes Metal 4");
-        }
-        found
-    }
-
     /// `pool_creation_never_takes_the_submission_token` (§3.11): under Metal 4, the token of a
     /// queue held, as by a submission running, pools are made on another thread (`create_pool`,
     /// then `create_frame_pool`): they are made, the token still held; then a submission of a
     /// batch of each passes, neither `gpu.queue_busy` nor `gpu.invalid_description`.
     #[test]
     fn pool_creation_never_takes_the_submission_token() {
-        let Some((adapter, api)) = metal4() else {
+        let Some(adapter) = metal4_adapter() else {
             return;
         };
-        let opened = open(adapter, &options(api)).must();
+        let opened = open(adapter, &options(ApiPath::Metal4)).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
         let held = device.timelines().take_token(queue).must();
@@ -746,15 +736,15 @@ mod tests {
     /// whose reservoirs start past the bound is refused (`gpu.table_full`).
     #[test]
     fn pools_past_their_bound_are_refused() {
-        let Some((adapter, api)) = metal4() else {
+        let Some(adapter) = metal4_adapter() else {
             return;
         };
         let bounded = |bound| OpenOptions {
             pools: PoolSizes {
                 max_per_queue: NonZeroUsize::new(bound).must(),
-                ..options(api).pools
+                ..options(ApiPath::Metal4).pools
             },
-            ..options(api)
+            ..options(ApiPath::Metal4)
         };
         // The two pools the reservoirs start with, and one more.
         let mut opened = open(adapter, &bounded(3)).must();

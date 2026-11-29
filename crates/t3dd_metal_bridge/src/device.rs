@@ -295,7 +295,7 @@ pub struct OpenOptions {
     pub close_wait: Duration,
     /// How long the destruction sleeps between two reads of the notifications in flight, once the
     /// queues reached their values, within `close_wait` (`gpu.device.metal_close_step_us`, F3).
-    /// Refused at zero (`gpu.invalid_description`), as every size of zero here: it would spin.
+    /// Refused at zero (`gpu.invalid_description`): it would spin.
     pub close_step: Duration,
     /// The entries of the ring of snapshots of the epochs.
     pub snapshots: NonZeroUsize,
@@ -1099,7 +1099,7 @@ mod tests {
     use crate::queue::NativeWait;
     use crate::readback::ReadOutcome;
     use crate::table::{NotYet, ReleaseRefusal};
-    use crate::test_support::Must;
+    use crate::test_support::{Must, metal4_adapter};
     use crate::upload::RegionOutcome;
     use core::time::Duration;
     use objc2_metal::MTLSharedEvent;
@@ -1769,15 +1769,10 @@ mod tests {
     /// nothing, by the API.
     #[test]
     fn metal3_command_buffers_retain_what_they_name() {
-        let Some(adapter) = adapter() else {
+        let Some(mut opened) = metal3() else {
             return;
         };
-        if adapter.metal4 {
-            eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
-        } else {
-            eprintln!("skipped: Metal4: the adapter does not take this path");
-        }
-        let mut opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
         let device = &opened.device;
         let (first, second) = (device.queue(0).must(), device.queue(1).must());
         let mut pool_a = device.create_pool(first).must();
@@ -3366,14 +3361,9 @@ mod tests {
     /// residency set: "skipped", by its name.
     #[test]
     fn surface_end_waits_for_its_epoch() {
-        let Some(adapter) = adapter() else {
+        let Some(mut opened) = metal4() else {
             return;
         };
-        if !adapter.metal4 {
-            eprintln!("skipped: Metal4: the adapter does not take this path");
-            return;
-        }
-        let mut opened = open_on(ApiPath::Metal4);
         let queue = opened.device.queue(0).must();
         let mut pool = opened.device.create_pool(queue).must();
         let batch = opened.device.open_batch(&mut pool, BatchKind::Frame).must();
@@ -4360,19 +4350,6 @@ mod tests {
         wait_done(&opened, queue, value);
         pool_b.recycle(spent.pop().must()).must();
         pool_a.recycle(spent.pop().must()).must();
-    }
-
-    /// The identity of the adapter that takes the Metal 4 path, or `None`, said, on a machine
-    /// whose adapter does not take it.
-    fn metal4_adapter() -> Option<u64> {
-        let found = paths()
-            .into_iter()
-            .find(|(_, api)| *api == ApiPath::Metal4)
-            .map(|(adapter, _)| adapter);
-        if found.is_none() {
-            eprintln!("skipped: no adapter of this machine takes Metal 4");
-        }
-        found
     }
 
     /// A device of the Metal 4 path, or `None`, said, on a machine whose adapter does not take it.

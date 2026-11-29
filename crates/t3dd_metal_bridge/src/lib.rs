@@ -371,6 +371,19 @@ pub(crate) mod common;
 pub(crate) mod test_support {
     use core::sync::atomic::{AtomicBool, Ordering};
 
+    /// The identity of the adapter of the machine that takes Metal 4; on a machine without one,
+    /// `None`, said by the test, which is then skipped, never failed.
+    pub(crate) fn metal4_adapter() -> Option<u64> {
+        let found = crate::common::paths()
+            .into_iter()
+            .find(|(_, api)| *api == crate::ApiPath::Metal4)
+            .map(|(adapter, _)| adapter);
+        if found.is_none() {
+            eprintln!("skipped: no adapter of this machine takes Metal 4");
+        }
+        found
+    }
+
     /// Raises its flag when it dies, at the end of its thread or during a failure.
     pub(crate) struct RaiseOnDrop<'f>(pub(crate) &'f AtomicBool);
 

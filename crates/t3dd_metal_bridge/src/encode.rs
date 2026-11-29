@@ -202,16 +202,14 @@ unsafe impl Send for BatchNative {}
 /// Fixed (structure): the sets of parts of a pool, and so the places of its box: one.
 const PARTS_PER_POOL: usize = 1;
 
-/// What a pool shares with the parts of its batches: whether its parts are out, the event of its
-/// queue, and the box its parts come home by. The parts hold it by a weak reference: no cycle.
+/// What a pool shares with the parts of its batches: whether its parts are out, and the box its
+/// parts come home by. The parts hold it by a weak reference: no cycle.
 #[derive(Debug)]
 struct PoolShared {
     /// Whether the parts of the pool are out, in a batch open or submitted and not given back yet:
     /// raised by the opening of a batch, lowered by their return to the pool, by the pool's owner
     /// alone, or, on any thread, by their push into `returned` or the death of their open batch.
     parts_out: AtomicBool,
-    /// The shared event of the pool's queue; `objc2-metal` marks it `Send` and `Sync`.
-    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
     /// The parts of a spent batch that died anywhere but in a `recycle` to this pool, until the
     /// pool, with no parts at home, takes them. Reserved at the pool's creation; never full, since
     /// the pool has one set of parts.
@@ -1630,10 +1628,6 @@ impl BridgeDevice {
     pub fn create_pool(&self, queue: NativeQueue) -> Result<CommandPool, BridgeError> {
         self.timelines().queue(queue.index())?;
         let metal4 = matches!(self.queue_object(queue)?, QueueObject::Metal4(_));
-        let event = self
-            .events()
-            .retained(queue)
-            .ok_or(BridgeError::UnknownQueue)?;
         let place = if metal4 {
             Some(self.timelines().take_pool_place(queue)?)
         } else {
@@ -1644,7 +1638,6 @@ impl BridgeDevice {
             queue,
             shared: Arc::new(PoolShared {
                 parts_out: AtomicBool::new(false),
-                event,
                 returned: ArrayQueue::new(PARTS_PER_POOL),
                 _place: place,
                 #[cfg(test)]
@@ -1724,6 +1717,10 @@ impl BridgeDevice {
     /// here.
     fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
         let parts = self.new_parts(pool.queue)?;
+        let event = self
+            .events()
+            .retained(pool.queue)
+            .ok_or(BridgeError::UnknownQueue)?;
         #[cfg(test)]
         pool.shared.sets_made.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(BatchParts {
@@ -1742,7 +1739,7 @@ impl BridgeDevice {
             },
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::downgrade(&pool.shared),
-            event: Retained::clone(&pool.shared.event),
+            event,
             epochs: Some(Arc::clone(self.epochs())),
             open: false,
             value: NOTHING_SUBMITTED,
