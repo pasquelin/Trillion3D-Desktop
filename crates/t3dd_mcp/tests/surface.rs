@@ -1099,6 +1099,11 @@ impl Jobs {
         }
     }
 
+    /// Whether no server holds it any more: only this one is left, nothing can call it again.
+    fn alone(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
     /// Releases the held calls.
     fn release(&self, seen: &mut JobsSeen) {
         seen.released = true;
@@ -4882,10 +4887,10 @@ struct CancelledThenBroken {
 
 /// On `served`, a call held in the host until let go, then launching a job (`bake.hold`),
 /// cancelled by its client, then the output broken before the host answers, while a second
-/// call no one cancelled is held too (a `job.wait`, which launches no job): what the host saw
-/// once the server returned on its error. The loss of the connection tells the host of the
-/// second call; the test waits for that before it lets the calls go, so that the first ends
-/// past the loss.
+/// call no one cancelled is held too (a `job.wait`, which launches no job): what the host saw,
+/// read once the service ended, so that a late second cancellation would be seen. The loss of
+/// the connection tells the host of the second call; the test waits for that before it lets
+/// the calls go, so that the first ends past the loss.
 fn cancelled_then_broken(
     served: Served,
 ) -> Result<CancelledThenBroken, Box<dyn std::error::Error>> {
@@ -4947,13 +4952,19 @@ fn cancelled_then_broken(
                 drop(to_server);
                 waited(|seen| seen.told_cancelled >= 2).await??;
                 held.release(&mut held.seen());
-                // The request of the call outlives its connection: it ends, and cancels the
-                // job.
-                waited(|seen| !seen.cancels.is_empty()).await??;
+                // The requests of the calls outlive their connection: the service ends with
+                // them, when no server holds the host any more.
+                tokio::time::timeout(FACT_WAIT, async {
+                    while !held.alone() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
                 Ok(())
             })?;
         }
     }
+    assert!(host.alone(), "{served:?}: the service ended");
     let seen = host.seen();
     Ok(CancelledThenBroken {
         cancels: seen.cancels.clone(),
