@@ -66,6 +66,10 @@ pub struct TrackLot {
     /// Set by a node of a lot of steps when the track needs its service lot before its next
     /// steps (global commands accepted at its boundary, a graph to install).
     pub wants_service: bool,
+    /// Set by the conductor when a lot of service came back with a mode of authority its world
+    /// still waits for, or with a graph of steps kept: its service is asked again, but leaves
+    /// only once the retry of the track is due.
+    pub(crate) wait_retry: bool,
     /// What a service lot carries; empty in a lot of steps.
     pub service: ServiceLoad,
     /// The state of the boundary of the track: the table of its commands, the history of its
@@ -97,9 +101,16 @@ impl TrackLot {
             returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             sleep: SleepRequest::Awake,
             wants_service: false,
+            wait_retry: false,
             service: ServiceLoad::default(),
             boundary,
         }
+    }
+
+    /// Whether the track asks for its lot of service, for any reason.
+    #[inline]
+    pub(crate) fn asks_service(&self) -> bool {
+        self.wants_service || self.wait_retry
     }
 
     /// The track of the lot.

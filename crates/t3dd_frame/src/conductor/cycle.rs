@@ -1893,7 +1893,7 @@ impl FrameConductor {
         let Some(lot) = self.track_lot(track) else {
             return StepsRule::Hold;
         };
-        if !lot.wants_service || (served_last && !main_held) {
+        if !lot.asks_service() || (served_last && !main_held) {
             StepsRule::Play
         } else if main_held && !lot.mailbox.is_empty() {
             StepsRule::MailOnly
@@ -2158,7 +2158,7 @@ impl FrameConductor {
         if mode_waits || entry.step_kept.is_some() {
             // Its next lot of service tries again, at the latest one step or one image later:
             // the track plays no step meanwhile, and the conductor never spins on it.
-            lot.wants_service = true;
+            lot.wait_retry = true;
             let step = some_duration(sim.clock.step().duration_ns);
             entry.retry_at = Some(retry_at(now, step, period));
         }
@@ -2723,7 +2723,7 @@ impl FrameConductor {
         self.main_steps_held = false;
         if held_back
             && let Some(main) = self.main_track
-            && self.track_lot(main).is_some_and(|lot| lot.wants_service)
+            && self.track_lot(main).is_some_and(|lot| lot.asks_service())
         {
             // The main track plays no step until its service leaves:
             // a track that waits on its steps is asked again, or both would wait forever.
@@ -2752,16 +2752,19 @@ impl FrameConductor {
                 && self
                     .entry(track)
                     .is_some_and(|entry| entry.costs_seen != self.costs_measure);
-            // A lot of service that waits for a mode of authority, or for a graph of steps kept
-            // after a refused installation, goes again once its retry is due, as a lot refused
-            // does: never in a loop. One the facade asks for goes all the same. Looked at only
-            // for a lot that asks for its service.
+            // A lot of service asked again for a mode of authority, or for a graph of steps kept
+            // after a refused installation, goes once its retry is due, as a lot refused does:
+            // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
+            // The retry is looked at only for a lot asked again that way.
+            let (asks, retries) = self
+                .track_lot(track)
+                .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let wants = costs_stale
-                || (self.track_lot(track).is_some_and(|lot| lot.wants_service)
-                    && !self.entry(track).is_some_and(|entry| {
-                        (entry.mode_wait_said || entry.step_kept.is_some())
-                            && entry.retry_at.is_some_and(|retry| retry.holds(now))
-                    }));
+                || asks
+                || (retries
+                    && !self
+                        .entry(track)
+                        .is_some_and(|entry| entry.retry_at.is_some_and(|retry| retry.holds(now))));
             let wanted = if is_main {
                 let due = self.service_due.is_some_and(|due| due <= now);
                 let asked = !demand.is_empty() || wants || due || self.returns_over_half_at_home();
@@ -2904,6 +2907,7 @@ impl FrameConductor {
         if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
             lot.prepare(LotKind::Service, true);
             lot.wants_service = false;
+            lot.wait_retry = false;
             lot.service.costs = (costs_due || !bundle.births.is_empty())
                 .then_some(costs)
                 .flatten();

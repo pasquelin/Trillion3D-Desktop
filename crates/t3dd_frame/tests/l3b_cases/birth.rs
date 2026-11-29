@@ -364,8 +364,21 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
             assert_eq!(service_lots(&rig, track), before + 1);
         }
         // Its retry is due one step later: one lot then.
-        rig.settle_with(&mut facade, Nanos(at.0 + STEP_120));
+        let later = Nanos(at.0 + STEP_120);
+        rig.settle_with(&mut facade, later);
         assert_eq!(service_lots(&rig, track), before + 2);
+        // The facade brings the graphs of the mode again: the mode waits, its retry one step
+        // later. Meanwhile a lot the facade asks for goes at once, at the same instant, and so
+        // does a lot the track asks for another reason.
+        for lots in [before + 3, before + 4] {
+            let graphs = graphs_of(&mut rig, track, Some(AuthorityCheck::Remote));
+            facade.graphs = Some((track, graphs));
+            rig.settle_with(&mut facade, later);
+            assert_eq!(service_lots(&rig, track), lots);
+        }
+        rig.ask_service(track);
+        rig.settle_with(&mut facade, later);
+        assert_eq!(service_lots(&rig, track), before + 5);
     });
 }
 
