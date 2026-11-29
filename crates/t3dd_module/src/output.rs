@@ -103,14 +103,36 @@ impl LeftOver {
     }
 
     /// The kinds left, each with its count, in a fixed order.
-    pub fn kinds(&self) -> impl Iterator<Item = (&'static str, usize)> {
-        [
-            ("resources", self.resources),
-            ("timer", self.timers),
-            ("thread_outlived_stop", self.threads_outlived_stop),
-        ]
-        .into_iter()
-        .filter(|(_, count)| *count > 0)
+    pub fn kinds(&self) -> LeftKinds {
+        LeftKinds {
+            kinds: [
+                ("resources", self.resources),
+                ("timer", self.timers),
+                ("thread_outlived_stop", self.threads_outlived_stop),
+            ],
+            next: 0,
+        }
+    }
+}
+
+/// The kinds a module left, each with its count, in a fixed order (`LeftOver::kinds`).
+#[derive(Clone, Debug)]
+pub struct LeftKinds {
+    kinds: [(&'static str, usize); 3],
+    next: usize,
+}
+
+impl Iterator for LeftKinds {
+    type Item = (&'static str, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(&kind) = self.kinds.get(self.next) {
+            self.next += 1;
+            if kind.1 > 0 {
+                return Some(kind);
+            }
+        }
+        None
     }
 }
 

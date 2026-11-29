@@ -30,7 +30,7 @@ use t3dd_frame::step::StepSystem;
 use t3dd_settings::DeclaredKey;
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener};
 
-pub use board::{ModuleBoard, Switch};
+pub use board::{ModuleBoard, PresentNames, Switch};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
 pub use serve::{ServeLent, ServeReport};
 
@@ -211,10 +211,10 @@ impl ModuleHost {
 
     /// The modules present and their declarations, in the order of the start: what the facade
     /// merges into the registries, in that order.
-    pub fn declarations(&self) -> impl Iterator<Item = (ModuleName, &ModuleDeclarations)> {
-        self.modules
-            .iter()
-            .map(|module| (module.present.name, &module.declarations))
+    pub fn declarations(&self) -> HostDeclarations<'_> {
+        HostDeclarations {
+            modules: self.modules.iter(),
+        }
     }
 
     /// The flag of presence of the module `name`: what each node of the module carries
@@ -315,6 +315,37 @@ impl ModuleHost {
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             crate::commands::say_change(commands, module.present.name, &change);
         }
+    }
+}
+
+/// The modules present and their declarations, in the order of the start
+/// (`ModuleHost::declarations`).
+#[derive(Clone)]
+pub struct HostDeclarations<'a> {
+    modules: core::slice::Iter<'a, Hosted>,
+}
+
+impl<'a> Iterator for HostDeclarations<'a> {
+    type Item = (ModuleName, &'a ModuleDeclarations);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.modules
+            .next()
+            .map(|module| (module.present.name, &module.declarations))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.modules.size_hint()
+    }
+}
+
+impl ExactSizeIterator for HostDeclarations<'_> {}
+
+impl core::fmt::Debug for HostDeclarations<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HostDeclarations")
+            .field("left", &self.modules.len())
+            .finish()
     }
 }
 

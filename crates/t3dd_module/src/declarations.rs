@@ -54,7 +54,7 @@ pub struct ModuleDeclarations {
     read_facts: Vec<&'static str>,
     stop_wait: Option<&'static str>,
     keyed_sets: Vec<DeclaredKeys>,
-    codes: Vec<&'static [&'static ErrorCode]>,
+    codes: Vec<&'static ErrorCode>,
     capabilities: Vec<&'static str>,
     offered: Vec<&'static str>,
     taken: Vec<(&'static str, &'static str)>,
@@ -157,7 +157,7 @@ impl ModuleDeclarations {
     /// Its error codes: the list its crate writes (`codes::ALL`). A code declared by two
     /// modules is refused, both named.
     pub fn error_codes(&mut self, codes: &'static [&'static ErrorCode]) {
-        self.codes.push(codes);
+        self.codes.extend_from_slice(codes);
     }
 
     /// A capability of the host the module gives once installed, one of `Capabilities::NAMES`
@@ -244,11 +244,9 @@ impl ModuleDeclarations {
         &self.keyed_sets
     }
 
-    /// Its error codes, list by list, in the order declared.
-    pub fn codes(&self) -> impl Iterator<Item = ErrorCode> + '_ {
-        self.codes
-            .iter()
-            .flat_map(|list| list.iter().map(|code| **code))
+    /// Its error codes, list after list, in the order declared.
+    pub fn codes(&self) -> &[&'static ErrorCode] {
+        &self.codes
     }
 
     /// The setting its threads' time to end is read from, when it named one.
@@ -273,12 +271,7 @@ impl ModuleDeclarations {
             && self.capabilities == other.capabilities
             && self.offered == other.offered
             && self.taken == other.taken
-            && self.codes.len() == other.codes.len()
-            && self
-                .codes
-                .iter()
-                .zip(&other.codes)
-                .all(|(one, two)| core::ptr::eq(*one, *two))
+            && same_statics(&self.codes, &other.codes)
             && self.families.len() == other.families.len()
             && self
                 .families
