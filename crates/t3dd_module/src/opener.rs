@@ -45,9 +45,19 @@
 //! scheduler: after the stop of the module, or when its prepared value is dropped, the host
 //! closes what it still holds there. A lane closes when the value that holds it drops; a task
 //! of fixed payload runs once and ends: neither is followed.
+//!
+//! The handle is given to one life of the module, and dies with it. Each opening reads that
+//! life before it opens: a life that ended opens nothing (`task.owner_revoked`). A thread, a
+//! timer or a lane reads it once more after it opened: one opened while the life ended — the
+//! host revoked it, then closed what it found — is closed again by the handle itself, its
+//! thread asked to stop, its timer disarmed, its lane dropped, and the opening refused. An
+//! ordinary opening pays these two atomic loads; a timer, one fence more between its arming
+//! and the second load, which the end of a life pairs with: the walk of the timers by the host
+//! and the arming of the handle cannot both miss each other.
 
 use core::cell::Cell;
 use core::marker::PhantomData;
+use core::sync::atomic::{Ordering, fence};
 use std::sync::Arc;
 
 use t3dd_base::{ModuleName, NanoDuration};
@@ -119,13 +129,41 @@ impl ModuleOpener {
         self.life.module
     }
 
+    /// Whether the life the handle was given to still lives: one atomic load.
+    fn lives(&self) -> bool {
+        self.board
+            .entries
+            .get(self.place)
+            .is_some_and(|entry| entry.lives(self.life.instance))
+    }
+
+    /// Opens by `open` for a life that lives; reads the life again once opened, and, should it
+    /// have ended meanwhile, gives what it opened to `close` and refuses.
+    fn open_for_life<T>(
+        &self,
+        open: impl FnOnce() -> Result<T, TaskError>,
+        close: impl FnOnce(T),
+    ) -> Result<T, TaskError> {
+        if !self.lives() {
+            return Err(TaskError::OwnerRevoked);
+        }
+        let opened = open()?;
+        if self.lives() {
+            Ok(opened)
+        } else {
+            close(opened);
+            Err(TaskError::OwnerRevoked)
+        }
+    }
+
     /// Opens a lane: it allocates its queue; the lane closes when it drops.
     ///
     /// # Errors
     ///
-    /// `task.lane_table_full`, `task.stopping`.
+    /// `task.owner_revoked` once the life of the handle ended; `task.lane_table_full`,
+    /// `task.stopping`.
     pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
-        self.opener.open_lane(spec)
+        self.open_for_life(|| self.opener.open_lane(spec), drop)
     }
 
     /// Starts a dedicated thread, listed under the module and its life: after its stop, the
@@ -133,13 +171,17 @@ impl ModuleOpener {
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    /// `task.owner_revoked` once the life of the handle ended; `task.too_many_threads` past
+    /// `task.max_dedicated_threads`; `task.thread_spawn_failed`.
     pub fn spawn_dedicated(
         &self,
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        self.opener.spawn_dedicated_for(self.life, spec, body)
+        self.open_for_life(
+            || self.opener.spawn_dedicated_for(self.life, spec, body),
+            |thread| thread.request_stop(),
+        )
     }
 
     /// Starts one of several dedicated threads of the same spec — one per window, per output,
@@ -155,8 +197,13 @@ impl ModuleOpener {
         index: u32,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        self.opener
-            .spawn_dedicated_indexed_for(self.life, spec, index, body)
+        self.open_for_life(
+            || {
+                self.opener
+                    .spawn_dedicated_indexed_for(self.life, spec, index, body)
+            },
+            |thread| thread.request_stop(),
+        )
     }
 
     /// The threads of the earlier lives of the module still running: a read, off a step, of
@@ -171,12 +218,24 @@ impl ModuleOpener {
     ///
     /// # Errors
     ///
-    /// `task.timer_table_full`, `task.timer_period_invalid`, `task.stopping`.
+    /// `task.owner_revoked` once the life of the handle ended; `task.timer_table_full`,
+    /// `task.timer_period_invalid`, `task.stopping`.
     pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
-        self.opener.arm_timer(TimerSpec {
-            module: self.life.module,
-            ..spec
-        })
+        self.open_for_life(
+            || {
+                let armed = self.opener.arm_timer(TimerSpec {
+                    module: self.life.module,
+                    ..spec
+                });
+                // Pairs with the fence of the end of a life: either the walk of the timers by
+                // the host sees this one, or the second read below sees the life ended.
+                fence(Ordering::SeqCst);
+                armed
+            },
+            |timer| {
+                self.opener.disarm_timer(timer);
+            },
+        )
     }
 
     /// Changes the period of a timer, from its next due on. Whether it is armed; a period of
@@ -192,17 +251,22 @@ impl ModuleOpener {
     }
 
     /// Posts a task of fixed payload, on the global shelf of `band`: it runs once, and never
-    /// supposes its module still running.
+    /// supposes its module still running. The life is read before it is posted only: a task
+    /// posted runs, its module living or not.
     ///
     /// # Errors
     ///
-    /// `task.pool_full`, `task.queue_full`, `task.stopping`.
+    /// `task.owner_revoked` once the life of the handle ended; `task.pool_full`,
+    /// `task.queue_full`, `task.stopping`.
     pub fn spawn_fixed(
         &self,
         kind: &'static TaskKind,
         payload: TaskPayload,
         band: Band,
     ) -> Result<(), TaskError> {
+        if !self.lives() {
+            return Err(TaskError::OwnerRevoked);
+        }
         self.opener.spawn_fixed(kind, payload, band)
     }
 }

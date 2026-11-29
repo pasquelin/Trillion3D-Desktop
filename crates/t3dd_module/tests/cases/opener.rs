@@ -2,22 +2,26 @@
 //! §4): kept in its prepared value, then in its running state, it opens at node S3 as on the
 //! module's own threads.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, unbounded, values,
-    world,
+    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, scheduler_with,
+    unbounded, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
     PrepareInputs, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
     StopContext, Switch,
 };
 use t3dd_settings::FactSet;
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread, TaskError};
+use t3dd_tasks::{
+    Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, LaneSpec,
+    NativeThreads, TaskContext, TaskError, TaskKind, TaskPayload, ThreadProvider, TimerSpec,
+};
 
 /// The name of the thread the keeper opens at its installation.
 const AT_INSTALL: &str = "test-keeper-install";
@@ -410,6 +414,209 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
         before <= read && read <= after,
         "{before:?} {read:?} {after:?}"
     );
+    scheduler.stop();
+    Ok(())
+}
+
+/// A module that hands out the opener of its preparation, and does nothing else.
+struct Lender {
+    lent: &'static Mutex<Option<ModuleOpener>>,
+}
+
+impl ModuleDefinition for Lender {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.opener().clone());
+        Ok(Box::new(Serving {
+            seen: &AT_REST_SEEN,
+        }))
+    }
+}
+
+/// The opener `lent` holds.
+fn lent(lent: &Mutex<Option<ModuleOpener>>) -> Outcome<ModuleOpener> {
+    lent.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| "the module lent no opener".into())
+}
+
+/// The name of every opening of the test of a revoked opener.
+const REVOKED_NAME: &str = "test-revoked";
+
+fn never(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
+
+static NEVER: TaskKind = TaskKind {
+    name: "test.opener.never",
+    run: never,
+};
+
+/// A body that returns once asked to stop.
+fn until_asked() -> Box<dyn FnOnce(&DedicatedContext) + Send> {
+    Box::new(|context| {
+        while !context.should_stop() {
+            std::thread::yield_now();
+        }
+    })
+}
+
+static REVOKED_LENT: Mutex<Option<ModuleOpener>> = Mutex::new(None);
+static REVOKED: Lender = Lender {
+    lent: &REVOKED_LENT,
+};
+static P_REVOKED: PresentModule = present("revoked", &[], &REVOKED);
+
+/// Once its module stopped, the opener of its life opens nothing — no lane, no thread, no
+/// timer, no task — each refused as revoked, and nothing of it is listed.
+#[test]
+fn opener_refused_after_stop() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_REVOKED], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let opener = lent(&REVOKED_LENT)?;
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+
+    let lane = opener.open_lane(LaneSpec {
+        name: REVOKED_NAME,
+        max_concurrent: NonZeroU32::MIN,
+        capacity: NonZeroU32::MIN,
+        band: Band::Deferred,
+    });
+    assert!(matches!(lane, Err(TaskError::OwnerRevoked)));
+    let thread = opener.spawn_dedicated(spec(REVOKED_NAME), until_asked());
+    assert!(matches!(thread, Err(TaskError::OwnerRevoked)));
+    let indexed = opener.spawn_dedicated_indexed(spec(REVOKED_NAME), 1, until_asked());
+    assert!(matches!(indexed, Err(TaskError::OwnerRevoked)));
+    let timer = opener.arm_timer(TimerSpec {
+        name: REVOKED_NAME,
+        module: ModuleName("revoked"),
+        kind: &NEVER,
+        payload: TaskPayload([0; 4]),
+        first_due: Nanos(u64::MAX),
+        period: None,
+        tolerance_ns: None,
+    });
+    assert!(matches!(timer, Err(TaskError::OwnerRevoked)));
+    let fixed = opener.spawn_fixed(&NEVER, TaskPayload([0; 4]), Band::Deferred);
+    assert_eq!(fixed, Err(TaskError::OwnerRevoked));
+
+    assert!(
+        !scheduler
+            .thread_list()
+            .iter()
+            .any(|record| record.name.starts_with(REVOKED_NAME))
+    );
+    assert!(
+        !scheduler
+            .timer_list()
+            .iter()
+            .any(|reading| reading.name == REVOKED_NAME)
+    );
+    assert!(
+        !scheduler
+            .lane_list()
+            .iter()
+            .any(|reading| reading.name == REVOKED_NAME)
+    );
+    scheduler.stop();
+    Ok(())
+}
+
+/// The name of the thread the test of the race opens.
+const RACING: &str = "test-racing";
+
+/// Where the start of the racing thread waits: it says it entered, and goes once let go.
+struct Gate {
+    entered: AtomicBool,
+    go: AtomicBool,
+}
+
+/// A provider of threads that holds the start of the racing thread, already listed, until the
+/// test lets it go: the life of its module ends meanwhile.
+struct HoldingProvider {
+    gate: Arc<Gate>,
+}
+
+impl ThreadProvider for HoldingProvider {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        if name == RACING {
+            self.gate.entered.store(true, Ordering::Release);
+            if !until(|| self.gate.go.load(Ordering::Acquire)) {
+                return Err(TaskError::ThreadSpawnFailed {
+                    reason: "the test never let the racing thread go",
+                });
+            }
+        }
+        NativeThreads.spawn(name, stack_bytes, body)
+    }
+
+    fn max_threads(&self) -> u32 {
+        NativeThreads.max_threads()
+    }
+
+    fn caller_may_block(&self) -> bool {
+        NativeThreads.caller_may_block()
+    }
+}
+
+static RACER_LENT: Mutex<Option<ModuleOpener>> = Mutex::new(None);
+static RACER: Lender = Lender { lent: &RACER_LENT };
+static P_RACER: PresentModule = present("racer", &[], &RACER);
+
+/// A thread opened, on a thread of the module, while the module stops — its life read living
+/// before the opening, ended before the opening returns — is refused as revoked, asked to stop,
+/// and ends.
+#[test]
+fn an_opening_racing_the_stop_is_closed() -> Outcome {
+    let gate = Arc::new(Gate {
+        entered: AtomicBool::new(false),
+        go: AtomicBool::new(false),
+    });
+    let scheduler = scheduler_with(Box::new(HoldingProvider {
+        gate: Arc::clone(&gate),
+    }))?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_RACER], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let opener = lent(&RACER_LENT)?;
+    let racer = std::thread::spawn(move || {
+        opener
+            .spawn_dedicated(spec(RACING), until_asked())
+            .map(drop)
+    });
+    assert!(until(|| gate.entered.load(Ordering::Acquire)));
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    gate.go.store(true, Ordering::Release);
+    let opened = racer
+        .join()
+        .map_err(|_| "the thread that opened panicked")?;
+    assert_eq!(opened, Err(TaskError::OwnerRevoked));
+    assert!(until(|| !scheduler
+        .thread_list()
+        .iter()
+        .any(|record| record.name == RACING)));
     scheduler.stop();
     Ok(())
 }

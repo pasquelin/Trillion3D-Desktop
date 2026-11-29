@@ -6,7 +6,7 @@
 //! for the whole board, which the service point reads (`ModuleBoard::pending`) to know whether
 //! node S3 has work: one atomic load while nothing is asked.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, PoisonError};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName};
@@ -190,9 +190,12 @@ impl BoardEntry {
 
     /// Ends the living life: its handles refuse from now on. The box of its facts is emptied
     /// under its lock, so that a publication that read the life living before is either in
-    /// the box emptied here or refused.
+    /// the box emptied here or refused. A fence follows the revocation, paired with the one a
+    /// handle poses between arming a timer and reading the life again: the walk of the timers
+    /// that follows sees that timer, or the handle sees the life ended and disarms it.
     pub(crate) fn end_life(&self) {
         self.alive.store(0, Ordering::Release);
+        fence(Ordering::SeqCst);
         self.facts.empty();
     }
 

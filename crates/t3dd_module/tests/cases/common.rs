@@ -2,8 +2,10 @@
 //! of the commands, and witness modules that write what they do in a log.
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
@@ -20,11 +22,27 @@ use t3dd_module::{
     ServeLent, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::FactSet;
-use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
+use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, ThreadProvider};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// What a test gives back: a failure is said by its message.
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
+/// it: a slow machine does not change the result.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
+pub fn until(mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > WAIT_LIMIT {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
 
 /// A step of a witness, as its log holds it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -258,6 +276,11 @@ pub fn values() -> ModuleHostValues {
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
 pub fn scheduler() -> Outcome<Scheduler> {
+    scheduler_with(Box::new(NativeThreads))
+}
+
+/// The scheduler of `scheduler`, its threads started by `provider`.
+pub fn scheduler_with(provider: Box<dyn ThreadProvider>) -> Outcome<Scheduler> {
     let description = TopologyDescription::of_levels(
         vec![LevelDescription::cores("Performance", 4)],
         128,
@@ -273,7 +296,7 @@ pub fn scheduler() -> Outcome<Scheduler> {
         arena_initial_bytes: Some(64 << 10),
         ..SchedulerConfig::default()
     };
-    Ok(Scheduler::start(&config, &topology)?)
+    Ok(Scheduler::start_with(&config, &topology, provider)?)
 }
 
 /// An empty world.

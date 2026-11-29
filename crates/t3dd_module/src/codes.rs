@@ -62,8 +62,9 @@ t3dd_base::error_code!(
     pub FACT_NOT_DECLARED = "module.fact_not_declared"
 );
 t3dd_base::error_code!(
-    /// A handle of a life of a module that ended — stopped, or abandoned before its
-    /// installation — is used: it opens and publishes nothing more.
+    /// The outbox of a life of a module that ended — stopped, or abandoned before its
+    /// installation — publishes: refused. An opening by the opener of such a life is refused
+    /// by the scheduler (`task.owner_revoked`).
     pub HANDLE_REVOKED = "module.handle_revoked"
 );
 t3dd_base::error_code!(
