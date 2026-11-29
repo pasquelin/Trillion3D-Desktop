@@ -252,12 +252,16 @@ mod tests {
 
     use t3dd_base::{Rate, TickIndex, TrackId};
 
+    use std::sync::Arc;
+
+    use t3dd_command::{CallRequest, CallSource};
     use t3dd_ecs::SystemId;
     use t3dd_tasks::NodeRank;
 
     use super::{AwakeSystems, SLEEP, SleepRule, VERIFY};
     use crate::clock::{RateAnchor, SimStep};
     use crate::conductor::{SleepRequest, TrackLot};
+    use crate::step::BoundaryCommands;
     use crate::step::tests::{Outcome, step_lot, tally, world};
 
     /// What the rule of the closing node, sleep on, decides at the last step of `lot`, a step
@@ -279,6 +283,28 @@ mod tests {
         lot.world.write_deferred(writer, 0, 0, &mut |deferred| {
             deferred.send::<tally::calls::AddDigitCommand>(tally::DigitArgs { digit: 1 });
         })?;
+        assert_eq!(decided(&lot), Some(SleepRequest::Awake));
+        Ok(())
+    }
+
+    #[test]
+    fn a_call_left_in_the_table_keeps_awake() -> Outcome {
+        let mut lot = step_lot(world(0)?);
+        let track = lot.track();
+        let registry = Arc::new(tally::tally_commands());
+        // The commands a graph of steps would place at its binding.
+        lot.world.insert_resource(BoundaryCommands {
+            registry: Arc::clone(&registry),
+            reader: tally::TALLY_READER,
+        })?;
+        lot.boundary.open(track, &mut lot.world, Rate::whole(120))?;
+        assert_eq!(decided(&lot), Some(SleepRequest::Indefinitely));
+        // A call comes to the table of the track after its boundary: the next one plays it.
+        let request = CallRequest {
+            track: Some(track),
+            ..CallRequest::json("tally.digit.add", r#"{"digit": 1}"#)
+        };
+        let _ = registry.call(&mut CallSource::interface(9), request);
         assert_eq!(decided(&lot), Some(SleepRequest::Awake));
         Ok(())
     }
