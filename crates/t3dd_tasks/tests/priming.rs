@@ -414,7 +414,9 @@ fn a_failed_priming_is_reported_and_retired() {
                 0
             ]
         );
-        // Withdrawn: no thread plays it, not even one born after; the workers go on.
+        // Withdrawn: no thread plays it, not even one born after; the workers go on. A play
+        // begun before the fault may end after it: every worker asleep first.
+        assert!(all_asleep(&scheduler));
         let before = plays(at).len();
         config.frame_workers = Count::Set(3);
         if let Err(error) = scheduler.apply(&config, &topology) {
@@ -733,15 +735,16 @@ fn task_priming_list_reports_each_entry() {
             (FAILING.name, "failed", TEST_FAULT.as_str())
         );
         assert!(second.fault_participant.is_some() && !second.panicked);
-        // The workers show the last number they played; the status counts the live ones.
-        let workers: WorkerList = result(&registry, "task.worker.list", "{}");
-        assert_eq!(workers.workers.len(), 2);
-        assert!(
-            workers
-                .workers
-                .iter()
-                .all(|worker| worker.last_priming >= first.number && !worker.priming_asked)
-        );
+        // The workers show the last number they played — the second enlistment may ask a
+        // worker again after its first play: waited for —; the status counts the live ones.
+        assert!(until(|| {
+            let workers: WorkerList = result(&registry, "task.worker.list", "{}");
+            workers.workers.len() == 2
+                && workers
+                    .workers
+                    .iter()
+                    .all(|worker| worker.last_priming >= second.number && !worker.priming_asked)
+        }));
         let status: StatusReport = result(&registry, "task.status", "{}");
         assert_eq!((status.primings_live, status.primings_pending), (1, 0));
         // Each end told once: played by the two workers, failed.
@@ -1023,6 +1026,8 @@ fn a_reused_case_is_never_played_nor_failed_for_the_old_enlistment() {
             failed.state(),
             PrimingState::Failed { .. }
         )));
+        // A play begun before the fault may end after it: every worker asleep first.
+        assert!(all_asleep(&scheduler));
         let old_plays = plays(old).len();
         drop(failed);
         // The one case, taken again.
