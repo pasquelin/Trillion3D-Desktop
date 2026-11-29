@@ -20,8 +20,8 @@ pub enum PresentedKind {
     /// of that later image.
     Replaced,
     /// No time came from Metal: the image was let go without one (more images kept than the layer
-    /// has, or the surface set to `estimate`). The time is the one aimed at, or the link's, or the
-    /// time of the reading when none was.
+    /// has), or the surface is set to `estimate`. The time is the one aimed at, or the link's, or,
+    /// when none was, the time of the reading (an image let go) or of the presentation (`estimate`).
     Estimated,
 }
 
@@ -43,8 +43,8 @@ pub struct PresentedTime {
 pub enum PresentedTimesMode {
     /// Kept by its surface until Metal gives the time it showed.
     Keep,
-    /// Never kept after its batch: the time given is the time aimed at, or the link's, said
-    /// `Estimated`.
+    /// Never kept after its batch: the time given is the time aimed at, or the link's, or the time
+    /// of its presentation, said `Estimated`, entered once the image is submitted.
     Estimate,
 }
 

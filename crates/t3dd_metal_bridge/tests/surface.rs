@@ -1163,8 +1163,9 @@ mod apple {
     /// surface set to keep its images presents many more than its layer has: each comes back once
     /// its batch is done and is kept until its time, at most as many as the layer has images, so
     /// that its history fills, of times of the images presented only, and replaces its oldest,
-    /// counted. A surface set to estimate keeps none: its times are the ones aimed at, `Estimated`.
-    /// On each path.
+    /// counted. A surface set to estimate keeps none: its times are the ones aimed at, `Estimated`,
+    /// entered once their image is submitted, never for an image whose batch is thrown away. On
+    /// each path.
     fn presented_image_is_kept_until_its_time(main: MainThreadMarker) -> Ran {
         each_path(main, kept_until_its_time_on)
     }
@@ -1216,12 +1217,26 @@ mod apple {
             ),
             "the surface set to estimate",
         )?;
+        // An image whose batch is thrown away enters nothing.
         let image = some(surface.acquire(), "an image")?;
+        let mut thrown = presenter.open(device)?;
+        must(
+            thrown.present(device, &mut surface, presenter.texture, image, None),
+            "present",
+        )?;
+        must(presenter.pool.discard(thrown), "the batch thrown away")?;
+        let image = some(surface.acquire(), "the image held again")?;
+        check(
+            surface.presented_times().concat().is_empty(),
+            "an image never submitted has no time",
+        )?;
         let aimed = objc2_quartz_core::CACurrentMediaTime() + AHEAD;
         must(
             presenter.present(device, &mut surface, image, Some(aimed))?,
             "present at a time",
         )?;
+        // Its time enters at the submission, read on the thread of presentation.
+        drop(surface.acquire());
         let times = surface.presented_times().concat();
         check(
             times.len() == 1

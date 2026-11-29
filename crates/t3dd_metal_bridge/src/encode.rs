@@ -1481,7 +1481,7 @@ impl NativeBatch {
             self.parts
                 .native
                 .copy_into_drawable(&source.native.0, &drawn)?;
-            surface.estimate_presented(&image, at);
+            surface.estimate_presented(&mut image, at);
             self.parts.presenting = Some((image, at));
 
             Ok(())

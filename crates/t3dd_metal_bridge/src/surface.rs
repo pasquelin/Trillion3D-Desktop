@@ -263,8 +263,10 @@ pub struct SurfaceCounters {
     pub skipped: u64,
     /// Times of the history replaced by newer ones, the history full (P149).
     pub times_overwritten: u64,
-    /// Images presented let go without a time from Metal, more of them kept than the layer has
-    /// images (P149, `Estimated`).
+    /// Images presented let go without a time from Metal (P149): more of them kept than the layer
+    /// has images, each entered `Estimated`; or lost on their way back, more of them done between
+    /// two readings than the way back holds, counted without an entry (the thread that ends their
+    /// batch does not hold the history, which the thread of presentation alone writes).
     pub without_time: u64,
 }
 
@@ -396,11 +398,11 @@ pub(crate) struct SurfaceShared {
     /// Whether an image presented comes back once its batch is done, to be kept until its time
     /// (P149, `PresentedTimesMode::Keep`).
     keep_presented: bool,
-    /// The images presented whose batch is done, on their way back to the thread of presentation
-    /// (P149, P177): a queue without a lock of `maximumDrawableCount` places, reserved at the
-    /// making of the surface; one owner at a time.
+    /// The images presented whose batch is done, or the times estimated of the images submitted,
+    /// on their way back to the thread of presentation (P149, P177): a queue without a lock of
+    /// `maximumDrawableCount` places, reserved at the making of the surface; one owner at a time.
     returned: ArrayQueue<Returned>,
-    /// Images presented that found the way back full: the oldest on it let go without a time.
+    /// What found the way back full: the oldest on it let go without a time, and without an entry.
     lost_returns: AtomicU64,
 }
 
@@ -421,12 +423,27 @@ impl SurfaceShared {
     }
 }
 
-/// An image presented whose batch is done, back at its surface, with the time it was aimed at, or
-/// the link's (P149).
+/// What comes back to the thread of presentation (P149).
 #[derive(Debug)]
-struct Returned {
-    image: LayerImage,
-    expected: Option<f64>,
+enum Returned {
+    /// An image presented whose batch is done, to keep until its time, with the time it was aimed
+    /// at, or the link's.
+    Image {
+        image: LayerImage,
+        expected: Option<f64>,
+    },
+    /// The time of an image submitted by a surface set to estimate, entered as is.
+    Estimated { drawable_id: usize, seconds: f64 },
+}
+
+impl SurfaceShared {
+    /// Puts `back` on the way back: one push without a lock; the way back full, the oldest on it
+    /// is let go, counted.
+    fn send_back(&self, back: Returned) {
+        if self.returned.force_push(back).is_some() {
+            self.lost_returns.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// An image given to the API by a batch, held by the parts of the batch until the GPU reached its
@@ -440,17 +457,14 @@ pub(crate) struct PresentedImage {
 
 impl PresentedImage {
     /// Its batch is done: back to its surface, if the surface keeps its images (one push without
-    /// a lock; the way back full, the oldest on it is let go without a time, counted); else let
-    /// go.
+    /// a lock; the way back full, the oldest on it is let go without a time and without an entry,
+    /// counted); else let go.
     pub(crate) fn done(self) {
         if self.shared.keep_presented {
-            let back = Returned {
+            self.shared.send_back(Returned::Image {
                 image: self.image,
                 expected: self.expected,
-            };
-            if self.shared.returned.force_push(back).is_some() {
-                self.shared.lost_returns.fetch_add(1, Ordering::Relaxed);
-            }
+            });
         }
     }
 }
@@ -1175,33 +1189,43 @@ impl BridgeSurface {
 
     /// Reads the images presented (P149), on the thread of presentation: those back from their
     /// batch are kept, the oldest kept let go without a time at the bound of the layer; then the
-    /// time of each kept image is read, and those settled enter the history. Nothing under
-    /// [`PresentedTimesMode::Estimate`].
+    /// time of each kept image is read, and those settled enter the history. Under
+    /// [`PresentedTimesMode::Estimate`], the times of the images submitted since enter it as they
+    /// are.
     ///
-    /// Cost: one pop per image back and one message for its identity; one message per image kept
-    /// (`presentedTime`); one read of the clock only when one is let go without a time. No
+    /// Cost: one pop per image back, and one more that finds none; one message per image back for
+    /// its identity and one per image kept (`presentedTime`); one read of the clock only when one
+    /// is let go without a time. Under `Estimate`, one pop per image submitted and no message. No
     /// allocation, no lock.
     pub(crate) fn read_presented(&mut self) {
-        if self.mode == PresentedTimesMode::Estimate {
-            return;
-        }
         while let Some(back) = self.shared.returned.pop() {
-            let drawable_id = back.image.0.drawableID();
-            self.times
-                .keep(back.image, drawable_id, back.expected, media_time);
+            match back {
+                Returned::Image { image, expected } => {
+                    let drawable_id = image.0.drawableID();
+                    self.times.keep(image, drawable_id, expected, media_time);
+                }
+                Returned::Estimated {
+                    drawable_id,
+                    seconds,
+                } => self.times.estimate(drawable_id, seconds),
+            }
         }
-        self.times.read(|image| image.0.presentedTime());
+        if self.mode == PresentedTimesMode::Keep {
+            self.times.read(|image| image.0.presentedTime());
+        }
     }
 
-    /// The time of an image presented by a surface set to estimate (P149): the time aimed at, or
-    /// the link's, or now. One message for its identity, and a read of the clock without either.
-    pub(crate) fn estimate_presented(&mut self, image: &SurfaceImage, aimed: Option<f64>) {
+    /// The time of an image to present by a surface set to estimate (P149): the time aimed at, or
+    /// the link's, or now; held by the image, it enters the history once the image is submitted,
+    /// never if its batch is thrown away. One message for its identity, and a read of the clock
+    /// without either.
+    pub(crate) fn estimate_presented(&self, image: &mut SurfaceImage, aimed: Option<f64>) {
         if self.mode != PresentedTimesMode::Estimate {
             return;
         }
         let drawable_id = image.drawable_id().unwrap_or_default();
         let seconds = aimed.or(image.expected).unwrap_or_else(media_time);
-        self.times.estimate(drawable_id, seconds);
+        image.estimate = Some((drawable_id, seconds));
     }
 
     /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
@@ -1470,6 +1494,7 @@ impl BridgeSurface {
             home: self.home.clone(),
             shared: Arc::clone(&self.shared),
             timed: false,
+            estimate: None,
         }
     }
 
@@ -1548,6 +1573,9 @@ pub struct SurfaceImage {
     shared: Arc<SurfaceShared>,
     /// Whether it is accepted for a presentation at a time.
     timed: bool,
+    /// The identity of its drawable and the time estimated of its presentation, under
+    /// [`PresentedTimesMode::Estimate`]: sent back to its surface at its submission (P149).
+    estimate: Option<(usize, f64)>,
 }
 
 impl SurfaceImage {
@@ -1601,11 +1629,19 @@ impl SurfaceImage {
         drop(self.image.take());
     }
 
-    /// Takes the drawable out for its presentation, aimed at `aimed` if at a time: once taken,
-    /// nothing gives it back to its surface as an image to present (P153); once its batch is
-    /// done, it goes back to be kept until its time (P149). One count of what its surface shares.
+    /// Takes the drawable out for its presentation, at its submission, aimed at `aimed` if at a
+    /// time: once taken, nothing gives it back to its surface as an image to present (P153); once
+    /// its batch is done, it goes back to be kept until its time (P149). Its time estimated, if
+    /// any, goes back now, one push without a lock. One count of what its surface shares.
     pub(crate) fn take_presented(&mut self, aimed: Option<f64>) -> Option<PresentedImage> {
-        self.image.take().map(|image| PresentedImage {
+        let image = self.image.take()?;
+        if let Some((drawable_id, seconds)) = self.estimate.take() {
+            self.shared.send_back(Returned::Estimated {
+                drawable_id,
+                seconds,
+            });
+        }
+        Some(PresentedImage {
             image,
             expected: aimed.or(self.expected),
             shared: Arc::clone(&self.shared),
