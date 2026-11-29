@@ -492,7 +492,7 @@ mod tests {
     /// `dev.conformity.files_per_batch` sets the batches, so that batches of the whole list
     /// leave one thread; the check says the same every way. The section of the provenance,
     /// which reads no text, and the fingerprints of the package keep the passes short
-    /// (conformity review of LT4; amendment 15, point 11; amendment 20, point 2).
+    /// (docs/design/workspace.md §15.7).
     #[test]
     fn the_threads_and_the_batches_give_the_same_report() -> Result<(), String> {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))

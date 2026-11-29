@@ -106,11 +106,10 @@ const MESSAGE_FORMAT: &str = "--message-format=json";
 /// The kind of a message of Cargo that carries a message of the compiler.
 const COMPILER_MESSAGE: &str = "compiler-message";
 
-/// The levels of a message of the compiler that refuse a step: an error, and a warning, which
-/// the ordinary check refuses too (docs/design/workspace.md, amendment 17, point 3). Refusing
-/// warnings in the configuration of Cargo does not do it here: Cargo 1.100 does not fail a
-/// build whose messages it gives as JSON for its warnings, so the tool refuses each one it
-/// reads.
+/// The levels of a message of the compiler that refuse a step: an error, and a warning, which the
+/// ordinary check refuses too. Refusing warnings in the configuration of Cargo does not do it here:
+/// Cargo 1.100 does not fail a build whose messages it gives as JSON for its warnings, so the tool
+/// refuses each one it reads.
 const REFUSING_LEVELS: &[&str] = &["error", "warning"];
 
 /// The step of `dev.target.check` at which a selection failed.
@@ -863,7 +862,7 @@ mod tests {
 
     /// A step whose compiler only warns fails all the same, its crate named, though the
     /// command passes, as the ordinary check refuses a warning; a step that passes quietly
-    /// passes (workspace.md, amendment 17, point 3). A stand-in for Cargo writes the messages
+    /// passes. A stand-in for Cargo writes the messages
     /// and passes.
     #[test]
     #[cfg(unix)]

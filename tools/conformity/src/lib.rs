@@ -165,7 +165,7 @@ pub struct Report {
 
 /// Setting default (dev.conformity.threads): how many threads read the files, 0, one per core
 /// the machine has, read where it runs. Set it to 1 while a bench holds the machine
-/// (`docs/design/workspace.md`, amendment 15, point 11). The program, which depends on nothing
+/// (`docs/design/workspace.md` §15.7). The program, which depends on nothing
 /// of the engine, writes it here; the declaration of the setting in the tool reads it.
 pub const DEFAULT_THREADS: usize = 0;
 
@@ -176,8 +176,9 @@ pub const DEFAULT_THREADS: usize = 0;
 pub const DEFAULT_FILES_PER_BATCH: usize = 8;
 
 /// Setting bound (dev.conformity.files_per_batch): the fewest files a thread takes at a time,
-/// one: a batch of none would take nothing.
-pub const LEAST_FILES_PER_BATCH: usize = 1;
+/// one, the least the type of the setting holds (`NonZeroUsize`), which refuses a batch of none:
+/// it would take nothing. Read from the type, so that the bound said and the bound kept are one.
+pub const LEAST_FILES_PER_BATCH: usize = NonZeroUsize::MIN.get();
 
 /// Setting default (dev.conformity.header_stem_chars): how many letters, digits or `_` a name
 /// needs before `.h` for the documentation to read it as the name of a C header, 3: shorter

@@ -537,7 +537,7 @@ pub struct ConformitySettings {
     /// shared, never what the check finds.
     #[reflect(range(FILES_PER_BATCH_LEAST..=u32::MAX), unit = "count(files)")]
     #[setting(default = FILES_PER_BATCH_DEFAULT, machine = none,
-              origin = "reasoning: few enough that the threads end together, whatever the sizes of the files, enough that taking them costs nothing (docs/design/workspace.md, amendments 15 point 11 and 20 point 2)",
+              origin = "reasoning: few enough that the threads end together, whatever the sizes of the files, enough that taking them costs nothing (docs/design/workspace.md §15.7)",
               sources = "project, session", writer = author)]
     pub files_per_batch: u32,
 
@@ -545,7 +545,7 @@ pub struct ConformitySettings {
     /// it as the name of a C header.
     #[reflect(range(0..=u32::MAX), unit = "count(characters)")]
     #[setting(default = HEADER_STEM_CHARS_DEFAULT, machine = none,
-              origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/design/workspace.md, amendment 20, point 2)",
+              origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/design/workspace.md §15.7)",
               sources = "project, session", writer = author)]
     pub header_stem_chars: u32,
 }

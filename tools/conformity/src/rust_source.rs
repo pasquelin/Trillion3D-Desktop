@@ -9,10 +9,9 @@
 //! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
 //! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
 //! pointers, `#[allow]` in any of its forms (an `allow` a macro takes first too, whatever its
-//! delimiters), `#[expect]` without a reason, an `#[expect]` of a lint of the lists of the web
-//! that does not carry a condition false on the web target (it would silence the refusal on the
-//! web itself, docs/design/workspace.md, amendment 17, point 4), and an `include!` or a
-//! `#[path]` aimed at a file that is not Rust.
+//! delimiters), `#[expect]` without a reason, an `#[expect]` of a lint of the lists of the web that
+//! does not carry a condition false on the web target (it would silence the refusal on the web
+//! itself), and an `include!` or a `#[path]` aimed at a file that is not Rust.
 //!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
 //! `span-locations` (docs/design/workspace.md, amendment 15). A finding of an attribute says the

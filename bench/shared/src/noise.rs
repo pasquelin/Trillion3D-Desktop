@@ -1,9 +1,9 @@
-//! The noise rule of DEC-103, one rule under two names, for every verdict of a bench that reads
-//! it: two values, each with its interquartile range, are told apart only past [`noise_iqrs`]
-//! times the larger of the two ranges, the setting `dev.bench.noise_iqr_permille`. For medians only ([`noise_gap`]), the clock's case:
-//! never when both ranges are zero and the medians part by under `ONE_STEP_FACTOR` ticks (1.5,
-//! the factor of `clock.rs`). Readings are whole nanoseconds, the tick a real (41.67 ns): two
-//! medians one tick apart part by 41, 42 or 43 ns, all under 1.5 ticks.
+//! The noise rule of DEC-103, one rule under two names, for every verdict of a bench that reads it:
+//! two values, each with its interquartile range, are told apart only past [`noise_iqrs`] times the
+//! larger of the two ranges, the setting `dev.bench.noise_iqr_permille`. For medians only
+//! ([`noise_gap`]), the clock's case: never when both ranges are zero and the medians part by under
+//! `ONE_STEP_FACTOR` ticks (1.5, the factor of `clock.rs`). Readings are whole nanoseconds, the
+//! tick a real (41.67 ns): two medians one tick apart part by 41, 42 or 43 ns, all under 1.5 ticks.
 //!
 //! That clock case is for values read in whole steps: medians ([`noise_gap`]). A mean of many
 //! reads is not ([`noise_gap_of_means`]): it falls between the steps, true to a small share of

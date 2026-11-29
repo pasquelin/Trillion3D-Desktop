@@ -16,8 +16,8 @@
 # A crate of the web target that a crate of macros depends on is compiled for the host too, in
 # the same analysis, and that compilation is judged by these lists as well: its native code
 # states, under the condition of the analysis (`t3dd_web_analysis`) and that of the host
-# together, that it expects the refusal, with its reason (docs/design/workspace.md,
-# amendment 17; the manual of the tools, `dev.target.check`).
+# together, that it expects the refusal, with its reason (the manual of the tools,
+# `dev.target.check`).
 #
 # The analysis takes paths, not patterns: every function and type of `std::fs` is listed;
 # for `std::net`, its three sockets and the resolution of a name into addresses, which

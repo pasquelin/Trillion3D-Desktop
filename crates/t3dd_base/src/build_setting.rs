@@ -1,16 +1,15 @@
-//! The one reading of a numeric build setting (docs/design/reglages.md §3.13, amendment 19
-//! points 10 and 34): a whole number given by a variable of the build, read at compile time
-//! by `option_env!`, its default when the variable is not set. The variable may also give
-//! one of two words, [`BUILD_VALUE_LEAST`] and [`BUILD_VALUE_MOST`], which stand for the
-//! least and the most value the setting admits, whatever they are: a check of the build
-//! compiles every setting of a crate at either bound without knowing them. A key that is not
-//! a name of the engine, a variable that is not the one of its key, a default outside its own
-//! bounds, a text that is neither a whole number in canonical decimal nor one of the two words,
-//! or a value outside the bounds stops the compilation, the key, the variable and the bounds
-//! in the message; nothing is ever brought back within the bounds. The text is read once, when the setting is
-//! declared, and its value kept. The same refusal is given at run time by
-//! `BuildSetting::declare`, for the tests. Only `core` is used, and nothing allocates: a
-//! crate of derivation reads its build settings with it too.
+//! The one reading of a numeric build setting (docs/design/reglages.md §3.13): a whole number given
+//! by a variable of the build, read at compile time by `option_env!`, its default when the variable
+//! is not set. The variable may also give one of two words, [`BUILD_VALUE_LEAST`] and
+//! [`BUILD_VALUE_MOST`], which stand for the least and the most value the setting admits, whatever
+//! they are: a check of the build compiles every setting of a crate at either bound without knowing
+//! them. A key that is not a name of the engine, a variable that is not the one of its key, a
+//! default outside its own bounds, a text that is neither a whole number in canonical decimal nor
+//! one of the two words, or a value outside the bounds stops the compilation, the key, the variable
+//! and the bounds in the message; nothing is ever brought back within the bounds. The text is read
+//! once, when the setting is declared, and its value kept. The same refusal is given at run time by
+//! `BuildSetting::declare`, for the tests. Only `core` is used, and nothing allocates: a crate of
+//! derivation reads its build settings with it too.
 
 use crate::label::{DOTTED_NAME_MIN_SEGMENTS, NAME_MAX_BYTES, is_dotted_name, same_text};
 use crate::text::{DECIMAL_64_BYTES, DECIMAL_BASE, decimal_digits, write_unsigned_decimal};
@@ -193,10 +192,10 @@ pub struct BuildSettingRefusal {
 }
 
 impl BuildSetting {
-    /// The setting `key`, read from the variable `variable`, which gave `given`, with its
-    /// default and bounds; the refusal when any of them is refused, the key and the
-    /// variable first. `given` is a whole number, or [`BUILD_VALUE_LEAST`] or
-    /// [`BUILD_VALUE_MOST`], which give the least or the most value admitted. Prefer `build_setting!`, which takes `given` from `option_env!` of
+    /// The setting `key`, read from the variable `variable`, which gave `given`, with its default
+    /// and bounds; the refusal when any of them is refused, the key and the variable first. `given`
+    /// is a whole number, or [`BUILD_VALUE_LEAST`] or [`BUILD_VALUE_MOST`], which give the least or
+    /// the most value admitted. Prefer `build_setting!`, which takes `given` from `option_env!` of
     /// that same variable, at compile time.
     pub const fn declare(
         key: &'static str,
