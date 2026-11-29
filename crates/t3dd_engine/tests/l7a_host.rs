@@ -29,7 +29,7 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
-use self::common::{Project, text, wait_for, wait_for_value};
+use self::common::{Project, text, wait_for, wait_for_line, wait_for_value};
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -380,9 +380,8 @@ fn socle_settings_take_effect_at_the_next_lot() {
     );
     t3dd_journal::journal!(warn, "engine", "a record of the test");
     // Drained by a task of the service the next lot posts.
-    wait_for("the record in the file of the journal", || {
+    wait_for_line(&file, "a record of the test", || {
         host.service_loop().lot();
-        std::fs::read_to_string(&file).is_ok_and(|written| written.contains("a record of the test"))
     });
     assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
     // Commands: the page of a list.
@@ -991,9 +990,9 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
     let host = project.launch(&["--set", &journal], &[]);
     // Open and written before the stop.
     t3dd_journal::journal!(warn, "engine", "a record written before the stop");
-    wait_for("a drain of the journal", || !t3dd_journal::drain().busy);
-    let written = std::fs::read_to_string(&file).unwrap_or_default();
-    assert!(written.contains("before the stop"), "{written}");
+    wait_for_line(&file, "before the stop", || {
+        let _drained = t3dd_journal::drain();
+    });
     let (_code, _report) = host.serve_and_report(Box::new(|_served| Ok(())));
     // Written after the stop: the file is closed, nothing reaches it.
     t3dd_journal::journal!(warn, "engine", "a record written after the stop");
@@ -1348,9 +1347,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     assert!(grown <= warning, "{grown} over {warning}");
     // The watcher never had to refuse: the registry refused first.
     t3dd_journal::journal!(warn, "engine", "the last record of the test");
-    wait_for("the last record in the file of the journal", || {
+    wait_for_line(&file, "the last record", || {
         host.service_loop().lot();
-        std::fs::read_to_string(&file).is_ok_and(|written| written.contains("the last record"))
     });
     let written = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(

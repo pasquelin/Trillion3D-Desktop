@@ -254,9 +254,14 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
     // A set of the scheduler changed meanwhile: its configuration keeps the topology of before.
     write_whole(&mut host, "task.frame_workers", FRAME_WORKERS);
     let service_loop = host.service_loop();
-    service_loop.lot();
+    assert!(service_loop.lot().changed, "the write changes the set");
     assert_eq!(service_loop.topology_waits, TopologyWait::Settling);
     assert!(service_loop.topology.same_machine(&one));
+    assert_eq!(
+        frame_workers(&mut host),
+        FRAME_WORKERS,
+        "the scheduler took the configuration"
+    );
 }
 
 /// A topology read again whose facts take means away (two levels, then one): its facts apply

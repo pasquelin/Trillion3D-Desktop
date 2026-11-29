@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use self::common::{Project, text, wait_for};
+use self::common::{Project, text, wait_for, wait_for_line};
 
 #[test]
 fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
@@ -42,9 +42,7 @@ fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
     let text = "a record written while the loop sleeps";
     t3dd_journal::journal!(warn, "engine", "a record written while the loop sleeps");
     wait_for("the lot the record woke", || state.lots() > lots);
-    wait_for("the record in the file of the journal", || {
-        std::fs::read_to_string(&file).is_ok_and(|written| written.contains(text))
-    });
+    wait_for_line(&file, text, || {});
     done.store(true, Ordering::Release);
     waker.wake();
     if serving.join().is_err() {

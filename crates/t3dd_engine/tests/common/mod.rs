@@ -30,6 +30,17 @@ pub fn wait_for_value<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     panic!("{what} does not come");
 }
 
+/// Waits for `line` in the file of the journal `file`, `step` run before each look: what moves
+/// the records of the rings to the file (a lot that posts a drain, a drain, or nothing when the
+/// loop runs). A record written in the tick of a drain waits for the next one: the line is
+/// looked for, never the drain.
+pub fn wait_for_line(file: &Path, line: &str, mut step: impl FnMut()) {
+    wait_for(&format!("`{line}` in the file of the journal"), || {
+        step();
+        std::fs::read_to_string(file).is_ok_and(|written| written.contains(line))
+    });
+}
+
 /// Numbers the folders of the tests of a process apart.
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
