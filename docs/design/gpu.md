@@ -7107,34 +7107,11 @@ ajouté : `gpu.pools.max_per_queue` (87 lignes de réglages, 93 clés). Aucun co
 | 53 | **(mineur 14 b) Les lignes du §9 accordées en place** : sont remplacées en place, au §9, les lignes de `gpu.backend`, `gpu.queue.compute`, `gpu.indirect.max_level`, `gpu.mesh.mode` et `gpu.rays.mode`. Aucun réglage neuf ; aucune clé de plus (93) | §9 |
 | 54 | **(relecture de `metal-pont-L1`) Le cas de la fermeture par pas sur l'horloge réelle** emploie l'échéance de l'essai écrit, vingt pas d'une milliseconde (20 ms) : propre à l'essai, ce n'est pas une borne de faute ; il ne vérifie que « pas avant l'échéance » et « au plus deux lectures de plus que les pas écoulés », qu'une machine chargée ne peut que rendre plus vrais (elle dort plus et lit moins) ; `FAULT_DELAY` ne borne que la fin d'une faute. Dans la ligne 34, remplacer « échéance de deux pas d'une milliseconde » par « échéance de vingt pas d'une milliseconde (20 ms, propre à l'essai, pas une borne de faute) » | §12 |
 
-**Bloc S1 de l'amendement 10** (lignes 2 et 4) : remplace, au §4, le bloc `DeviceBackend`, et ajoute `GpuDevice::identity` ; **sa partie « identities and capabilities » est retirée : le bloc S3 la remplace en entier** :
+**Bloc S1 de l'amendement 10** (lignes 2, 4, 35 et 38) : remplace, au §4, le bloc `DeviceBackend` ; ce qui touche aux identités et aux capacités est au bloc S3 :
 
 ```rust
-// t3dd_gpu — identities and capabilities
-pub struct GpuAdapterInfo { pub id: AdapterId, pub kind: AdapterKind, pub name: NameId, pub driver: DriverIdentity,
-                            pub unified_memory: bool, pub floor: FloorVerdict, pub displays: Box<[DisplayKey]>,
-                            pub profile: CapabilityProfile }   // read off-frame at listing; driver.api: the highest generation the adapter carries
-pub struct CapabilityProfile { pub column: ApiFamily, pub family: &'static str, pub carried: TechniqueSet,
-                               pub binding_links: LinkSet, pub tile_based: bool, pub render_pass_tier: Option<u8>,
-                               pub memory: AdapterMemory, pub limits: GpuLimits }   // memory.budget_bytes: as listed; the live budget is gpu-L2's
-pub struct LinkSet(u8);                                         // one bit per rank in the binding chain of the column
-pub struct GpuCapabilities { /* the profile, the generation spoken, one PathState per technique of §3.5; fixed at open */ }
-impl GpuCapabilities {
-    pub fn select(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> Result<GpuCapabilities, GpuError>;  // off-frame, once per open; gpu.path_blocked when binding is blocked
-    pub fn api(&self) -> GpuApiLevel;                           // the generation spoken: the value of the fact gpu.api
-    pub fn profile(&self) -> &CapabilityProfile;
-    pub fn path(&self, technique: Technique) -> PathState;      // one field read
-}
-impl GpuSystem {
-    pub fn choose(&self, choice: AdapterChoice, allow_software: bool, window_display: Option<DisplayKey>) -> Option<AdapterId>;
-}
-pub enum AdapterChoice { Auto, Rank(u32), Id(AdapterId) }
-impl AdapterChoice { pub fn parse(text: &str) -> Option<AdapterChoice>; }  // total on the texts of the pattern
-impl core::fmt::Display for AdapterChoice { /* the one written form: auto, rank:<n>, id:<x> */ }
-impl GpuDevice { pub fn identity(&self) -> &DriverIdentity; }   // the adapter's, api = the generation spoken: the key of the pipeline cache
-
-// backend contract (§3.23): one trait object; each lot adds its supertrait (§14)
-pub trait DeviceBackend: Send + Sync + ObjectBackend + SubmitBackend + DeviceSurfaceBackend {   // gpu-L5 on: methods with a default body, here
+// backend contract (§3.23): one trait object; gpu-L2 to gpu-L4 each add a supertrait, gpu-L5 on add methods with a default body here (§14)
+pub trait DeviceBackend: Send + Sync + ObjectBackend + SubmitBackend + DeviceSurfaceBackend {
     fn as_any(&self) -> &dyn core::any::Any;                    // cold; read through GpuDevice::realization only (amendment 7)
     fn read_fault(&self, out: &mut FaultInfo) {}                // gpu-L8; default: writes nothing, said in its documentation
 }
@@ -7163,7 +7140,7 @@ du bloc actuel du §4 ; seul leur trait change. Les types `CreateRequest`, `Nati
 `BatchList`, `NativeWait`, `KeptBatch`, `KeptStale`, `WaitOutcome` à `gpu-L3` ; `FaultInfo` à `gpu-L8`.
 `DisplayKey` vient de `t3dd_base` (`core.md` amendement 25 point 25 ; amendement 1, ligne 18, d'ici).
 
-**Bloc S3 de l'amendement 10** (lignes 4 à 6, 8, 11, 22, 28 et 29) : remplace, au §4, la partie « identities and capabilities » du bloc S1 et `GpuBackend` :
+**Bloc S3 de l'amendement 10** (lignes 4 à 6, 8, 11, 22, 28, 29, 38 et 49) : remplace, au §4, les identités, les capacités, le choix de l'adaptateur et `GpuBackend` :
 
 ```rust
 // t3dd_gpu — paths, identities and capabilities
@@ -7176,21 +7153,27 @@ pub enum ApiFamily { Metal, Vulkan, D3d12, Console, WebGpu }
 pub struct LinkSet(u8);                                        // bit i: link i of the cell of its column
 pub struct CapabilityProfile { pub column: ApiFamily, pub family: &'static str, pub links: [LinkSet; Technique::COUNT],
                                pub tile_based: bool, pub render_pass_tier: Option<u8>, pub memory: AdapterMemory, pub limits: GpuLimits }
+                                                               // read off-frame at listing; memory.budget_bytes: as listed, the live budget is gpu-L2's
 pub enum FloorVerdict { Meets, Below { missing: &'static str, reason: &'static str } }
 pub struct GpuAdapterInfo { pub id: AdapterId, pub kind: AdapterKind, pub name: NameId, pub driver: DriverIdentity,
                             pub unified_memory: bool, pub floor: FloorVerdict, pub displays: Box<[DisplayKey]>, pub profile: CapabilityProfile }
+                                                               // driver.api: the highest generation the adapter carries
 pub struct GpuCapabilities { /* the profile, the generation spoken, one PathState per technique; fixed at open */ }
 impl GpuCapabilities {
-    pub fn select(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> Result<GpuCapabilities, GpuError>;  // off-frame, once per open
-    pub fn api(&self) -> GpuApiLevel;
+    pub fn select(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> Result<GpuCapabilities, GpuError>;  // off-frame, once per open; gpu.path_blocked when binding is blocked
+    pub fn api(&self) -> GpuApiLevel;                           // the generation spoken: the value of the fact gpu.api; Reference under the reference backend
     pub fn path(&self, technique: Technique) -> PathState;      // one indexed load
     pub fn takes(&self, technique: Technique, path: PathId) -> bool;   // one byte compared
     pub fn profile(&self) -> &CapabilityProfile;
 }
+pub enum AdapterChoice { Auto, Rank(u32), Id(AdapterId) }
+impl AdapterChoice { pub fn parse(text: &str) -> Option<AdapterChoice>; }  // total on the texts of the pattern
+impl core::fmt::Display for AdapterChoice { /* the one written form: auto, rank:<n>, id:<x> */ }
+pub enum AdapterAsked { Rank(u32), Id(AdapterId) }             // what gpu.adapter_not_found names
 impl GpuSystem {
     pub fn choose(&self, choice: AdapterChoice, allow_software: bool, window_display: Option<DisplayKey>) -> Result<AdapterId, GpuError>;
 }
-impl GpuDevice { pub fn identity(&self) -> &DriverIdentity; }
+impl GpuDevice { pub fn identity(&self) -> &DriverIdentity; }   // the adapter's, api = the generation spoken: the key of the pipeline cache
 
 pub trait GpuBackend: Send {
     fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError>;   // off-frame; driver.os_version left 0
@@ -7206,7 +7189,7 @@ impl GpuModule { pub const fn new(platform: &'static [Realization], reference: O
 // t3dd_gpu_metal, t3dd_gpu_vulkan, t3dd_gpu_d3d12: pub const REALIZATION: Realization;   // their L1 lot
 // t3dd_gpu_module: pub static MODULE: GpuModule;              // the module `gpu`, its list chosen by cfg(target_os)
 
-// t3dd_metal_bridge, F15 (line amendement 10 ligne 33)
+// t3dd_metal_bridge, F15 (amendement 10 ligne 33)
 pub fn take_background_pool(&self, queue: NativeQueue) -> Result<BackgroundPool, BackgroundRefusal>;
 pub enum BackgroundRefusal { Exhausted(PoolExhausted), Refused(BridgeError) }   // gpu.pool_exhausted, counted; gpu.unknown_queue, not counted
 impl BackgroundRefusal { pub fn code(&self) -> &'static str; }
