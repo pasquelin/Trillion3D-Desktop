@@ -7,7 +7,7 @@
 //! found; `^` passes only at the very start of the text, which makes the starting state one of
 //! its own; `$` passes only through the column of the end of the text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use super::PatternError;
 use super::syntax::{Inst, Program};
@@ -15,7 +15,6 @@ use super::tables::{BYTE_VALUES, DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_TABLE
 use super::utf8::{CharSet, char_set, sequences};
 
 /// The tables of a pattern, as `TextPattern::from_tables` takes them.
-#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Tables {
     /// The class of each value of a byte.
     pub(crate) classes: [u8; BYTE_VALUES],
@@ -294,9 +293,11 @@ fn build(program: &Program) -> Result<Raw, PatternError> {
             .checked_mul(stride)
             .is_some_and(|entries| entries <= PATTERN_TABLE_ENTRIES_MOST)
     };
-    let mut keys: Vec<Key> = Vec::new();
+    // The states ranked so far, and those whose row is still to write, in the order of their
+    // rank.
     let mut known: HashMap<Key, usize> = HashMap::new();
-    let mut rank_of = |next: Next, keys: &mut Vec<Key>| -> Result<usize, PatternError> {
+    let mut unwritten: VecDeque<Key> = VecDeque::new();
+    let mut rank_of = |next: Next, unwritten: &mut VecDeque<Key>| -> Result<usize, PatternError> {
         let key = match next {
             Next::Dead => return Ok(DEAD_ROW),
             Next::Found => return Ok(FOUND_ROW),
@@ -306,32 +307,30 @@ fn build(program: &Program) -> Result<Raw, PatternError> {
             return Ok(rank);
         }
         // The dead and the found states come first.
-        let row = keys.len() + FOUND_ROW + 1;
+        let row = known.len() + FOUND_ROW + 1;
         if !fits(row + 1) {
             return Err(PatternError::Table);
         }
         known.insert(key.clone(), row);
-        keys.push(key);
+        unwritten.push_back(key);
         Ok(row)
     };
     let starting = builder.close(&[0], true, false);
-    let start = rank_of(Builder::state_of(starting, Vec::new(), true), &mut keys)?;
+    let start = rank_of(Builder::state_of(starting, Vec::new(), true), &mut unwritten)?;
     let mut next = Vec::new();
     for special in [DEAD_ROW, FOUND_ROW] {
         next.extend(std::iter::repeat_n(special, stride));
     }
-    let mut at = 0;
-    while let Some(key) = keys.get(at).cloned() {
+    while let Some(key) = unwritten.pop_front() {
         for &byte in &representatives {
             let state = builder.step(&key, byte);
-            next.push(rank_of(state, &mut keys)?);
+            next.push(rank_of(state, &mut unwritten)?);
         }
         next.push(if builder.found_at_end(&key) {
             FOUND_ROW
         } else {
             DEAD_ROW
         });
-        at += 1;
     }
     Ok(Raw {
         states: next.len() / stride,
@@ -480,7 +479,7 @@ pub(crate) fn tables(program: &Program) -> Result<Tables, PatternError> {
     let raw = build(program)?;
     let blocks = minimal_blocks(&raw);
     // Each block a state, in the order its first state was made: the dead, then the found.
-    let mut state_of_block = vec![None; blocks.len().max(FOUND_ROW + 1)];
+    let mut state_of_block = vec![None; blocks.len()];
     let mut representatives = Vec::new();
     for (state, &block) in blocks.iter().enumerate() {
         let slot = state_of_block.get_mut(block).ok_or(PatternError::Table)?;

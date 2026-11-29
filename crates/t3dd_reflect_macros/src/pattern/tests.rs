@@ -314,12 +314,16 @@ fn alphabet_texts() -> Vec<String> {
     texts
 }
 
-/// The program of `pattern`, with room for every instruction an index reaches, whatever the
-/// build setting `reflect.pattern.program_capacity`: these proofs hold the automaton to the
-/// search and to its table, not to the room the build gives a program.
+/// Room for every instruction an index reaches, whatever the build setting
+/// `reflect.pattern.program_capacity`: the proofs that hold the automaton to the search, to its
+/// table and to the limits that no setting moves, not to the room the build gives a program.
+fn widest_capacity() -> Result<usize, String> {
+    usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())
+}
+
+/// The program of `pattern`, with the widest room.
 fn program(pattern: &str) -> Result<Program, String> {
-    let capacity = usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())?;
-    compile(pattern, capacity).map_err(|error| format!("{pattern}: {error:?}"))
+    compile(pattern, widest_capacity()?).map_err(|error| format!("{pattern}: {error:?}"))
 }
 
 #[test]
@@ -382,7 +386,7 @@ fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
 
 #[test]
 fn each_refusal_says_what_to_write() -> Result<(), String> {
-    let capacity = usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())?;
+    let capacity = widest_capacity()?;
     let said = |pattern: &str| match compiled(pattern, capacity) {
         Ok(_) => Err(format!("`{pattern}` was admitted")),
         Err(error) => Ok(refusal(error, "this pattern")),

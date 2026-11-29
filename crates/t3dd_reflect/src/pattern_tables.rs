@@ -13,10 +13,11 @@
 //! definition below.
 //!
 //! The build setting `reflect.pattern.program_capacity` (docs/design/reglages.md §3.13) bounds
-//! the instructions of a pattern once its repetitions are unrolled. Only the derivation reads it, at compile time, by `t3dd_base::build_setting!`: it
-//! bounds the work of compiling a pattern and the size a pattern may have; nothing at run time
-//! depends on it. A value outside its bounds, or not a whole number, stops the compilation, its
-//! bounds in the message; it is never brought back within them.
+//! the instructions of a pattern once its repetitions are unrolled. Only the derivation reads
+//! it, at compile time, by `t3dd_base::build_setting!`: it bounds the work of compiling a
+//! pattern and the size a pattern may have; nothing at run time depends on it. A value outside
+//! its bounds, or not a whole number, stops the compilation, its bounds in the message; it is
+//! never brought back within them.
 
 use t3dd_base::{BuildSetting, build_setting};
 

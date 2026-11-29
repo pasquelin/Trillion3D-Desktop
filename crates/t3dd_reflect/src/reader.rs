@@ -594,11 +594,11 @@ enum Progress {
 }
 
 /// The memory of a reader, kept from one value to the next: its stacks and the copies it
-/// reuses. A loader that reads many values, the components of a
-/// scene, lends the same stacks to the reader of each (`ReflectReader::reusing`): each
-/// reader starts from them emptied, their memory kept, so that once the first values have
-/// grown them, a reading allocates nothing of its own. A reader made by
-/// `ReflectReader::new` has stacks of its own, which go with it.
+/// reuses. A loader that reads many values, the components of a scene, lends the same stacks
+/// to the reader of each (`ReflectReader::reusing`): each reader starts from them emptied,
+/// their memory kept, so that once the first values have grown them, a reading allocates
+/// nothing of its own. A reader made by `ReflectReader::new` has stacks of its own, which go
+/// with it.
 #[derive(Default)]
 pub struct ReaderStacks {
     frames: Vec<Frame>,
@@ -751,8 +751,8 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// The same reader, in the stacks `stacks`, lent for this value and kept by the caller
-    /// for the next: emptied first, their memory kept. Whatever
-    /// the reading leaves in them is emptied by the next reader they are lent to.
+    /// for the next: emptied first, their memory kept. Whatever the reading leaves in them is
+    /// emptied by the next reader they are lent to.
     pub fn reusing(
         target: &'a mut dyn Reflect,
         unknown: UnknownFields<'a>,

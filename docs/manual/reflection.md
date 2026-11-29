@@ -114,8 +114,8 @@ A name outside the grammar or given twice, a unit outside the list, a range that
 fit the field, a length or a pattern on a field that cannot take it, a pattern outside the
 subset or too big (see below), a color without its space, a time code without its format or
 with an invalid one, a skipped field that is described: each stops the build with a message
-that names the field or the name. A type without a stable name, a type with a parameter and a union stop it too, with a
-message on the type.
+that names the field or the name. A type without a stable name, a type with a parameter and
+a union stop it too, with a message on the type.
 
 ## Patterns of texts
 
