@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_settings::Source;
 use t3dd_settings::commands::DEV_USER_FOLDER;
 use t3dd_settings::file::PLAYER_FILE_NAME;
 
@@ -28,40 +29,55 @@ const PROTOCOL: &str = "2025-06-18";
 /// stops a test that would never end, far past any answer, never a wait a test needs.
 const STUCK: Duration = Duration::from_secs(120);
 
+/// The name of the folder of the project, in the folder of a test.
+const PROJECT_FOLDER: &str = "project";
+
 /// A project of a test, removed at the end.
 struct Project {
     root: PathBuf,
 }
 
 impl Project {
+    /// The folder of the project.
+    fn folder(&self) -> PathBuf {
+        self.root.join(PROJECT_FOLDER)
+    }
+
     /// The file of the player of the project, under the folder `folder` of the configuration
     /// folder of the user: one file per project, named by the folder of the project.
     fn player_file(&self, folder: &str) -> PathBuf {
         self.root
             .join("user")
             .join(folder)
-            .join("project")
+            .join(PROJECT_FOLDER)
             .join(PLAYER_FILE_NAME)
     }
 
     /// A project whose file of settings holds `project_toml`, when given.
     fn new(project_toml: Option<&str>) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "t3dd-settings-host-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        ));
-        for folder in ["project/settings", "user", "data", "cache"] {
-            if let Err(error) = std::fs::create_dir_all(root.join(folder)) {
+        let project = Self {
+            root: std::env::temp_dir().join(format!(
+                "t3dd-settings-host-{}-{}",
+                std::process::id(),
+                FOLDERS.fetch_add(1, Ordering::Relaxed)
+            )),
+        };
+        let settings = project.folder().join("settings");
+        let made = ["user", "data", "cache"]
+            .map(|folder| project.root.join(folder))
+            .into_iter()
+            .chain([settings.clone()]);
+        for folder in made {
+            if let Err(error) = std::fs::create_dir_all(folder) {
                 panic!("the folder of a test is made: {error}");
             }
         }
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(root.join("project/settings/project.toml"), text)
+            && let Err(error) = std::fs::write(settings.join("project.toml"), text)
         {
             panic!("the file of the project is written: {error}");
         }
-        Self { root }
+        project
     }
 
     /// The arguments of a launch on this project, then `more`.
@@ -70,7 +86,7 @@ impl Project {
             |name: &str, folder: &Path| format!("--fact={name}={:?}", folder.display().to_string());
         let mut arguments = vec![
             String::from("--project"),
-            self.root.join("project").display().to_string(),
+            self.folder().display().to_string(),
             fact("os.user_config_dir", &self.root.join("user")),
             fact("os.user_data_dir", &self.root.join("data")),
             fact("os.user_cache_dir", &self.root.join("cache")),
@@ -426,7 +442,7 @@ fn mcp_written_setting_reads_back_with_its_source() {
     assert_eq!(written["status"], json!("done"), "{written}");
     let (value, position) = get(&mut host, "name.max_bytes");
     assert_eq!(value, "200");
-    assert_eq!(position, "session");
+    assert_eq!(position, Source::Session.as_str());
     assert!(
         changed_lots(&mut host) > before,
         "the write changed a set in a lot"
@@ -451,7 +467,7 @@ fn project_file_checked_at_start() {
     host.initialize();
     let (value, position) = get(&mut host, "name.max_bytes");
     assert_eq!(value, "100");
-    assert_eq!(position, "project");
+    assert_eq!(position, Source::Project.as_str());
 }
 
 #[test]
@@ -581,7 +597,7 @@ fn a_session_file_of_the_working_folder_is_read() {
     host.initialize();
     assert_eq!(
         get(&mut host, "name.max_bytes"),
-        (String::from("77"), String::from("session"))
+        (String::from("77"), String::from(Source::Session.as_str()))
     );
     drop(host);
     let inside = working.join("absolute.toml").display().to_string();
@@ -590,7 +606,7 @@ fn a_session_file_of_the_working_folder_is_read() {
     assert_eq!(get(&mut host, "name.max_bytes").0, "78");
     drop(host);
     // Out of the working folder: refused, the folder it is compared to named.
-    let outside = working.join("project");
+    let outside = working.join(PROJECT_FOLDER);
     let (status, errors, _) = launch(&outside, &inside).finish();
     assert!(!status.success(), "{errors}");
     assert!(
@@ -602,7 +618,7 @@ fn a_session_file_of_the_working_folder_is_read() {
 #[test]
 fn the_project_named_dot_keeps_the_file_of_the_player() {
     let project = Project::new(None);
-    let folder = project.root.join("project");
+    let folder = project.folder();
     // `--project .` after the absolute one: the last given wins.
     let mut host = project.launch_in(&folder, &["--project", ".", "--grant", "persist,control"]);
     host.initialize();
