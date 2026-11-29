@@ -739,6 +739,15 @@ fn launched(gate: &GateHost) -> Result<String, Box<dyn std::error::Error>> {
         .to_owned())
 }
 
+/// One job more than the table of `gate` has `places`, each launched through it: a wait on
+/// each holds every place, and leaves one waiting for a place.
+fn launched_past_the_places(
+    gate: &GateHost,
+    places: usize,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    (0..=places).map(|_| launched(gate)).collect()
+}
+
 /// The arguments of a `job.wait` of `job`, `wait_ms` long.
 fn wait_args(job: &str, wait_ms: u64) -> String {
     json!({"id": job, "wait_ms": wait_ms}).to_string()
@@ -997,9 +1006,7 @@ fn a_burst_of_cancelled_waits_leaves_nothing() -> Outcome {
     let hold_all = |gate: &GateHost| -> Result<_, Box<dyn std::error::Error>> {
         // Every job launched first: a launch is a call too, which would wait for a place once
         // the waits hold them all.
-        let jobs = (0..=places)
-            .map(|_| launched(gate))
-            .collect::<Result<Vec<_>, _>>()?;
+        let jobs = launched_past_the_places(gate, places)?;
         let waits: Vec<_> = jobs
             .iter()
             .map(|job| {
@@ -1188,9 +1195,7 @@ fn a_burst_of_waits_wakes_the_router_for_the_nearest_deadline_only() -> Outcome 
     // One wait more than the table has places, each on a job never stepped: one of them waits
     // for a place, once every other holds its own.
     let places = McpSettings::default().call_threads();
-    let jobs = (0..=places)
-        .map(|_| launched(&gate))
-        .collect::<Result<Vec<_>, _>>()?;
+    let jobs = launched_past_the_places(&gate, places)?;
     let (first, others) = jobs.split_first().ok_or("a job")?;
     // The first wait brings the nearest deadline from none to its own: it wakes the router, which
     // reads it and falls asleep until it. Its sleep is counted after its round: the count of the
