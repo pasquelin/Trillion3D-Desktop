@@ -432,12 +432,12 @@ pub struct BenchSettings {
     /// The pause for the chip to cool after the builds of a bench, before the wait. A bench
     /// run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`:
     /// no command of the tool runs a bench with the settings resolved yet, so the value the
-    /// project file or a session gives here does not reach it. Never read by a series, which
-    /// builds nothing before its wait.
+    /// project file gives here does not reach it. Never read by a series, which builds nothing
+    /// before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
-              sources = "project, session", writer = author)]
+              sources = "project", writer = author)]
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
@@ -498,25 +498,24 @@ pub struct BenchSettings {
     /// their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of
     /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the
     /// machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the
-    /// settings resolved yet, so the value the project file or a session gives here does not
-    /// reach it. Never read by a series, which reads no step.
+    /// settings resolved yet, so the value the project file gives here does not reach it. Never
+    /// read by a series, which reads no step.
     #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
-              sources = "project, session", writer = author)]
+              sources = "project", writer = author)]
     pub clock_step_changes: u32,
 
     /// The factor of the noise rule of every verdict a bench gives, in thousandths of the
     /// larger interquartile range of the two values: a gap is read only past it. Read once by
     /// each process of a bench, and written in the rule of each result. A bench run by hand
     /// reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command
-    /// of the tool runs a bench with the settings resolved yet, so the value the project file or
-    /// a session gives here does not reach it. Never read by a series, which gives no verdict of
-    /// the rule.
+    /// of the tool runs a bench with the settings resolved yet, so the value the project file
+    /// gives here does not reach it. Never read by a series, which gives no verdict of the rule.
     #[reflect(range(NOISE_IQR_LEAST..=NOISE_IQR_MOST), unit = "count(thousandths)")]
     #[setting(default = NOISE_IQR_DEFAULT, machine = none,
               origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
-              sources = "project, session", writer = author)]
+              sources = "project", writer = author)]
     pub noise_iqr_permille: u32,
 }
 
@@ -1166,9 +1165,14 @@ mod tests {
                 let text = value.to_string();
                 let lookup = |name: &str| Ok((name == setting.variable).then(|| text.clone()));
                 let bench_takes = bench_runner::MachineSettings::read(&lookup).is_ok();
-                let mut session = Session::new();
-                session.give(key, u32::try_from(value).ok());
-                let tool_takes = resolve(root.path(), &session).is_ok();
+                // Given by the project file, the one source every setting of the machine side
+                // declares.
+                let name = key.decl().map_or("", |decl| decl.name);
+                root.write(
+                    PROJECT_FILE,
+                    &format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"{name}\" = {value}\n"),
+                )?;
+                let tool_takes = resolve(root.path(), &Session::new()).is_ok();
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
                     bench_takes,
