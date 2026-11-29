@@ -23,7 +23,8 @@ use crate::board::BoardShape;
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, ProducerKind};
 use crate::record::{InputKind, InputRecord};
-use crate::ring::{InputRings, InputShared, RingSizes, StampRules};
+use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
+use crate::settings::Background;
 
 /// What the suite asks the device of a realisation to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -111,7 +112,10 @@ pub fn check_producer(
     let shared = Arc::new(InputShared::new(
         setup.shape,
         StampRules::new(true, u32::MAX),
-        true,
+        FocusRules {
+            release: true,
+            background: Background::Ignore,
+        },
         sizes,
     ));
     let mut rings = InputRings::new(Arc::clone(&shared), sizes);

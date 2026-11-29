@@ -27,6 +27,20 @@ pub enum OsTimestamp {
     Reception,
 }
 
+/// What the producers write while the process has not the focus.
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
+)]
+#[reflect(name = "input.background_choice")]
+pub enum Background {
+    /// No press, axis, motion, wheel, touch nor text is written until the focus comes back; a
+    /// release always is.
+    Ignore,
+    /// Everything is written: for a tool, or a game played with a gamepad beside another
+    /// application.
+    Keep,
+}
+
 /// The settings `input.*` of the rings and the reads.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "input.base_settings", version = 1, default)]
@@ -65,6 +79,13 @@ pub struct InputBaseSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub os_timestamp: OsTimestamp,
+
+    /// What the producers write while the process has not the focus.
+    #[setting(default = Background::Ignore, machine = none,
+              origin = "reasoning: nothing typed for another application reaches the game, and nothing stays held",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = next_boundary)]
+    pub background: Background,
 
     /// The most one grouped event (`input.ring_overflowed`) is said per producer.
     #[reflect(range(100..=60_000), unit = "ms")]

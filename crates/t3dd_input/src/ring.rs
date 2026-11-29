@@ -24,6 +24,7 @@ use crate::producer::ProducerKind;
 use crate::record::{
     InputKind, InputRecord, NO_WINDOW, PAIR, RecordFlags, TouchPhase, text_pieces,
 };
+use crate::settings::Background;
 
 /// Fixed (format): the bits of a word of held buttons.
 const BITS_PER_WORD: usize = u64::BITS as usize;
@@ -76,7 +77,8 @@ pub enum Written {
     TouchPointsFull,
 }
 
-/// What a release of every held button and every finger down wrote: at a loss of focus.
+/// What a loss of focus wrote: a release of every held button, a cancel of every finger
+/// down; and whether the producers write presses now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Released {
     /// The synthetic releases of buttons and cancels of fingers pushed.
@@ -85,6 +87,10 @@ pub struct Released {
     /// boundary writes the releases of the buttons by its resynchronisation; the place of a
     /// finger is given back all the same.
     pub overflowed: u32,
+    /// Whether the producers write presses, axes, motions, touches and texts while the
+    /// process has not the focus (`input.background = keep`); a release always passes. The
+    /// producers of the main thread keep it in a variable of their thread.
+    pub accepts_presses: bool,
 }
 
 impl Released {
@@ -198,37 +204,48 @@ pub struct RingSizes {
     pub touch_points: NonZeroU16,
 }
 
+/// What the focus of the process does: `input.focus_loss.release` and `input.background`,
+/// read by the rings, so that the module of the window reads no setting of the input.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FocusRules {
+    /// Whether a loss of focus releases the held buttons, rests the axes and cancels the
+    /// fingers (`input.focus_loss.release`).
+    pub release: bool,
+    /// What the producers write while the process has not the focus (`input.background`).
+    pub background: Background,
+}
+
 /// What the producers, the boundary and the commands share: the board, the table of the
-/// devices, the rules of the time, whether a loss of focus releases the held buttons, the
+/// devices, the rules of the time and of the focus, whether presses are written now, the
 /// counts of each producer and the injection queue. Infrastructure of the module, one per
 /// module, made off the frame.
 pub struct InputShared {
     pub(crate) board: InputStateBoard,
     pub(crate) devices: DeviceTable,
     pub(crate) stamps: StampRules,
-    /// `input.focus_loss.release`: read by `ProducerRing::focus_lost`, so that the module of
-    /// the window reads no setting of the input.
+    /// `input.focus_loss.release`.
     focus_loss_release: AtomicBool,
+    /// `input.background = keep`.
+    keep_in_background: AtomicBool,
+    /// Whether the producers write presses now: the focus, or `keep`. Written only when the
+    /// focus changes; read by a producer off the main thread once per event.
+    accepts_presses: AtomicBool,
     producers: [CacheAligned<ProducerCounters>; ProducerKind::COUNT],
     pub(crate) injection: BoundedQueue<InputRecord>,
     pub(crate) injection_seq: CacheAligned<AtomicU64>,
 }
 
 impl InputShared {
-    /// The board and the table of `shape`, the rules of the time, whether a loss of focus
-    /// releases the held buttons (`input.focus_loss.release`), and an injection queue of
-    /// `sizes.records` records.
-    pub fn new(
-        shape: BoardShape,
-        stamps: StampRules,
-        focus_loss_release: bool,
-        sizes: RingSizes,
-    ) -> Self {
+    /// The board and the table of `shape`, the rules of the time and of the focus, and an
+    /// injection queue of `sizes.records` records; presses are written until a loss of focus.
+    pub fn new(shape: BoardShape, stamps: StampRules, focus: FocusRules, sizes: RingSizes) -> Self {
         Self {
             board: InputStateBoard::new(shape),
             devices: DeviceTable::new(shape.slots),
             stamps,
-            focus_loss_release: AtomicBool::new(focus_loss_release),
+            focus_loss_release: AtomicBool::new(focus.release),
+            keep_in_background: AtomicBool::new(focus.background == Background::Keep),
+            accepts_presses: AtomicBool::new(true),
             producers: core::array::from_fn(|_| CacheAligned(ProducerCounters::default())),
             injection: BoundedQueue::new(sizes.records),
             injection_seq: CacheAligned(AtomicU64::new(0)),
@@ -570,21 +587,45 @@ impl ProducerRing {
     }
 
     /// The window `window` lost the focus: a synthetic release, for `window`, of every button
-    /// a device of this ring holds, its bit cleared on the board, and a synthetic cancel of
-    /// every finger down on this ring, its place given back. Nothing when
-    /// `input.focus_loss.release` is false. The system gives the keyboard to one window at a
-    /// time, so what the devices of this ring hold is what that window held. Called before
-    /// any other record of that window; costs nothing on the path of an event.
+    /// a device of this ring holds, its bit cleared on the board; the axes of its devices at
+    /// rest; and a synthetic cancel of every finger down on this ring, its place given back.
+    /// None of it when `input.focus_loss.release` is false. The system gives the keyboard to
+    /// one window at a time, so what the devices of this ring hold is what that window held.
+    /// Called before any other record of that window, by every producer; costs nothing on
+    /// the path of an event. It sets whether the producers write presses now (only with
+    /// `input.background = keep`): one atomic store, said back in the result.
     pub fn focus_lost(&mut self, window: u32, time: EventTime) -> Released {
-        if !self.shared.focus_loss_release.load(Ordering::Relaxed) {
-            return Released::default();
-        }
-        self.release_held(window, time)
+        let accepts_presses = self.shared.keep_in_background.load(Ordering::Relaxed);
+        self.shared
+            .accepts_presses
+            .store(accepts_presses, Ordering::Relaxed);
+        let mut released = if self.shared.focus_loss_release.load(Ordering::Relaxed) {
+            self.release_held(window, time)
+        } else {
+            Released::default()
+        };
+        released.accepts_presses = accepts_presses;
+        released
     }
 
-    /// A synthetic release of every button a device of this ring holds, and a cancel of every
-    /// finger down, for `window`: a scan of the slots this ring attached and of its places of
-    /// fingers, and, per held button, an atomic « and » and a write; per finger, a write.
+    /// The process has the focus again, through the window `_window`: the producers write
+    /// presses again. One atomic store; the ring needs not know the window.
+    pub fn focus_gained(&mut self, _window: u32) {
+        self.shared.accepts_presses.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the producers write presses, axes, motions, touches and texts now: the focus,
+    /// or `input.background = keep`; a release always passes. One relaxed load of a word
+    /// written only when the focus changes: for a producer off the main thread (gilrs, a kit).
+    #[inline]
+    pub fn accepts_presses(&self) -> bool {
+        self.shared.accepts_presses.load(Ordering::Relaxed)
+    }
+
+    /// A synthetic release of every button a device of this ring holds, its axes at rest, and
+    /// a cancel of every finger down, for `window`: a scan of the slots this ring attached and
+    /// of its places of fingers, and, per held button, an atomic « and » and a write; per
+    /// device, its axes; per finger, a write.
     pub(crate) fn release_held(&mut self, window: u32, time: EventTime) -> Released {
         let (at, stamped) = self.stamp(time);
         let synthetic = stamped.with(RecordFlags::SYNTHETIC);
@@ -599,6 +640,7 @@ impl ProducerRing {
                 let front = front_kind(view.description.kind);
                 let compact = view.id.compact();
                 released.add(self.release_slot(slot, compact, front, window, at, synthetic));
+                self.shared.board.rest_axes(slot, at);
             }
         }
         self.attached = attached;
@@ -1060,12 +1102,16 @@ mod tests {
     use t3dd_base::Nanos;
     use t3dd_collections::intern;
 
-    use super::{EventTime, InputRings, InputShared, ProducerRing, RingSizes, StampRules, Written};
+    use super::{
+        EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules,
+        Written,
+    };
     use crate::board::BoardShape;
     use crate::devices::{DeviceKind, DeviceState, InputDeviceId, InputPath};
     use crate::inject::{InjectedEvent, InjectionPort};
     use crate::producer::ProducerKind;
     use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags};
+    use crate::settings::Background;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -1080,8 +1126,16 @@ mod tests {
             button_codes: NonZeroU16::new(256).ok_or("no codes")?,
             axes: NonZeroU16::new(8).ok_or("no axes")?,
         };
-        let shared = InputShared::new(shape, StampRules::new(true, max_skew_ms), true, sizes);
+        let shared = InputShared::new(shape, StampRules::new(true, max_skew_ms), focus(), sizes);
         Ok(InputRings::new(Arc::new(shared), sizes))
+    }
+
+    /// The rules of the focus by default: release on a loss of focus, ignore the background.
+    fn focus() -> FocusRules {
+        FocusRules {
+            release: true,
+            background: Background::Ignore,
+        }
     }
 
     fn at(ns: u64) -> EventTime {
@@ -1268,7 +1322,7 @@ mod tests {
             Arc::new(InputShared::new(
                 rings.shared().board().shape(),
                 StampRules::new(false, 5),
-                true,
+                focus(),
                 rings.sizes,
             )),
             rings.sizes,

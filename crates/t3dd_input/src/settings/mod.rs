@@ -5,7 +5,7 @@
 mod base;
 
 pub use base::{
-    InputBaseSettings, InputDevicesSettings, InputFocusLossSettings, InputInjectSettings,
-    InputTimestampSettings, InputTouchSettings, OsTimestamp, RING_RECORDS_LEAST, RING_RECORDS_MOST,
-    ring_records,
+    Background, InputBaseSettings, InputDevicesSettings, InputFocusLossSettings,
+    InputInjectSettings, InputTimestampSettings, InputTouchSettings, OsTimestamp,
+    RING_RECORDS_LEAST, RING_RECORDS_MOST, ring_records,
 };

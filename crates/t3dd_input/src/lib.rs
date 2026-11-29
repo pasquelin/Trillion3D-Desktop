@@ -34,8 +34,8 @@ pub use record::{
     TouchPhase,
 };
 pub use ring::{
-    DrainReport, EventTime, InputRings, InputShared, ProducerRing, ProducerStatus, Released,
-    RingSizes, StampRules, Written,
+    DrainReport, EventTime, FocusRules, InputRings, InputShared, ProducerRing, ProducerStatus,
+    Released, RingSizes, StampRules, Written,
 };
 
 /// The error codes of the domain `input` raised by the rings, the table and the injection.
