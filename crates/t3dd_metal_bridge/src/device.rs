@@ -2113,17 +2113,36 @@ mod tests {
         }
     }
 
-    /// `wrong_device_is_refused`: two devices of one adapter; a slot, a batch, a pool or a
-    /// readback slot of one is refused by the other.
+    /// `wrong_device_is_refused`: two devices of one adapter, the second with a smaller table; a
+    /// slot, a batch, a pool or a readback slot of one is refused by the other, a slot past the
+    /// table of the other included.
     #[test]
     fn wrong_device_is_refused() {
-        let (Some(a), Some(b)) = (metal3(), metal3()) else {
+        let Some(adapter) = adapter() else {
             return;
         };
+        let a = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let small = OpenOptions {
+            max_buffers: 1,
+            max_textures: 1,
+            max_heaps: 1,
+            ..options(ApiPath::Metal3)
+        };
+        let mut b = open(adapter.registry_id, &small).must();
         assert_ne!(a.device.id(), b.device.id());
         let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ);
         let slot = buffer(&a.device, MemoryKind::Device, usage);
         assert_eq!(b.device.retire(slot), Err(BridgeError::WrongDevice));
+        let (b_slots, _) = b.device.object_slots();
+        let past = (0..b_slots)
+            .map(|_| buffer(&a.device, MemoryKind::Device, usage))
+            .last()
+            .must();
+        assert!(past.rank() >= b_slots);
+        assert_eq!(
+            b.service.release(&b.device, past),
+            Err(ReleaseRefusal::Refused(BridgeError::WrongDevice))
+        );
         assert_eq!(
             b.device
                 .create_view(&ViewDesc {

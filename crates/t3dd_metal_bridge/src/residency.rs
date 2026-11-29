@@ -514,6 +514,10 @@ impl ServiceCore {
 
     fn release(&mut self, device: &BridgeDevice, slot: NativeSlot) -> Result<(), ReleaseRefusal> {
         self.check(device).map_err(ReleaseRefusal::Refused)?;
+        // A slot of another device, whose rank may be past this table, before any read.
+        if slot.device() != device.id().tag() {
+            return Err(ReleaseRefusal::Refused(BridgeError::WrongDevice));
+        }
         let table = device.table();
         let epochs = device.epochs();
         let bind = device.bind_table();

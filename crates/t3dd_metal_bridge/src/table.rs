@@ -542,10 +542,12 @@ impl<T> NativeTable<T> {
     }
 
     /// The object of the slot of rank `rank`, for the service point alone, which is the one
-    /// caller that takes objects out: a read held for the time of `act`.
+    /// caller that takes objects out: a read held for the time of `act`; none past the table.
     pub(crate) fn with_object<R>(&self, rank: usize, act: impl FnOnce(Option<&T>) -> R) -> R {
-        let read = self.objects[rank].load();
-        act(read.as_deref())
+        match self.objects.get(rank) {
+            Some(object) => act(object.load().as_deref()),
+            None => act(None),
+        }
     }
 
     /// Takes the stack of the slots published since the last call, for the service point.
