@@ -772,7 +772,9 @@ pub struct MemoryPressureSettings {
               sources = "project, session", writer = author)]
     pub psi_critical_percent: f64,
 
-    /// The available memory under which pressure warns (Windows; Linux without PSI).
+    /// The available memory under which pressure warns (Windows; Linux without PSI). A value
+    /// past the allowed memory is taken as written, neither brought back nor refused: pressure
+    /// then warns as long as the available memory stays at or under it.
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(warning_bytes,
                                 reads = ["memory.allowed_bytes",
@@ -954,7 +956,9 @@ pub struct MemoryBlockSettings {
 pub struct MemoryBudgetSettings {
     /// The cap of the memory budget on this class of device; empty: no cap. One value, derived
     /// from the class read, for now: a default per class needs a default per key, and
-    /// the modules give this setting its key, one value per class of device.
+    /// the modules give this setting its key, one value per class of device. A cap past the
+    /// allowed memory is taken as written, neither brought back nor refused, and changes
+    /// nothing: the budget takes the smaller of the two.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(class_cap, reads = ["device.class"]),
               origin = "fact: device.class: a phone or a browser stops the largest process first",
@@ -983,7 +987,9 @@ pub struct MemorySettings {
               takes_effect = reload(host, reason = "the large pages are posed before the launch"))]
     pub huge_pages: HugePagesChoice,
 
-    /// The memory budget: the smaller of the allowed memory and the cap of the class.
+    /// The memory budget: the smaller of the allowed memory and the cap of the class. A value
+    /// past the allowed memory is taken as written, neither brought back nor refused: the
+    /// ceiling of a pool (`memory.pool.max_bytes`) follows it.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(budget_bytes,
                                 reads = ["memory.allowed_bytes", "memory.budget.class_cap_bytes"]),
