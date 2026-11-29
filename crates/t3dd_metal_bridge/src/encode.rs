@@ -287,15 +287,15 @@ impl BatchParts {
         // A wait towards the batch's own queue (a queue folded on another): dropped when the batch
         // began with a cut, which orders every pass the queue ran before; else kept, an event
         // wait, right and slower, and counted (§3.9).
-        let own = self.queue;
-        let dropped = |wait: &NativeWait| wait.queue == own && self.native.began_with_cut;
+        let (own, began_with_cut) = (self.queue, self.native.began_with_cut);
+        let dropped = |wait: &NativeWait| wait.queue == own && began_with_cut;
         if waits.iter().any(|wait| wait.queue == own && !dropped(wait)) {
             own_waits_kept.fetch_add(1, Ordering::Relaxed);
         }
         if waits.iter().all(dropped) {
             return Ok(());
         }
-        match &self.native.parts {
+        match &mut self.native.parts {
             Parts::Metal4 { queue, .. } => {
                 for wait in waits.iter().filter(|wait| !dropped(wait)) {
                     if let Some(other) = events.event(wait.queue) {
@@ -303,7 +303,9 @@ impl BatchParts {
                     }
                 }
             }
-            Parts::Metal3 { queue, .. } => {
+            Parts::Metal3 {
+                queue, wait_buffer, ..
+            } => {
                 // Given to be released later: the pool of the call (P181).
                 let made = queue.commandBuffer().ok_or(BridgeError::NativeRefused)?;
                 for wait in waits.iter().filter(|wait| !dropped(wait)) {
@@ -312,9 +314,7 @@ impl BatchParts {
                     }
                 }
                 made.commit();
-                if let Parts::Metal3 { wait_buffer, .. } = &mut self.native.parts {
-                    *wait_buffer = Some(made);
-                }
+                *wait_buffer = Some(made);
             }
         }
         Ok(())
@@ -386,8 +386,7 @@ impl BatchParts {
 
     /// The batch is thrown away, never committed: its encoder and its command buffer are ended,
     /// the slots of its chain are free, and its pool may open its next batch. `Release`: the end of
-    /// the
-    /// command buffer happens before the pool's next opening.
+    /// the command buffer happens before the pool's next opening.
     fn discard(&mut self) {
         if !self.open {
             return;
@@ -502,9 +501,8 @@ impl CommandPool {
 
     /// Throws away a batch of this pool, never submitted, and keeps its parts for the next
     /// batch: its encoder and its command buffer are ended, the slots of its chain are free, its
-    /// guard
-    /// closes. Refused for a batch of another pool (`gpu.pool_mismatch`), which is then thrown away
-    /// as a batch that dies is. No allocation.
+    /// guard closes. Refused for a batch of another pool (`gpu.pool_mismatch`), which is then
+    /// thrown away as a batch that dies is. No allocation.
     pub fn discard(&mut self, batch: NativeBatch) -> Result<(), BridgeError> {
         let NativeBatch { guard, mut parts } = batch;
         if !self.owns(&parts) {
@@ -1327,7 +1325,7 @@ impl NativeBatch {
         let (offset, room) = ring.range_of(slot)?;
         let slots_buffer = ring.buffer()?;
         let table = device.table();
-        let mark = match from {
+        let (mark, copied) = match from {
             ReadSource::Buffer {
                 buffer,
                 offset: from_offset,
@@ -1380,7 +1378,6 @@ impl NativeBatch {
                 (mark, copied)
             }
         };
-        let (mark, copied) = mark;
         match copied {
             Ok(()) => {
                 parts.readbacks.keep(mark);
@@ -1653,17 +1650,15 @@ impl BridgeDevice {
     /// a command buffer of them, committed first and kept by the first batch); each batch ended
     /// and committed; the last signals the value the boundary gives, which is recorded; each
     /// batch's chain of readback slots turns `Written`; each guard closes, after the value is
-    /// recorded. The batches
-    /// are drained into `spent`, in their order (P72: submitted once); refused, nothing native is
-    /// done and `batches` is left as it was. Gives the value signaled.
+    /// recorded. The batches are drained into `spent`, in their order (P72: submitted once);
+    /// refused, nothing native is done and `batches` is left as it was. Gives the value signaled.
     ///
     /// Cost on the path of an image: one comparison per batch and per wait; one swap of the
     /// token; Metal 4: one message per wait, two per batch (end, commit) and one signal; Metal 3:
     /// for a submission that waits, one command buffer more (its pool, one message per wait,
     /// one commit), then one commit per batch and the signal encoded; one store of the value, one
     /// read of the link and one swap per readback slot of a chain, one store per pool's flag,
-    /// one closing per guard. No allocation when
-    /// `spent` has room for the batches.
+    /// one closing per guard. No allocation when `spent` has room for the batches.
     pub fn submit(
         &self,
         batches: &mut Vec<NativeBatch>,

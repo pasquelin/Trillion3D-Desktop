@@ -194,7 +194,7 @@ impl UploadRing {
         let region_bytes = self.region_bytes;
         let start = position
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-                (step <= region_bytes - taken.min(region_bytes)).then_some(taken + step)
+                (step <= region_bytes.saturating_sub(taken)).then_some(taken + step)
             })
             .map_err(|taken| full(region_bytes.saturating_sub(taken)))?;
         // Inside the buffer: `region < regions`, `start + bytes <= region_bytes`, and the regions

@@ -22,11 +22,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::thread::Thread;
 use std::time::Instant;
 
 use arc_swap::ArcSwapOption;
-use std::thread::Thread;
-
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -309,14 +308,11 @@ impl Watcher {
             .events
             .get(queue.index())
             .ok_or(BridgeError::UnknownQueue)?;
-        let (Some(parts), Some(block)) = (
-            self.parts.as_ref(),
-            self.parts
-                .as_ref()
-                .and_then(|parts| parts.blocks.get(queue.index())),
-        ) else {
-            return Err(BridgeError::UnknownQueue);
-        };
+        let parts = self.parts.as_ref().ok_or(BridgeError::UnknownQueue)?;
+        let block = parts
+            .blocks
+            .get(queue.index())
+            .ok_or(BridgeError::UnknownQueue)?;
         // Counted before the arming, so that the block's taking back never comes first; `SeqCst`
         // against the stop of the destruction (`WatchHold::stop_arming`).
         self.shared.in_flight.fetch_add(1, Ordering::SeqCst);
