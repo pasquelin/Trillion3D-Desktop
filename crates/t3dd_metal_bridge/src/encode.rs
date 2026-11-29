@@ -165,11 +165,11 @@ struct BatchNative {
     /// Metal 3, at the start of its pass; under Metal 4, at the start of its pass, or before it in
     /// the open pass of copy.
     cut: Option<Cut>,
-    /// Whether a pass of the batch was opened: a cut given before is at the start of the batch.
+    /// Whether a pass of the batch was opened.
     opened_a_pass: bool,
-    /// Whether the batch began with a cut, given before its first pass (§3.9):
-    /// it orders every pass the queue ran before, so the submission drops a wait towards the
-    /// batch's own queue.
+    /// Whether the first pass of the batch waited for a cut, given before it (§3.9): the cut
+    /// orders every pass the queue ran before, so the submission drops a wait towards the batch's
+    /// own queue. A cut never written (no pass, or a first pass of other work) drops nothing.
     began_with_cut: bool,
     /// The native messages written to order the passes of the batch (the updates and the waits
     /// of the fence, the barriers), for the tests.
@@ -799,9 +799,6 @@ impl BatchNative {
     /// the cut is written before the next command of the work it holds back, inside the open pass
     /// of copy if that command goes in it, else at the start of its pass.
     fn cut(&mut self, cut: Cut) {
-        if !self.opened_a_pass {
-            self.began_with_cut = true;
-        }
         if matches!(self.parts, Parts::Metal3 { .. }) {
             self.end_pass();
         }
@@ -820,6 +817,15 @@ impl BatchNative {
             Parts::Metal3 { .. } => cut.left_after(kind),
         };
         Some(cut)
+    }
+
+    /// A pass is opened, waiting for a cut or not: the first one says whether the batch began with
+    /// a cut.
+    fn pass_opened(&mut self, waited: bool) {
+        if !self.opened_a_pass {
+            self.began_with_cut = waited;
+        }
+        self.opened_a_pass = true;
     }
 
     /// Puts back the cut a command took, its pass not made: joined with what was left waiting.
@@ -881,7 +887,7 @@ impl BatchNative {
             return Err(BridgeError::NativeRefused);
         };
         self.count_cut_messages(written);
-        self.opened_a_pass = true;
+        self.pass_opened(cut.is_some());
         Ok(self.copy.insert(made))
     }
 
@@ -1094,7 +1100,7 @@ impl BatchNative {
             return Err(BridgeError::NativeRefused);
         };
         self.count_cut_messages(written);
-        self.opened_a_pass = true;
+        self.pass_opened(cut.is_some());
         self.render = Some(made);
         Ok(())
     }

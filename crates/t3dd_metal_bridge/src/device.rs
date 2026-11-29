@@ -1448,6 +1448,57 @@ mod tests {
         }
     }
 
+    /// A cut given before the first pass but never written drops no wait towards the batch's own
+    /// queue: a batch without a pass, and a batch whose first pass is of other work than the cut
+    /// holds back, keep it, counted (§3.9). On each path.
+    #[test]
+    fn a_cut_never_written_keeps_the_own_queue_wait() {
+        for (_, api) in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(device, TextureUsage::RENDER_TARGET);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut other = device.create_pool(queue).must();
+            let first = send(
+                device,
+                device.open_batch(&mut pool, BatchKind::Frame).must(),
+                &[],
+            );
+            let own = [NativeWait {
+                queue,
+                value: first.value,
+            }];
+            let to_copy = Cut {
+                before: PassStages::RENDER,
+                after: PassStages::COPY,
+            };
+            let kept = device.own_queue_waits_kept();
+            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            batch.cut(device, &to_copy).must();
+            let empty = send(device, batch, &own);
+            assert_eq!(device.own_queue_waits_kept(), kept + 1, "{api:?}: no pass");
+            wait_done(&opened, queue, empty.value);
+            other.recycle(empty.spent).must();
+            let device = &opened.device;
+            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            batch.cut(device, &to_copy).must();
+            batch.clear(device, texture, [1.0, 1.0, 1.0, 1.0]).must();
+            let cleared = send(device, batch, &own);
+            assert_eq!(
+                device.own_queue_waits_kept(),
+                kept + 2,
+                "{api:?}: a first pass of other work"
+            );
+            wait_done(&opened, queue, cleared.value);
+            other.recycle(cleared.spent).must();
+            pool.recycle(first.spent).must();
+            give_back(&mut opened, &[texture]);
+        }
+    }
+
     /// `metal3_command_buffers_retain_what_they_name` (§3.11): under Metal 3, the
     /// command buffer of a batch and the one of the waits of its submission hold what they name
     /// until they complete. Under Metal 4, "skipped", by its name: its command buffers retain
