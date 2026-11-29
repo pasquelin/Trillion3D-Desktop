@@ -4399,7 +4399,7 @@ plusieurs clés de même forme (deux, deux et cinq) ; le compte des réglages es
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `gpu.backend` | choix `auto`, `metal`, `vulkan`, `d3d12`, `reference` | règle : la réalisation de la plateforme (fait `os`) ; Direct3D 12 sous Windows | celles compilées | — | global | rechargement (module) | — |
 | `gpu.headless` | choix `offscreen`, `none` | `by_host(development = offscreen, shipped = none)` ; `reasoning` : un outil sans fenêtre rend encore des images d'essai | — | — | global | rechargement (hôte) | — |
-| `gpu.adapter.choice` | texte (`auto`, rang, ou identifiant) | `auto` : écran de la fenêtre si haute performance, sinon haute performance (§3.6) ; `machine = none` | 64 caractères | — | global ; `writer = player` | rechargement (module) | — |
+| `gpu.adapter.choice` | texte : `auto`, `rank:<n>` (décimal), `id:<x>` (hexadécimal minuscule) | `auto` : écran de la fenêtre si haute performance, sinon haute performance (§3.6) ; un choix qui ne nomme aucun adaptateur au plancher prend la règle d'`auto` et le dit (amendement 10 ligne 10) ; `machine = none` | le motif du champ (amendement 10 ligne 9) ; refus : `setting.out_of_range` | — | global ; `writer = player` | rechargement (module) | — |
 | `gpu.adapter.allow_software` | booléen | `by_host(development = true, shipped = false)` ; `reasoning` : la CI rend sur lavapipe et WARP, un joueur jamais sans le savoir | — | — | global | rechargement (module) | — |
 | `gpu.metal.api` | choix `auto`, `metal4`, `metal3` | `auto` : Metal 4 si famille et système le portent (DEC-158) ; `to_measure` : `bench/gpu-enregistrement` | — | — | global | rechargement (module) | — |
 | `gpu.vulkan.binding` | choix `auto`, `heap`, `buffer`, `indexing` | `auto` : le premier de la chaîne que l'appareil porte (DEC-158) | — | — | global | rechargement (module) | — |
@@ -7045,6 +7045,285 @@ ajouté : `gpu.pools.max_per_queue` (87 lignes de réglages, 93 clés). Aucun co
 2026-11-29 : Apple, `MTLFence`. Questions ouvertes : aucune.
 
 **Amendement 9 (2026-11-29, DEC-258, décision du mainteneur)** : la fenêtre d'abord. Au §14, « attend la porte de P1 » ne vaut plus pour les lots du chemin de la première fenêtre que ce design possède : `gpu-L1` à `gpu-L4` et `metal-L1`. Chacun part dès que ce qu'il emploie est fusionné dans `develop`, ou depuis la branche du lot dont il dépend une fois ce lot passé par un tour de relecture complète (il ne fusionne alors qu'après lui). Les autres lots de ce design attendent toujours la porte de P1. Rien d'autre ne change : chaque lot garde sa relecture complète, sa conformité et ses contrôles ; l'ordre et l'état de chaque lot du chemin sont dans `docs/plan/P2-lots.md`.
+
+**Amendement 10 (2026-11-29, validé par DEC-233)** : ce que demandent les quatre arrêts de l'auteur de `gpu-L1`, la conformité courte de son premier temps (conforme après retouches : aucun bloquant, quatre majeurs), le contrat des modules repris (`core.md` amendement 25 points 88 à 114) et deux arrêts de l'auteur de `metal-pont-L1`. Le contrat d'un backend grandit d'un trait par lot ; les capacités d'un appareil ont une seule source ; un chemin est un octet et chaque case de la table une chaîne de maillons ; le calcul asynchrone n'est jamais présumé ; une colonne de console ; la forme texte du choix de la carte ; **une crate neuve, `t3dd_gpu_module`** (lignes 28 à 30), relie le module aux réalisations de chaque plateforme sans dépendance en boucle. Codes neufs : `gpu.no_usable_adapter`, `gpu.backend_absent`, `gpu.unknown_queue` ; aucun réglage neuf ; aucun coût de plus par image. Lots : `gpu-L1` à `gpu-L4`, `gpu-L8`, `metal-L1`, `metal-pont-L1`. Conformité de ces lignes à faire. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **(B) Le partage de `t3dd_gpu` entre ses lots** (précise la règle de partage du §14, qui ne disait que la ligne `mod` et la ligne d'enregistrement de `src/module.rs`). Chaque lot de `t3dd_gpu` possède ses fichiers ; dans les fichiers de `gpu-L1`, il n'écrit que **ses lignes**, une par élément, dans l'ordre des lots (`gpu-L1`, `gpu-L2`, `gpu-L3`, `gpu-L4`, puis les réalisations `metal-L1`, `vulkan-L1`, `d3d12-L1`, puis `gpu-L5` et la suite) : (1) `src/lib.rs` : ses lignes `mod` et `pub use` ; (2) `src/backend.rs` : la ligne `mod` de son fichier de contrat (`src/backend/<sujet>.rs`), sa ligne `pub use`, **son trait ajouté à la liste des supertraits** de `DeviceBackend` (amendement 10 ligne 2), et **un champ** de `DeviceOptions` dont le type est une structure de ses fichiers de réglages, qui porte les valeurs que la réalisation lit à l'ouverture (`Default` obligatoire) ; (3) `src/device.rs` : **un champ** de `GpuDevice` (sa part, un type de ses fichiers, `pub(crate)`) et sa ligne de construction dans `GpuDevice::new` ; ses méthodes publiques vont dans son propre bloc `impl GpuDevice`, dans ses fichiers (Rust admet plusieurs blocs `impl` d'un type dans une crate) ; (4) `src/model/error.rs` : ses variantes de `GpuError` et ses codes (la variante, la constante de `codes`, l'entrée de `codes::ALL`, les bras de `code` et de `Display`) ; (5) `src/module.rs` : sa ligne d'enregistrement (règle existante) ; (6) `src/reference/open.rs` : **un champ** de `ReferenceDevice` et sa ligne de construction dans `open` ; il réalise son trait pour `ReferenceDevice` dans un fichier de référence à lui. **Ordre de destruction** : le champ `backend` de `GpuDevice` et l'état propre de `ReferenceDevice` restent **les derniers déclarés** (Rust détruit les champs dans l'ordre de leur déclaration) : chaque lot insère sa part au-dessus, pour que tables, anneaux et file de retrait soient rendus avant la réalisation. **Coût** : rien par image ; ce sont des règles de fichiers | §14 (règle de partage), §4 |
+| 2 | **(B) Le contrat d'un backend grandit par supertraits, un trait par lot** (remplace, au §4, le bloc `DeviceBackend` ; précise le §3.23). `DeviceBackend` ne porte que `as_any` et la liste de ses supertraits ; chaque lot écrit **son** trait dans `src/backend/<sujet>.rs`, avec les types qu'il possède : `gpu-L2` `ObjectBackend` (`create`, `retire`, `release`, `service`, `is_ready`, `completed`), `gpu-L3` `SubmitBackend` (`encode`, `submit`, `resubmit_kept`, `wait_any`), `gpu-L4` `DeviceSurfaceBackend` (la création d'un `SurfaceBackend`, que le même fichier déclare), `gpu-L8` `FaultBackend` (`read_fault`) ; `gpu-L6`, `gpu-L7`, `gpu-L9` et `gpu-L10` nomment le leur de même (`<Sujet>Backend`). **Les traits de `gpu-L2` à `gpu-L4` n'ont aucun corps par défaut** : `metal-L1`, `vulkan-L1` et `d3d12-L1` partent après `gpu-L4`, et une réalisation qui en oublie une méthode ne compile pas. **Les traits nés à partir de `gpu-L5`**, et toute méthode ajoutée à `GpuBackend` après `gpu-L1` (`watch_adapters`, `gpu-L8`), donnent à chaque méthode **un corps par défaut qui refuse par son nom** (`gpu.path_blocked { capability, reason: "the realization does not carry it yet" }`, ou n'écrit rien pour une lecture comme `read_fault`, dit dans sa documentation) : ils fusionnent sans toucher aux crates des réalisations déjà là, et le lot de chaque réalisation qui les écrit les remplace, ce que son jeu de conformité vérifie. Aucun générique public : un supertrait n'en est pas un, `dyn DeviceBackend` reste un seul trait objet. **Coût** : nul ; la table virtuelle d'un trait objet contient les méthodes de ses supertraits (*The Rust Reference*, « Trait objects », lue le 2026-11-29), donc `encode`, `submit` ou `is_ready` restent **un** appel indirect, comme avant. Écartés : un trait unique écrit lot par lot (un seul bloc `impl` par réalisation, qui casse à chaque méthode ajoutée) ; des accesseurs `fn objects(&self) -> &dyn ObjectBackend` (un appel indirect de plus par appel) ; des boîtes séparées rendues par `open` (un état partagé entre elles, donc un compteur de références par appareil) | §3.23, §4, §14 |
+| 3 | **(B) Ce que le backend de référence suit** : le même partage (amendement 10 ligne 1, point 6) ; un trait par lot réalisé pour `ReferenceDevice` dans le fichier de référence du lot (`gpu-L2` : `src/reference/memory.rs`, qui appelle `retire.rs` ; `gpu-L3` : `src/reference/execute.rs` ; `gpu-L4` : `src/reference/surface.rs`) ; aucun corps par défaut n'y sert jamais : le backend de référence réalise **toutes** les méthodes, pour que le jeu de conformité ait sa référence. `DeviceOptions` reste `Default` et chaque lot lit sa part par son champ ; `GpuDevice::new` rend un `Result` dès qu'une part peut échouer (`gpu-L2`) | §3.23, §14 |
+| 4 | **(A) Où vivent les capacités** (précise §3.6 « `GpuAdapter` » et §4 ; la lecture de l'auteur est retenue, avec trois corrections). `GpuAdapterInfo` porte `profile: CapabilityProfile`, lu **à la liste**, hors image (F1 « liste les adaptateurs et leurs capacités ») ; une API qui ne lit une capacité qu'avec un appareil en ouvre un à la liste, hors image (le verdict du plancher l'exige de toute façon). `GpuSystem::open` choisit les chemins **une fois** par `GpuCapabilities::select`, commun à tous les backends ; `GpuCapabilities` ne change plus après l'ouverture (lue sans synchronisation par tous les fils). Corrections : (a) `CapabilityProfile` **n'a pas de champ `api`** : la génération listée est `driver.api` (une seule source) ; (b) `select` prend **l'adaptateur entier et toutes les options** (`select(&GpuAdapterInfo, &DeviceOptions) -> Result<GpuCapabilities, GpuError>`), parce que la génération parlée et le maillon de liaison dépendent de `gpu.metal.api` et de `gpu.vulkan.binding` (amendement 10 ligne 6) ; (c) `profile.memory.budget_bytes` est **le budget lu à la liste** ; le budget vivant est à `gpu-L2` (`src/memory/budget.rs`), qui republie le fait `gpu.memory.budget_bytes` ; les capacités ne le suivent pas. Signatures : bloc S1. **Coût** : à la liste et à l'ouverture seulement ; `GpuDevice::capabilities` et `GpuCapabilities::path` restent la lecture d'un champ. **Précision, après la conformité courte du premier temps de `gpu-L1`** : en plus de ce qu'elle dit, le profil n'a plus `carried: TechniqueSet` ni `binding_links` : il porte **`links: [LinkSet; Technique::COUNT]`**, pour chaque capacité les maillons de la case de sa colonne que l'adaptateur porte (amendement 10 ligne 6) ; et **`GpuBackend::open` reçoit les capacités choisies** (`open(adapter, &GpuCapabilities, &DeviceOptions)`) : la réalisation ouvre exactement ce que `select` a choisi (génération, maillon de liaison, files natives ou repliées), si bien que le profil de l'appareil ouvert et ses capacités ont **une seule source**, `t3dd_gpu` (réponse au point A (2) de la conformité). Signatures : bloc S3 | §3.6, §3.23, §4 |
+| 5 | **(M1) Un chemin est un petit entier.** `PathId(u8)` est le rang d'un nom dans **une seule table de noms** (`PATH_NAMES`, écrite par une macro de `t3dd_gpu` qui donne aussi une constante par chemin, `PathId::ARGUMENT_TABLE`…, et `PathId::OFF` au rang 0) ; le nom n'est lu que par les commandes, les messages et les réglages (`PathId::name`). `BlockReason` est une énumération d'un octet (`NotCarried`, `ForcedNotCarried`, `ModuleNotChosen`) avec son texte (`text`). `PathState` devient `Taken(PathId)`, `Forced(PathId)`, `Blocked(BlockReason)` : **deux octets** ; la capacité est la ligne elle-même (`Technique`). Les refus (`GpuError::PathBlocked { capability, reason }`), froids, gardent leurs textes, tirés de `Technique::name` et `BlockReason::text`. Lecture à chaque image : `GpuCapabilities::path(t)`, un chargement indexé ; `GpuCapabilities::takes(t, PathId::X)`, une comparaison d'octet ; aucune chaîne n'est comparée hors des commandes. Remplace, au §4, `PathState` (bloc S3) | §3.5, §3.6, §4 |
+| 6 | **(M2) Chaque case de la table est une chaîne, et la génération l'atteint.** Une case de colonne porte un ou plusieurs maillons, dans l'ordre de préférence (« Table des chemins » sous cet amendement) ; un maillon peut être marqué **« Metal 4 seulement »**. Le profil dit les maillons portés (`links`). `select` : (1) la génération parlée sous Metal : `gpu.metal.api = metal3` donne Metal 3 ; `metal4` donne Metal 4 si la liaison `argument_table` est portée, sinon la ligne `binding` est `Blocked(ForcedNotCarried)` ; `auto` donne Metal 4 si elle est portée, Metal 3 sinon ; parlée en Metal 3, tout maillon « Metal 4 seulement » est écarté ; (2) un maillon demandé par un réglage (`gpu.vulkan.binding`, la génération sous Metal, `gpu.path.force = native`) donne `Forced` s'il est porté, `Blocked(ForcedNotCarried)` sinon ; (3) sinon le premier maillon porté donne `Taken` ; aucun, le repli de la ligne (`Taken`) ; pas de repli, `Blocked(NotCarried)`. La ligne `binding` n'a pas de repli : le dernier maillon de chaque colonne est au plancher (indexation de Vulkan 1.3, tampon d'arguments de rang 2 de Metal 3), donc **une carte Vulkan 1.3 sans tas de descripteurs prend `descriptor_indexing`** ; une ligne `binding` bloquée refuse l'ouverture par son nom, avant tout appel au backend. La colonne « Forcé par » de la ligne `binding` est `gpu.vulkan.binding`, `gpu.metal.api`. Les amendement 10 lignes 4, 6 levaient la liaison seule ; celle-ci lève M2 en entier (coupures, niveau 1, éparse, matrices, temps, cache natif) | §3.5, §3.6 |
+| 7 | **(M3) Le calcul asynchrone n'est jamais présumé** (§3.9) : sous `gpu.queue.compute = auto` (`Follow`), la ligne `async_compute` prend son **repli** `main_queue`, sur toute colonne, tant que la table de politique mesurée de `render-graph.md` n'est pas branchée sur `select` (un amendement nommé, au lot qui l'écrit ; sous Metal, après B-GPU-3) ; `native` la force (`Forced`, ou `Blocked(ForcedNotCarried)`). L'origine du défaut de `gpu.queue.compute` devient « `reasoning:` jamais présumé, replié tant qu'aucune politique mesurée ne montre une paire gagnante (B-GPU-3) ». Le fait `gpu.queue.async_native` vaut donc faux par défaut | §3.5, §3.9, §9 |
+| 8 | **(M4) La colonne de console.** `ApiFamily` gagne `Console`, entre Direct3D 12 et WebGPU (`COLUMNS` passe à cinq). Chaque case de la colonne a **un** maillon, `kit` (« interface du kit » du §3.5), sauf le niveau 3 (aucun) ; le backend d'un constructeur dit dans son profil ce que son kit porte, et la table ne nomme aucune API de console. `gpu.backend` gagne la valeur `console`. Un backend de console se branche par **une crate de module à lui**, faite comme `t3dd_gpu_module` (amendement 10 ligne 28) avec sa réalisation, que le projet prend pour cette plateforme : rien n'est à changer dans nos crates, et aucune dépendance vers un dépôt privé n'entre ici (Cargo résout les dépendances de toutes les cibles) | §3.5, §3.23, §9 |
+| 9 | **(C) La forme texte de `gpu.adapter.choice`** (remplace la ligne du §9 : bloc S2). Trois formes, en minuscules, une seule écriture pour chaque valeur : `auto` ; `rank:<n>`, le rang dans `gpu.adapter.list`, en décimal sans zéro de tête (`0`, ou un chiffre de 1 à 9 suivi d'au plus neuf chiffres) ; `id:<x>`, l'identifiant de l'adaptateur en **hexadécimal** minuscule, de 1 à 16 chiffres sans zéro de tête (couvre exactement `AdapterId(u64)`, et c'est la forme sous laquelle les outils des systèmes montrent ces identifiants). **Une seule source de la forme** : le motif du champ, `^(auto¦rank:(0¦[1-9][0-9]{0,9})¦id:(0¦[1-9a-f][0-9a-f]{0,15}))$` (où `¦` se lit comme la barre verticale de l'alternative, écrite ainsi pour ce tableau), posé par `#[reflect(pattern = …)]`, publié au schéma ; il remplace la borne de 64 caractères. **Refus** : à l'écriture, par le registre, `setting.out_of_range`, qui montre le motif admis (le registre rend ce code pour un motif non suivi, `t3dd_settings`, `bounds_refusal`, lu). Un rang au-delà de `u32` suit le motif mais ne nomme aucun adaptateur : il est traité comme un rang hors de la liste (amendement 10 ligne 10). `AdapterChoice::parse` (total sur les textes du motif) et l’écriture de `AdapterChoice` (`Display`) vivent dans `t3dd_gpu` et servent aussi l'argument `adapter?` de `gpu.device.open`. **`setting.get`** montre le texte tel qu'écrit, sa source, le défaut `auto` et sa provenance (`reasoning`), et la valeur en attente du rechargement du module quand elle a changé en marche ; ce que le texte a donné (l'adaptateur ouvert, ou le repli) est à `gpu.status`, et `gpu.adapter.list` montre pour chaque adaptateur son texte `id:…` et `rank:…`, prêts à copier. **Coût** : une lecture du texte à la préparation | §9 (réglages, commandes) |
+| 10 | **(C) Un choix qui ne nomme aucun adaptateur utilisable** (précise §3.6 « Choix de l'adaptateur »). À la préparation du module, `rank:` ou `id:` qui nomme un adaptateur au plancher l'ouvre, logiciel compris (le choix est explicite) ; s'il ne nomme rien (rang hors de la liste, identifiant absent) ou un adaptateur sous le plancher, **la règle d'`auto` s'applique et le repli est dit** : avertissement au journal du module et champ `choice_fallback { asked, code }` de `gpu.status` (`gpu.adapter_not_found` ou `gpu.adapter_below_floor`). Raison : `AdapterId` n'est stable que pendant une session (§4) ; sous Windows un LUID n'est unique que jusqu'au redémarrage (MS-DTYP 2.3.7, *LUID*, Microsoft, lue le 2026-11-29) : un `id:` gardé dans le fichier du joueur peut ne plus rien nommer au lancement suivant, et un jeu livré ne doit pas rester sans image pour cela. Un adaptateur sous le plancher n'est jamais ouvert. L'argument `adapter?` de `gpu.device.open`, lui, est un geste immédiat : il est **refusé par son nom**, sans repli | §3.6, §9 |
+| 11 | **(mineur 1) `choose` rend un refus nommé** : `choose(…) -> Result<AdapterId, GpuError>` ; `rank:` hors de la liste : `gpu.adapter_not_found` (variante `AdapterRankNotFound { rank }`) ; `id:` absent : `gpu.adapter_not_found` ; sous le plancher : `gpu.adapter_below_floor { adapter, missing, reason }` ; `auto` sans rien : `gpu.no_usable_adapter`, qui compte les logiciels refusés par `gpu.adapter.allow_software`. Le repli de la amendement 10 ligne 10 nomme ce code | §3.6, §4 |
+| 12 | **(D1)** `gpu.adapter.allow_software` ne filtre que la règle d'`auto` (et donc le repli de la amendement 10 ligne 10) ; un `rank:` ou un `id:` qui nomme un adaptateur logiciel l'ouvre | §3.6, §9 |
+| 13 | **(D2)** Les noms des chemins de la table sont ceux des cases du §3.5, en `snake_case` (`argument_table`, `descriptor_heap`, `bounded`, `slices`, `software_rays`…), plus ceux de la chaîne de liaison (amendement 10 ligne 6) ; la colonne WebGPU existe dans la table de `t3dd_gpu`, simulée par le backend de référence pour le profil du §3.24 | §3.5, §3.24 |
+| 14 | **(D3)** Une capacité que l'appareil ne porte pas prend le repli de sa ligne (`Taken`) ; `Blocked` quand la ligne n'a pas de repli, ou quand un réglage force un chemin natif absent ; `Forced` quand un réglage impose un chemin porté ou `off` | §3.5, §3.6 |
+| 15 | **(mineur 3 ; remplace amendement 10 ligne 15) `gpu.indirect.max_level`** : entier, unité « niveau », bornes 1 à 3 ; **vide** (`{}` dans un fichier, `null` en JSON) est la règle, le plus haut niveau que l'appareil porte, au plus 2, appliquée par `select` à l'ouverture ; `setting.get` montre « vide : la règle » et `gpu.capability.get indirect_level1` (et 2, 3) montre le niveau résolu et ce qui le fixe. Une règle `derived(…)` est écartée : elle lirait la capacité de l'appareil, qui n'est pas un fait, et le fait `gpu.indirect_level` dépend du réglage (cycle). Le §9 dit, pour ce seul réglage, « vide = la règle », au lieu de `auto` | §9 |
+| 16 | **(D5)** `gpu.mesh.mode` et `gpu.rays.mode` déclarent `group = none` **jusqu'à ce que `niveaux-de-rendu.md` (P3) nomme ses groupes** (`reglages.md` §3.5 : leurs noms sont à ce design-là) ; ce jour-là, un amendement d'ici pose leur groupe. La cellule « par niveau » du §9 se lit « par niveau, dès P3 ; `group = none` jusque-là » | §9 |
+| 17 | **(mineur 2) Le niveau 3 sans son module** se lit `Blocked(ModuleNotChosen)` (texte `module_not_chosen`, §3.3), quel que soit `gpu.indirect.max_level`, tant que `select` ne reçoit pas l'extension du module `gpu_work_graphs` ; la manière dont elle arrive à l'ouverture est à `travaux-L1` | §3.3, §3.5 |
+| 18 | **(mineur 4) `gpu.backend`** : défaut `auto`, **la règle appliquée à la préparation** : la première réalisation de la liste de la plateforme (amendement 10 ligne 28) qui liste un adaptateur au plancher, dans l'ordre de la liste (Direct3D 12 puis Vulkan sous Windows) ; `gpu.status` dit laquelle. Une valeur qui n'est pas dans la liste du binaire (`metal` sous Windows, `reference` sans son option, `console` hors d'une crate de console) **échoue à la préparation par son nom**, code neuf `gpu.backend_absent` (« cette réalisation n'est pas dans ce binaire ; que faire : `auto`, ou un binaire de cette plateforme »), le texte listant celles du binaire ; le registre ne peut pas le refuser à l'écriture (la liste est faite par la crate du module, pas par `t3dd_gpu`), ce que la description du réglage dit. `machine = none` reste (la règle lit la liste du binaire, pas la machine) | §9 |
+| 19 | **(mineur 5) Le refus de `gpu.path.force`** nomme la capacité et ses valeurs admises : la macro qui écrit la table écrit aussi, pour chaque ligne, le texte de son refus (« `gpu.path.force.<capacité>` admet : `auto`, … ») ; le contrôle de l'ensemble rend ce texte (`setting.invalid_combination`). Coût : à l'écriture du réglage seulement | §9 |
+| 20 | **(mineur 6) La ligne `fault_diagnosis`** est forcée par `gpu.diag.markers` et `gpu.diag.api_fault_trail` : `api_fault_trail = false` la force à `markers_only` ; les deux éteints, `off`. Ces réglages sont à `gpu-L8` : c'est lui qui branche ce forçage (`PathSettingValues`) ; d'ici là la ligne suit ce qui est lu | §3.5, §14 |
+| 21 | **(mineur 10) Les limites du profil WebGPU simulé** sont les limites par défaut que la spécification de WebGPU garantit, demandées à l'ouverture et lues ensuite (§3.24), posées par `gpu-L3` avec le jeu de conformité ; d'ici là les limites simulées sont celles du champ le plus large, et la documentation de `simulated_profile` le dit | §3.24, §14 |
+| 22 | **(mineur 11) `FloorVerdict::Below { missing, reason }`** : le §3.6 donne une raison (« Mac à processeur Intel (famille Mac2) »), le §4 n'en avait pas ; les deux portent maintenant `missing` (chemin pointé) et `reason` (texte), comme `gpu.adapter_below_floor { adapter, missing, reason }` | §3.6, §4 |
+| 23 | **(mineur 12) Un fait `os.version` absent** laisse `os_version = 0` et **le dit** : avertissement au journal du module à la préparation, et `gpu.status` montre `os_version: absent` ; la clé du cache des pipelines perd alors la version du système, ce que l'avertissement nomme | §3.6 |
+| 24 | **Aucun adaptateur utilisable** (précise §3.3, ligne « choisi, bloqué ») : aucun adaptateur utilisable, ou aucune réalisation de la liste qui s'ouvre (pilote absent) : la préparation rend **`ctx.blocked("gpu.adapter", raison, garde)`** (`core.md` amendement 25 point 110) ; la raison est le message de `GpuError::NoUsableAdapter { listed, below_floor, software_refused }`, code `gpu.no_usable_adapter`, qui reste ; la garde est le `GpuSystem` déjà fait (la relecture repart de lui, `take_kept`). Sortir du blocage : le fil qui guette les adaptateurs (F26, `GpuBackend::watch_adapters`) appelle `request_service` sur la poignée gardée, et l'hôte reprend la préparation (point 110) ; ce fil est à `gpu-L8`. D'ici là, un module bloqué le reste jusqu'à son rallumage, et le dit (`module.blocked`) | §3.3, §9, §14 |
+| 25 | **`gpu.device.open` et `gpu.device.close`** (`core.md` amendement 25 point 113) : `gpu.device.close` est l'extinction du module (`module.disable gpu`, avec `cascade`) ; `gpu.device.open` écrit `gpu.adapter.choice` à la source « session », puis allume le module s'il est éteint (`module.enable gpu`) ou le rouvre s'il est allumé (`module.reopen gpu`, point 114, lot `modules-reouverture`). Les deux restent à `gpu-L8` : le chemin de la fenêtre ne les emploie pas | §9, §14 |
+| 26 | **Les faits `gpu.*`** (précise §3.6 « Faits publiés ») : la liste, leurs types et quand ils changent sont dans la table « Faits `gpu.*` » sous cet amendement ; déclarés par `ModuleDeclarations::fact("gpu.*")`, publiés par `FactOutbox` à la préparation une fois l'appareil ouvert (`core.md` amendement 25 point 59), rendus absents par l'hôte quand le module s'arrête ou que sa préparation est jetée (point 61) ; `gpu.api` vaut aussi `reference` sous le backend de référence. **Coût** : une publication par fait à l'ouverture, une à chaque relecture des adaptateurs qui change le compte, une par changement de budget (`gpu-L2`) ; rien par image. **Précision, après la conformité courte du premier temps de `gpu-L1`** : les lignes `gpu.*` de `KNOWN_FACTS` sont écrites par `gpu-L1` (`core.md` amendement 25 point 96), une par fait de la table « Faits `gpu.*` », parce que `gpu.memory.budget_bytes` est le seul `MoreIsMore` ; si la table n'admet qu'une ligne de famille, la ligne `gpu.*` est `Neutral` et le budget perd son délai de mûrissement, ce qu'elle dit | §3.6, §14 |
+| 27 | **Le travail du point de service** (précise §5, lignes « rendu des objets retirés… » et « création, retrait et rendu ») : le travail du point de service est fait de méthodes de `GpuDevice` (rendu des objets retirés, avance de l'époque, lecture du budget, résidence), **appelées par `RunningModule::serve`** (`core.md` amendement 25 point 93) ; le module demande son service (`request_service`) quand il en a besoin : un retrait en attente, un avis de budget ou d'adaptateurs, une ressource à rendre résidente. Un service demandé à chaque image coûte un lot de service par image, ce que le point 93 dit ; au repos, rien. Les essais appellent les méthodes eux-mêmes. Le nœud du répartiteur et la poignée de demande d'image entrent par l'amendement nommé au départ de `gpu-L2` et `gpu-L3` (point 93) | §5, §14 |
+| 28 | **(point 7) La crate du module `gpu` : `t3dd_gpu_module`.** Couche 2, chantier P2, design `gpu.md`, type `lib` ; description « The module gpu: the GPU layer with the realizations of its platform. ». Elle porte `[package.metadata.t3dd.module]` (`name = "gpu"`, hôtes `game`, `editor`, `tool`, `active-by-default = true`, `platforms` : toutes) — que `t3dd_gpu` ne porte plus : il reste la bibliothèque du modèle. Elle dépend de `t3dd_gpu`, de `t3dd_module`, et **par `cfg(target_os)`** de la réalisation de chaque plateforme (`t3dd_gpu_metal` sous les systèmes d'Apple ; `t3dd_gpu_d3d12` et `t3dd_gpu_vulkan` sous Windows ; `t3dd_gpu_vulkan` sous Linux et Android) ; son seul code est `pub static MODULE: GpuModule = GpuModule::new(PLATFORM, REFERENCE)`, avec une liste `PLATFORM: &[Realization]` par cible et `REFERENCE` sous son option `reference-backend`, qui active celle de `t3dd_gpu`. Tout le code du module (déclaration, préparation, installation, commandes, faits) reste dans `t3dd_gpu`, dans `GpuModule` : les lignes de lot et la règle de partage (amendement 10 ligne 1, point 5) ne changent pas. Aucun état global, aucun `unsafe`, aucune inscription avant `main`, aucun générique (des pointeurs de fonction). Toutes les réalisations restent écrites et compilées sur leur cible ; une liste vide avant que sa réalisation existe donne `gpu.backend_absent` par son nom (amendement 10 ligne 18), jamais une absence muette (DEC-142, DEC-148). Un module qui requiert `gpu` dépend de `t3dd_gpu_module` (`requires` est un sous-ensemble des dépendances Cargo, `core.md` §3.6) et de `t3dd_gpu` pour ses types. Écartés : une inscription au lien (contraire à « aucune inscription avant `main` ») ; une sorte « réalisation » lue par `project.module.generate` (un changement du générateur de `core.md` pour un seul module) ; un contrat dans une crate à part dont dépendraient `t3dd_gpu` et les réalisations (le modèle coupé en deux). **Coût** : un appel par pointeur de fonction par réalisation essayée, à la préparation ; rien par image | §3.1, §3.3, §3.23, §4, §10 |
+| 29 | **(point 7) Le type d'une réalisation** (bloc S3) : `Realization { backend: BackendChoice, make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> }` ; `BackendOptions` porte les valeurs lues avant toute liste d'adaptateurs (par exemple les couches de validation d'une instance, `gpu-L5`), un champ par lot selon la règle de la amendement 10 ligne 1 ; `gpu-L1` l'écrit vide (`Default`). Chaque réalisation exporte `pub const REALIZATION: Realization`, écrit par son lot L1 ; le backend de référence, `REFERENCE_REALIZATION` | §4 |
+| 30 | **(point 7) Qui crée quoi** : la **seconde partie de `gpu-L1`** crée `t3dd_gpu_module` (sa ligne dans `tools/crates.tsv`, la crate aux membres et aux dépendances du `Cargo.toml` racine, la carte régénérée `docs/architecture/crates.md`, règle du §14), avec des listes de plateforme vides et la référence sous option ; **`metal-L1`, `vulkan-L1`, `d3d12-L1`** ajoutent chacun, dans les fichiers de `gpu-L1` de cette crate, **leurs deux lignes** : la dépendance sous `cfg(target_os)` dans son `Cargo.toml` et l'entrée de leur `REALIZATION` dans la liste de leur cible (règle de partage, comme la ligne `mod` d'une crate) | §14 |
+| 31 | **Le backend de référence choisi par réglage** (`gpu.backend = reference`, essais et CI) liste **un** adaptateur simulé : genre `Software`, au plancher, de la colonne de la réalisation que la plateforme prendrait (Metal sous les systèmes d'Apple, Direct3D 12 sous Windows, Vulkan ailleurs : la même règle que `auto`, lue du fait `os`), portant toutes les capacités et tous les maillons de liaison de sa colonne ; `gpu.adapter.allow_software` doit donc être vrai pour qu'`auto` le prenne, ce que son défaut de développement donne. Un essai qui veut une autre colonne ou un autre profil construit son `ReferenceBackend` lui-même. **Précision, après la conformité courte du premier temps de `gpu-L1`** : le backend de référence est une réalisation comme les autres (`REFERENCE_REALIZATION`, sous l'option `reference-backend`), mise dans la liste du module par la crate du module (amendement 10 ligne 28) quand son option est prise ; son adaptateur simulé suit le reste de la ligne | §3.23, §9 |
+| 32 | **(contrat repris) Le `stop` de `gpu-L1`** : avant `gpu-L3`, l'appareil n'a jamais de travail en vol (aucune soumission n'existe), donc `stop` le rend sur place sans attendre ; `gpu-L3`, qui apporte le fil de veille, fait la fermeture sur lui et ajoute sa ligne `stop_wait("gpu.device.close_wait_ms")` (amendement 8, ligne 44 ; `core.md` amendement 25 point 102) : `gpu-L1` ne peut pas nommer un réglage qu'il ne déclare pas. `gpu-L1` déclare ses codes par `error_codes(codes::ALL)` (point 112) et le jeu de clés de `gpu.path.force` par `setting_keys(PATH_FORCE_KEYS, …)` (point 111) ; l'état que lisent ses commandes est une ressource du monde sans poignée ni boîte (point 113) | §3.21, §14 |
+| 33 | **(`metal-pont-L1`, C-F8) `take_background_pool` et ses refus** (précise F15 au §10 et la table de surface de l'annexe) : la proposition de l'auteur est retenue. Signature : `pub fn take_background_pool(&self, queue: NativeQueue) -> Result<BackgroundPool, BackgroundRefusal>` ; `pub enum BackgroundRefusal { Exhausted(PoolExhausted), Refused(BridgeError) }` ; `impl BackgroundRefusal { pub fn code(&self) -> &'static str }`. `Exhausted` : le réservoir de fond de la famille est vide, `gpu.pool_exhausted`, compté, le réservoir grandi au point de service suivant (inchangé) ; `Refused` : aujourd'hui seulement `BridgeError::UnknownQueue`, `gpu.unknown_queue`, un indice au-delà des files de l'appareil, **rien compté** (ce n'est pas un manque de réserve). Même forme que `ReleaseRefusal`. **Coût** : aucun par image ; une correspondance sur le seul chemin du refus. Essai : `unknown_queue_is_refused_by_name_and_not_counted` | §10 (F15, annexe), §12 |
+| 34 | **(`metal-pont-L1`) L'essai `close_waits_for_notification_blocks_by_steps`** (remplace sa ligne au §12) : il prouve trois choses de la règle du pas, **sans délai réel ni charge** : l'attente qui la tient prend son horloge et son sommeil d'une interface interne à la crate (`pub(crate)`, aucune surface publique), réalisée en production par l'horloge monotone et `std::thread::sleep`, et dans l'essai par **une horloge que l'essai commande**, dont chaque sommeil avance le temps d'un pas et compte les lectures. Cas : nul en vol, « fini » après une seule lecture ; un en vol jamais fini, échéance de mille pas : « pas fini » exactement à l'échéance, jamais avant, au plus une lecture par pas plus deux ; baissé par l'essai pendant le pas k, « fini » à la lecture suivante, pas plus d'un pas plus tard ; pas nul refusé à l'ouverture (`gpu.invalid_description`). Fautes posées : l'attente qui cède le cœur sans dormir (lectures au-delà de la borne), le sommeil qui ne s'arrête pas à l'échéance, l'échéance dite avant son heure ; l'essai échoue à chacune. **Plus un cas sur l'horloge réelle**, pour que la production soit essayée : échéance de deux pas d'une milliseconde, on vérifie seulement « pas avant l'échéance » et « au plus deux lectures de plus que les pas écoulés » (une machine chargée dort plus et lit moins), `FAULT_DELAY` ne bornant qu'une faute. **Coût** en production : l'appel indirect d'horloge et de sommeil une fois par pas, à la fermeture, hors image (un pas vaut au moins 50 µs) | §12, §15 (amendement 8, ligne 34) |
+
+**Bloc S1 de l'amendement 10** (lignes 2 et 4) : remplace, au §4, le bloc `DeviceBackend`, et ajoute `GpuDevice::identity` ; **sa partie « identities and capabilities » et `GpuBackend` sont remplacées par le bloc S3** :
+
+```rust
+// t3dd_gpu — identities and capabilities
+pub struct GpuAdapterInfo { pub id: AdapterId, pub kind: AdapterKind, pub name: NameId, pub driver: DriverIdentity,
+                            pub unified_memory: bool, pub floor: FloorVerdict, pub displays: Box<[DisplayKey]>,
+                            pub profile: CapabilityProfile }   // read off-frame at listing; driver.api: the highest generation the adapter carries
+pub struct CapabilityProfile { pub column: ApiFamily, pub family: &'static str, pub carried: TechniqueSet,
+                               pub binding_links: LinkSet, pub tile_based: bool, pub render_pass_tier: Option<u8>,
+                               pub memory: AdapterMemory, pub limits: GpuLimits }   // memory.budget_bytes: as listed; the live budget is gpu-L2's
+pub struct LinkSet(u8);                                         // one bit per rank in the binding chain of the column
+pub struct GpuCapabilities { /* the profile, the generation spoken, one PathState per technique of §3.5; fixed at open */ }
+impl GpuCapabilities {
+    pub fn select(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> Result<GpuCapabilities, GpuError>;  // off-frame, once per open; gpu.path_blocked when binding is blocked
+    pub fn api(&self) -> GpuApiLevel;                           // the generation spoken: the value of the fact gpu.api
+    pub fn profile(&self) -> &CapabilityProfile;
+    pub fn path(&self, technique: Technique) -> PathState;      // one field read
+}
+impl GpuSystem {
+    pub fn choose(&self, choice: AdapterChoice, allow_software: bool, window_display: Option<DisplayKey>) -> Option<AdapterId>;
+}
+pub enum AdapterChoice { Auto, Rank(u32), Id(AdapterId) }
+impl AdapterChoice { pub fn parse(text: &str) -> Option<AdapterChoice>; }  // total on the texts of the pattern
+impl core::fmt::Display for AdapterChoice { /* the one written form: auto, rank:<n>, id:<x> */ }
+impl GpuDevice { pub fn identity(&self) -> &DriverIdentity; }   // the adapter's, api = the generation spoken: the key of the pipeline cache
+
+// backend contract (§3.23): one trait object; each lot adds its supertrait (§14)
+pub trait DeviceBackend: Send + Sync + ObjectBackend + SubmitBackend + DeviceSurfaceBackend /* + the traits of gpu-L5 on */ {
+    fn as_any(&self) -> &dyn core::any::Any;                    // cold; read through GpuDevice::realization only (amendment 7)
+}
+pub trait ObjectBackend: Send + Sync {                          // gpu-L2, src/backend/objects.rs; no default body
+    fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError>;
+    fn retire(&self, slot: NativeSlot) -> Result<(), GpuError>;
+    fn release(&self, slot: NativeSlot) -> Result<(), NotYet>;
+    fn service(&self);
+    fn is_ready(&self, slot: NativeSlot) -> bool;
+    fn completed(&self, queue: NativeQueue) -> u64;
+}
+pub trait SubmitBackend: Send + Sync {                          // gpu-L3, src/backend/submit.rs; no default body
+    fn encode(&self, block: &[&CommandTape], handles: &HandleTable, out: &mut NativeBatch) -> EncodeReport;
+    fn submit(&self, queue: NativeQueue, batches: &mut BatchList, waits: &[NativeWait]) -> Result<u64, GpuError>;
+    fn resubmit_kept(&self, queue: NativeQueue, kept: &KeptBatch, waits: &[NativeWait]) -> Result<u64, KeptStale>;
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome;
+}
+pub trait DeviceSurfaceBackend: Send + Sync { /* gpu-L4, src/backend/surface.rs: makes a Box<dyn SurfaceBackend>; no default body */ }
+pub trait FaultBackend: Send + Sync {                           // gpu-L8, src/backend/fault.rs
+    fn read_fault(&self, out: &mut FaultInfo) {}                // default: writes nothing, said in its documentation
+}
+// GpuBackend gains, in gpu-L8: fn watch_adapters(&mut self, wake: WakeHandle) -> Result<(), GpuError>
+//   with a default body refusing gpu.path_blocked { capability: "adapter_watch" } (Vulkan keeps it: reread by command)
+```
+
+Les commentaires de chaque méthode (preuve du rendu, attentes vérifiées, `DeviceId`, etc.) restent ceux
+du bloc actuel du §4 ; seul leur trait change. Les types `CreateRequest`, `NativeSlot`, `NotYet`,
+`NativeQueue` sont à `gpu-L2` ; `CommandTape`, `HandleTable`, `NativeBatch`, `EncodeReport`,
+`BatchList`, `NativeWait`, `KeptBatch`, `KeptStale`, `WaitOutcome` à `gpu-L3` ; `FaultInfo` à `gpu-L8`.
+`DisplayKey` vient de `t3dd_base` (`core.md` amendement 25 point 25 ; amendement 1, ligne 18, d'ici).
+
+**Bloc S3 de l'amendement 10** (lignes 4 à 6, 8, 11, 22, 28 et 29) : remplace, au §4, la partie « identities and capabilities » du bloc S1 et `GpuBackend` :
+
+```rust
+// t3dd_gpu — paths, identities and capabilities
+pub struct PathId(u8);                                         // rank in the one table of names; compared as an integer
+impl PathId { pub const OFF: PathId; /* one constant per path, written with the table */ pub fn name(self) -> &'static str; }  // names: commands and messages only
+pub enum BlockReason { NotCarried, ForcedNotCarried, ModuleNotChosen }       // one byte
+impl BlockReason { pub fn text(self) -> &'static str; }
+pub enum PathState { Taken(PathId), Forced(PathId), Blocked(BlockReason) }   // two bytes; the capability is the row
+pub enum ApiFamily { Metal, Vulkan, D3d12, Console, WebGpu }
+pub struct LinkSet(u8);                                        // bit i: link i of the cell of its column
+pub struct CapabilityProfile { pub column: ApiFamily, pub family: &'static str, pub links: [LinkSet; Technique::COUNT],
+                               pub tile_based: bool, pub render_pass_tier: Option<u8>, pub memory: AdapterMemory, pub limits: GpuLimits }
+pub enum FloorVerdict { Meets, Below { missing: &'static str, reason: &'static str } }
+pub struct GpuAdapterInfo { pub id: AdapterId, pub kind: AdapterKind, pub name: NameId, pub driver: DriverIdentity,
+                            pub unified_memory: bool, pub floor: FloorVerdict, pub displays: Box<[DisplayKey]>, pub profile: CapabilityProfile }
+pub struct GpuCapabilities { /* the profile, the generation spoken, one PathState per technique; fixed at open */ }
+impl GpuCapabilities {
+    pub fn select(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> Result<GpuCapabilities, GpuError>;  // off-frame, once per open
+    pub fn api(&self) -> GpuApiLevel;
+    pub fn path(&self, technique: Technique) -> PathState;      // one indexed load
+    pub fn takes(&self, technique: Technique, path: PathId) -> bool;   // one byte compared
+    pub fn profile(&self) -> &CapabilityProfile;
+}
+impl GpuSystem {
+    pub fn choose(&self, choice: AdapterChoice, allow_software: bool, window_display: Option<DisplayKey>) -> Result<AdapterId, GpuError>;
+}
+impl GpuDevice { pub fn identity(&self) -> &DriverIdentity; }
+
+pub trait GpuBackend: Send {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError>;   // off-frame; driver.os_version left 0
+    fn open(&mut self, adapter: AdapterId, capabilities: &GpuCapabilities, options: &DeviceOptions)
+        -> Result<Box<dyn DeviceBackend>, GpuError>;                    // opens exactly what select chose
+    fn as_any(&self) -> &dyn core::any::Any;
+}
+pub struct Realization { pub backend: BackendChoice, pub make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> }
+pub struct BackendOptions { /* values read before any listing; one field per lot (§14) */ }
+pub struct GpuModule;                                          // the ModuleDefinition of `gpu`; all its code here
+impl GpuModule { pub const fn new(platform: &'static [Realization], reference: Option<Realization>) -> GpuModule; }
+// t3dd_gpu (option reference-backend): pub const REFERENCE_REALIZATION: Realization;
+// t3dd_gpu_metal, t3dd_gpu_vulkan, t3dd_gpu_d3d12: pub const REALIZATION: Realization;   // their L1 lot
+// t3dd_gpu_module: pub static MODULE: GpuModule;              // the module `gpu`, its list chosen by cfg(target_os)
+
+// t3dd_metal_bridge, F15 (line amendement 10 ligne 33)
+pub fn take_background_pool(&self, queue: NativeQueue) -> Result<BackgroundPool, BackgroundRefusal>;
+pub enum BackgroundRefusal { Exhausted(PoolExhausted), Refused(BridgeError) }   // gpu.pool_exhausted, counted; gpu.unknown_queue, not counted
+impl BackgroundRefusal { pub fn code(&self) -> &'static str; }
+```
+
+**Table des chemins de l'amendement 10** (lignes 5, 6 et 8 ; elle remplace, au §3.5, les noms des cases) :
+
+
+Forme : un nom en `snake_case`, rang d'un octet dans la table unique ; une case donne ses maillons
+dans l'ordre de préférence (« puis ») ; « M4 » marque un maillon « Metal 4 seulement » ; « — » : aucun
+chemin natif (le repli, ou le blocage si la ligne n'en a pas). `off` est le rang 0.
+
+| Capacité | Metal | Vulkan | Direct3D 12 | Console | WebGPU | Repli |
+|----------|-------|--------|-------------|---------|--------|-------|
+| `binding` | `argument_table` (M4), puis `argument_buffer` | `descriptor_heap`, puis `descriptor_buffer`, puis `descriptor_indexing` | `descriptor_heap` | `kit` | `bounded` | — (le dernier maillon est au plancher) |
+| `queue_sync` | `shared_event` | `timeline_semaphore` | `fence` | `kit` | — | `folded_queue` |
+| `cuts` | `queue_barrier` (M4), puis `fence_and_memory_barrier` | `synchronization2` | `enhanced_barrier` | `kit` | `implicit` | — |
+| `async_compute` | `second_queue` | `compute_family` | `compute_queue` | `kit` | — | `main_queue` (pris sous `auto`, amendement 10 ligne 7) |
+| `copy_queue` | `copy_queue` | `transfer_family` | `copy_queue` | `kit` | — | `main_queue` |
+| `background_queue` | — | `global_priority` | `idle_priority` | `kit` | — | `slices` |
+| `indirect_level1` | `icb_range_address` (M4), puis `icb_range_offset` | `draw_indirect_count`, puis `multi_draw_zeroed` | `execute_indirect` | `kit` | `draw_indirect` | `indirect_loop` |
+| `indirect_level2` | `indirect_pipeline_commands` | `generated_commands` | `execute_indirect_state` | `kit` | — | — (le niveau 1 sert) |
+| `indirect_level3` | — | `shader_enqueue` | `work_graphs` | — | — | — (`ModuleNotChosen` sans son module) |
+| `mesh` | `mesh_shader` | `mesh_shader` | `mesh_shader` | `kit` | — | `compute_and_indirect` |
+| `tile_memory` | `memoryless` | `lazily_allocated` | `render_pass` | `kit` | — | `separate_passes` |
+| `alias` | `placement_heap` | `bound_at_offset` | `placed` | `kit` | — | `dedicated` |
+| `sparse` | `placement_sparse` (M4), puis `sparse_texture` | `sparse_binding` | `reserved` | `kit` | — | `software_table` |
+| `sampler_feedback` | — | — | `sampler_feedback` | `kit` | — | `software_feedback` |
+| `file_to_gpu` | `io_queue` | — | `direct_storage` | `kit` | — | `engine_read_and_upload` |
+| `rays` | `intersector` | `ray_query` | `dxr` | `kit` | — | `software_rays` |
+| `cooperative_matrix` | `tensor` (M4), puis `simdgroup_matrix` | `cooperative_matrix` | `shader_model_matrix` | `kit` | — | `plain_compute` |
+| `variable_rate` | `rasterization_rate_map` | `fragment_shading_rate` | `variable_rate_shading` | `kit` | — | `full_rate` |
+| `timing` | `counter_heap` (M4), puis `stage_boundary_samples` | `timestamp_query` | `timestamp_query` | `kit` | `timestamp_query` | `command_buffer` |
+| `fault_diagnosis` | `markers_and_encoder_status` | `device_fault` | `dred` | `kit` | `device_lost_report` | `markers_only` |
+| `native_pipeline_cache` | `pipeline_archive` (M4), puis `binary_archive` | `pipeline_binary`, puis `pipeline_cache` | `pipeline_library` | `kit` | — | `compile_at_load` |
+| `multi_gpu` | `shared_event` | `external_memory` | `shared_heap` | `kit` | — | `single_gpu` |
+| `shared_surface` | `shared_surface` | `external_memory` | `shared_handle` | `kit` | — | `cpu_copy` |
+| `multiview` | `vertex_amplification` | `multiview` | `view_instancing` | `kit` | — | `pass_per_view` |
+| `atomic64` | `atomic64` | `shader_int64` | `atomic64` | `kit` | — | `two_writes` |
+| `forward_progress` | `forward_progress` | — | — | `kit` | — | `lock_free` |
+| `hdr_output` | `extended_range` | `swapchain_colorspace` | `dxgi_colorspace` | `kit` | `browser` | `sdr` |
+| `xr_session` | `compositor_services` | `openxr_vulkan` | `openxr_d3d12` | `kit` | — | — |
+
+Les noms neufs par rapport au code (`argument_buffer`, `fence_and_memory_barrier`, `icb_range_address`,
+`icb_range_offset`, `multi_draw_zeroed`, `placement_sparse`, `tensor`, `shader_model_matrix`,
+`stage_boundary_samples`, `pipeline_archive`, `pipeline_binary`, `kit`) suivent les cases du §3.5 ;
+`indirect_command_buffer` et `wave_matrix` sortent.
+
+**Faits `gpu.*` de l'amendement 10** (ligne 26), pour la table des faits connus du registre des réglages :
+
+
+Fournisseur : `gpu` (le module) ; déclarés par `ModuleDeclarations::fact("gpu.*")`. `names_machine` :
+non pour tous (ils décrivent la carte, ne nomment pas une machine). Absents quand le module est éteint,
+quand sa préparation a échoué ou a été jetée, et sous `gpu.headless = none`. « Change en marche » : oui
+pour tous, parce qu'une réouverture sur un autre adaptateur les change dans le même processus.
+
+| Fait | Type | Valeur | Quand il change | `Means` |
+|------|------|--------|-----------------|---------|
+| `gpu.adapter_count` | entier | les adaptateurs que `choose` peut prendre : au plancher, et logiciels seulement si `gpu.adapter.allow_software` | à l'ouverture ; à chaque relecture des adaptateurs qui change le compte (`gpu.adapter.reread`, puis l'avis de `gpu-L8`) | `Neutral` |
+| `gpu.unified_memory` | booléen | la mémoire de l'adaptateur ouvert est celle du processeur | à chaque ouverture | `Neutral` |
+| `gpu.memory.device_bytes` | entier (octets) | la mémoire de l'adaptateur ouvert | à chaque ouverture | `Neutral` |
+| `gpu.memory.budget_bytes` | entier (octets) | le budget résident que le système accorde | à l'ouverture (valeur de la liste) ; à chaque changement de budget lu (`gpu-L2`) | `MoreIsMore` |
+| `gpu.tile_based` | booléen | l'adaptateur rend par tuiles | à chaque ouverture | `Neutral` |
+| `gpu.render_pass_tier` | entier | le palier des passes de rendu ; **absent** hors de Direct3D 12 | à chaque ouverture | `Neutral` |
+| `gpu.api` | texte : `metal4`, `metal3`, `vulkan13`, `vulkan14`, `d3d12`, `reference` | la génération **parlée** (amendement 10 ligne 6) | à chaque ouverture | `Neutral` |
+| `gpu.family` | texte | la famille Apple (`apple7`…), le niveau Vulkan, le modèle de shader : la forme que prend `missing` (`gpu.family.apple7`) | à chaque ouverture | `Neutral` |
+| `gpu.queue.async_native` | booléen | la ligne « calcul asynchrone » prend son chemin natif (après `gpu.queue.compute`) | à chaque ouverture | `Neutral` |
+| `gpu.indirect_level` | entier, 0 à 3 | le plus haut niveau de pilotage par le GPU **en usage** (après `gpu.indirect.max_level`) | à chaque ouverture | `Neutral` |
+| `gpu.mesh` | booléen | la ligne « mesh » prend son chemin natif (après `gpu.mesh.mode`) | à chaque ouverture | `Neutral` |
+| `gpu.rays` | booléen | la ligne « rayons » prend son chemin natif (après `gpu.rays.mode`) | à chaque ouverture | `Neutral` |
+
+Rappel du §13.6 : l'exemple de `reglages.md` §3.3 lit `gpu.memory_bytes` ; le nom publié est
+`gpu.memory.budget_bytes`.
+
+**Lignes de lot du §14 : ce que l'amendement 10 y change** (l'agent qui conduit accorde le tableau du §14 à la fusion de chaque lot ; d'ici là ceci fait foi) :
+
+
+**`gpu-L1`**
+- *Contenu* : remplacer « commandes `gpu.status`, `gpu.adapter.*`, `gpu.device.*`, `gpu.capability.*` » par
+  « commandes `gpu.status`, `gpu.adapter.*`, `gpu.capability.*` (`gpu.device.*` à `gpu-L8`, amendement 10,
+  amendement 10 ligne 25) » ; ajouter « ; amendement 10 : le profil de capacités dans `GpuAdapterInfo`, sans `api`, avec
+  `links` (amendement 10 lignes 4, 6) ; `GpuCapabilities::select(&GpuAdapterInfo, &DeviceOptions)`, la chaîne de la
+  ligne `binding`, la génération parlée et `GpuDevice::identity` (amendement 10 ligne 6) ; `DeviceBackend` réduit à `as_any`
+  et à sa liste de supertraits (amendement 10 ligne 2) ; la forme texte de `gpu.adapter.choice` et son repli (amendement 10 lignes 9 et 10) ; le code
+  `gpu.no_usable_adapter` (amendement 10 ligne 24) ; les faits `gpu.*` (amendement 10 ligne 26) ; le backend de référence par réglage (amendement 10 ligne 31) ;
+  `DisplayKey` créé dans `t3dd_base` et employé pour les écrans (`core.md` amendement 25 point 25) ».
+- *Fichiers possédés* : ajouter « la ligne `DisplayKey` de `t3dd_base` (son fichier nommé par l'auteur) ».
+- *Critère de fin* : ajouter `adapter_choice_text_round_trips`, `a_choice_that_names_nothing_falls_back_to_auto_and_says_it`,
+  `binding_link_follows_settings_and_profile`, `device_identity_carries_the_generation_spoken`,
+  `no_usable_adapter_blocks_the_module_by_name`.
+
+**`gpu-L2`**
+- *Contenu* : ajouter « ; amendement 10 : le trait `ObjectBackend` (`create`, `retire`, `release`,
+  `service`, `is_ready`, `completed`) et sa place dans les supertraits de `DeviceBackend` (amendement 10 ligne 2) ; le champ
+  `DeviceOptions::objects` et la part `GpuDevice::objects`, au-dessus de `backend` (amendement 10 ligne 1) ; ses codes dans
+  `model/error.rs` ; `ObjectBackend` réalisé pour `ReferenceDevice` (amendement 10 ligne 3) ; le travail du point de service
+  en méthodes de `GpuDevice` (amendement 10 ligne 27) ; le budget vivant et la republication de `gpu.memory.budget_bytes`
+  (amendement 10 ligne 4) ». Retirer de ce *Contenu* « la méthode `DeviceBackend::is_ready` » au profit de « la méthode
+  `is_ready` d'`ObjectBackend` ».
+- *Fichiers possédés* : ajouter `src/backend/objects.rs`.
+- *Critère de fin* : ajouter `device_parts_are_dropped_before_the_backend`.
+
+**`gpu-L3`**
+- *Contenu* : ajouter « ; amendement 10 : le trait `SubmitBackend` (`encode`, `submit`, `resubmit_kept`,
+  `wait_any`) et sa place dans les supertraits de `DeviceBackend` (amendement 10 ligne 2) ; le champ `DeviceOptions::submission`
+  (les réglages de ses fichiers que la réalisation lit à l'ouverture : `gpu.readback.max_rings`,
+  `gpu.pools.max_per_queue`, `gpu.device.metal_close_step_us`, et ceux du veilleur) et la part
+  `GpuDevice::submission` (amendement 10 ligne 1) ; `SubmitBackend` réalisé pour `ReferenceDevice` dans
+  `src/reference/execute.rs` (amendement 10 ligne 3) ; l'avance de l'époque au point de service en méthode de `GpuDevice` (amendement 10 ligne 27) ».
+- *Fichiers possédés* : ajouter `src/backend/submit.rs`.
+
+**`gpu-L4`** (suit de amendement 10 ligne 2) — *Contenu* : ajouter « ; amendement 10 : `DeviceSurfaceBackend` et
+`SurfaceBackend` dans `src/backend/surface.rs`, sa place dans les supertraits ». *Fichiers* : ajouter
+`src/backend/surface.rs`.
+
+**`gpu-L8`** (suit de amendement 10 lignes 2, 24 et 25) — *Contenu* : ajouter « ; amendement 10 : `gpu.device.open`,
+`gpu.device.close` (amendement 10 ligne 25) ; `FaultBackend` (`read_fault`, corps par défaut) ; `GpuBackend::watch_adapters`
+(corps par défaut qui refuse) et l'allumage de lui-même quand un adaptateur apparaît (amendement 10 ligne 24) ».
+*Fichiers* : ajouter `src/backend/fault.rs`, `src/commands/device.rs`. *Dépend de* : rien de plus (la préparation bloquée et sa relance sont données par `core.md` amendement 25 point 110).
+
+En plus, après la conformité courte du premier temps de `gpu-L1` et les arrêts de l'auteur de `metal-pont-L1` :
+
+- `gpu-L1` *Contenu* : ajouter amendement 10 lignes 5 à 8, 11, 15, 17 à 23, 32, et « la crate `t3dd_gpu_module` (amendement 10 lignes 28 à 30) ». *Fichiers* :
+  ajouter `crates/t3dd_gpu_module/**`, sa ligne de `tools/crates.tsv`, la crate au `Cargo.toml` racine,
+  la carte régénérée, et les lignes `gpu.*` de `crates/t3dd_settings/src/fact.rs` (`core.md` point 96).
+  *Critère* : remplacer `no_usable_adapter_fails_the_preparation_by_name` par
+  `no_usable_adapter_blocks_the_module_by_name` ; ajouter `async_compute_is_never_presumed`,
+  `console_column_takes_its_kit`.
+- `gpu-L3` *Contenu* : ajouter « la fermeture de l'appareil sur le fil de veille et la ligne
+  `stop_wait("gpu.device.close_wait_ms")` (amendement 10 ligne 32) ; les limites WebGPU du profil simulé (amendement 10 ligne 21) ».
+- `gpu-L8` *Contenu* : ajouter « le forçage de `fault_diagnosis` par `gpu.diag.*` (amendement 10 ligne 20) ; le fil qui
+  guette les adaptateurs et rappelle la préparation bloquée (amendement 10 ligne 24) » ; `gpu.device.*` selon amendement 10 ligne 25 corrigée.
+- `metal-L1`, `vulkan-L1`, `d3d12-L1` *Contenu* : ajouter « `pub const REALIZATION` et ses deux lignes
+  dans `t3dd_gpu_module` (amendement 10 ligne 30) » ; *Fichiers* : ajouter « dans `crates/t3dd_gpu_module`, la dépendance
+  sous `cfg(target_os)` et l'entrée de la liste (règle de partage) ».
+- `metal-pont-L1` *Critère* : ajouter `unknown_queue_is_refused_by_name_and_not_counted` ; l'essai de
+  la fermeture par pas selon amendement 10 ligne 34.
 
 ## 16. Validation
 
