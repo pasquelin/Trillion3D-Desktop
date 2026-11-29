@@ -36,14 +36,15 @@ mod apple {
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
     use objc2_app_kit::{NSScreen, NSView};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
+    use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor,
         CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
-        FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch,
-        NativeSlot, OpenedDevice, PassStages, PresentedKind, PresentedTimesMode, SpentBatch,
-        SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface,
-        kept_at_close, main_thread, open, prime_this_thread,
+        FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker,
+        MemoryKind, NativeBatch, NativeSlot, OpenedDevice, PassStages, PresentedKind,
+        PresentedTimesMode, SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat,
+        TextureUsage, create_surface, kept_at_close, main_thread, open, prime_this_thread,
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options};
@@ -65,6 +66,7 @@ mod apple {
         format: TextureFormat::Bgra8Unorm,
         final_copy: FinalCopy::Copy,
         extended_range: false,
+        color_space: LayerColorSpace::Srgb,
     };
 
     /// The size of the images of the tests.
@@ -94,6 +96,7 @@ mod apple {
         format: TextureFormat::Rgba16Float,
         final_copy: FinalCopy::Copy,
         extended_range: false,
+        color_space: LayerColorSpace::Srgb,
     };
 
     /// A time already past in the clock of Core Animation: its start.
@@ -133,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 21] = [
+    const TESTS: [Test; 22] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -173,6 +176,11 @@ mod apple {
             name: "image_of_a_reformatted_layer_is_presented",
             allocation: false,
             body: image_of_a_reformatted_layer_is_presented,
+        },
+        Test {
+            name: "layer_takes_its_color_space",
+            allocation: false,
+            body: layer_takes_its_color_space,
         },
         Test {
             name: "presented_image_is_kept_until_its_time",
@@ -1057,6 +1065,90 @@ mod apple {
                 Ok(())
             })
         })
+    }
+
+    /// `layer_takes_its_color_space` (amendment 5, lines 14 and 18; P112, P191): `configure`
+    /// poses each of the six spaces on the layer, the two of BT.2100 with their transfer
+    /// function, the others without, the extended ones of extended range; metadata of HDR10 or
+    /// of HLG without the space they describe are refused (`gpu.path_blocked`), and taken with it
+    /// where the system has them. On each path.
+    fn layer_takes_its_color_space(main: MainThreadMarker) -> Ran {
+        each_path(main, color_space_on)
+    }
+
+    fn color_space_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        for (space, bt2100, extended) in [
+            (LayerColorSpace::Srgb, false, false),
+            (LayerColorSpace::DisplayP3, false, false),
+            (LayerColorSpace::ExtendedSrgb, false, true),
+            (LayerColorSpace::ExtendedLinearSrgb, false, true),
+            (LayerColorSpace::Pq, true, false),
+            (LayerColorSpace::Hlg, true, false),
+        ] {
+            let desc = LayerDesc {
+                color_space: space,
+                extended_range: true,
+                ..WIDE_LAYER
+            };
+            must(surface.configure(&desc), "configure")?;
+            let posed = some(layer.colorspace(), "a color space on the layer")?;
+            check(
+                posed.uses_itur_2100_tf() == bt2100,
+                &format!("{space:?}: the transfer function of BT.2100"),
+            )?;
+            if extended {
+                check(
+                    posed.uses_extended_range(),
+                    &format!("{space:?}: an extended range"),
+                )?;
+            }
+        }
+        let hdr10 = HdrMetadata::Hdr10 {
+            min_nits: 0.0,
+            max_nits: 1000.0,
+            optical_output_scale: 100.0,
+        };
+        for (metadata, space) in [
+            (hdr10, LayerColorSpace::Pq),
+            (HdrMetadata::Hlg, LayerColorSpace::Hlg),
+        ] {
+            let without = LayerDesc {
+                color_space: LayerColorSpace::Srgb,
+                extended_range: true,
+                ..WIDE_LAYER
+            };
+            must(surface.configure(&without), "configure")?;
+            check(
+                surface.set_hdr_metadata(&metadata) == Err(BridgeError::PathBlocked),
+                "metadata without their space are refused",
+            )?;
+            let with = LayerDesc {
+                color_space: space,
+                ..without
+            };
+            must(surface.configure(&with), "configure")?;
+            if CAEDRMetadata::isAvailable() {
+                must(
+                    surface.set_hdr_metadata(&metadata),
+                    "metadata with their space",
+                )?;
+            }
+        }
+        Ok(Outcome::Passed)
+    }
+
+    /// The layer of the child view of `parent`.
+    fn layer_of(parent: &NSView) -> Result<Retained<CAMetalLayer>, String> {
+        let child = some(subviews(parent).into_iter().next(), "the child view")?;
+        let layer = some(child.layer(), "the layer of the child view")?;
+        layer
+            .downcast::<CAMetalLayer>()
+            .map_err(|_| "the layer is not a layer of Metal".to_owned())
     }
 
     fn image_of_a_reformatted_layer_is_presented(main: MainThreadMarker) -> Ran {

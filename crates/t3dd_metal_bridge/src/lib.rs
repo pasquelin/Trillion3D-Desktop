@@ -234,8 +234,8 @@ pub use residency::{ServiceError, ServicePoint};
 ))]
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
-    FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, LinkUpdate, MainThreadMarker,
-    SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
+    FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
+    MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
 };
 #[cfg(any(
     target_os = "macos",

@@ -39,7 +39,10 @@ dispatch2 = { workspace = true, features = ["alloc"] }
 objc2-foundation = { workspace = true, features = ["NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }
 # The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
 objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
-objc2-quartz-core = { workspace = true }
+# The color space of the layer (`setColorspace`, amendment 5, line 14).
+objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
+# The color spaces made from their names, and the names read (P191; amendment 5, line 14).
+objc2-core-graphics = { workspace = true, features = ["CGColorSpace"] }
 raw-window-handle = { workspace = true }
 
 # The views of AppKit, in safe Rust (docs/design/gpu.md §10, amendment 5, line 9): the child view

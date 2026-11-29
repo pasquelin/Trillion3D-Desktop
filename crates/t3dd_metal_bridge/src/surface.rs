@@ -57,7 +57,11 @@ use objc2::runtime::AnyClass;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSColorSpace, NSView, NSWindowOrderingMode};
+use objc2_core_graphics::{
+    CGColorSpace, kCGColorSpaceExtendedLinearSRGB, kCGColorSpaceITUR_2100_HLG,
+    kCGColorSpaceITUR_2100_PQ,
+};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSSize};
 use objc2_metal::{MTL4CommandQueue, MTLDrawable, MTLTexture};
 use objc2_quartz_core::{
@@ -148,6 +152,23 @@ pub enum FinalCopy {
     Copy,
 }
 
+/// The color space of the images of a layer (F21 `configure`; amendment 5, lines 14 and 18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerColorSpace {
+    /// sRGB.
+    Srgb,
+    /// Display P3.
+    DisplayP3,
+    /// sRGB extended past its range.
+    ExtendedSrgb,
+    /// sRGB, linear, extended past its range.
+    ExtendedLinearSrgb,
+    /// The perceptual quantizer of BT.2100 (HDR10).
+    Pq,
+    /// Hybrid log-gamma of BT.2100.
+    Hlg,
+}
+
 /// What a layer is made with, and set to again by [`BridgeSurface::configure`] (F21, P84, P111).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerDesc {
@@ -157,6 +178,8 @@ pub struct LayerDesc {
     pub final_copy: FinalCopy,
     /// Whether it shows content of extended range (`wantsExtendedDynamicRangeContent`).
     pub extended_range: bool,
+    /// The color space of its images.
+    pub color_space: LayerColorSpace,
 }
 
 /// The size of the images of a layer, in pixels.
@@ -997,11 +1020,70 @@ fn check_extent(extent: LayerExtent, largest_side: u32) -> Result<(), BridgeErro
     }
 }
 
-/// Sets the layer to `desc`: its format, `framebufferOnly` by the path (P84), its range.
+/// Sets the layer to `desc`: its format, `framebufferOnly` by the path (P84), its range, its color
+/// space (P191). Off the image; the color space is made here, in the pool of the call (P181).
 fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) {
     layer.setPixelFormat(desc.format.native());
     layer.setFramebufferOnly(desc.final_copy == FinalCopy::Compose);
     layer.setWantsExtendedDynamicRangeContent(desc.extended_range);
+    set_color_space(layer, desc.color_space);
+}
+
+/// Sets the color space of `layer` (amendment 5, line 14). Under macOS, sRGB, Display P3 and sRGB
+/// extended come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; the three spaces it
+/// does not have come from their names, read from Core Graphics (P191). A space the system does
+/// not make leaves the layer's as it was.
+#[cfg(target_os = "macos")]
+fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) {
+    let from_app_kit = match space {
+        LayerColorSpace::Srgb => Some(NSColorSpace::sRGBColorSpace()),
+        LayerColorSpace::DisplayP3 => Some(NSColorSpace::displayP3ColorSpace()),
+        LayerColorSpace::ExtendedSrgb => Some(NSColorSpace::extendedSRGBColorSpace()),
+        _ => None,
+    };
+    if let Some(named) = from_app_kit {
+        if let Some(made) = named.CGColorSpace() {
+            layer.setColorspace(Some(&made));
+        }
+        return;
+    }
+    let name = match space {
+        // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
+        // `objc2-core-graphics` links; read once per `configure`, off the image.
+        LayerColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
+        // SAFETY: P191 — as above.
+        LayerColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
+        // SAFETY: P191 — as above.
+        _ => unsafe { kCGColorSpaceITUR_2100_HLG },
+    };
+    if let Some(made) = CGColorSpace::with_name(Some(name)) {
+        layer.setColorspace(Some(&made));
+    }
+}
+
+/// Sets the color space of `layer` (amendment 5, line 14): under iOS, where `objc2-app-kit` does
+/// not exist, the six spaces come from their names, read from Core Graphics (P191). Written, not
+/// compiled on the machine of this lot.
+#[cfg(not(target_os = "macos"))]
+fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) {
+    let name = match space {
+        // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
+        // `objc2-core-graphics` links; read once per `configure`, off the image.
+        LayerColorSpace::Srgb => unsafe { objc2_core_graphics::kCGColorSpaceSRGB },
+        // SAFETY: P191 — as above.
+        LayerColorSpace::DisplayP3 => unsafe { objc2_core_graphics::kCGColorSpaceDisplayP3 },
+        // SAFETY: P191 — as above.
+        LayerColorSpace::ExtendedSrgb => unsafe { objc2_core_graphics::kCGColorSpaceExtendedSRGB },
+        // SAFETY: P191 — as above.
+        LayerColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
+        // SAFETY: P191 — as above.
+        LayerColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
+        // SAFETY: P191 — as above.
+        LayerColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
+    };
+    if let Some(made) = CGColorSpace::with_name(Some(name)) {
+        layer.setColorspace(Some(&made));
+    }
 }
 
 /// A side of the images of a layer in whole pixels, bounded by the largest side of the device: the
@@ -1090,13 +1172,14 @@ impl BridgeSurface {
         self.times.estimate(drawable_id, seconds);
     }
 
-    /// Sets the layer to `desc` (F21 `configure`; P84, P111), from the thread that holds the
-    /// surface: the images taken before belong to the chain before, and are refused at their
-    /// presentation (the generation moves on). The color space is not set: it needs
-    /// `CGColorSpace`, of a crate the design does not take.
+    /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
+    /// the surface: its format, its path, its range and its color space; the images taken before
+    /// belong to the chain before, and are refused at their presentation (the generation moves
+    /// on). Off the image: the color space is made here, in a pool of its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
-        apply_desc(&self.layer.0, desc);
+        crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc));
+
         self.desc = *desc;
         self.next_generation();
         Ok(())
@@ -1312,6 +1395,14 @@ impl BridgeSurface {
                 return Err(BridgeError::UsageMismatch);
             }
             if !CAEDRMetadata::isAvailable() {
+                return Err(BridgeError::PathBlocked);
+            }
+            // P112: metadata only with the space they describe (amendment 5, line 18).
+            let space = match metadata {
+                HdrMetadata::Hdr10 { .. } => LayerColorSpace::Pq,
+                HdrMetadata::Hlg => LayerColorSpace::Hlg,
+            };
+            if self.desc.color_space != space {
                 return Err(BridgeError::PathBlocked);
             }
             let made = match *metadata {
