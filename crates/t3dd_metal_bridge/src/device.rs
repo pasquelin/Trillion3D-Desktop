@@ -575,12 +575,6 @@ std::thread_local! {
     static KEPT_ON_THIS_THREAD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-/// The objects counted kept on this thread, for the tests.
-#[cfg(test)]
-pub(crate) fn kept_on_this_thread() -> u64 {
-    KEPT_ON_THIS_THREAD.with(core::cell::Cell::get)
-}
-
 /// Counts `kept` objects kept until the end of the process.
 pub(crate) fn count_kept(kept: usize) {
     if kept > 0 {
@@ -1126,6 +1120,13 @@ mod tests {
     /// A device of the Metal 3 path, or `None` on a machine without an adapter at the floor.
     fn metal3() -> Option<OpenedDevice> {
         adapter().map(|adapter| open(adapter.registry_id, &options(ApiPath::Metal3)).must())
+    }
+
+    /// The objects `let_go` counts kept, on this thread: exact while other tests count theirs.
+    fn kept_by(let_go: impl FnOnce()) -> u64 {
+        let before = KEPT_ON_THIS_THREAD.with(core::cell::Cell::get);
+        let_go();
+        KEPT_ON_THIS_THREAD.with(core::cell::Cell::get) - before
     }
 
     /// What a test's submission of one batch gives: the value it signals, and the batch's parts.
@@ -3467,9 +3468,7 @@ mod tests {
                         stopped
                     })
                 });
-                let kept_before = kept_on_this_thread();
-                drop(device);
-                let kept_by_the_device = kept_on_this_thread() - kept_before;
+                let kept_by_the_device = kept_by(|| drop(device));
                 if let Some(thread) = letting_go {
                     assert!(
                         thread.join().must(),
@@ -3478,13 +3477,9 @@ mod tests {
                 }
                 // The creator outlives its device and its service point: let go now, its heap
                 // is settled by the verdict of the destruction.
-                let kept_before = kept_on_this_thread();
-                drop(service);
-                let kept_by_the_service = kept_on_this_thread() - kept_before;
+                let kept_by_the_service = kept_by(|| drop(service));
                 let heap = creator.watch_heap();
-                let kept_before = kept_on_this_thread();
-                drop(creator);
-                let kept_by_the_creator = kept_on_this_thread() - kept_before;
+                let kept_by_the_creator = kept_by(|| drop(creator));
                 let held_past = u64::from(at_close == AtClose::HeldPastTheWait);
                 assert_eq!(
                     (kept_by_the_service, kept_by_the_creator),
@@ -3547,14 +3542,14 @@ mod tests {
             service,
         } = opened;
         drop((device, watcher));
-        let before = kept_on_this_thread();
-        drop(service);
         // The residency set, and the heap announced, not received.
-        assert_eq!(kept_on_this_thread() - before, 2);
+        assert_eq!(kept_by(|| drop(service)), 2);
         // The second step: sent into the way back kept, counted by the destruction only.
-        assert_eq!(creator.send_home(), 0);
-        drop(creator);
-        assert_eq!(kept_on_this_thread() - before, 2);
+        let sent = kept_by(|| {
+            assert_eq!(creator.send_home(), 0);
+            drop(creator);
+        });
+        assert_eq!(sent, 0);
         assert!(watched.load().is_some());
         held.setSignaledValue(1);
         // Nothing written says a queue retains the event it waits on: the event is kept.
