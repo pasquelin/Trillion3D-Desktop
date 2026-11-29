@@ -2450,7 +2450,7 @@ struct OtherDomains {
 impl OtherDomains {
     /// Their values before the facade gives any: the rule of the arena on the page read,
     /// the policy of the arenas in force, a clock of one nanosecond, no kind of host, no
-    /// period of the image (amendment 26 point 9), the default of `job.max_running`.
+    /// period of the image, the default of `job.max_running`.
     fn before_the_facade() -> Self {
         let arena = t3dd_alloc::settings::arena_policy_in_force();
         Self {
