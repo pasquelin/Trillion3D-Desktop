@@ -12,8 +12,9 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, Nanos, Rate, TrackId};
+use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, TrackClockSettings};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
@@ -21,13 +22,14 @@ use t3dd_frame::settings::{
     FrameLockstepSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
     FrameVariableStepSettings,
 };
+use t3dd_frame::track::TrackState;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
 
 use super::commands::project_write;
 use super::journal::lines_with;
 use super::service::{two_tracks_of, two_tracks_with};
-use super::trial::{TestSettings, add_served_track, service_graph};
+use super::trial::{SECOND, TestSettings, add_served_track, core, service_graph};
 use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{
@@ -348,8 +350,9 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
         let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         play(&mut rig, start, 0..3);
         // The track pauses, a slot of its ring published; the next image takes it and is held.
+        let now = rig.conductor.time();
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
-            let _ = sim.pause();
+            let _ = sim.pause(now);
         }
         let held = Lift::holding(&images.hold);
         let at = Nanos(start.0 + 3 * STEP_120);
@@ -447,12 +450,14 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
                 assert!(service.push(entry).is_ok());
             },
             None,
+            &[core(&SECOND)],
             |rig| service_opening_a_step(rig, &open),
         );
         let wanted = u32::try_from(wanted).unwrap_or(u32::MAX);
         // Paused: no lot of steps meets the step its lot of service leaves open.
+        let now = rig.conductor.time();
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = sim.pause();
+            let _ = sim.pause(now);
         }
         let limits = |rig: &Rig| {
             rig.conductor
@@ -487,5 +492,67 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         assert!(limits(&rig).is_some_and(|limits| limits.max_backlog_ticks == wanted));
         assert_eq!(backlog(&mut rig), wanted);
         assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+    });
+}
+
+/// The steps a track of nothing plays before it falls asleep, at most.
+const STEPS_TO_SLEEP: u64 = 8;
+
+#[test]
+fn a_clock_setting_change_wakes_the_track_first() {
+    within(|| {
+        // A value of the ring waits for the second track, a track of nothing that falls asleep.
+        let (mut rig, main, track) = two_tracks_with(
+            &SETS,
+            |service| {
+                let index = service.registry().decl_index();
+                let entry = project_write(
+                    index,
+                    "frame.sim.backlog_lots",
+                    SettingValue::Unsigned(4),
+                    1,
+                );
+                assert!(service.push(entry).is_ok());
+            },
+            None,
+            &[],
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let start = rig.conductor.time();
+        // Its speed set apart from what its copies say, as a host sets it, while awake.
+        let half = SimSpeed::new(0.5).unwrap_or_else(|| panic!("a speed of one half"));
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.clock.set_speed(half, start);
+        }
+        play(&mut rig, start, 0..STEPS_TO_SLEEP);
+        let state = |rig: &Rig| rig.conductor.tracks().get(track).map(|sim| sim.state);
+        assert!(matches!(state(&rig), Some(TrackState::Asleep { .. })));
+        let slept = rig.conductor.tracks().get(track).map(|sim| sim.clock);
+        // Much later, the lot of service of the main track hands the value that waits: the
+        // conductor follows the settings of the clock of the track, which set its speed back.
+        let later = Nanos(start.0 + 4 * STEPS_TO_SLEEP * STEP_120);
+        rig.ask_service(main);
+        rig.settle(later);
+        // Woken first, at the speed it slept with: its game time is the one it would have
+        // played awake, never behind and never past one step more.
+        assert_eq!(state(&rig), Some(TrackState::Awake));
+        assert_eq!(speed(&rig, track), Some(1.0));
+        let Some(slept) = slept else {
+            panic!("the clock of the track");
+        };
+        let due = (0..)
+            .map(TickIndex)
+            .take_while(|&tick| slept.due_at(tick) <= later)
+            .last()
+            .map_or(0, |tick| tick.0);
+        let next = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .map(|sim| sim.clock.next_tick().0);
+        assert!(
+            next.is_some_and(|next| next >= due && next <= due + 1),
+            "{next:?} {due}"
+        );
     });
 }

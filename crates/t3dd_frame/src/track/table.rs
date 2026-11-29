@@ -36,6 +36,8 @@ pub struct SimTrack {
     pub queue: DatedQueue,
     /// The group the track pauses and resumes with, if any; set by the table.
     group: Option<GroupId>,
+    /// The steps it skipped asleep, as if they were played, by every way out of its sleep.
+    slept: u64,
 }
 
 impl SimTrack {
@@ -52,6 +54,7 @@ impl SimTrack {
             clock: TrackClock::new(spec.rate, spec.step_mode, settings, now),
             queue: DatedQueue::new(),
             group: None,
+            slept: 0,
         }
     }
 
@@ -69,24 +72,46 @@ impl SimTrack {
         self.group
     }
 
-    /// Pauses the track at its next step, the first not begun; gives that step back. A
-    /// paused track plays no step and keeps its clock: its lots hold the boundary only.
-    pub fn pause(&mut self) -> TickIndex {
+    /// The steps the track skipped asleep, as if they were played (`frame.status`).
+    #[inline]
+    pub fn steps_slept(&self) -> u64 {
+        self.slept
+    }
+
+    /// The track left its sleep past `steps` steps it skipped.
+    #[inline]
+    pub(crate) fn count_slept(&mut self, steps: u64) {
+        self.slept = self.slept.saturating_add(steps);
+    }
+
+    /// Pauses the track at real instant `now`, at its next step, the first not begun; gives
+    /// that step back. A paused track plays no step and keeps its clock: its lots hold the
+    /// boundary only. An asleep track leaves its sleep first (`crate::idle`): the steps it
+    /// slept through before the pause, and in real time the step due at `now`, are skipped and
+    /// counted, so that it pauses at the step an awake track would pause at, the first whose
+    /// instant has not come.
+    pub fn pause(&mut self, now: Nanos) -> TickIndex {
+        if matches!(self.state, TrackState::Asleep { .. }) {
+            crate::idle::wake_to_pause(self, now);
+        }
         let at = self.clock.next_tick();
         self.state = TrackState::Paused { at };
         at
     }
 
-    /// The track runs again from real instant `now`, after a pause or a sleep without a
-    /// deadline: its next step is due at once, and no burst of the steps the pause covered
-    /// follows (CL-7). A track already awake is left as it is: its steps keep the time
-    /// they are due at.
+    /// The track runs again from real instant `now`, after a pause: its next step is due at
+    /// once, and no burst of the steps the pause covered follows (CL-7). An asleep track leaves
+    /// its sleep as a wake does (`crate::idle`): its game keeps its time. A track already awake
+    /// is left as it is: its steps keep the time they are due at.
     pub fn resume(&mut self, now: Nanos) {
-        if self.state == TrackState::Awake {
-            return;
+        match self.state {
+            TrackState::Awake => {}
+            TrackState::Asleep { .. } => crate::idle::wake_track(self, now),
+            TrackState::Paused { .. } => {
+                self.state = TrackState::Awake;
+                self.clock.re_anchor(now);
+            }
         }
-        self.state = TrackState::Awake;
-        self.clock.re_anchor(now);
     }
 
     /// Plans the next lot of an awake track at real instant `now`, with `pending` steps

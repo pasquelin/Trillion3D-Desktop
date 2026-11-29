@@ -83,7 +83,11 @@ impl ExclusiveTask for BoundaryNode {
         // The budget and the bounds follow the copies of their settings, then step (a): the
         // commands of the systems take the first ranks of the boundary.
         let opens_step = lot.plan.ticks > 0;
+        // Whether this boundary plays a command, which keeps the track awake at the end of the
+        // step: those the systems sent, then those of the surfaces.
+        let mut played = false;
         if let Some(on) = &self.commands {
+            played = lot.world.sent_commands_pending();
             lot.boundary
                 .follow_settings(&lot.world, &on.reader, lot.plan.anchor.rate, opens_step);
             lot.boundary
@@ -109,11 +113,13 @@ impl ExclusiveTask for BoundaryNode {
             if report.global > 0 {
                 lot.wants_service = true;
             }
+            played = played || report.applied > 0 || report.play_applied > 0;
             // The end of the budget of this boundary, for the reads node 2 plays.
             if let Some(keys) = self.reads {
                 lot.boundary.hand_deadline(&mut lot.world, keys, &report);
             }
         }
+        lot.boundary.note_played(played);
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
         // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
         // a full one is a fault, never a version put off in silence. A version applied here

@@ -185,8 +185,10 @@ fn sent_commands_keep_key_order() -> Outcome {
     let registry = registry()?;
     let mut sink = sink(&registry)?;
     let (mut world, writers) = scored()?;
+    assert!(!world.sent_commands_pending(), "nothing sent yet");
     send_digits(&mut world, writers)?;
     world.write_queued_now()?;
+    assert!(world.sent_commands_pending());
     // Applied, the commands wait for the boundary: the writers cannot start another round.
     assert_eq!(world.resource::<Score>()?.points, 0);
     assert_eq!(world.begin_writes(writers[0], 1), Err(EcsError::Busy));
@@ -194,6 +196,7 @@ fn sent_commands_keep_key_order() -> Outcome {
     // System 3: block 0, rows 3 then 9; block 1. Then system 5.
     assert_eq!(world.resource::<Score>()?.points, 12_478);
     assert_eq!((sink.done, sink.failed), (5, 0));
+    assert!(!world.sent_commands_pending(), "run, none waits");
     // Run once.
     world.drain_sent_commands(&mut sink)?;
     assert_eq!(world.resource::<Score>()?.points, 12_478);

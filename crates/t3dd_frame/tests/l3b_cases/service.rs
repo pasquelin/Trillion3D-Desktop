@@ -13,6 +13,7 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_frame::step::StepSystem;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
 use t3dd_settings::{
@@ -59,16 +60,18 @@ pub(crate) fn two_tracks_of(
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, TrackId, TrackId) {
-    two_tracks_with(sets, prepare, fanout, |rig| {
+    two_tracks_with(sets, prepare, fanout, &[core(&SECOND)], |rig| {
         service_graph(rig, ServiceTemplate::track())
     })
 }
 
-/// `two_tracks_of`, the graph of service of the second track the one `other` makes.
+/// `two_tracks_of`, the systems of the steps of the second track `systems`, its graph of
+/// service the one `other` makes.
 pub(crate) fn two_tracks_with(
     sets: &[(&'static str, &'static SettingSetDecl)],
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
+    systems: &[StepSystem],
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
@@ -77,7 +80,7 @@ pub(crate) fn two_tracks_with(
     let service = service_graph(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
     let service = other(&rig);
-    let (other, _) = add_served_track(&mut rig, "l3b.other", &[core(&SECOND)], false, service);
+    let (other, _) = add_served_track(&mut rig, "l3b.other", systems, false, service);
     let tracks = [(main, "main"), (other, "other")];
     serve_settings(&mut rig, &registry, &tracks, sets, prepare, fanout);
     (rig, main, other)
@@ -243,8 +246,9 @@ fn setting_due_opens_the_pass_on_time() {
         );
         // Paused, the tracks play no step: the main track is home at every cycle.
         for track in [main, other] {
+            let now = rig.conductor.time();
             if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-                let _ = sim.pause();
+                let _ = sim.pause(now);
             }
         }
         serve_now(&mut rig, main);
@@ -412,8 +416,9 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         // A change made during a pause: the lot of no step that applies it marks the budget,
         // and the next lot of service reads it again.
         let played = rig.conductor.track_steps(main);
+        let now = rig.conductor.time();
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(main) {
-            let _ = sim.pause();
+            let _ = sim.pause(now);
         }
         if let Some(service) = rig
             .conductor

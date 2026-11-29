@@ -1,7 +1,8 @@
 //! The plan B (docs/design/commandes.md §3.12.2, amendments 26 to 30): a minimal server of
 //! ours, JSON-RPC 2.0 over standard input and output and over HTTP, with only what the
-//! revision `2026-07-28` asks of a server of tools (and the handshake of `2025-11-25`). It
-//! shares everything else with the server on `rmcp`: the pages, the tools, the results.
+//! revision `2026-07-28` asks of a server of tools and of resources (and the handshake of
+//! `2025-11-25`). It shares everything else with the server on `rmcp`: the pages, the tools,
+//! the resources and their subscriptions, the results.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
@@ -11,29 +12,33 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use serde_json::{Value, json};
 
 use crate::host::McpHost;
+use crate::pages::Page;
 use crate::places::{Place, Places};
 use crate::server::{
-    Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL,
-    METHOD_NOT_FOUND, McpServer, PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, answer,
-    answer_error, cancel_job, list_body, list_head, progress_notification, request_revision,
-    served, zero_waits,
+    Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND,
+    McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RpcError, answer, answer_error,
+    cancel_job, list_head, list_tail, progress_notification, request_revision, served, watch,
+    zero_waits,
+};
+use crate::subscriptions::{
+    RESOURCES_LIST_CHANGED, TOOLS_LIST_CHANGED, WatchPace, WatchRead, list_changed_line,
 };
 
-/// One message the server writes: bytes already made, or the answer of `tools/list` whose
-/// page is written as it was serialized.
+/// One message the server writes: bytes already made, or the answer of a list whose page is
+/// written as it was serialized.
 pub(crate) enum Line {
     /// A message whole.
     Bytes(Vec<u8>),
-    /// The answer of `tools/list`: its head, its page, its tail.
+    /// The answer of a list (`tools/list`, `resources/list`): its head, its page, its tail.
     List {
         head: Vec<u8>,
-        page: Arc<[u8]>,
+        page: Page,
         latest: bool,
     },
 }
 
 /// Fixed (structure): the pieces a message is written in: the head, the page and the tail of the
-/// answer of `tools/list`; a message whole is the first, the other two empty.
+/// answer of a list; a message whole is the first, the other two empty.
 const MESSAGE_PARTS: usize = 3;
 
 impl Line {
@@ -42,7 +47,7 @@ impl Line {
     pub(crate) fn parts(&self) -> [&[u8]; MESSAGE_PARTS] {
         match self {
             Self::Bytes(bytes) => [bytes, &[], &[]],
-            Self::List { head, page, latest } => [head, list_body(page, *latest), LIST_TAIL],
+            Self::List { head, page, latest } => [head, page.body(*latest), list_tail(*latest)],
         }
     }
 
@@ -59,11 +64,11 @@ impl Line {
         match self {
             Self::Bytes(bytes) => bytes,
             Self::List { head, page, latest } => {
-                let body = list_body(&page, latest);
+                let (body, tail) = (page.body(latest), list_tail(latest));
                 let mut bytes = head;
-                bytes.reserve(body.len() + LIST_TAIL.len());
+                bytes.reserve(body.len() + tail.len());
                 bytes.extend_from_slice(body);
-                bytes.extend_from_slice(LIST_TAIL);
+                bytes.extend_from_slice(tail);
                 bytes
             }
         }
@@ -147,48 +152,71 @@ pub(crate) fn too_long() -> Line {
 
 /// What one message leaves to the loop that read it, beyond the lines it writes now.
 pub(crate) enum Work {
-    /// A call of a tool, to serve out of the loop.
+    /// A call of the host (a tool, a resource read, the first read of a subscription), to
+    /// serve out of the loop.
     Call(Box<PreparedCall>),
     /// A request the client cancelled.
     Cancelled(Value),
 }
 
-/// The answer of `tools/list` to `id`, and the notification of a changed list before it;
-/// `refreshed` is what reading the catalogue again gave.
+/// The notifications that a list changed, on the connection, before the answer of a request of
+/// the revision `latest` (amendment 37 point 3): at `2025-11-25`, that of the tools and that of
+/// the resources; at `2026-07-28`, none: a notification goes only on a stream that asked it.
+pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line>) {
+    if latest {
+        return;
+    }
+    if changed.tools {
+        lines.push(Line::Bytes(list_changed_line(TOOLS_LIST_CHANGED)));
+    }
+    if changed.resources {
+        lines.push(Line::Bytes(list_changed_line(RESOURCES_LIST_CHANGED)));
+    }
+}
+
+/// The answer of `tools/list` to `id`, and the notifications of a changed list before it, even
+/// before a refusal of the request (a revision it does not serve, a cursor of a list before):
+/// what it took is never lost. `refreshed` is what reading the catalogue again gave.
 pub(crate) fn tools_list(
     server: &McpServer,
     id: &Value,
     params: &Value,
-    refreshed: Result<bool, RpcError>,
+    refreshed: Result<Changed, RpcError>,
     lines: &mut Vec<Line>,
 ) {
-    let page = request_revision(params).and_then(|latest| {
-        if refreshed? {
-            lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
-        }
+    let latest = request_revision(params);
+    let page = refreshed.and_then(|changed| {
+        changed_lines(changed, matches!(latest, Ok(true)), lines);
+        let latest = latest?;
         let cursor = params["cursor"].as_str();
         Ok((server.tools_page(cursor)?, latest))
     });
     lines.push(match page {
-        Ok((page, latest)) => Line::List {
-            head: list_head(id, latest),
-            page,
-            latest,
-        },
+        Ok((page, latest)) => listed(id, page, latest),
         Err(error) => Line::Bytes(answer_error(id, &error)),
     });
 }
 
+/// The answer to `id` of a page of a list, to a request of the revision `latest`: its head, the
+/// page as it was serialized, its tail.
+fn listed(id: &Value, page: Page, latest: bool) -> Line {
+    Line::List {
+        head: list_head(id, latest),
+        page,
+        latest,
+    }
+}
+
 /// The messages of the outcome of a call to `id`: the notification of progress, then the
-/// answer.
+/// answer; or the first message of a stream.
 fn outcome_lines(
     id: &Value,
-    outcome: Result<ToolOutcome, RpcError>,
+    outcome: Result<Outcome, RpcError>,
     latest: bool,
     lines: &mut Vec<Line>,
 ) {
     match outcome {
-        Ok(ToolOutcome::Answer(tool)) => {
+        Ok(Outcome::Answer(tool)) => {
             lines.extend(progress_notification(&tool).map(Line::Bytes));
             let mut result = tool.into_result();
             if latest {
@@ -196,23 +224,24 @@ fn outcome_lines(
             }
             lines.push(Line::Bytes(answer(id, &result)));
         }
-        Ok(ToolOutcome::InputRequired(result)) => lines.push(Line::Bytes(answer(id, &result))),
+        Ok(Outcome::InputRequired(result) | Outcome::Result(result)) => {
+            lines.push(Line::Bytes(answer(id, &result)));
+        }
+        Ok(Outcome::Notice(notice)) => lines.push(Line::Bytes(notice)),
+        Ok(Outcome::Page(page)) => lines.push(listed(id, page, latest)),
         Err(error) => lines.push(Line::Bytes(answer_error(id, &error))),
     }
 }
 
-/// `tools/call` to `id`: the notification of a changed list now, the call left for the loop
-/// to serve out of it. A catalogue the host gives unreadable does not stop a call.
-fn tools_call(
+/// The call `call` of the request `id`, when it was prepared: put among the calls in flight, and
+/// left for the loop to serve out of it; its refusal written now otherwise.
+fn to_serve(
     server: &mut McpServer,
     id: &Value,
-    params: &Value,
+    call: Result<PreparedCall, RpcError>,
     lines: &mut Vec<Line>,
 ) -> Option<Work> {
-    if server.refresh().unwrap_or(false) {
-        lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
-    }
-    match server.prepare(id, params) {
+    match call {
         Ok(mut call) => {
             server.begin(&mut call);
             Some(Work::Call(Box::new(call)))
@@ -224,14 +253,112 @@ fn tools_call(
     }
 }
 
-/// What the server writes now for one message, and what it leaves to its loop.
+/// `tools/call` to `id`: the notification of a changed list now, the call left for the loop
+/// to serve out of it. A catalogue the host gives unreadable does not stop a call.
+fn tools_call(
+    server: &mut McpServer,
+    id: &Value,
+    params: &Value,
+    lines: &mut Vec<Line>,
+) -> Option<Work> {
+    let changed = server.refresh().unwrap_or_default();
+    // The revision read only when there is a change to tell.
+    if changed != Changed::default() {
+        changed_lines(changed, request_revision(params).unwrap_or_default(), lines);
+    }
+    let call = server.prepare(id, params);
+    to_serve(server, id, call, lines)
+}
+
+/// The methods of the resources that read them: served over any transport.
+const READ_METHODS: &[&str] = &[
+    "resources/list",
+    "resources/templates/list",
+    "resources/read",
+];
+
+/// The methods that open or end a subscription: served over a transport that streams alone.
+const STREAM_METHODS: &[&str] = &[
+    "subscriptions/listen",
+    "resources/subscribe",
+    "resources/unsubscribe",
+];
+
+/// Whether `method` is one of the resources and of their subscriptions (amendment 32 point 18):
+/// served by [`resources`] on both servers, the server on `rmcp` handing them there.
+pub(crate) fn of_resources(method: &str) -> bool {
+    READ_METHODS.contains(&method) || STREAM_METHODS.contains(&method)
+}
+
+/// The request `id` of `method`, one of [`of_resources`], over a transport that `streams`
+/// or not (HTTP), the catalogue read again as `refreshed` says: what the server writes now, and
+/// what it leaves to its loop (a call of the host). The notifications of a changed list come
+/// first; a catalogue the host gives unreadable stops a list alone.
+pub(crate) fn resources(
+    server: &mut McpServer,
+    id: &Value,
+    method: &str,
+    params: &Value,
+    refreshed: Result<Changed, RpcError>,
+    streams: bool,
+    lines: &mut Vec<Line>,
+) -> Option<Work> {
+    let latest = request_revision(params).unwrap_or_default();
+    let changed = match refreshed {
+        Ok(changed) => changed,
+        Err(error) if method == "resources/list" => {
+            lines.push(Line::Bytes(answer_error(id, &error)));
+            return None;
+        }
+        Err(_) => Changed::default(),
+    };
+    changed_lines(changed, latest, lines);
+    if !streams && STREAM_METHODS.contains(&method) {
+        let error = RpcError::new(
+            METHOD_NOT_FOUND,
+            format!(
+                "{method} needs a stream, which this server serves over standard input and \
+                 output alone"
+            ),
+        );
+        lines.push(Line::Bytes(answer_error(id, &error)));
+        return None;
+    }
+    let opened = match method {
+        "resources/list" => server.prepare_resources_list(id, params),
+        "resources/read" => server
+            .prepare_read(id, params)
+            .map(|call| Opened::Read(Box::new(call))),
+        "subscriptions/listen" => server.prepare_listen(id, params),
+        "resources/subscribe" => server.prepare_subscribe(id, params),
+        "resources/unsubscribe" => server
+            .unsubscribe(params)
+            .map(|result| Opened::Now(Outcome::Result(result))),
+        _ => request_revision(params)
+            .map(|latest| Opened::Now(Outcome::Result(server.resource_templates(latest)))),
+    };
+    match opened {
+        Ok(Opened::Read(call)) => to_serve(server, id, Ok(*call), lines),
+        Ok(Opened::Now(outcome)) => {
+            outcome_lines(id, Ok(outcome), latest, lines);
+            None
+        }
+        Err(error) => {
+            lines.push(Line::Bytes(answer_error(id, &error)));
+            None
+        }
+    }
+}
+
+/// What the server writes now for one message read over standard input and output, and what it
+/// leaves to its loop.
 pub(crate) fn handle(
     server: &mut McpServer,
     message: &[u8],
     lines: &mut Vec<Line>,
 ) -> Option<Work> {
     match serde_json::from_slice::<Value>(message) {
-        Ok(request) => handle_request(server, &request, lines),
+        Ok(request) => handle_request(server, &request, true, lines),
         Err(error) => {
             lines.push(not_json(&error));
             None
@@ -267,9 +394,15 @@ pub(crate) fn refusal(message: &[u8]) -> Option<Line> {
     }
 }
 
-/// What the server writes now for one message already read as JSON, and what it leaves to
-/// its loop: nothing written for a notification.
-fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>) -> Option<Work> {
+/// What the server writes now for one message already read as JSON, over a transport that
+/// `streams` or not (HTTP), and what it leaves to its loop: nothing written for a
+/// notification.
+fn handle_request(
+    server: &mut McpServer,
+    request: &Value,
+    streams: bool,
+    lines: &mut Vec<Line>,
+) -> Option<Work> {
     let Some(method) = request["method"].as_str() else {
         lines.push(no_method(&request["id"]));
         return None;
@@ -289,10 +422,11 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
     match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or_default();
-            lines.push(Line::Bytes(answer(id, &McpServer::initialize(requested))));
+            let result = McpServer::initialize(requested, streams);
+            lines.push(Line::Bytes(answer(id, &result)));
         }
         "server/discover" => {
-            let discovered = request_revision(params).map(|_| server.discover());
+            let discovered = request_revision(params).map(|_| server.discover(streams));
             lines.push(Line::Bytes(match discovered {
                 Ok(result) => answer(id, &result),
                 Err(error) => answer_error(id, &error),
@@ -304,6 +438,10 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
             tools_list(server, id, params, refreshed, lines);
         }
         "tools/call" => return tools_call(server, id, params, lines),
+        method if of_resources(method) => {
+            let refreshed = server.refresh();
+            return resources(server, id, method, params, refreshed, streams, lines);
+        }
         _ => {
             let error = RpcError::new(
                 METHOD_NOT_FOUND,
@@ -315,9 +453,9 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
     None
 }
 
-/// The messages of how a call ended, for the loop of the plan B: its answer; for a call its
-/// client cancelled, nothing written, and the job it launched given to the group to cancel.
-fn ended(
+/// The messages of how a call ended, for the loop of either server: its answer; for a call its
+/// client cancelled, nothing written, and the job it launched given to cancel.
+pub(crate) fn ended(
     server: &mut McpServer,
     call: &PreparedCall,
     answered: Option<Vec<u8>>,
@@ -366,6 +504,8 @@ impl ServeThreads for StdThreads {
 const READER_THREAD: &str = "t3dd-mcp-input";
 /// The name of a thread of the group of calls of [`serve_lines_on`].
 const CALL_THREAD: &str = "t3dd-mcp-call";
+/// The name of the thread that watches the events of the subscriptions of [`serve_lines_on`].
+const WATCH_THREAD: &str = "t3dd-mcp-watch";
 
 /// What reaches the loop of [`serve_lines_on`].
 enum Event {
@@ -380,8 +520,89 @@ enum Event {
     /// The envelope of a call served out of the loop, or `None` when its call failed or did not
     /// happen.
     Called(Box<PreparedCall>, Option<Vec<u8>>),
+    /// What the host answered to a read that watches the events, or `None` when it failed.
+    Watched(Box<WatchRead>, Option<Vec<u8>>),
     /// A thread the server started has ended: the last thing it sends.
     Gone,
+}
+
+/// The thread that makes the reads that watch the events of the subscriptions, one at a time,
+/// as the loop gives them, each in its time (`pace`): started at the first, on the threads the
+/// caller gives; a connection that subscribes to nothing starts none.
+struct Watcher<'a> {
+    threads: &'a dyn ServeThreads,
+    host: Arc<dyn McpHost>,
+    events: mpsc::Sender<Event>,
+    /// When a read may start, shared with the thread: the loop wakes it, and stops it.
+    pace: Arc<WatchPace>,
+    /// Where the reads go, once the thread started.
+    reads: Option<mpsc::Sender<WatchRead>>,
+    /// The thread did not start: the error, the first time, and no read is made.
+    failed: bool,
+}
+
+impl Watcher<'_> {
+    /// Whether its thread started: one more the server waits for.
+    fn started(&self) -> bool {
+        self.reads.is_some()
+    }
+
+    /// The topics watched changed: a read waiting for its period goes now.
+    fn wake(&self) {
+        self.pace.wake();
+    }
+
+    /// The input ended: a read waiting for its period goes without calling the host.
+    fn stop(&self) {
+        self.pace.stop();
+    }
+
+    /// Gives `read` to the thread, started at the first read. A thread that does not start
+    /// gives the read back, with its error the first time.
+    fn give(&mut self, read: WatchRead) -> Result<(), (WatchRead, Option<io::Error>)> {
+        if self.failed {
+            return Err((read, None));
+        }
+        if self.reads.is_none() {
+            let (reads, queue) = mpsc::channel::<WatchRead>();
+            let host = Arc::clone(&self.host);
+            let events = self.events.clone();
+            let pace = Arc::clone(&self.pace);
+            let spawned = self.threads.spawn(
+                WATCH_THREAD,
+                Box::new(move || {
+                    // Made on the thread: a thread that never started says nothing.
+                    let leaving = Leaving(events);
+                    for read in queue {
+                        let answered = watch(host.as_ref(), &pace, &read);
+                        if leaving
+                            .0
+                            .send(Event::Watched(Box::new(read), answered))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    drop(host);
+                    drop(pace);
+                    drop(leaving);
+                }),
+            );
+            if let Err(error) = spawned {
+                self.failed = true;
+                return Err((read, Some(error)));
+            }
+            self.reads = Some(reads);
+        }
+        // The thread holds the other end as long as the loop gives it reads; should it be gone,
+        // the read comes back, as for a thread that never started.
+        match &self.reads {
+            Some(reads) => reads
+                .send(read)
+                .map_err(|std::sync::mpsc::SendError(read)| (read, None)),
+            None => Err((read, None)),
+        }
+    }
 }
 
 /// Sends [`Event::Gone`] when dropped: the last act of a thread of the server, whether its body
@@ -442,7 +663,7 @@ fn serve_tasks(
 
 /// The group of threads of the plan B: at most `mcp.concurrent_calls` calls with a place, and
 /// one thread more for what holds none (a call whose waits were made waits of 0, a
-/// cancellation), so that it never waits behind a long wait (`McpSettings::call_threads`). Its
+/// cancellation), so that it never waits behind a long wait (`McpSettings::group_threads`). Its
 /// threads start as the tasks come, on the threads the caller gives: a connection that calls
 /// nothing starts none.
 struct Group<'a> {
@@ -574,6 +795,12 @@ pub fn serve_lines(
 /// call cancelled before its place never reaches the host. Only answers and notifications are
 /// written, never a request of the server (a confirmation is asked by a result).
 ///
+/// The resources and their subscriptions are served alike (amendment 32 point 18): a read of
+/// the host (a resource, the topics listed, the first read of a subscription) goes to the group,
+/// and one thread more, started at the first subscription, makes the read that watches the
+/// events of every open subscription; the end of the input answers each open stream, its end
+/// (`complete`), once its acknowledgment is written, and waits for that read to end.
+///
 /// It returns once every thread it started has ended, each counted by the last event it sends:
 /// none is left running. A thread that does not start is an error of input and output, returned
 /// at the end of the input (the reading thread is not interrupted without `unsafe`). Meanwhile
@@ -593,7 +820,7 @@ pub fn serve_lines_on(
     threads: &dyn ServeThreads,
 ) -> io::Result<()> {
     let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
-    let most = server.settings().call_threads();
+    let most = server.settings().group_threads();
     let places = server.places();
     let (events, received) = mpsc::channel();
     let reading = events.clone();
@@ -613,17 +840,32 @@ pub fn serve_lines_on(
         host: server.host(),
         tasks,
         queue: Arc::new(Mutex::new(queue)),
-        events,
+        events: events.clone(),
         busy: Arc::default(),
         started: 0,
         most,
     };
+    let mut watcher = Watcher {
+        threads,
+        host: server.host(),
+        events,
+        pace: Arc::default(),
+        reads: None,
+        failed: false,
+    };
     let mut gone = 0;
-    let looped = serve_loop(server, &received, output, &places, &mut group, &mut gone);
-    // The group stops when its queue closes; then every thread started, the reader and the
-    // group, is waited for, each by the last event it sends.
-    let started = group.started + 1;
+    let mut running = Threads {
+        group: &mut group,
+        watcher: &mut watcher,
+        gone: &mut gone,
+    };
+    let looped = serve_loop(server, &received, output, &places, &mut running);
+    // The group stops when its queue closes, the watcher when its reads do; then every thread
+    // started, the reader, the group and the watcher, is waited for, each by the last event it
+    // sends.
+    let started = group.started + 1 + usize::from(watcher.started());
     drop(group);
+    drop(watcher);
     while gone < started {
         match received.recv() {
             Ok(Event::Gone) => gone += 1,
@@ -635,23 +877,33 @@ pub fn serve_lines_on(
     looped
 }
 
-/// The reading loop of [`serve_lines_on`]: until the input ended and no call is in flight, or an
-/// error of input or output. `gone` counts the threads that ended meanwhile. Once a thread does
-/// not start, the loop takes no call more and serves the rest until the end of its input, then
-/// returns that error.
+/// The threads of [`serve_loop`]: the group of the calls, the watcher of the events, and the
+/// count of those that ended meanwhile.
+struct Threads<'a, 'b> {
+    group: &'a mut Group<'b>,
+    watcher: &'a mut Watcher<'b>,
+    gone: &'a mut usize,
+}
+
+/// The reading loop of [`serve_lines_on`]: until the input ended, no call is in flight and no
+/// read watches the events, or an error of input or output. Once a thread of the group does not
+/// start, the loop takes no call more and serves the rest until the end of its input, then
+/// returns that error; once the watcher does not start, no subscription is told anything, and
+/// that error is returned at the end of the input.
 fn serve_loop(
     server: &mut McpServer,
     received: &mpsc::Receiver<Event>,
     output: &mut dyn Write,
     places: &Arc<Places>,
-    group: &mut Group<'_>,
-    gone: &mut usize,
+    threads: &mut Threads<'_, '_>,
 ) -> io::Result<()> {
     let mut waiting = VecDeque::new();
     let mut lines = Vec::new();
+    let mut notices = Vec::new();
     let mut ended_input = false;
     let mut stopped: Option<io::Error> = None;
-    while !(ended_input && server.calls_in_flight() == 0) {
+    let mut unwatched: Option<io::Error> = None;
+    while !(ended_input && server.calls_in_flight() == 0 && !server.watching()) {
         let Ok(event) = received.recv() else {
             break;
         };
@@ -665,23 +917,33 @@ fn serve_loop(
                 Some(Work::Call(call)) => waiting.push_back(call),
                 Some(Work::Cancelled(id)) => {
                     if let Some(job) = server.cancel(&id) {
-                        refused = group.give(Task::Cancel(job)).err();
+                        refused = threads.group.give(Task::Cancel(job)).err();
                     }
                 }
                 None => {}
             },
             Event::Called(call, answered) => {
                 if let Some(job) = ended(server, &call, answered, &mut lines) {
-                    refused = group.give(Task::Cancel(job)).err();
+                    refused = threads.group.give(Task::Cancel(job)).err();
                 }
+                // Its answer goes before anything its subscriptions are told.
+                if let Some(number) = call.opened() {
+                    server.answered(number);
+                }
+            }
+            Event::Watched(read, answered) => {
+                // The read taken first, then a catalogue the host froze again meanwhile, which
+                // tells the streams that asked it: the order of the server on `rmcp`.
+                server.watched(&read, answered.as_deref(), &mut notices);
+                let _unreadable = server.keep_fresh();
             }
             Event::TooLong => lines.push(too_long()),
             Event::End => ended_input = true,
             Event::Unreadable(error) => return Err(error),
-            Event::Gone => *gone += 1,
+            Event::Gone => *threads.gone += 1,
         }
         if stopped.is_none() && refused.is_none() {
-            refused = dispatch(server, places, &mut waiting, group).err();
+            refused = dispatch(server, places, &mut waiting, threads.group).err();
         }
         if let Some(Refused { error, task }) = refused {
             // No call more is taken: the call that needed the thread, and those waiting for a
@@ -689,20 +951,41 @@ fn serve_loop(
             // since a job comes of a call one of them served.
             match task {
                 Task::Call(call, _place) => stopped_call(server, &call, &mut lines),
-                cancel @ Task::Cancel(_) => group.queue(cancel),
+                cancel @ Task::Cancel(_) => threads.group.queue(cancel),
             }
             for call in waiting.drain(..) {
                 stopped_call(server, &call, &mut lines);
             }
             stopped.get_or_insert(error);
         }
+        if ended_input {
+            // Each stream is answered, its end, once its acknowledgment is written (a stream
+            // opened as the input ended too); nothing of a subscription is kept, and a read
+            // waiting for its period goes without calling the host.
+            server.close_subscriptions(&mut notices);
+            threads.watcher.stop();
+        }
+        if server.take_woken() {
+            threads.watcher.wake();
+        }
+        if let Some(read) = server.next_watch()
+            && let Err((read, error)) = threads.watcher.give(read)
+        {
+            server.watched(&read, None, &mut notices);
+            unwatched = unwatched.or(error);
+        }
+        // The acknowledgment of a stream opened at once is among `lines`, written before the
+        // notices of this turn.
+        server.handed_now();
+        server.take_notices(&mut notices);
+        lines.extend(notices.drain(..).map(Line::Bytes));
         for line in lines.drain(..) {
             line.write_to(output)?;
             output.write_all(b"\n")?;
         }
         output.flush()?;
     }
-    stopped.map_or(Ok(()), Err)
+    stopped.or(unwatched).map_or(Ok(()), Err)
 }
 
 /// Ends `call`, never served, as the server takes no call more: its answer says so, unless its
@@ -838,7 +1121,9 @@ fn empty_reply(status: u16) -> HttpReply {
 /// before the answer (progress, a changed list) is not sent, and the new list is taken as seen:
 /// a client of HTTP has no session to be told in, and reads the freshness of its list
 /// (`ttlMs`). A call takes one of the places of `mcp.concurrent_calls`, or waits for one in
-/// [`HttpCall::call_host`]; past them, a call that waits goes with no wait.
+/// [`HttpCall::call_host`]; past them, a call that waits goes with no wait. The resources are
+/// listed and read as calls are; a subscription, which needs a stream, is refused (`-32601`),
+/// and the capabilities of the server over HTTP say none.
 pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpStep {
     if exchange.method != "POST" {
         return HttpStep::Answered(empty_reply(HTTP_METHOD_NOT_ALLOWED));
@@ -855,7 +1140,11 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpS
         }
     };
     let method = request["method"].as_str();
-    let name = request["params"]["name"].as_str();
+    // `Mcp-Name` names the tool of a call, the resource of a read.
+    let name = match method {
+        Some("resources/read") => request["params"]["uri"].as_str(),
+        _ => request["params"]["name"].as_str(),
+    };
     let mismatch = exchange
         .mcp_method
         .is_some_and(|header| Some(header) != method)
@@ -871,7 +1160,7 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpS
         ));
     }
     let mut lines = Vec::new();
-    match handle_request(server, &request, &mut lines) {
+    match handle_request(server, &request, false, &mut lines) {
         Some(Work::Call(mut call)) => {
             let places = server.places();
             let (place, wait_on) = match places.try_take() {

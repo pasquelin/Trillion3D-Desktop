@@ -1,129 +1,37 @@
 //! The deferred changes in a graph of the scheduler (docs/design/ecs.md §3.8): systems whose
 //! tasks write in the lanes of their participants, then the three nodes of a point of
 //! application. The same script gives the same world for any count of workers (zero
-//! included), any cutting, any size of chunk and any order of the tasks.
+//! included), any cutting, any size of chunk and any order of the tasks. The scheduler, its
+//! lots and the nodes that open and close a step are those of the bench of a step, written
+//! once (`tests/common/runner.rs`).
 
 use core::any::Any;
-use core::num::NonZeroUsize;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
-use core::time::Duration;
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
 
-use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
-use t3dd_collections::{BoundedQueue, ContentHash};
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
 use t3dd_ecs::{
     ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare, World,
     WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BindError, CompletionPort, CoreOccupancy, ExclusiveOutcome,
-    ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeRank, NodeSpec, PlanInput,
-    PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
-    VersionBase, WorkPlan,
+    BindError, ExclusiveOutcome, FrameTask, GraphSpec, NodeKind, NodeRank, NodeSpec, PlanInput,
+    RunInput, RunOutcome, TaskContext, TaskFault, WorkPlan,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
 use crate::support::{CHUNK_SIZES, Outcome, layout};
+use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back};
 
-/// The bound of time of a lot.
-const LIMIT: Duration = Duration::from_secs(120);
-
-/// The pause of the test thread when it finds nothing to run while a lot goes on: it leaves
-/// its core to the workers instead of turning empty.
-const IDLE_PAUSE: Duration = Duration::from_micros(50);
-
-/// The module of the nodes of the tests.
-const MODULE: ModuleName = ModuleName("test");
-
-/// A machine of `cores` cores of one level, given rather than read.
-fn one_level(cores: u16) -> Result<CpuTopology, Box<dyn std::error::Error>> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    Ok(CpuTopology::from_description(&description)?)
-}
-
-/// The settings of a scheduler of `workers` workers of frame (zero: the calling thread does
-/// everything), the probe off, small stacks so that 64 workers fit, the order of the tasks
-/// ready together mixed by `seed`.
-fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
-    config.frame_workers = t3dd_tasks::Count::Set(workers);
-    // Zero workers: no worker of service either, the calling thread does everything.
-    config.service_workers = t3dd_tasks::Count::Set(u32::from(workers > 0));
-    config.max_participants = t3dd_tasks::Count::Set(workers + 2);
-    config.stack_bytes_frame = 256 << 10;
-    config.stack_bytes_service = 256 << 10;
-    config.arena_initial_bytes = Some(64 << 10);
-    config.graph.shuffle_seed = seed;
-    config
-}
-
-/// What a lot gave back.
-struct Back {
-    input: Box<dyn RunInput>,
-    report: RunReport,
-    outcome: RunOutcome,
-}
-
-/// A port of end that keeps what comes back.
-struct Keep {
-    back: BoundedQueue<Back>,
-}
-
-impl CompletionPort for Keep {
-    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
-        let _ = self.back.push(Back {
-            input,
-            report: *report,
-            outcome,
-        });
-    }
-}
-
-/// The fault of an error of the world.
-fn fault(error: EcsError) -> TaskFault {
-    TaskFault { code: error.code() }
-}
-
-/// The world of the input of a run.
-fn world_of(input: &mut dyn RunInput) -> Result<&mut World, TaskFault> {
-    input.as_any_mut().downcast_mut::<World>().ok_or(TaskFault {
-        code: t3dd_ecs::codes::NODE_INPUT_NOT_WORLD,
-    })
-}
-
-/// The world a lot gave back, read where it is.
-fn world_back(input: &mut dyn RunInput) -> Result<&mut World, &'static str> {
-    world_of(input).map_err(|_| "the world")
-}
-
-/// An exclusive node of a closure.
-struct Excl(Box<ExclRun>);
-
-/// What an exclusive node of a closure runs.
-type ExclRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
-    + Send
-    + Sync;
-
-impl ExclusiveTask for Excl {
-    fn run(
-        &self,
-        ctx: &TaskContext<'_>,
-        input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        (self.0)(ctx, input)
-    }
-}
+#[path = "../common/runner.rs"]
+#[expect(
+    dead_code,
+    reason = "the bench of a step is shared by the tests of the deferred changes, of the systems and of the placement; these build their graphs by hand and read only its scheduler, its lots, its machine and its nodes that open and close a step"
+)]
+mod runner;
 
 /// The node of a system that writes the script of each step in its lanes: one block per
 /// `shape.rows` items.
@@ -202,130 +110,12 @@ impl FrameTask for ScriptNode {
     }
 }
 
-/// A scheduler and the test thread attached to it as a participant, with its port of end.
-pub struct Runner {
-    scheduler: Scheduler,
-    me: AttachedThread,
-    port: PortId,
-    keep: Arc<Keep>,
-    /// Its workers of frame and the mix of the order of its tasks.
-    workers: u32,
-    seed: Option<u64>,
-}
-
-impl Runner {
-    /// A scheduler of `workers` workers of frame, the order of its tasks mixed by `seed`.
-    pub fn start(workers: u32, seed: Option<u64>) -> Result<Self, Box<dyn std::error::Error>> {
-        let scheduler = Scheduler::start(&config(workers, seed), &one_level(8)?)?;
-        let me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-        let keep = Arc::new(Keep {
-            back: BoundedQueue::new(NonZeroUsize::MIN.saturating_add(3)),
-        });
-        let port = scheduler.register_port(keep.clone())?;
-        Ok(Self {
-            scheduler,
-            me,
-            port,
-            keep,
-            workers,
-            seed,
-        })
-    }
-
-    /// The places of participants: the lanes a world needs.
-    pub fn lanes(&self) -> Result<u32, Box<dyn std::error::Error>> {
-        Ok(u32::try_from(self.scheduler.participant_slots())?)
-    }
-
-    /// Gives back the slot of a graph whose lots are over: the runner serves another world.
-    pub fn release(&self, slot: GraphSlot) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(self.scheduler.release_graph_slot(slot)?)
-    }
-
-    /// Compiles `spec`, binds it to the storage of `world`, and installs it in a new slot.
-    pub fn install(
-        &self,
-        spec: GraphSpec,
-        world: &World,
-    ) -> Result<GraphSlot, Box<dyn std::error::Error>> {
-        let slot = self.scheduler.reserve_graph_slot()?;
-        let compiled = self.scheduler.compile_graph(spec)?;
-        let mut binding = world.storage_binding()?;
-        let bound = match compiled.bind(&mut binding) {
-            Ok(bound) => bound,
-            Err(refused) => return Err(format!("not bound: {}", refused.node).into()),
-        };
-        drop(binding);
-        if let Err(refused) = self.scheduler.install_graph(slot, bound) {
-            return Err(format!("not installed: {}", refused.error).into());
-        }
-        Ok(slot)
-    }
-
-    /// Runs one lot of `slot` from the base of versions `base` with `input`, waited for from
-    /// the test thread, which takes part in it.
-    fn lot(
-        &mut self,
-        slot: GraphSlot,
-        base: u64,
-        input: Box<dyn RunInput>,
-    ) -> Result<Back, Box<dyn std::error::Error>> {
-        let ticket =
-            match self
-                .me
-                .run_graph_owned(slot, Band::Frame, VersionBase(base), input, self.port)
-            {
-                Ok(ticket) => ticket,
-                Err(refused) => {
-                    return Err(format!("the lot was refused: {}", refused.error).into());
-                }
-            };
-        let started = Instant::now();
-        // Pumped by slices, never a wait without end: a lot that hangs fails the test with its
-        // message within the bound.
-        while self.me.is_done(ticket).is_none() {
-            let pumped = self.me.pump(NanoDuration(1_000_000));
-            if started.elapsed() > LIMIT {
-                return Err("the lot never ended".into());
-            }
-            if pumped.idle {
-                std::thread::sleep(IDLE_PAUSE);
-            }
-        }
-        loop {
-            if let Some(back) = self.keep.back.pop() {
-                return Ok(back);
-            }
-            let pumped = self.me.pump(NanoDuration(10_000));
-            if started.elapsed() > LIMIT {
-                return Err("the port never received the lot".into());
-            }
-            if pumped.idle {
-                std::thread::sleep(IDLE_PAUSE);
-            }
-        }
-    }
-}
-
 /// The node that opens the step: its versions run from its own to the node `last`, the one
 /// that closes it; the rank of the step taken from `played`.
 fn open_node(last: u32, step: Arc<AtomicU64>, played: Arc<AtomicU64>) -> NodeSpec {
-    NodeSpec::new(
-        "test.open",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(move |ctx, input| {
-            let world = world_of(input)?;
-            world
-                .open_step(VersionRange {
-                    start: WorldVersion(ctx.version()),
-                    end: WorldVersion(ctx.version() + u64::from(last)),
-                })
-                .map_err(fault)?;
-            step.store(played.load(Ordering::Acquire), Ordering::Release);
-            Ok(ExclusiveOutcome::Continue)
-        })))),
-    )
+    runner::open_node(last, move || {
+        step.store(played.load(Ordering::Acquire), Ordering::Release);
+    })
 }
 
 /// The node of the system of rank `1 + system`, which writes the script of `setup`.
@@ -353,21 +143,6 @@ fn script_node(
     ))
 }
 
-/// A world played by a scheduler: its graph installed in a slot of `runner`, its lots run from
-/// the test thread. One runner serves the worlds of one count of workers and one mix, one
-/// after the other (`Machine::release`).
-pub struct Machine<'r> {
-    runner: &'r mut Runner,
-    slot: GraphSlot,
-    /// The world, while no lot runs.
-    world: Option<Box<dyn RunInput>>,
-    base: u64,
-    /// The steps played, and the step a lot ends at.
-    played: Arc<AtomicU64>,
-    until: Arc<AtomicU64>,
-    pub census: Census,
-}
-
 /// What a machine runs: its workers and the mix of the order of its tasks (those of its
 /// runner), the size of its chunks, the shape of its steps and its count of systems, and the
 /// seed of its world.
@@ -383,111 +158,53 @@ pub struct Setup {
     pub other_modules: bool,
 }
 
-impl<'r> Machine<'r> {
-    /// A world, and the graph of its steps installed in `runner` (of the workers and the mix
-    /// of `setup`): the node that opens the step, one node per system, the nodes of
-    /// application, and the node that closes the step.
-    pub fn new(runner: &'r mut Runner, setup: Setup) -> Result<Self, Box<dyn std::error::Error>> {
-        // The setup names the machine the runner is: a message never names another.
-        if (runner.workers, runner.seed) != (setup.workers, setup.seed) {
-            return Err(format!(
-                "a runner of {} workers and mix {:?} for a setup of {} and {:?}",
-                runner.workers, runner.seed, setup.workers, setup.seed
-            )
-            .into());
-        }
-        let types = crate::support::types_with(setup.other_modules)?;
-        let (mut world, census, _) = deferred_world_of(&types, setup.chunk, 0, 1)?;
-        world.set_world_seed(setup.world_seed)?;
-        world.set_lanes(runner.lanes()?)?;
-        let step = Arc::new(AtomicU64::new(0));
-        let played = Arc::new(AtomicU64::new(0));
-        let until = Arc::new(AtomicU64::new(0));
-        let mut spec = GraphSpec::new("test.steps", Vec::new());
-        // The rank of the node that closes the step: the last.
-        let types = world.types().clone();
-        let apply = apply_nodes(
-            world.id(),
-            &types,
-            ApplyPoint::AfterSimulate,
-            world.authority_check(),
-        );
-        let last = 1 + setup.systems + 1 + u32::try_from(apply.stores.len())? + 1;
+/// A world of `setup` played by `runner` (of the workers and the mix of `setup`), and the
+/// census of its entities: the graph of its steps installed, the node that opens the step, one
+/// node per system, the nodes of application, and the node that closes the step. One runner
+/// serves the worlds of one count of workers and one mix, one after the other
+/// (`Machine::release`).
+fn script_machine(
+    runner: &mut Runner,
+    setup: Setup,
+) -> Result<(Machine<'_>, Census), Box<dyn std::error::Error>> {
+    // The setup names the machine the runner is: a message never names another.
+    if runner.machine() != (setup.workers, setup.seed) {
+        return Err(format!(
+            "a runner of {:?} for a setup of {} workers and mix {:?}",
+            runner.machine(),
+            setup.workers,
+            setup.seed
+        )
+        .into());
+    }
+    let types = crate::support::types_with(setup.other_modules)?;
+    let (mut world, census, _) = deferred_world_of(&types, setup.chunk, 0, 1)?;
+    world.set_world_seed(setup.world_seed)?;
+    world.set_lanes(runner.lanes()?)?;
+    let step = Arc::new(AtomicU64::new(0));
+    let played = Arc::new(AtomicU64::new(0));
+    let until = Arc::new(AtomicU64::new(0));
+    let mut spec = GraphSpec::new("test.steps", Vec::new());
+    let types = world.types().clone();
+    let apply = apply_nodes(
+        world.id(),
+        &types,
+        ApplyPoint::AfterSimulate,
+        world.authority_check(),
+    );
+    // The rank of the node that closes the step: the last.
+    let last = 1 + setup.systems + 1 + u32::try_from(apply.stores.len())? + 1;
+    spec.nodes
+        .push(open_node(last, Arc::clone(&step), Arc::clone(&played)));
+    for system in 0..setup.systems {
         spec.nodes
-            .push(open_node(last, Arc::clone(&step), Arc::clone(&played)));
-        for system in 0..setup.systems {
-            spec.nodes
-                .push(script_node(&mut world, system, setup, &census, &step)?);
-        }
-        apply.append_to(&mut spec);
-        let mut ran = NodeSet::with_capacity(last + 1);
-        for rank in 0..=last {
-            ran.insert(NodeRank(rank));
-        }
-        let close_played = Arc::clone(&played);
-        let close_until = Arc::clone(&until);
-        spec.nodes.push(NodeSpec::new(
-            "test.close",
-            MODULE,
-            NodeKind::Exclusive(Box::new(Excl(Box::new(move |ctx, input| {
-                let world = world_of(input)?;
-                let start = ctx.version() - u64::from(last);
-                world.written_in(
-                    VersionRange {
-                        start: WorldVersion(start),
-                        end: WorldVersion(ctx.version()),
-                    },
-                    &ran,
-                );
-                let played = close_played.fetch_add(1, Ordering::AcqRel) + 1;
-                Ok(if played < close_until.load(Ordering::Acquire) {
-                    ExclusiveOutcome::RepeatStep
-                } else {
-                    ExclusiveOutcome::Finish
-                })
-            })))),
-        ));
-        let slot = runner.install(spec, &world)?;
-        Ok(Self {
-            runner,
-            slot,
-            world: Some(Box::new(world)),
-            base: 10,
-            played,
-            until,
-            census,
-        })
+            .push(script_node(&mut world, system, setup, &census, &step)?);
     }
-
-    /// Plays `steps` steps in one lot; none for zero.
-    pub fn play(&mut self, steps: u64) -> Result<(), Box<dyn std::error::Error>> {
-        if steps == 0 {
-            return Ok(());
-        }
-        let input = self.world.take().ok_or("a lot already runs")?;
-        self.until.store(
-            self.played.load(Ordering::Acquire) + steps,
-            Ordering::Release,
-        );
-        let back = self.runner.lot(self.slot, self.base, input)?;
-        self.base = back.report.version_base_end.0;
-        self.world = Some(back.input);
-        match back.outcome {
-            RunOutcome::Done => Ok(()),
-            other => Err(format!("the lot did not end well: {other:?}").into()),
-        }
-    }
-
-    /// Gives back the slot of the graph: the runner is free for another world.
-    pub fn release(self) -> Result<(), Box<dyn std::error::Error>> {
-        self.runner.release(self.slot)
-    }
-
-    /// The world, between two lots.
-    pub fn world(&mut self) -> Result<&mut World, Box<dyn std::error::Error>> {
-        let input = self.world.as_mut().ok_or("the world is in a lot")?;
-        Ok(world_back(&mut **input)?)
-    }
+    apply.append_to(&mut spec);
+    spec.nodes
+        .push(close_node(last, Arc::clone(&played), Arc::clone(&until)));
+    let slot = install_spec(runner, spec, &world)?;
+    Ok((Machine::in_slot(runner, slot, world, played, until), census))
 }
 
 /// What a world is, for the tests of invariance: its fingerprints and its entities in the
@@ -528,18 +245,29 @@ fn played(
     setup: Setup,
     steps: u64,
 ) -> Result<Sight, Box<dyn std::error::Error>> {
-    let mut machine = Machine::new(runner, setup)?;
+    let (mut machine, census) = script_machine(runner, setup)?;
     machine.play(steps / 2)?;
     machine.play(steps - steps / 2)?;
-    let census = machine.census.clone();
     let seen = sight(machine.world()?, &census)?;
     machine.release()?;
     Ok(seen)
 }
 
+/// `spec`, a graph built by hand, bound to the storage of `world` and installed in a new slot
+/// of `runner`.
+fn install_spec(
+    runner: &Runner,
+    spec: GraphSpec,
+    world: &World,
+) -> Result<t3dd_tasks::GraphSlot, Box<dyn std::error::Error>> {
+    let slot = runner.scheduler.reserve_graph_slot()?;
+    runner.install_in(slot, spec, world)?;
+    Ok(slot)
+}
+
 /// The runner of `setup`: its workers and the mix of the order of its tasks.
 fn runner_of(setup: Setup) -> Result<Runner, Box<dyn std::error::Error>> {
-    Runner::start(setup.workers, setup.seed)
+    Runner::mixed(setup.workers, setup.seed)
 }
 
 /// The steps of the tests of invariance.
@@ -576,7 +304,7 @@ fn same_world_one_and_eight() -> Outcome {
     // The script made a world worth comparing.
     assert!(expected.live.len() > 200, "{}", expected.live.len());
     for workers in [1, 8] {
-        let mut runner = Runner::start(workers, None)?;
+        let mut runner = Runner::start(workers)?;
         assert_eq!(
             played(&mut runner, setup(workers), STEPS)?,
             expected,
@@ -608,7 +336,7 @@ fn same_world_any_machine() -> Outcome {
         .into_iter()
         .chain((0..10).map(|seed| (8, Some(seed))));
     for (workers, seed) in machines {
-        let mut runner = Runner::start(workers, seed)?;
+        let mut runner = Runner::mixed(workers, seed)?;
         for (base, expected) in &expected {
             let mut setup = *base;
             setup.workers = workers;
@@ -629,7 +357,7 @@ fn same_world_zero_workers() -> Outcome {
     let expected = sized(setup(0))?;
     // The same world at 0, then at 1 and 8 workers.
     for workers in [0, 1, 8] {
-        let mut runner = Runner::start(workers, None)?;
+        let mut runner = Runner::start(workers)?;
         for (base, expected) in &expected {
             let mut setup = *base;
             setup.workers = workers;
@@ -674,7 +402,7 @@ fn regroup_same_any_machine() -> Outcome {
     base.shape.mix = Mix::Groups;
     let expected = sized(base)?;
     for workers in [1, 8] {
-        let mut runner = Runner::start(workers, None)?;
+        let mut runner = Runner::start(workers)?;
         for (base, expected) in &expected {
             let mut setup = *base;
             setup.workers = workers;
@@ -695,7 +423,7 @@ fn relation_cleanup_same_any_machine() -> Outcome {
     base.shape.mix = Mix::Links;
     let expected = reference(base, STEPS)?;
     for workers in [1, 2, 3, 8, 64] {
-        let mut runner = Runner::start(workers, None)?;
+        let mut runner = Runner::start(workers)?;
         // Two sets of modules: the keys of the types differ, the world does not.
         for other_modules in [false, true] {
             let mut setup = base;
@@ -717,7 +445,7 @@ fn store_replay_allocates_nothing() -> Outcome {
     setup.shape.mix = Mix::Steady;
     setup.shape.items = 64;
     let mut runner = runner_of(setup)?;
-    let mut machine = Machine::new(&mut runner, setup)?;
+    let (mut machine, _) = script_machine(&mut runner, setup)?;
     // A population first, which the steady script then keeps at its size.
     {
         let world = machine.world()?;
@@ -760,14 +488,14 @@ fn emptied_world_of(rules: &t3dd_ecs::EcsRules, velocity: bool) -> Result<World,
 
 #[test]
 fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
-    let mut runner = Runner::start(2, None)?;
+    let mut runner = Runner::start(2)?;
     let world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
     let before = world.status()?.resident_bytes;
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
     let count = u32::try_from(nodes.len())?;
-    let slot = runner.install(GraphSpec::new("test.trim", nodes), &world)?;
+    let slot = install_spec(&runner, GraphSpec::new("test.trim", nodes), &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     let next_base = back.report.version_base_end.0;
@@ -791,7 +519,7 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
 
 #[test]
 fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
-    let mut runner = Runner::start(2, None)?;
+    let mut runner = Runner::start(2)?;
     let mut rules = crate::support::rules(CHUNK_SIZES[0]);
     rules.facts.returns_to_system = false;
     let world = emptied_world_of(&rules, true)?;
@@ -799,7 +527,7 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
     let count = u32::try_from(nodes.len())?;
-    let slot = runner.install(GraphSpec::new("test.trim_kept", nodes), &world)?;
+    let slot = install_spec(&runner, GraphSpec::new("test.trim_kept", nodes), &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     // A chunk given back would be made again: the nodes leave it to the trim of the world,
@@ -814,7 +542,7 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
 fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     let setup = setup(2);
     let expected = reference(setup, 1)?;
-    let mut runner = Runner::start(setup.workers, None)?;
+    let mut runner = Runner::start(setup.workers)?;
     let (mut world, census, _) = deferred_world(setup.chunk, 0, 1)?;
     world.set_world_seed(setup.world_seed)?;
     world.set_lanes(runner.lanes()?)?;
@@ -837,12 +565,10 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
             .push(script_node(&mut world, system, setup, &census, &step)?);
     }
     spec.nodes.push(apply.plan);
-    spec.nodes.push(NodeSpec::new(
-        "test.fail",
-        MODULE,
-        NodeKind::Exclusive(Box::new(Excl(Box::new(|_, _| Err(fault(EcsError::Busy)))))),
-    ));
-    let slot = runner.install(spec, &world)?;
+    spec.nodes.push(exclusive_node("test.fail", |_, _| {
+        Err(fault(EcsError::Busy))
+    }));
+    let slot = install_spec(&runner, spec, &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Failed { .. }));
     let mut input = back.input;
@@ -869,10 +595,11 @@ fn trimmed_after(
     // The world the lot gives back is read where it is, never replaced by another.
     let mut input;
     let (given, world): (u64, &mut World) = if by_nodes {
-        let mut runner = Runner::start(2, None)?;
+        let mut runner = Runner::start(2)?;
         let types = world.types().clone();
         let mut trim = trim_nodes(world.id(), &types);
-        let slot = runner.install(
+        let slot = install_spec(
+            &runner,
             GraphSpec::new("test.trimmed_after", trim.take_nodes()),
             &world,
         )?;
@@ -1036,7 +763,7 @@ fn sum_by_levels(blocks: &[SumBlock]) -> Option<f32> {
 fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
     let mut expected = None;
     for workers in [0_u32, 1, 8, 64] {
-        let mut runner = Runner::start(workers, None)?;
+        let mut runner = Runner::start(workers)?;
         let mut world = crate::support::world(CHUNK_SIZES[0])?;
         let blocks = Arc::new(sum_blocks(&mut world)?);
         let wanted = sum_by_levels(&blocks).ok_or("a sum")?;
@@ -1065,23 +792,19 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
                         planned: Arc::clone(&planned),
                     })),
                 ),
-                NodeSpec::new(
-                    "test.sum.end",
-                    MODULE,
-                    NodeKind::Exclusive(Box::new(Excl(Box::new(move |_, _| {
-                        // A sum that did not begin is a fault, never the sum of an older lot.
-                        if end_planned.load(Ordering::Acquire) != u64::from(count) {
-                            return Err(fault(EcsError::Busy));
-                        }
-                        let mut sum = end_sum.write().map_err(|_| fault(EcsError::Busy))?;
-                        let total = sum.finish().map_err(fault)?.ok_or(fault(EcsError::Full))?;
-                        end_bits.store(u64::from(total.to_bits()) | 1 << 32, Ordering::Release);
-                        Ok(ExclusiveOutcome::Continue)
-                    })))),
-                ),
+                exclusive_node("test.sum.end", move |_, _| {
+                    // A sum that did not begin is a fault, never the sum of an older lot.
+                    if end_planned.load(Ordering::Acquire) != u64::from(count) {
+                        return Err(fault(EcsError::Busy));
+                    }
+                    let mut sum = end_sum.write().map_err(|_| fault(EcsError::Busy))?;
+                    let total = sum.finish().map_err(fault)?.ok_or(fault(EcsError::Full))?;
+                    end_bits.store(u64::from(total.to_bits()) | 1 << 32, Ordering::Release);
+                    Ok(ExclusiveOutcome::Continue)
+                }),
             ],
         );
-        let slot = runner.install(spec, &world)?;
+        let slot = install_spec(&runner, spec, &world)?;
         let mut input: Box<dyn RunInput> = Box::new(world);
         let mut base = 10;
         // Warm: the second lot runs on the room of the first.

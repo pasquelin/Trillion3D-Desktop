@@ -23,6 +23,7 @@ use t3dd_frame::service::SettingsFanout;
 use t3dd_frame::step::{
     BoundaryDeadline, BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes,
 };
+use t3dd_frame::track::TrackState;
 use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
 use super::global::served_tally_rig;
@@ -480,6 +481,34 @@ fn boundary_reads_see_node_1_writes() {
             answer.result_as::<Total>().map(|total| total.digits),
             Some(5)
         );
+    });
+}
+
+/// The steps a track of nothing plays before it falls asleep, at most.
+const STEPS_TO_SLEEP: u32 = 8;
+
+#[test]
+fn asleep_track_wakes_for_a_call() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        // No system: its steps change nothing, and it falls asleep without a deadline.
+        let track = bench.track("l3b.asleep", &[], false, Some(TALLY_READER));
+        let asleep = |bench: &Bench| {
+            bench
+                .rig
+                .conductor
+                .tracks()
+                .get(track)
+                .is_some_and(|sim| matches!(sim.state, TrackState::Asleep { .. }))
+        };
+        for _ in 0..STEPS_TO_SLEEP {
+            bench.step();
+        }
+        assert!(asleep(&bench), "the track fell asleep");
+        // A call in its table wakes it: played at its next boundary.
+        bench.call(track, "tally.digit.add", r#"{"digit": 5}"#);
+        bench.step();
+        assert_eq!(bench.tally(track), 5);
     });
 }
 

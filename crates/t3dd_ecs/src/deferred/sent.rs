@@ -107,6 +107,19 @@ impl SentQueue {
 }
 
 impl World {
+    /// Whether a system sent a command that the boundary has not run yet
+    /// (`drain_sent_commands`): what keeps its track awake at the node that closes the step
+    /// (`docs/design/frame.md` §3.10). One read of the mark of each writer; false while the
+    /// table of the writers is lent.
+    pub fn sent_commands_pending(&self) -> bool {
+        self.cells.deferred.writers.try_borrow().is_ok_and(|table| {
+            table
+                .writers
+                .iter()
+                .any(|writer| writer.sent.load(Ordering::Acquire))
+        })
+    }
+
     /// Node 1 of the step k + 1 (the boundary, exclusive): runs every command the systems
     /// sent at the step k, system by system in the order of their ranks, then block by block
     /// in the order of the blocks, then in the order the task sent them, on this world; then

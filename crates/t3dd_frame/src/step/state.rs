@@ -85,6 +85,9 @@ pub struct TrackBoundary {
     /// lot of service in the copies, in a lot of steps or of no step (amendment 13 point 101
     /// (d)): true at first, so that the first lot reads it.
     budget_moved: bool,
+    /// Whether the boundary of the last step node 1 opened played a command, of a system or of
+    /// a surface: what keeps the track awake at the node that closes that step.
+    played: bool,
     /// The history of the documents of the track: `NoDocuments` until a module of documents
     /// gives its own; a box of a type of no size, made without allocation.
     pub steps: Box<dyn StepSink>,
@@ -145,6 +148,7 @@ impl TrackBoundary {
             clock_reads: 0,
             reads_left: false,
             budget_moved: true,
+            played: false,
             steps: Box::new(NoDocuments),
             hook: None,
         }
@@ -236,6 +240,21 @@ impl TrackBoundary {
             rate,
         });
         Ok(())
+    }
+
+    /// Node 1: whether the boundary of the step it opens played a command.
+    #[inline]
+    pub(super) fn note_played(&mut self, played: bool) {
+        self.played = played;
+    }
+
+    /// Whether commands keep the track of this boundary awake at the node that closes a step
+    /// (`docs/design/frame.md` §3.10): its boundary played one, a system sent one that the next
+    /// boundary plays, or calls wait in its table. Read once a lot, at its last step, and only
+    /// when the track would fall asleep.
+    #[inline]
+    pub(crate) fn commands_keep_awake(&self, world: &World, track: TrackId) -> bool {
+        self.played || world.sent_commands_pending() || self.calls_waiting(track)
     }
 
     /// Whether the table of the commands of the track is open.
