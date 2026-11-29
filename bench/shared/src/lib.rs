@@ -49,7 +49,7 @@
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
 //! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, 0 to 100, where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
-//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`]), 1 to 1000000; read by the benches, in each process of a run ([`clock_step_changes`]), never by a series |
+//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`]), 1 to 1000000; read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count ([`clock_step_changes`]); never by a series |
 //! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), 1 to 100000; read once by each process of a bench, never by a series |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
@@ -420,8 +420,11 @@ pub const SAME_LEVEL: SettingName = SettingName {
     default: MachineDefault::Whole(DEFAULT_SAME_LEVEL_PERCENT),
 };
 /// The changes of the clock a bench reads for the step of its clock ([`clock_step_ns`],
-/// [`DEFAULT_CLOCK_STEP_CHANGES`] by default): read by the benches, in every process of a run,
-/// never by a series, which reads no step.
+/// [`DEFAULT_CLOCK_STEP_CHANGES`] by default), in every process of a run: read by `prep-ecs`, by
+/// the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the
+/// probe of the benches of the commands, and as the default of their own count by
+/// `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its
+/// own count. Never read by a series, which reads no step.
 pub const CLOCK_STEP_CHANGES: SettingName = SettingName {
     variable: "T3DD_BENCH_CLOCK_STEP_CHANGES",
     key: "clock_step_changes",

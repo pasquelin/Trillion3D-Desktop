@@ -144,7 +144,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   voir bien des fois les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes
   (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure au moins 1 000 pas
   (environ 42 µs pour un pas de 41,67 ns), une fois, hors de ce qui est mesuré. C'est le défaut
-  du réglage `T3DD_BENCH_CLOCK_STEP_CHANGES` (`dev.bench.clock_step_changes`, au moins 1), lu
+  du réglage `T3DD_BENCH_CLOCK_STEP_CHANGES` (`dev.bench.clock_step_changes`, de 1 à 1 000 000), lu
   dans chaque processus d'un lancement par `clock_step_changes` (ou `Context::settings`). Le
   prennent : `prep-ecs`, le programme
   mesuré de `prep-memoire` (`kernels/`), celui de `prep-temps-rationnel` (`timed/`), celui des

@@ -27,10 +27,6 @@ const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = ["unset"];
 pub const NO_DEADLINE: &str = "none";
 
 const DEFAULT_SEED: u64 = 20_261_117;
-/// The changes of the clock whose mean step of one tick gives the step of the clock, read at the
-/// start of parts A, B and D: the noise rule needs it (bench/shared, `clock_step_ns`). By
-/// default, the count every bench takes (`DEFAULT_CLOCK_STEP_CHANGES`).
-const DEFAULT_TICK_CHANGES: u64 = bench_runner::DEFAULT_CLOCK_STEP_CHANGES;
 /// The steps per second of a new game (DEC-116): the rate at which Q-W1 reads the CPU cost of
 /// W3.
 const DEFAULT_STEPS_PER_SECOND: u64 = 120;
@@ -277,7 +273,15 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &CONDUCTOR_CLASSES,
     )?;
     classes_need_part_a(&parts, &conductor_classes)?;
-    let tick_changes = whole_setting("T3DD_PREP_FRAME_TICK_CHANGES", DEFAULT_TICK_CHANGES, 1)?;
+    // The changes of the clock whose mean step of one tick gives the step of the clock, read at
+    // the start of parts A, B and D: the noise rule needs it (bench/shared, `clock_step_ns`). By
+    // default, the setting every bench takes, `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the
+    // result publishes the count the bench read.
+    let tick_changes = whole_setting(
+        "T3DD_PREP_FRAME_TICK_CHANGES",
+        bench_runner::clock_step_changes().map_err(Stop::Usage)?,
+        bench_runner::LEAST_CLOCK_STEP_CHANGES,
+    )?;
     let a = json!({
         "conductor_classes": conductor_classes,
         "tick_changes": tick_changes,

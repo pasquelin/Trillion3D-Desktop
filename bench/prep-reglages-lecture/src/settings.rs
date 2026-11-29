@@ -43,10 +43,6 @@ const DEFAULT_SERIES_LIMIT_S: u64 = 60;
 /// the demand was written (2026-11-18), a number with no meaning of its own; another seed gives
 /// other values and another order, and names its result (`variant_parts`).
 const DEFAULT_SEED: u64 = 20_261_118;
-/// The changes of the clock whose mean step of one tick gives the step of the clock, read once
-/// per launch: the noise rule needs it (bench/shared, `clock_step_ns`). By default, the count
-/// every bench takes.
-const DEFAULT_CLOCK_CHANGES: u64 = bench_runner::DEFAULT_CLOCK_STEP_CHANGES;
 
 /// "auto": a count read on the machine (DEC-148).
 const AUTO: &str = "auto";
@@ -357,10 +353,14 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             1,
         )?,
         seed: whole_setting("T3DD_PREP_REGLAGES_LECTURE_SEED", DEFAULT_SEED, 0)?,
+        // The changes of the clock whose mean step of one tick gives the step of the clock, read
+        // once per launch: the noise rule needs it (bench/shared, `clock_step_ns`). By default,
+        // the setting every bench takes, `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the result
+        // publishes the count the bench read.
         clock_changes: whole_setting(
             "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES",
-            DEFAULT_CLOCK_CHANGES,
-            1,
+            bench_runner::clock_step_changes().map_err(Stop::Usage)?,
+            bench_runner::LEAST_CLOCK_STEP_CHANGES,
         )?,
     })
 }
