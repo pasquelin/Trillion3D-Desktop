@@ -328,6 +328,8 @@ fn check_scalars(bounds: Bounds, kind: ValueKind, value: &dyn Reflect) -> Result
         bounds,
         kind: kind.refined_by(bounds.refinement),
         result: Ok(()),
+        #[cfg(test)]
+        texts_checked: 0,
     };
     value.visit(&mut scalar);
     scalar.result
@@ -352,6 +354,9 @@ struct ScalarCheck {
     bounds: Bounds,
     kind: ValueKind,
     result: Result<(), Refusal>,
+    /// The texts checked, counted for the tests alone.
+    #[cfg(test)]
+    texts_checked: usize,
 }
 
 impl ScalarCheck {
@@ -369,6 +374,10 @@ impl ScalarCheck {
     fn check_text_value(&mut self, text: &str) {
         if self.refused() {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.texts_checked += 1;
         }
         let checked = check_text(self.kind, self.bounds.length, self.bounds.pattern, text);
         self.record(checked);
@@ -434,7 +443,7 @@ mod tests {
     use crate::text_pattern;
 
     #[test]
-    fn a_walk_checks_nothing_past_its_first_refusal() {
+    fn a_walk_checks_no_text_past_its_first_refusal() {
         let mut scalar = ScalarCheck {
             bounds: Bounds {
                 ranges: Ranges {
@@ -448,11 +457,14 @@ mod tests {
             },
             kind: ValueKind::Text,
             result: Ok(()),
+            texts_checked: 0,
         };
-        scalar.text("abc");
-        // Too long, and outside the pattern: refused for its length, checked before its
-        // pattern; nothing after it is checked.
-        scalar.text("bcde");
+        // The second is too long, and outside the pattern: refused for its length, checked
+        // before its pattern; no text after it is checked.
+        let up_to_the_refusal = ["abc", "bcde"];
+        for text in up_to_the_refusal {
+            scalar.text(text);
+        }
         for _ in 0..100 {
             scalar.text("bc");
             scalar.unsigned(99, BITS_64);
@@ -463,6 +475,7 @@ mod tests {
             scalar.result.map_err(|refusal| refusal.error),
             Err(ReflectError::TooLong)
         );
+        assert_eq!(scalar.texts_checked, up_to_the_refusal.len());
     }
 
     #[test]
@@ -580,8 +593,9 @@ mod tests {
     #[cfg(not(windows))]
     const STACK_KEPT_BY_PLATFORM: usize = 0;
 
-    /// Fixed (structure): the stack a check of patterns is given, 32 KiB: half the least stack
-    /// a thread of the scheduler may have, 64 KiB, the least bound of `task.stack_bytes.*`.
+    /// The stack this test gives a check of patterns, chosen small: 32 KiB, as long as the
+    /// text it checks, so that a check that held on the stack anything growing with its text
+    /// would not fit.
     const SMALL_STACK_BYTES: usize = 32 * 1024;
 
     /// A check at its worst, a long text against the patterns of the tests of the search,

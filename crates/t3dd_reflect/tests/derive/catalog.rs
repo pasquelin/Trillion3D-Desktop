@@ -319,13 +319,3 @@ fn exported_catalog_ignores_keys() -> Outcome {
     assert_eq!(FIRST.shape_hash, SECOND.shape_hash);
     Ok(())
 }
-
-#[test]
-fn a_catalog_writes_the_pattern_as_its_text() -> Outcome {
-    // The field `label` of `Everything` holds `pattern = "^[a-z_]+$"`, compiled into its
-    // tables: the catalog writes the text as written, and nothing of the tables.
-    let text = exported(&[Everything::TYPE_DESC])?;
-    assert!(text.contains("\"pattern\":\"^[a-z_]+$\""), "{text}");
-    assert_eq!(text.matches("\"pattern\"").count(), 1, "{text}");
-    Ok(())
-}

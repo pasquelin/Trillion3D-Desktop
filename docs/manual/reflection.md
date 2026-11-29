@@ -149,7 +149,8 @@ it is too big:
 - it needs more instructions, once its repetitions are unrolled (`a{3}` is three), than the
   build setting `reflect.pattern.program_capacity` allows: 256 by default, from 16 to 65 536,
   set by the variable `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY` when the engine is built. The
-  message gives the value compiled. Write fewer repetitions, or raise the setting;
+  message gives the value compiled. Write fewer repetitions, or raise the setting while it is
+  under 65 536;
 - a loop or an alternative spans more than 32 767 instructions, or its classes hold more than
   65 535 characters and ranges together, whatever the setting;
 - its table passes 65 536 entries while it is built, before it is made minimal, whatever the
@@ -157,7 +158,7 @@ it is too big:
   from many counted repetitions of a choice in a pattern searched anywhere in the text:
   `a[ab]{16}` goes through more than ten thousand states while it is built, though its
   finished table has about twenty rows. Anchor the pattern at its start (`^a[ab]{16}` is
-  admitted), or write fewer repetitions.
+  admitted at the default setting), or write fewer repetitions.
 
 ## Exporting the catalog
 

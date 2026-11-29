@@ -245,6 +245,16 @@ mod tests {
         next
     };
 
+    /// The pattern of the longest table there may be, made as a derived one is: in a `static`,
+    /// its tables checked at compile time, where a constant may compute only so much.
+    static LONGEST: Option<TextPattern> = TextPattern::from_tables(
+        "",
+        &ONE_CLASS,
+        TOO_LONG.split_at(PATTERN_TABLE_ENTRIES_MOST).0,
+        0,
+        2,
+    );
+
     /// Tables refused: the classes, the next states, the start, the width of a row, and why.
     type Refused = (
         &'static [u8; BYTE_VALUES],
@@ -259,9 +269,7 @@ mod tests {
         // Rows of two: one class, then the end. A byte, any, is found; nothing is not.
         let any_byte = TextPattern::from_tables("", &ONE_CLASS, &[0, 0, 2, 2, 2, 0], 4, 2);
         assert!(any_byte.is_some_and(|pattern| pattern.matches("x") && !pattern.matches("")));
-        // The longest table there may be.
-        let longest = TOO_LONG.split_at(PATTERN_TABLE_ENTRIES_MOST).0;
-        assert!(TextPattern::from_tables("", &ONE_CLASS, longest, 0, 2).is_some());
+        assert!(LONGEST.is_some());
         let refused: [Refused; 13] = [
             (&ONE_CLASS, &[], 0, 2, "an empty table"),
             (&ONE_CLASS, &[0, 0, 2, 2], 0, 0, "rows of no width"),
