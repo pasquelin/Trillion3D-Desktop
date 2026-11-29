@@ -26,10 +26,11 @@
 //!   by `text_pattern!`: checking a text reads one row of its table per byte. The one build
 //!   setting of the patterns, `reflect.pattern.program_capacity`
 //!   (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`), bounds the instructions a pattern holds once
-//!   its repetitions are unrolled; only the derivation reads it. Its default and bounds are
-//!   the public constants `DEFAULT_PATTERN_PROGRAM_CAPACITY`, `PATTERN_PROGRAM_CAPACITY_MIN`
-//!   and `PATTERN_PROGRAM_CAPACITY_MAX`, which its declaration names, and the value this build
-//!   was compiled with, `PATTERN_PROGRAM_CAPACITY`.
+//!   its repetitions are unrolled; the derivation reads it to bound a pattern, the reflection
+//!   only to publish the value compiled. Its default and bounds are the public constants
+//!   `DEFAULT_PATTERN_PROGRAM_CAPACITY`, `PATTERN_PROGRAM_CAPACITY_MIN` and
+//!   `PATTERN_PROGRAM_CAPACITY_MAX`, which its declaration names, and the value this build was
+//!   compiled with, `PATTERN_PROGRAM_CAPACITY`.
 //! - **The level "texts"** (documentation, titles, categories, hints of the editor) only
 //!   with the option `descriptions`.
 //! - **The catalog** of descriptors written out of the process (`export_catalog`), for an

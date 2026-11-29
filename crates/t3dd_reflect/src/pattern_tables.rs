@@ -13,31 +13,35 @@
 //! definition below.
 //!
 //! The build setting `reflect.pattern.program_capacity` (docs/design/reglages.md §3.13) bounds
-//! the instructions of a pattern once its repetitions are unrolled. Only the derivation reads
-//! it, at compile time, by `t3dd_base::build_setting!`: it bounds the work of compiling a
-//! pattern and the size a pattern may have; nothing at run time depends on it. A value outside
-//! its bounds, or not a whole number, stops the compilation, its bounds in the message; it is
-//! never brought back within them.
+//! the instructions of a pattern once its repetitions are unrolled. The derivation reads it to
+//! bound a pattern: it bounds the work of compiling a pattern and the size a pattern may have.
+//! The reflection reads it too, only to publish the value compiled. Both read it at compile
+//! time, by `t3dd_base::build_setting!`; nothing at run time depends on it. A value outside its
+//! bounds, or not a whole number, stops the compilation, its bounds in the message; it is never
+//! brought back within them.
 
 use t3dd_base::{BuildSetting, build_setting};
 
 /// Setting default (reflect.pattern.program_capacity): the instructions a pattern holds, its
 /// repetitions unrolled, when the variable of the build `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`
-/// is not set: room for the patterns the engine writes several times over (the longest, the
-/// decimal text of an integer of 64 bits, unrolls to 42 instructions), while the work of
-/// compiling one stays small.
+/// is not set: room for the patterns of the engine several times over (the longest a field of
+/// the engine holds, `^[^/:]+$`, unrolls to 7 instructions; the longest a command writes in its
+/// schema, the decimal text of an integer of 64 bits, to 42), while the work of compiling one
+/// stays small.
 pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 
 /// Setting bound (reflect.pattern.program_capacity): the least program of a pattern, which still
 /// holds a pattern of dotted names (14 instructions).
 pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 16;
 
-/// Fixed (structure): the most instructions the program of a pattern can name: an instruction
-/// is reached by an index of 16 bits.
-pub const PATTERN_INDEX_LIMIT: u64 = 1 << u16::BITS;
+/// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
+/// pattern may hold, whatever the build. A choice, not the limit of a structure: the derivation
+/// keeps a program in a plain list. It bounds the work and the memory of compiling one pattern,
+/// which grow with its instructions times the states of its automaton.
+pub const PATTERN_INDEX_LIMIT: u64 = 65_536;
 
 /// Setting bound (reflect.pattern.program_capacity): the most instructions the program of a
-/// pattern can name.
+/// pattern may hold, `PATTERN_INDEX_LIMIT`, under the name the declarations of the setting read.
 pub const PATTERN_PROGRAM_CAPACITY_MAX: u64 = PATTERN_INDEX_LIMIT;
 
 /// The build setting `reflect.pattern.program_capacity`, read once, at compile time.
