@@ -247,9 +247,10 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 raw-window-handle = "0.6.2"
 # The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/design/gpu.md §10,
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
-# of Core Graphics, the queue of the main thread. Default features off; each crate takes its
-# features where it uses them.
+# of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
+# features off; each crate takes its features where it uses them.
 objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-ui-kit = { version = "0.3.2", default-features = false }
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 dispatch2 = { version = "0.3.1", default-features = false }
 ash = "0.38"

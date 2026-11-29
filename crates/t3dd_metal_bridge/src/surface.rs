@@ -38,8 +38,6 @@
 //! destroyed while the GPU worked, never (kept and counted).
 
 use core::cell::RefCell;
-#[cfg(not(target_os = "macos"))]
-use core::ffi::CStr;
 use core::ffi::c_void;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
@@ -53,8 +51,6 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
 use objc2::rc::Weak;
-#[cfg(not(target_os = "macos"))]
-use objc2::runtime::AnyClass;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 #[cfg(target_os = "macos")]
@@ -69,6 +65,8 @@ use objc2_quartz_core::{
     CACurrentMediaTime, CAEDRMetadata, CAFrameRateRange, CAMetalDisplayLink,
     CAMetalDisplayLinkDelegate, CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
 };
+#[cfg(not(target_os = "macos"))]
+use objc2_ui_kit::UIView;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 pub use objc2::MainThreadMarker;
@@ -100,10 +98,6 @@ const RESIZE_WITH_PARENT: NSAutoresizingMaskOptions =
 /// Fixed (structure): the places of the sink of a display link: one, the image of the newest
 /// update (§3.20 demand 2, "le puits").
 const SINK_PLACES: usize = 1;
-
-/// The class of the views of UIKit: `UIView`.
-#[cfg(not(target_os = "macos"))]
-const VIEW_CLASS: &CStr = c"UIView";
 
 /// The marker of the main thread, or a refusal by its name off it (`gpu.not_main_thread`, P154):
 /// `objc2` gives it only on the main thread. The calls of the presentation layer take it.
@@ -787,22 +781,6 @@ fn sweep(main: MainThreadMarker) {
     }
 }
 
-/// Whether `object` is of the class named `name`, or of a class under it: no message.
-#[cfg(not(target_os = "macos"))]
-fn is_of_class(object: &AnyObject, name: &CStr) -> bool {
-    let Some(class) = AnyClass::get(name) else {
-        return false;
-    };
-    let mut current = Some(object.class());
-    while let Some(checked) = current {
-        if checked == class {
-            return true;
-        }
-        current = checked.superclass();
-    }
-    false
-}
-
 /// The view a handle names, for the length of the borrow of the handle.
 fn view_of<'h>(pointer: NonNull<c_void>, _handle: &'h WindowHandle<'_>) -> &'h AnyObject {
     // SAFETY: P169 — the pointer comes from a `WindowHandle<'_>`, whose pointers
@@ -861,16 +839,17 @@ fn attach_appkit(
     })
 }
 
-/// UIKit (§3.20): the layer of the view is read-only and never nil; the layer of Metal is added
-/// under it by `addSublayer:`, at its bounds, its delegate untouched.
+/// UIKit, under iOS, iPadOS, tvOS and visionOS (§3.20; P170): the view is a `UIView` or a view
+/// under it, checked by its class before any message (`gpu.surface.window_kind_unsupported`); the
+/// layer of the view is read-only and never nil; the layer of Metal is added under it by
+/// `addSublayer:`, at its bounds, its delegate untouched. Every message is a safe method of
+/// `objc2-ui-kit` or `objc2-quartz-core`, on the main thread (the caller holds the marker, P154).
 #[cfg(not(target_os = "macos"))]
 fn attach_uikit(view: &AnyObject, layer: &CAMetalLayer) -> Result<Host, BridgeError> {
-    if !is_of_class(view, VIEW_CLASS) {
-        return Err(BridgeError::WindowKindUnsupported);
-    }
-    // SAFETY: P170 — `view` is a `UIView` (its class just checked), on the main thread (the
-    // caller holds the marker, P154); `layer` takes nothing and gives its layer, never nil.
-    let parent: Retained<objc2_quartz_core::CALayer> = unsafe { msg_send![view, layer] };
+    let view: &UIView = view
+        .downcast_ref::<UIView>()
+        .ok_or(BridgeError::WindowKindUnsupported)?;
+    let parent = view.layer();
     layer.setFrame(parent.bounds());
     parent.addSublayer(layer);
     Ok(Host::Sublayer(Retained::from(layer)))
@@ -943,8 +922,8 @@ pub(crate) struct HeldImage {
 static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 
 /// Creates the surface of the view of `window`, on the main thread (F21 `create_surface`; P154,
-/// P169, P170): a handle of another kind than AppKit (macOS) or UIKit (iOS, iPadOS), or a view of
-/// another class, is refused by its name before any message
+/// P169, P170): a handle of another kind than AppKit (macOS) or UIKit (iOS, iPadOS, tvOS,
+/// visionOS), or a view of another class, is refused by its name before any message
 /// (`gpu.surface.window_kind_unsupported`).
 /// The layer is made for `device`, at `extent`, with `desc` (P84, P111; a color space the system
 /// does not make is refused, `gpu.path_blocked`); its child view (AppKit) or

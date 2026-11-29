@@ -47,7 +47,7 @@ raw-window-handle = { workspace = true }
 
 # The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
 # that hosts the layer, the weak reference to the view received, the constants of the resizing and
-# of the order of the subviews; and the color spaces of the layer (line 14).
+# of the order of the subviews; and the color spaces of the layer (P191).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = [
     "std",
@@ -58,6 +58,11 @@ objc2-app-kit = { workspace = true, features = [
     "objc2-core-graphics",
     "objc2-quartz-core",
 ] }
+
+# The views of UIKit, in safe Rust (docs/design/gpu.md §10, P170): the view received, checked by its
+# class, and its layer, which hosts the layer of Metal. The features named alone, no default.
+[target.'cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-quartz-core"] }
 
 # For the tests only: the allocations counted on the path of an image
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
