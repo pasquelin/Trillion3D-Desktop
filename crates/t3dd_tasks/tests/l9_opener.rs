@@ -2,19 +2,22 @@
 //! §3.11, §3.12, §4): the timers of the module disarmed, its threads never asked to stop
 //! asked, a watch of those asked before; nothing of another module touched; a watch reads the
 //! thread of its handle, and a stop asked for a thread that ended never reaches the one that
-//! takes its place.
+//! takes its place. What a module posted and that still waits never outlives the stop of the
+//! scheduler.
 
 mod l4_common;
 mod poll;
 
-use std::sync::mpsc;
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use l4_common::{one_level, until, within, workers};
 use t3dd_base::{ModuleName, Nanos};
 use t3dd_tasks::{
-    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, OwnedReport,
-    Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload, ThreadKind,
-    TimerHandle, TimerSpec,
+    Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, LaneSpec,
+    OwnedReport, Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload,
+    TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
@@ -363,6 +366,62 @@ fn threads_of_earlier_lives_are_counted() {
             assert!(ended(thread));
         }
         let _ = scheduler.stop();
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A boxed task still queued when the scheduler stops — its one worker of service held until
+/// then — and that holds the state of the scheduler through the handle of a thread, as a module
+/// holds the registry that runs on it: the stop drops it, never run, and what it held with it.
+#[test]
+fn nothing_queued_outlives_scheduler_stop() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let began = Arc::new(AtomicBool::new(false));
+        let holding = Arc::clone(&began);
+        let holder = opener.clone();
+        scheduler.spawn_boxed(
+            Band::Deferred,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                holding.store(true, Ordering::Release);
+                let probe = LaneSpec {
+                    name: "test.holds_the_worker",
+                    max_concurrent: NonZeroU32::MIN,
+                    capacity: NonZeroU32::MIN,
+                    band: Band::Deferred,
+                };
+                while !matches!(holder.open_lane(probe), Err(TaskError::Stopping)) {
+                    std::thread::yield_now();
+                }
+            }),
+        )?;
+        assert!(until(|| began.load(Ordering::Acquire)));
+
+        let ended_thread = opener.spawn_dedicated(spec("test-held-state"), until_asked())?;
+        ended_thread.request_stop();
+        assert!(ended(&ended_thread));
+        let held = Arc::new(());
+        let kept = Arc::clone(&held);
+        let ran = Arc::new(AtomicBool::new(false));
+        let running = Arc::clone(&ran);
+        scheduler.spawn_boxed(
+            Band::Deferred,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                running.store(true, Ordering::Release);
+                drop((kept, ended_thread));
+            }),
+        )?;
+        let _ = scheduler.stop();
+        assert!(!ran.load(Ordering::Acquire), "the queued task ran");
+        assert_eq!(
+            Arc::strong_count(&held),
+            1,
+            "the queued task outlived the stop of the scheduler"
+        );
         Ok(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -1454,8 +1454,9 @@ impl Scheduler {
     /// at work yet — which a loaded machine may keep off the cores for long: it leaves at the
     /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
     /// the sink of the performance hint, no measure — and
-    /// `StopReport::workers_left` counts it. The tasks still queued are dropped with the last
-    /// holder of the scheduler's state.
+    /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
+    /// queued are dropped by the stop, never run; the other tasks still queued, which hold
+    /// only words, go with the last holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
         self.stop_workers()
     }
@@ -1490,9 +1491,10 @@ impl Scheduler {
             }
             // Nobody waits any more: a worker of service that leaves later wakes no one.
             shared.waiter_waits.store(false, Ordering::SeqCst);
-            // The jobs in steps left in the table fall now, not with the shared state, which
-            // one of them may hold.
+            // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
+            // not with the shared state, which one of them may hold.
             crate::job::drop_left(shared);
+            shared.pool.drop_left();
         }
         StopReport {
             workers_left: workers_in_place(shared),
