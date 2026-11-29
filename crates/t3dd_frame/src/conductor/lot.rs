@@ -25,7 +25,7 @@ use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimStep};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
-use crate::step::{ClockWaits, TrackBoundary};
+use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
@@ -256,6 +256,9 @@ pub struct MainServiceLoad {
     /// The list node S1 keeps the entries the full queue refuses in, then changes places with
     /// `entries`, each keeping its room: empty and untouched while nothing is refused.
     pub(crate) entries_spare: Vec<SettingsEntry>,
+    /// The rings and clocks the conductor said reloaded (`Reloaded`), in exchange for its own
+    /// list when the lot leaves: node S1 pushes them before `entries` and leaves it empty.
+    pub(crate) reloaded: Vec<SettingsEntry>,
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
     /// track divided by `frame.service.budget_fraction`.
     pub budget: LotBudget,
@@ -293,8 +296,9 @@ impl LotBudget {
 }
 
 impl MainServiceLoad {
-    /// An empty state, its containers reserved for `owners` tracks and stages.
-    pub(crate) fn new(owners: usize) -> Self {
+    /// An empty state, its containers reserved for `owners` tracks and stages, of which `tracks`
+    /// tracks.
+    pub(crate) fn new(owners: usize, tracks: usize) -> Self {
         Self {
             settings: None,
             global_record: None,
@@ -311,20 +315,27 @@ impl MainServiceLoad {
             swaps_overran: 0,
             entries: Vec::new(),
             entries_spare: Vec::new(),
+            reloaded: Vec::with_capacity(reloads_for(tracks)),
             budget: LotBudget::default(),
             s2_ns: 0,
             overran: 0,
             budget_reads: 0,
             budget_step_ns: 0,
-            clock_waits: Vec::new(),
+            clock_waits: Vec::with_capacity(tracks),
         }
     }
 
-    /// Room for `owners` tracks and stages, when the table grows: off the steady state.
-    pub(crate) fn reserve_for(&mut self, owners: usize) {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks, when the table grows: off
+    /// the steady state.
+    pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
-        reserve_total(&mut self.returned, owners);
-        reserve_total(&mut self.first_unplanned, owners);
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+        }
+        .reserve_for(owners, tracks);
     }
 
     /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
@@ -333,7 +344,35 @@ impl MainServiceLoad {
         self.route.exchange_room(&mut spare.route);
         exchange_room(&mut self.returned, &mut spare.returned);
         exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
+        exchange_room(&mut self.reloaded, &mut spare.reloaded);
+        exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
     }
+}
+
+/// The lists the main service state keeps beside its route, borrowed (its own, or the spare
+/// ones): the lists of returns, the first steps not planned, the rings and clocks said
+/// reloaded, the waits of the clocks.
+struct BesideRoute<'a> {
+    returned: &'a mut Vec<SettingsReturns>,
+    first_unplanned: &'a mut Vec<TickIndex>,
+    reloaded: &'a mut Vec<SettingsEntry>,
+    clock_waits: &'a mut Vec<(TrackId, ClockWaits)>,
+}
+
+impl BesideRoute<'_> {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks.
+    fn reserve_for(self, owners: usize, tracks: usize) {
+        reserve_total(self.returned, owners);
+        reserve_total(self.first_unplanned, owners);
+        reserve_total(self.reloaded, reloads_for(tracks));
+        reserve_total(self.clock_waits, tracks);
+    }
+}
+
+/// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
+/// reloads of the clock of each; a stage is never reloaded.
+pub(crate) fn reloads_for(tracks: usize) -> usize {
+    tracks.saturating_mul(CLOCK_RELOADS.len())
 }
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
@@ -344,15 +383,22 @@ pub(crate) struct SpareOwnerLists {
     route: Vec<RouteEntry>,
     returned: Vec<SettingsReturns>,
     first_unplanned: Vec<TickIndex>,
+    reloaded: Vec<SettingsEntry>,
+    clock_waits: Vec<(TrackId, ClockWaits)>,
 }
 
 impl SpareOwnerLists {
-    /// Room for `owners` tracks and stages: off the steady state. A list left smaller from an
-    /// exchange (always empty) is replaced here.
-    pub(crate) fn reserve_for(&mut self, owners: usize) {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks: off the steady state. A
+    /// list left smaller from an exchange (always empty) is replaced here.
+    pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
-        reserve_total(&mut self.returned, owners);
-        reserve_total(&mut self.first_unplanned, owners);
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+        }
+        .reserve_for(owners, tracks);
     }
 }
 

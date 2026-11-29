@@ -36,6 +36,10 @@ pub(crate) const FRAME_SLOTS: ReloadTarget = ReloadTarget::Resource("frame_slots
 /// (`frame.lockstep.substeps`), with a new anchor of its clock, as its declaration names it.
 pub(crate) const TRACK_CLOCK: ReloadTarget = ReloadTarget::Resource("track_clock");
 
+/// Fixed (structure): the two reloads the settings of the clock of a track wait for, each said
+/// reloaded at most once per track at a time.
+pub(crate) const CLOCK_RELOADS: [ReloadTarget; 2] = [FRAME_SLOTS, TRACK_CLOCK];
+
 /// What is known of the wait of one setting of the clock: nothing waits (or, in what a lot of
 /// service tells, nothing changed), the value that waits, or, in what a lot of service tells
 /// only, the end of the wait.
