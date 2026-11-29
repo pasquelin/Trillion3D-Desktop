@@ -706,25 +706,38 @@ pub(crate) mod tests {
         assert_eq!(report.blocked_since, None);
     }
 
+    /// `k_follows_the_gpu_not_the_closure`: an epoch closed before any submission is reached by
+    /// its snapshot alone; an epoch closed after a submission is reached only once the GPU reached
+    /// its value, however many epochs closed since.
     #[test]
     fn k_follows_the_gpu_not_the_closure() {
         let epochs = epochs(2, 4);
         let timelines = QueueTimelines::new(2, 0);
         let values = TestValues::new(&timelines);
-        // E = 1: a batch of epoch 1 submits on queue 1.
+        let queue = timelines.queue(1).must();
+        epochs.service(&values).must(); // closes 0, E = 2
+        epochs.service(&values).must(); // closes 1, nothing submitted, E = 3
+        assert_eq!(
+            epochs.reached(),
+            FIRST_EPOCH,
+            "an epoch closed before any submission is reached"
+        );
+        // E = 3: a batch of epoch 3 submits on queue 1.
         let guard = epochs.open(BatchKind::Frame);
         let signaled = submit(&timelines, 1);
         drop(guard);
-        epochs.service(&values).must(); // closes 0, E = 2
-        epochs.service(&values).must(); // closes 1, E = 3
-        // Epoch 0 had nothing: reached. Epoch 1 waits for queue 1.
-        assert_eq!(epochs.reached(), FIRST_EPOCH - 1);
-        values.set_completed(timelines.queue(1).must(), signaled - 1);
+        epochs.service(&values).must(); // closes 2, E = 4
+        epochs.service(&values).must(); // closes 3, E = 5
+        assert_eq!(epochs.reached(), FIRST_EPOCH, "closed, not reached");
+        values.set_completed(queue, signaled - 1);
         epochs.service(&values).must();
-        assert_eq!(epochs.reached(), FIRST_EPOCH - 1);
-        values.set_completed(timelines.queue(1).must(), signaled);
+        assert_eq!(epochs.reached(), FIRST_EPOCH, "the GPU one value behind");
+        values.set_completed(queue, signaled);
         epochs.service(&values).must();
-        assert!(epochs.reached() >= FIRST_EPOCH);
+        assert!(
+            epochs.reached() >= FIRST_EPOCH + 2,
+            "the batch's epoch reached"
+        );
     }
 
     /// `snapshot_ring_full_delays_but_never_frees_early`: the GPU far behind fills the ring;
