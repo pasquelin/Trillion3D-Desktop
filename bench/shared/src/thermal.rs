@@ -159,12 +159,13 @@ mod sysfs {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    /// The level of a machine whose zones are all under their passive points: nominal.
+    /// Fixed (format): the level of a machine whose zones are all under their passive points,
+    /// nominal, on the scale of the setting (`T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, the scale of
+    /// macOS, 0 to 4).
     const NOMINAL: u64 = 0;
 
-    /// The level a thermal zone at its passive point gives: the first level over
-    /// [`NOMINAL`] on the scale of the setting (`T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, the
-    /// scale of macOS, 0 to 4), the system slowing the machine down to cool it.
+    /// Fixed (format): the level a thermal zone at its passive point gives, the first level over
+    /// [`NOMINAL`] on the scale of the setting, the system slowing the machine down to cool it.
     const UNDER_PRESSURE: u64 = 1;
 
     /// Where the thermal zones are listed, under the folder of devices.
@@ -192,8 +193,8 @@ mod sysfs {
     const BINDING_PREFIX: &str = "cdev";
     /// The file of a binding that holds its trip point, after its number.
     const BINDING_SUFFIX: &str = "_trip_point";
-    /// Absolute zero, in thousandths of a degree Celsius: Linux writes a temperature it does
-    /// not have under it (`-274000`), never a reading.
+    /// Fixed (math): absolute zero, in thousandths of a degree Celsius: Linux writes a
+    /// temperature it does not have under it (`-274000`), never a reading.
     const ABSOLUTE_ZERO: i64 = -273_150;
     /// How the pressure is read here.
     const READ_WITH: &str = "/sys/class/thermal/thermal_zone<n> with a cooling device bound to \

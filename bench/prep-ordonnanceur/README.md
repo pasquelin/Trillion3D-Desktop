@@ -1051,7 +1051,7 @@ rapport long un pas et demi de l'horloge sur chacune de ses deux médianes : rap
 pas × (1 ÷ médiane rapide + 1 ÷ médiane lente)) ; le plus petit écart lisible est publié
 relativement au rapport (`smallest_readable_gap`, `clock_bound` ÷ rapport long : environ
 2,7 % à l'essai). Depuis le lot de nettoyage du 2026-11-19, ces deux facteurs sont lus dans
-`bench_runner` (`NOISE_IQRS`, `ONE_STEP_FACTOR`) et `rule_bound` est `noise_threshold`, la
+`bench_runner` (`noise_iqrs()`, `ONE_STEP_FACTOR`) et `rule_bound` est `noise_threshold`, la
 mesure longue ayant un écart nul : le même nombre. Le texte publié (`threshold.comparison.rule`)
 dit « apart only past the larger of 2 times the starts' interquartile range of their ratios
 (rule_bound, the common noise_threshold) and what 1.5 steps of the clock on each median … » ; avant : « apart only past the larger of twice the starts'

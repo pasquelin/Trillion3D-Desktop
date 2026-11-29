@@ -13,8 +13,8 @@ use t3dd_frame::track::{TrackState, codes};
 use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, TaskFault};
 
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, graph_of, idle_service,
-    image_graph, locked, lot, main_service, spec, wait_for, within,
+    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, first_step_time, graph_of,
+    idle_service, image_graph, locked, lot, main_service, spec, wait_for, within,
 };
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
@@ -245,11 +245,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         // the worker, so the world comes back out of it.
         let failing = graph_of(&rig.scheduler, "test.failing_in_a_step", |_, input| {
             let lot = lot(input);
-            let time = t3dd_ecs::StepTime {
-                tick: lot.plan.first,
-                anchor: lot.plan.anchor,
-                variable_step: lot.plan.variable_ns.is_some(),
-            };
+            let time = first_step_time(lot);
             let world = &mut lot.world;
             let start = world.version().0 + 1;
             let step = t3dd_ecs::change::VersionRange {

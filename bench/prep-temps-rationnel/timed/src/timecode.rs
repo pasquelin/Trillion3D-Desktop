@@ -13,7 +13,7 @@ use crate::forms::Rate;
 use crate::params::Reader;
 use crate::span::LARGEST_NOMINAL;
 use crate::stats::{Rng, nanos, series, tag};
-use bench_runner::{DEFAULT_CLOCK_STEP_CHANGES, clock_step_ns};
+use bench_runner::{clock_step_changes, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
@@ -461,6 +461,7 @@ fn format_of(v: &Value) -> Option<Format> {
 /// Part T3.
 pub fn run(r: &Reader) -> Result<Value, String> {
     let formats = r.list("formats", "a format", format_of)?;
+    let changes = clock_step_changes()?;
     let settings = Settings {
         values: r.whole("values")?,
         window: r.whole("minute_window")?,
@@ -468,8 +469,7 @@ pub fn run(r: &Reader) -> Result<Value, String> {
         samples: r.whole("samples")?,
         warmup_rounds: r.whole("warmup_rounds")?,
         seed: r.whole("seed")?,
-        step: clock_step_ns(DEFAULT_CLOCK_STEP_CHANGES)
-            .ok_or("the step of the clock cannot be read")?,
+        step: clock_step_ns(changes).ok_or("the step of the clock cannot be read")?,
     };
     if settings.values == 0 || settings.samples == 0 {
         return Err("values and samples must be at least 1".into());
@@ -480,7 +480,7 @@ pub fn run(r: &Reader) -> Result<Value, String> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({
         "clock_step_ns": settings.step,
-        "clock_step_changes": DEFAULT_CLOCK_STEP_CHANGES,
+        "clock_step_changes": changes,
         "formats": per_format,
     }))
 }

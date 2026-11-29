@@ -173,8 +173,8 @@ fn commands_of_a_round_not_applied_keep_key_order() -> Outcome {
     let mut sink = sink(&registry)?;
     let (mut world, writers) = scored()?;
     send_digits(&mut world, writers)?;
-    // Drained before any point of application (ecs.md amendment 22 point 14): the block
-    // written backwards plays in the order of its rows all the same.
+    // Drained before any point of application: the block written backwards plays in the order of
+    // its rows all the same.
     world.drain_sent_commands(&mut sink)?;
     assert_eq!(world.resource::<Score>()?.points, 12_478);
     Ok(())
@@ -185,17 +185,20 @@ fn sent_commands_keep_key_order() -> Outcome {
     let registry = registry()?;
     let mut sink = sink(&registry)?;
     let (mut world, writers) = scored()?;
+    assert!(!world.sent_commands_pending(), "nothing sent yet");
     send_digits(&mut world, writers)?;
     world.write_queued_now()?;
+    assert!(world.sent_commands_pending());
     // Applied, the commands wait for the boundary: the writers cannot start another round.
     assert_eq!(world.resource::<Score>()?.points, 0);
     assert_eq!(world.begin_writes(writers[0], 1), Err(EcsError::Busy));
-    world.drain_sent_commands(&mut sink)?;
+    assert!(world.drain_sent_commands(&mut sink)?, "it ran them");
     // System 3: block 0, rows 3 then 9; block 1. Then system 5.
     assert_eq!(world.resource::<Score>()?.points, 12_478);
     assert_eq!((sink.done, sink.failed), (5, 0));
+    assert!(!world.sent_commands_pending(), "run, none waits");
     // Run once.
-    world.drain_sent_commands(&mut sink)?;
+    assert!(!world.drain_sent_commands(&mut sink)?, "none left to run");
     assert_eq!(world.resource::<Score>()?.points, 12_478);
     // The writers start again.
     world.begin_writes(writers[0], 1)?;
@@ -218,7 +221,7 @@ fn drain_sent_commands_allocates_nothing() -> Outcome {
         world.drain_sent_commands(&mut sink)?;
     }
     round(&mut world)?;
-    let mut outcome = Ok(());
+    let mut outcome = Ok(false);
     let allocations = allocation_counter::measure(|| {
         outcome = world.drain_sent_commands(&mut sink);
     })
