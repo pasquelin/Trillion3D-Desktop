@@ -16,7 +16,7 @@
 //! and stops at the first live case it cannot read: it asks itself again and keeps the number
 //! before it, so that no case is skipped in silence nor played twice.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use atomic_refcell::AtomicRefCell;
@@ -150,12 +150,18 @@ const FAILING: u64 = 3;
 /// Fixed (structure): an enlistment whose task failed: played by nobody, freed when withdrawn.
 const FAILED: u64 = 4;
 
-/// Fixed (format): the low bits of the longest play of a case that hold its participant; the
-/// duration, in nanoseconds, is above. The participants stay far below (`task.max_participants`
-/// and `task.attached_participants_max` at their highest).
+/// Fixed (format): the low bits of the longest play of a case that hold its participant; above
+/// them, the mark of a play longer than the budget written to the journal; above it, the
+/// duration, in nanoseconds. The participants stay far below (`task.max_participants` and
+/// `task.attached_participants_max` at their highest).
 const LONGEST_PLACE_BITS: u32 = 16;
 /// The mask of the participant in the longest play of a case.
 const LONGEST_PLACE_MASK: u64 = (1 << LONGEST_PLACE_BITS) - 1;
+/// The mark, in the longest play of a case, of a play longer than the budget written to the
+/// journal: once per enlistment.
+const OVERLONG_SAID: u64 = 1 << LONGEST_PLACE_BITS;
+/// Where the duration starts in the longest play of a case.
+const LONGEST_NANOS_SHIFT: u32 = LONGEST_PLACE_BITS + 1;
 
 /// Fixed (format): the low bits of the word of the ends told of a case that hold how far they
 /// are told; the number of the enlistment is above. Each mark of a number is above every mark
@@ -178,7 +184,9 @@ const fn told_mark(number: u64, stage: u64) -> u64 {
 pub(crate) struct CaseWords<A: Atomics = Hardware> {
     /// The number of its enlistment, and its phase.
     word: A::U64,
-    /// The longest play, in nanoseconds above, its participant below: the larger kept.
+    /// The longest play of its enlistment, in nanoseconds above, its participant below, and
+    /// between them the mark of a play over the budget told: the larger kept, by
+    /// compare-and-swap, never for another enlistment.
     longest: A::U64,
     /// How far the ends of its enlistment are told (`told_mark`): played everywhere, then a
     /// fault, or a withdrawal; the larger kept.
@@ -226,9 +234,10 @@ impl<A: Atomics> CaseWords<A> {
                 .is_ok()
     }
 
-    /// Publishes the case taken, its content written: no longest play yet.
+    /// Publishes the case taken, its content written: no longest play yet. A play of the
+    /// enlistment the case held before that reads this zero sees the case taken again.
     pub(crate) fn publish(&self, number: u64) {
-        self.longest.store(0, Ordering::Relaxed);
+        self.longest.store(0, Ordering::Release);
         self.word.store(word(number, LIVE), Ordering::Release);
     }
 
@@ -354,20 +363,45 @@ impl<A: Atomics> CaseWords<A> {
         }
     }
 
-    /// Keeps the play of `nanos` on participant `place` when it is the longest.
-    pub(crate) fn note_play(&self, nanos: u64, place: usize) {
-        let held = nanos.min(u64::MAX >> LONGEST_PLACE_BITS);
-        let place = wide(place) & LONGEST_PLACE_MASK;
-        self.longest
-            .fetch_max((held << LONGEST_PLACE_BITS) | place, Ordering::Relaxed);
+    /// Keeps the play of `nanos` on participant `place` of the enlistment `number` when it is
+    /// the longest, and marks a play over the budget (`over`) told: whether this play is the
+    /// first over it, to write to the journal. Nothing is kept once the case holds another
+    /// enlistment: its word is read between the read of the longest play and its exchange, its
+    /// caller holding the content borrowed so that the case is not taken again meanwhile
+    /// (`note_under_borrow`).
+    pub(crate) fn note_play(&self, number: u64, nanos: u64, place: usize, over: bool) -> bool {
+        let this = (nanos.min(u64::MAX >> LONGEST_NANOS_SHIFT) << LONGEST_NANOS_SHIFT)
+            | (wide(place) & LONGEST_PLACE_MASK);
+        let mut held = self.longest.load(Ordering::Acquire);
+        loop {
+            let now = self.seen();
+            if generation_of(now) != number || !matches!(phase_of(now), LIVE | FAILING | FAILED) {
+                return false;
+            }
+            let first_over = over && held & OVERLONG_SAID == 0;
+            let said = (held & OVERLONG_SAID) | if first_over { OVERLONG_SAID } else { 0 };
+            let kept = (held & !OVERLONG_SAID).max(this) | said;
+            if kept == held {
+                return false;
+            }
+            match self.longest.compare_exchange_weak(
+                held,
+                kept,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return first_over,
+                Err(seen) => held = seen,
+            }
+        }
     }
 
     /// The longest play and its participant, when one ended.
     pub(crate) fn longest(&self) -> Option<(NanoDuration, usize)> {
-        let longest = self.longest.load(Ordering::Relaxed);
+        let longest = self.longest.load(Ordering::Acquire) & !OVERLONG_SAID;
         (longest != 0).then(|| {
             (
-                NanoDuration(longest >> LONGEST_PLACE_BITS),
+                NanoDuration(longest >> LONGEST_NANOS_SHIFT),
                 usize::try_from(longest & LONGEST_PLACE_MASK).unwrap_or(0),
             )
         })
@@ -430,8 +464,6 @@ struct PrimingCase {
     words: CaseWords,
     /// Written while the case is being written or its fault is, never while it is live.
     content: AtomicRefCell<Option<Content>>,
-    /// Whether a play longer than the budget of a batch was written to the journal.
-    overlong_said: AtomicBool,
 }
 
 /// The table of the priming tasks.
@@ -469,7 +501,6 @@ impl PrimingTable {
                 .map(|_| PrimingCase {
                     words: CaseWords::new(),
                     content: AtomicRefCell::new(None),
-                    overlong_said: AtomicBool::new(false),
                 })
                 .collect(),
             enlisting,
@@ -528,7 +559,6 @@ pub(crate) fn enlist(shared: &Arc<Shared>, spec: PrimingSpec) -> Result<Priming,
         let held = &table.cases[case];
         // A reader that copied the case of an enlistment gone may hold it a moment: waited out.
         put_cell(&held.content, Some(content));
-        held.overlong_said.store(false, Ordering::Relaxed);
         table.untold.fetch_add(1, Ordering::AcqRel);
         held.words.publish(number);
         table.published.store(number, Ordering::Release);
@@ -652,6 +682,26 @@ fn play_up_to(shared: &Shared, place: usize, published: u64) {
     slot.state.played.store(done, Ordering::Release);
 }
 
+/// Notes a play of the enlistment `number` in `case` (`CaseWords::note_play`) under a read
+/// borrow of its content, a writer waited out (a few writes): a case taken again writes its
+/// content — which waits this borrow out — before it publishes its new enlistment, and a borrow
+/// after that write sees the case taken again. So a play is never noted for another enlistment.
+fn note_under_borrow(
+    case: &PrimingCase,
+    number: u64,
+    nanos: u64,
+    place: usize,
+    over: bool,
+) -> bool {
+    let mut wait = Backoff::default();
+    loop {
+        if let Ok(_held) = case.content.try_borrow() {
+            return case.words.note_play(number, nanos, place, over);
+        }
+        wait.snooze();
+    }
+}
+
 /// Plays the enlistment `number` of case `at` on participant `place`: its panic caught, its
 /// fault kept and told, its duration kept, a play longer than the budget of a batch written to
 /// the journal once.
@@ -661,9 +711,8 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
     let (kind, payload) = (content.kind, content.payload);
     let ran = std::panic::catch_unwind(move || (kind.run)(payload));
     let spent = shared.clock.now().saturating_since(started);
-    case.words.note_play(spent.0, place);
     let budget = shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
-    if budget > 0 && spent.0 > budget && !case.overlong_said.swap(true, Ordering::Relaxed) {
+    if note_under_borrow(case, number, spent.0, place, budget > 0 && spent.0 > budget) {
         t3dd_journal::journal!(
             warn,
             "task",
@@ -674,13 +723,17 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
             place
         );
     }
-    let (code, panicked) = match ran {
+    let (code, panicked, message) = match &ran {
         Ok(Ok(())) => return,
-        Ok(Err(code)) => (code, false),
-        Err(_) => {
+        Ok(Err(code)) => (*code, false, ""),
+        Err(payload) => {
             // The stack the hook kept for the panic is not a node's: let go.
             drop(crate::diagnostics::take_panic_stack());
-            (codes::PRIMING_PANICKED, true)
+            (
+                codes::PRIMING_PANICKED,
+                true,
+                crate::graph::panic_message(payload.as_ref()),
+            )
         }
     };
     let fault = Fault {
@@ -711,11 +764,13 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
         t3dd_journal::journal!(
             error,
             "task",
-            "the priming task {} of the module {} failed on participant {} and is withdrawn: {}",
+            "the priming task {} of the module {} failed on participant {} and is withdrawn: {}{}{}",
             kind.name,
             content.module.0,
             place,
-            fault.to_string()
+            fault.to_string(),
+            if panicked { ": " } else { "" },
+            message
         );
     }
 }
@@ -838,18 +893,25 @@ fn each_reading(shared: &Shared, untold_only: bool, mut each: impl FnMut(&Primin
     }
 }
 
-/// The enlistments live, and those not played everywhere yet (`task.status`).
+/// The enlistments live, and those not played everywhere yet (`task.status`): the state of each
+/// live case, its content never copied.
 pub(crate) fn status(shared: &Shared) -> (u32, u32) {
     let mut live = 0;
     let mut pending = 0;
-    each_reading(shared, false, |_, reading| match reading.state {
-        PrimingState::Played => live += 1,
-        PrimingState::Pending { .. } => {
-            live += 1;
-            pending += 1;
+    for (at, case) in shared.priming.cases.iter().enumerate() {
+        let now = case.words.seen();
+        if phase_of(now) != LIVE {
+            continue;
         }
-        PrimingState::Failed { .. } => {}
-    });
+        match state_of(shared, at, generation_of(now)) {
+            PrimingState::Played => live += 1,
+            PrimingState::Pending { .. } => {
+                live += 1;
+                pending += 1;
+            }
+            PrimingState::Failed { .. } => {}
+        }
+    }
     (live, pending)
 }
 

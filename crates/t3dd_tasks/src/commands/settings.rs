@@ -1856,7 +1856,8 @@ pub struct TaskTimerSettings {
 #[settings(domain = "task.priming", group = none)]
 pub struct TaskPrimingSettings {
     /// The cases of the table of the priming tasks, made at start; 0: no table, every
-    /// enlistment refused (`task.priming_table_full`). About 64 bytes a case.
+    /// enlistment refused (`task.priming_table_full`). A case takes 120 bytes on a 64-bit
+    /// target: 30 KiB at 256.
     #[reflect(range(0..=256), unit = "count(enlistments)")]
     #[setting(default = 8, machine = none,
               origin = "reasoning: one module enlists one in this generation (the graphics card, one boundary active at once); 8 leaves room for the modules that would keep a state per thread too",

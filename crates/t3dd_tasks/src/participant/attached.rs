@@ -803,8 +803,11 @@ impl Drop for AttachedThread {
             // Its own queues go to the global ones, so that the place is free again.
             hand_over_queues(shared, place);
             put_cell(&slot.thread, None);
-            // The next occupant starts from no priming played, set before the place is free.
+            // The next occupant starts from no priming played and no request left, both set
+            // before the place is free: it plays every enlistment at its attach.
             slot.state.played.store(0, Ordering::Relaxed);
+            let _left =
+                super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
             slot.state
                 .occupant
                 .store(Occupant::Free as u8, Ordering::Release);

@@ -169,7 +169,13 @@ struct Case {
     /// The number of the enlistment whose content the case holds, plus `FAULTED` once its fault
     /// is written in it.
     content: AtomicU64,
+    /// The borrows of the content, as the cell of the engine counts them: the read borrows, and
+    /// `WRITER` while it is written for a new enlistment.
+    borrows: AtomicU64,
 }
+
+/// The mark of a writer in the borrows of the content.
+const WRITER: u64 = 1 << 63;
 
 /// The mark of a fault written in the content of a case.
 const FAULTED: u64 = 1 << 32;
@@ -180,6 +186,7 @@ impl Case {
         let case = Self {
             words: CaseWords::new(),
             content: AtomicU64::new(0),
+            borrows: AtomicU64::new(0),
         };
         assert!(case.words.claim(1));
         case.content.store(1, Ordering::Release);
@@ -191,6 +198,36 @@ impl Case {
     fn look(&self) -> Look<u64> {
         self.words
             .look(1, || Some(self.content.load(Ordering::Acquire)))
+    }
+
+    /// Notes a play of the enlistment 1 under a read borrow of the content, a writer waited
+    /// out, as `note_under_borrow` does.
+    fn note_play(&self) {
+        loop {
+            if self.borrows.fetch_add(1, Ordering::Acquire) & WRITER == 0 {
+                let _first_over = self.words.note_play(1, 1, 0, true);
+                self.borrows.fetch_sub(1, Ordering::Release);
+                return;
+            }
+            self.borrows.fetch_sub(1, Ordering::Release);
+            thread::yield_now();
+        }
+    }
+
+    /// Takes the case again for the enlistment `number`: its content written once the read
+    /// borrows are given back, then published.
+    fn take_again(&self, number: u64) {
+        assert!(self.words.claim(number));
+        while self
+            .borrows
+            .compare_exchange(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            thread::yield_now();
+        }
+        self.content.store(number, Ordering::Release);
+        self.borrows.fetch_sub(WRITER, Ordering::Release);
+        self.words.publish(number);
     }
 
     /// The task of the enlistment 1 failed: its fault written in its content, during `failing`.
@@ -244,8 +281,8 @@ fn a_fault_after_played_is_told_too() {
 
 /// The word of a case moves by number and phase: (a) a reader that copied the enlistment 1
 /// fails it while the enlistment is withdrawn and its case taken again by the enlistment 2 —
-/// the fault never lands on the enlistment 2, and a reader never plays the content of another
-/// enlistment as its own; (b) two readers play a live case while a third fails it — nothing
+/// the fault never lands on the enlistment 2, nor the duration of its play, and a reader never
+/// plays the content of another enlistment as its own; (b) two readers play a live case while a third fails it — nothing
 /// writes the content while it is live, so each reader that saw it live played it, once, and
 /// the fault is written once, for the enlistment 1.
 #[test]
@@ -258,20 +295,24 @@ fn the_case_word_never_fails_another_enlistment() {
                 let look = case.look();
                 if let Look::Live(content) = look {
                     assert_eq!(content, 1, "a reader played a content not its enlistment's");
+                    case.note_play();
                     let _kept = case.fail();
                 }
             })
         };
         let _untold = case.words.retire(1);
-        assert!(case.words.claim(2));
-        case.content.store(2, Ordering::Release);
-        case.words.publish(2);
+        case.take_again(2);
         assert!(reader.join().is_ok());
         assert_eq!(
             case.words
                 .look(2, || Some(case.content.load(Ordering::Acquire))),
             Look::Live(2),
             "the enlistment 2 was failed, or lost its content"
+        );
+        assert_eq!(
+            case.words.longest(),
+            None,
+            "a play of the enlistment 1 kept for the enlistment 2"
         );
     });
     checker().check(|| {
@@ -281,7 +322,7 @@ fn the_case_word_never_fails_another_enlistment() {
                 let case = Arc::clone(&case);
                 thread::spawn(move || match case.look() {
                     Look::Live(content) => {
-                        case.words.note_play(1, place);
+                        case.words.note_play(1, 1, place, false);
                         content
                     }
                     Look::Gone | Look::Unreadable => 0,
