@@ -1,0 +1,240 @@
+//! The step of a world is the step of its track (docs/design/ecs.md §3.6): a deadline counts
+//! the steps of the track, those it skipped while it slept included, and a duration of
+//! simulated time falls on the first step that starts at or after its instant, the same instant
+//! at every rate. The track is played by hand: each of its steps is opened with its time and
+//! closed, then the systems run alone at that step, kept from one step to the next as a graph
+//! keeps them (`TestWorld`).
+
+#[path = "common/machine.rs"]
+#[expect(
+    dead_code,
+    reason = "the machine of the tests is shared by every program of tests; these read its rules only"
+)]
+mod machine;
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use t3dd_base::{NS_PER_SECOND, Rate, RateAnchor, TickIndex, tick_start};
+use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, World, system};
+
+/// The result of a test that may fail on an error of the world.
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+/// A world of no type of its own, its systems kept from one run to the next.
+fn test_world() -> Result<TestWorld, EcsError> {
+    TestWorld::new(&[], &[], &machine::rules())
+}
+
+/// The step `time` of the track of `world`: opened at that time and closed, no node in it. The
+/// systems run alone after it read that step.
+fn track_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
+    let start = world.version().0 + 1;
+    let step = VersionRange {
+        start: WorldVersion(start),
+        end: WorldVersion(start + 1),
+    };
+    world.open_step(step, time)?;
+    world.written_in(step, &NodeSet::with_capacity(0));
+    Ok(())
+}
+
+/// The step of a track of `anchor`.
+fn at(anchor: RateAnchor, tick: u64) -> StepTime {
+    StepTime {
+        tick: TickIndex(tick),
+        anchor,
+    }
+}
+
+/// Locks `records`, kept by a test that failed or not.
+fn locked<T>(records: &Mutex<T>) -> MutexGuard<'_, T> {
+    records.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The rate of the track of the test of the steps skipped.
+const SLEEP_RATE: Rate = Rate::whole(120);
+
+/// The last step the track plays before it sleeps.
+const SLEPT_FROM: u64 = 5;
+
+/// The step the track wakes at: the steps between are never opened.
+const WOKEN_AT: u64 = 40;
+
+/// How many steps past the waking a system asks to be called back.
+const PAST_WAKE: u64 = 3;
+
+/// A step among those the track skips, which a system asks to be called back at.
+const SKIPPED: u64 = SLEPT_FROM + 2;
+
+/// The runs of `called_back`, and the step of its last.
+static CALLED_RUNS: AtomicU64 = AtomicU64::new(0);
+static CALLED_LAST: AtomicU64 = AtomicU64::new(0);
+
+/// At its first run, at step 0, asks to be called back `PAST_WAKE` steps after the waking.
+#[system(module = "trackless")]
+fn called_back(mut wake: WakeAt<'_>) {
+    let now = wake.now();
+    CALLED_RUNS.fetch_add(1, Ordering::Relaxed);
+    CALLED_LAST.store(now.0, Ordering::Relaxed);
+    if now == TickIndex(0) {
+        wake.at(TickIndex(WOKEN_AT + PAST_WAKE));
+    }
+}
+
+/// The runs of `skipped_over`, and the step of its last.
+static SKIPPED_RUNS: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_LAST: AtomicU64 = AtomicU64::new(0);
+
+/// At its first run, at step 0, asks to be called back at a step the track sleeps over.
+#[system(module = "trackless")]
+fn skipped_over(mut wake: WakeAt<'_>) {
+    let now = wake.now();
+    SKIPPED_RUNS.fetch_add(1, Ordering::Relaxed);
+    SKIPPED_LAST.store(now.0, Ordering::Relaxed);
+    if now == TickIndex(0) {
+        wake.after(u32::try_from(SKIPPED).unwrap_or(u32::MAX));
+    }
+}
+
+/// A track that sleeps from step k to step d: a system called back at d + m runs at d + m, one
+/// called back at a step between k and d runs at d, and neither runs at another step. The count
+/// of the steps the world opened is far behind the steps of the track: no deadline reads it.
+#[test]
+fn wake_at_counts_track_ticks() -> Outcome {
+    let mut world = test_world()?;
+    let anchor = RateAnchor::at_birth(SLEEP_RATE);
+    let ticks = (0..=SLEPT_FROM).chain(WOKEN_AT..=WOKEN_AT + PAST_WAKE + 1);
+    for tick in ticks {
+        track_step(&mut world, at(anchor, tick))?;
+        world.run(&CALLED_BACK)?;
+        world.run(&SKIPPED_OVER)?;
+        // Each runs at step 0, then only at its deadline.
+        let called = 1 + u64::from(tick >= WOKEN_AT + PAST_WAKE);
+        let skipped = 1 + u64::from(tick >= WOKEN_AT);
+        assert_eq!(CALLED_RUNS.load(Ordering::Relaxed), called, "at {tick}");
+        assert_eq!(SKIPPED_RUNS.load(Ordering::Relaxed), skipped, "at {tick}");
+    }
+    assert_eq!(CALLED_LAST.load(Ordering::Relaxed), WOKEN_AT + PAST_WAKE);
+    assert_eq!(SKIPPED_LAST.load(Ordering::Relaxed), WOKEN_AT);
+    assert!(world.steps_opened() < WOKEN_AT);
+    Ok(())
+}
+
+/// The count of steps `by_steps` asks for.
+static ASKED_STEPS: AtomicU64 = AtomicU64::new(0);
+
+/// The duration `by_duration` asks for, in nanoseconds of simulated time.
+static ASKED_NS: AtomicU64 = AtomicU64::new(0);
+
+/// At each run, asks to be called back `ASKED_STEPS` steps on.
+#[system(module = "trackless", always)]
+fn by_steps(mut wake: WakeAt<'_>) {
+    let steps = ASKED_STEPS.load(Ordering::Relaxed);
+    wake.after(u32::try_from(steps).unwrap_or(u32::MAX));
+}
+
+/// At each run, asks to be called back `ASKED_NS` nanoseconds of simulated time on.
+#[system(module = "trackless", always)]
+fn by_duration(mut wake: WakeAt<'_>) {
+    wake.after_duration(ASKED_NS.load(Ordering::Relaxed));
+}
+
+/// The step the anchor of the test of the durations is moved to, so that its own step and
+/// instant are not 0.
+const MOVED_TO: u64 = 7;
+
+/// The steps on from the anchor the durations are asked at.
+const FROM_ANCHOR: [u64; 3] = [0, 1, 777];
+
+/// The most steps a duration covers: more than a second at each rate tried.
+const MOST_STEPS: u64 = 150;
+
+/// At a fixed rate, a duration of n steps from a step (the time between its start and the start
+/// of the step n on) calls back at the same step as `after(n)`, whole rates and a rational one,
+/// the anchor moved off the birth of its track.
+#[test]
+fn after_duration_of_n_steps_equals_after_n() -> Outcome {
+    let rates = [
+        Rate::whole(60),
+        Rate::whole(120),
+        Rate::whole(144),
+        Rate::new_const(24_000, 1_001),
+    ];
+    let mut steps_world = test_world()?;
+    let mut duration_world = test_world()?;
+    for rate in rates {
+        let anchor = RateAnchor::at_birth(SLEEP_RATE).moved_to(TickIndex(MOVED_TO), rate);
+        for from in FROM_ANCHOR {
+            let tick = anchor.tick.0 + from;
+            let start = tick_start(anchor, TickIndex(tick)).0;
+            for n in 1..=MOST_STEPS {
+                let span = tick_start(anchor, TickIndex(tick + n)).0 - start;
+                ASKED_STEPS.store(n, Ordering::Relaxed);
+                ASKED_NS.store(span, Ordering::Relaxed);
+                track_step(&mut steps_world, at(anchor, tick))?;
+                steps_world.run(&BY_STEPS)?;
+                track_step(&mut duration_world, at(anchor, tick))?;
+                duration_world.run(&BY_DURATION)?;
+                let expected = Some(TickIndex(tick + n));
+                assert_eq!(steps_world.next_deadline(GraphSlot::TESTS), expected);
+                assert_eq!(
+                    duration_world.next_deadline(GraphSlot::TESTS),
+                    expected,
+                    "{span} ns at {rate:?} from step {tick}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Half a second of simulated time.
+const HALF_SECOND: u64 = NS_PER_SECOND / 2;
+
+/// The steps `in_half_a_second` ran at, in the order of its runs.
+static HALF_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At each run, notes its step and asks to be called back half a second on.
+#[system(module = "trackless")]
+fn in_half_a_second(mut wake: WakeAt<'_>) {
+    locked(&HALF_RUNS).push(wake.now().0);
+    wake.after_duration(HALF_SECOND);
+}
+
+/// The rates of the tracks of the test of the instants: 60, 120 and 144 steps a second.
+const RATES_HZ: [u32; 3] = [60, 120, 144];
+
+/// A system that asks to be called back half a second on runs at the same instants of
+/// simulated time at 60, 120 and 144 steps a second: from the step at 1 s, at 1.5 s and at
+/// 2 s, at no step between, whatever the count of steps that makes.
+#[test]
+fn after_duration_is_the_same_instant_at_every_rate() -> Outcome {
+    let mut instants = Vec::new();
+    for hz in RATES_HZ {
+        let anchor = RateAnchor::at_birth(Rate::whole(hz));
+        let mut world = test_world()?;
+        locked(&HALF_RUNS).clear();
+        // From the step that starts at 1 s, for one second of steps.
+        let first = u64::from(hz);
+        for tick in first..=2 * first {
+            track_step(&mut world, at(anchor, tick))?;
+            world.run(&IN_HALF_A_SECOND)?;
+        }
+        let ran: Vec<u64> = locked(&HALF_RUNS)
+            .iter()
+            .map(|&tick| tick_start(anchor, TickIndex(tick)).0)
+            .collect();
+        instants.push(ran);
+    }
+    let expected = vec![
+        NS_PER_SECOND,
+        NS_PER_SECOND + HALF_SECOND,
+        2 * NS_PER_SECOND,
+    ];
+    for ran in instants {
+        assert_eq!(ran, expected);
+    }
+    Ok(())
+}

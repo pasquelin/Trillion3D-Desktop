@@ -1,0 +1,273 @@
+//! What the world gives the end of the step of a track (docs/design/ecs.md §3.6, §3.9): the
+//! least deadline of the systems of one graph, read from that graph alone; the nodes that wrote
+//! in a step, every one of them; and the opening of a step at the time of its track, which
+//! allocates nothing.
+
+#[path = "common/machine.rs"]
+#[expect(
+    dead_code,
+    reason = "the machine of the tests is shared by every program of tests; these read its rules only"
+)]
+mod machine;
+
+use t3dd_base::{Rate, RateAnchor, TickIndex};
+use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::{
+    Component, EcsError, GraphSlot, GraphSystems, ReflectedValues, Resource, ResourceSet, StepTime,
+    TestWorld, TypeRegistry, WakeAt, World, component_set, system,
+};
+use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
+
+/// The result of a test that may fail on an error of the world.
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+/// The rate of the tracks of these tests.
+const RATE: Rate = Rate::whole(120);
+
+/// The step `tick` of a track of `RATE` born at step 0.
+fn at(tick: u64) -> StepTime {
+    StepTime {
+        tick: TickIndex(tick),
+        anchor: RateAnchor::at_birth(RATE),
+    }
+}
+
+/// The versions of a step of `nodes` nodes after the boundary of `world`.
+fn next_step(world: &World, nodes: u64) -> VersionRange {
+    let start = world.version().0 + 1;
+    VersionRange {
+        start: WorldVersion(start),
+        end: WorldVersion(start + nodes),
+    }
+}
+
+/// The step `time` of the track of `world`: opened at that time and closed, no node in it. The
+/// systems run alone after it read that step.
+fn track_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
+    let step = next_step(world, 1);
+    world.open_step(step, time)?;
+    world.written_in(step, &NodeSet::with_capacity(0));
+    Ok(())
+}
+
+/// The step the nearest deadline of the graph of the tests is at.
+const NEAR: u64 = 20;
+
+/// The step the farthest deadline of the graph of the tests is at.
+const FAR: u64 = 50;
+
+/// The step the deadline of a system of another graph is at, before the others.
+const SOONER: u64 = 3;
+
+/// At its first run, at step 0, asks to be called back at `FAR`.
+#[system(module = "trackless")]
+fn asks_far(mut wake: WakeAt<'_>) {
+    if wake.now() == TickIndex(0) {
+        wake.at(TickIndex(FAR));
+    }
+}
+
+/// At its first run, at step 0, asks to be called back at `NEAR`.
+#[system(module = "trackless")]
+fn asks_near(mut wake: WakeAt<'_>) {
+    if wake.now() == TickIndex(0) {
+        wake.at(TickIndex(NEAR));
+    }
+}
+
+/// Could ask, and never does.
+#[system(module = "trackless")]
+fn asks_none(wake: WakeAt<'_>) {
+    let _ = wake.now();
+}
+
+/// Asks, at each run, to be called back at `SOONER`: run alone, in the graph of the systems run
+/// alone.
+#[system(module = "trackless")]
+fn asks_sooner(mut wake: WakeAt<'_>) {
+    wake.at(TickIndex(SOONER));
+}
+
+/// The least deadline of a graph is the least of its own systems: neither one of another graph
+/// nor a system that asks none; it follows the systems as they run and ask again, and a graph
+/// never prepared has none.
+#[test]
+fn next_deadline_is_the_least_of_its_graph() -> Outcome {
+    let mut world = TestWorld::new(&[], &[], &machine::rules())?;
+    track_step(&mut world, at(0))?;
+    world.run(&ASKS_NONE)?;
+    assert_eq!(world.next_deadline(GraphSlot::TESTS), None);
+    world.run(&ASKS_FAR)?;
+    world.run(&ASKS_NEAR)?;
+    world.run_system_alone(&ASKS_SOONER)?;
+    assert_eq!(world.next_deadline(GraphSlot::TESTS), Some(TickIndex(NEAR)));
+    assert_eq!(
+        world.next_deadline(GraphSlot::ALONE),
+        Some(TickIndex(SOONER))
+    );
+    assert_eq!(world.next_deadline(GraphSlot::default()), None);
+    // At its deadline, the nearest runs and asks nothing more: the farthest is the least.
+    track_step(&mut world, at(NEAR))?;
+    world.run(&ASKS_NEAR)?;
+    assert_eq!(world.next_deadline(GraphSlot::TESTS), Some(TickIndex(FAR)));
+    // Before its deadline, the farthest does not run: its deadline stays.
+    world.run(&ASKS_FAR)?;
+    assert_eq!(world.next_deadline(GraphSlot::TESTS), Some(TickIndex(FAR)));
+    track_step(&mut world, at(FAR))?;
+    world.run(&ASKS_FAR)?;
+    assert_eq!(world.next_deadline(GraphSlot::TESTS), None);
+    Ok(())
+}
+
+/// A place.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
+#[reflect(name = "trackless.position")]
+struct Position {
+    x: f32,
+}
+
+/// A speed.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
+#[reflect(name = "trackless.speed")]
+struct Speed {
+    x: f32,
+}
+
+/// A gauge, written by a node.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "trackless.gauge")]
+struct Gauge {
+    level: u32,
+}
+
+/// A dial, never written.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "trackless.dial")]
+struct Dial {
+    turn: u32,
+}
+
+static TRACKLESS: t3dd_ecs::ComponentSet = component_set!(trackless: Position, Speed);
+
+static TRACKLESS_RESOURCES: ResourceSet = ResourceSet {
+    module: "trackless",
+    resources: &[<Gauge as Resource>::DECL, <Dial as Resource>::DECL],
+    events: &[],
+};
+
+/// A world of the places, the speeds, the gauge and the dial.
+fn typed_world() -> Result<World, EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&TRACKLESS);
+    registry.declare_resources(&TRACKLESS_RESOURCES);
+    let mut world = World::new(&registry.freeze()?, &machine::rules())?;
+    world.insert_resource(Gauge::default())?;
+    world.insert_resource(Dial::default())?;
+    Ok(world)
+}
+
+/// The graph of the test of the writers.
+const WRITERS_GRAPH: GraphSlot = GraphSlot(1);
+
+/// The nodes of the step of the test of the writers: the opening one, five that write or not,
+/// and the closing one.
+const WRITER_NODES: u32 = 7;
+
+/// Every node that wrote in a step is named, by its types or by its resources; one that wrote
+/// nothing, or that did not run, is not, though it declares a type another wrote. The set
+/// given is emptied first and takes the graph of the nodes that ran.
+#[test]
+fn writers_in_names_every_writer() -> Outcome {
+    let mut world = typed_world()?;
+    let types = world.types().clone();
+    let position = types.key_of::<Position>().ok_or("position")?;
+    let speed = types.key_of::<Speed>().ok_or("speed")?;
+    let gauge = types.resources().key_of::<Gauge>().ok_or("gauge")?;
+    let dial = types.resources().key_of::<Dial>().ok_or("dial")?;
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add_node_writes(NodeRank(1), &[position], &[])?;
+    systems.add_node_writes(NodeRank(2), &[speed], &[])?;
+    systems.add_node_writes(NodeRank(3), &[], &[gauge])?;
+    systems.add_node_writes(NodeRank(4), &[], &[dial])?;
+    systems.add_node_writes(NodeRank(5), &[position], &[])?;
+    world.prepare_systems(WRITERS_GRAPH, &systems)?;
+    let step = next_step(&world, u64::from(WRITER_NODES));
+    world.open_step(step, at(0))?;
+    // The node of rank 1 makes a place; the node of rank 3 writes the gauge.
+    world.enter_node(WorldVersion(step.start.0 + 1))?;
+    world.create_now(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 1.0 },
+    )]))?;
+    world.enter_node(WorldVersion(step.start.0 + 3))?;
+    world.resource_mut::<Gauge>()?.level = 1;
+    // The node of rank 5 did not run.
+    let mut executed = NodeSet::for_graph(WRITERS_GRAPH, WRITER_NODES);
+    for rank in 0..5 {
+        executed.insert(NodeRank(rank));
+    }
+    // A set of another graph, holding a node: emptied, given the graph that ran.
+    let mut writers = NodeSet::for_graph(GraphSlot::default(), WRITER_NODES);
+    writers.insert(NodeRank(2));
+    world.writers_in(step, &executed, &mut writers);
+    assert_eq!(writers.graph(), WRITERS_GRAPH);
+    let named: Vec<u32> = (0..WRITER_NODES)
+        .filter(|&rank| writers.contains(NodeRank(rank)))
+        .collect();
+    assert_eq!(named, [1, 3]);
+    assert!(world.written_in(step, &executed));
+    Ok(())
+}
+
+/// The steps played before the measure: past the window of the structure log, so that its
+/// segments come and go.
+const WARM_STEPS: u64 = 100;
+
+/// The steps measured.
+const MEASURED_STEPS: u64 = 64;
+
+/// The steps a track skips at each sleep of the measure.
+const SLEPT_STEPS: u64 = 1_000;
+
+/// Opening a step at the time of its track allocates nothing: a step after the step before, a
+/// step after a sleep, a step whose anchor moved to a new rate.
+#[test]
+fn open_step_allocates_nothing() -> Outcome {
+    let mut world = typed_world()?;
+    let mut tick = 0;
+    for _ in 0..WARM_STEPS {
+        track_step(&mut world, at(tick))?;
+        tick += 1;
+    }
+    let mut anchor = RateAnchor::at_birth(RATE);
+    for measured in 0..MEASURED_STEPS {
+        // Every fourth step, a sleep; every eighth, a new rate.
+        if measured % 4 == 0 {
+            tick += SLEPT_STEPS;
+        }
+        if measured % 8 == 0 {
+            let rate = if anchor.rate == RATE {
+                Rate::whole(60)
+            } else {
+                RATE
+            };
+            anchor = anchor.moved_to(TickIndex(tick), rate);
+        }
+        let time = StepTime {
+            tick: TickIndex(tick),
+            anchor,
+        };
+        let step = next_step(&world, 1);
+        let mut opened = Ok(());
+        let allocations = allocation_counter::measure(|| {
+            opened = world.open_step(step, time);
+        })
+        .count_total;
+        opened?;
+        world.written_in(step, &NodeSet::with_capacity(0));
+        assert_eq!(allocations, 0, "step {tick}");
+        tick += 1;
+    }
+    Ok(())
+}
