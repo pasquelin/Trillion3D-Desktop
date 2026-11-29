@@ -11,7 +11,8 @@ use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
 use t3dd_frame::step::{StepGraph, StepSettings, StepTarget, StepTemplate};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    Address, SettingKey, SettingValue, Settings, SettingsBatch, SettingsRegistry, VersionOut,
+    Address, ReplyOutcome, SettingKey, SettingValue, Settings, SettingsBatch, SettingsRegistry,
+    VersionOut,
 };
 use t3dd_tasks::OrderConstraint;
 
@@ -80,7 +81,15 @@ fn passes_system_runs_n_nodes_in_order() {
         let mut batch = SettingsBatch::new();
         let value = SettingValue::Unsigned(u64::from(PASSES));
         batch.push(1, session_write("tally.passes.count", value));
-        let _ = registry.apply_batch(&mut batch, &mut VersionOut::new());
+        let mut out = VersionOut::new();
+        let _ = registry.apply_batch(&mut batch, &mut out);
+        assert!(
+            matches!(
+                out.replies.first().map(|reply| &reply.outcome),
+                Some(ReplyOutcome::Written(Ok(_)))
+            ),
+            "the count written is taken"
+        );
         let mut world = trial_world();
         let graph = assemble(&world, &registry);
         let nodes = &graph.spec().nodes;

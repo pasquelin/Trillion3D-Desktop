@@ -1005,7 +1005,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
                 effect: Effect::Edit | Effect::Persist | Effect::Destroy,
                 ..
             } => {}
-            // A file read in a job, then posed: a control prepared (amendment 25 point 4).
+            // A file read in a job, then posed: a control prepared.
             Entry::Background {
                 effect: Effect::Control,
                 ..
@@ -1028,7 +1028,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
         return Err(invalid("its arguments have no starting value"));
     }
     // The argument `phase` of a gesture, `begin`, `update`, `end` in this order: the ranks
-    // the boundary reads (amendment 23 point 2).
+    // the boundary reads.
     if decl.gesture.is_some()
         && !decl
             .args

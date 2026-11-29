@@ -741,10 +741,10 @@ fn a_dated_action_keeps_the_track_awake() {
             Some(DateTarget::Tick(at)),
         );
         // Its boundary dates the action for a step to come: the track stays awake for it, and
-        // plays it at its step.
+        // plays it at its step, which writes the tally and keeps it awake too.
         for _ in 0..=LEAD {
             bench.step();
-            assert!(!asleep(&bench, track) || bench.answer_if_any(action).is_some());
+            assert!(!asleep(&bench, track));
         }
         let answer = bench.answer(action);
         assert_eq!(answer.status, Status::Done);

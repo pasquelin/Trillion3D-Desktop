@@ -808,13 +808,8 @@ impl Rig {
 
     /// One cycle at `now`, and what it did.
     pub fn cycle(&mut self, now: Nanos) -> CycleReport {
-        match self
-            .conductor
-            .cycle(&self.scheduler, &mut self.services, now)
-        {
-            Ok(report) => report,
-            Err(error) => panic!("a cycle failed: {error}"),
-        }
+        let conductor = &mut self.conductor;
+        cycle_with(conductor, &self.scheduler, &mut self.services, now)
     }
 
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
@@ -831,9 +826,7 @@ impl Rig {
     ) {
         let started = Instant::now();
         loop {
-            if let Err(error) = self.conductor.cycle(&self.scheduler, source, now) {
-                panic!("a cycle failed: {error}");
-            }
+            cycle_with(&mut self.conductor, &self.scheduler, source, now);
             if self.conductor.in_flight() == 0 {
                 return;
             }
@@ -909,6 +902,20 @@ impl Rig {
             panic!("{error}");
         }
         holding
+    }
+}
+
+/// One cycle of `conductor` at `now`, `source` the facade of the lots of service, and what it
+/// did: the test fails here when the cycle fails.
+fn cycle_with(
+    conductor: &mut FrameConductor,
+    scheduler: &Scheduler,
+    source: &mut dyn t3dd_frame::conductor::ServiceSource,
+    now: Nanos,
+) -> CycleReport {
+    match conductor.cycle(scheduler, source, now) {
+        Ok(report) => report,
+        Err(error) => panic!("a cycle failed: {error}"),
     }
 }
 

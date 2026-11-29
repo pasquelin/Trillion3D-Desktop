@@ -1676,10 +1676,10 @@ pub struct GlobalInput<'w> {
     /// `session.calls_capacity` 0, which records nothing.
     pub record: Option<&'w mut SequencedRing<CallRecordEntry>>,
     /// What remains of the budget of the lot when the pass begins; `None`: no limit. The pass
-    /// counts it from its own start, on the registry's clock, read once and only for a budget.
-    /// The first element of a pass always begins, the budget spent or not, so that each pass
-    /// moves on; what is not begun by its end after it stays for the next pass, in its order,
-    /// nothing lost.
+    /// counts it from its first element begun, on the registry's clock; a pass where nothing
+    /// begins, or without a budget, reads no clock. The first element of a pass always begins,
+    /// the budget spent or not, so that each pass moves on; what is not begun by its end after
+    /// it stays for the next pass, in its order, nothing lost.
     pub budget: Option<NanoDuration>,
 }
 
@@ -1971,6 +1971,17 @@ struct LeftAtHead {
     by_room: bool,
 }
 
+/// Where the budget of the lot is in a pass of node S2.
+#[derive(Clone, Copy, Debug)]
+enum PassBudget {
+    /// No limit: no clock is read.
+    Unlimited,
+    /// What remains of the budget of the lot, no element begun yet: counted from the first.
+    NotBegun(NanoDuration),
+    /// The end of the budget, counted from the first element begun.
+    Until(Nanos),
+}
+
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
 /// applied, in the order of the main track.
 pub(crate) struct ServicePass<'w> {
@@ -1992,14 +2003,10 @@ pub(crate) struct ServicePass<'w> {
     retry_left: usize,
     /// The record of the global commands; none without a record.
     record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// What remains of the budget of the lot when the pass begins; none without a limit.
-    budget: Option<NanoDuration>,
-    /// The end of that budget, from the first element begun: none before.
-    deadline: Nanos,
+    /// Where the budget of the lot is in this pass.
+    budget: PassBudget,
     /// The number of this pass, from 1: in each entry of the record.
     number: u64,
-    /// Whether an element began in this pass: the first always does, the budget spent or not.
-    begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
     /// How many it took from the head of the global queue.
@@ -2034,10 +2041,8 @@ impl<'w> ServicePass<'w> {
             retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
             retry_left: registry.retry_left.swap(0, Ordering::AcqRel),
             record,
-            budget,
-            deadline: Nanos(u64::MAX),
+            budget: budget.map_or(PassBudget::Unlimited, PassBudget::NotBegun),
             number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
-            begun: false,
             left: core::array::from_fn(|list| {
                 let read = registry.left_counted[list].load(Ordering::Relaxed);
                 LeftAtHead {
@@ -2061,15 +2066,19 @@ impl<'w> ServicePass<'w> {
         if !self.has_room() {
             return false;
         }
-        if self.begun {
-            if self.budget.is_some() && self.registry.clock.now() >= self.deadline {
-                self.refused_by_room = false;
-                return false;
+        match self.budget {
+            PassBudget::Unlimited => {}
+            PassBudget::NotBegun(budget) => {
+                let end = self.registry.clock.now().0.saturating_add(budget.0);
+                self.budget = PassBudget::Until(Nanos(end));
             }
-        } else if let Some(budget) = self.budget {
-            self.deadline = Nanos(self.registry.clock.now().0.saturating_add(budget.0));
+            PassBudget::Until(end) => {
+                if self.registry.clock.now() >= end {
+                    self.refused_by_room = false;
+                    return false;
+                }
+            }
         }
-        self.begun = true;
         true
     }
 

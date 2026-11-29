@@ -130,7 +130,7 @@ enum WaitAfter {
     /// The wait ends: the new value is the one that runs already.
     Back,
     /// The value still waits, for the target it waited for.
-    Keeps,
+    Keeps(ReloadTarget),
     /// The value begins to wait for this target.
     Begins(ReloadTarget),
 }
@@ -146,7 +146,7 @@ fn wait_after(
         (None, None) => WaitAfter::Runs,
         (None, Some(_)) => WaitAfter::Ends,
         (Some(_), Some(held)) if held.running == *after => WaitAfter::Back,
-        (Some(_), Some(_)) => WaitAfter::Keeps,
+        (Some(_), Some(held)) => WaitAfter::Keeps(held.target),
         (Some(target), None) => WaitAfter::Begins(target),
     }
 }
@@ -312,8 +312,7 @@ impl SettingsRegistry {
     }
 
     /// Moves into `into` the values that began to wait, changed while they wait, or ended to
-    /// wait for the reload of their target (`WaitStep`) since the last call; a reload that
-    /// applies them says it apart.
+    /// wait for the reload of their target (`WaitStep`) since the last call.
     pub(crate) fn take_waits(&mut self, into: &mut Vec<Wait>) {
         into.append(&mut self.pass.waits);
     }
@@ -2102,7 +2101,7 @@ impl SettingsRegistry {
             let target = self.effect_for(key, ctx, Some(after.position));
             match wait_after(target, held, &after.value) {
                 WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back => Some(None),
-                WaitAfter::Keeps => Some(held.map(|held| (held.target, held.running.clone()))),
+                WaitAfter::Keeps(target) => Some(held.map(|held| (target, held.running.clone()))),
                 WaitAfter::Begins(target) => now.map(|now| Some((target, now.value.clone()))),
             }
         } else {
@@ -3492,22 +3491,17 @@ impl SettingsRegistry {
                     target,
                 });
             }
-            (WaitAfter::Keeps, _) => {
+            (WaitAfter::Keeps(target), _) => {
                 // The value that waits changed: said, so that what reads the waits takes the
                 // new one, never the one it replaced.
-                if let Some(target) = held
-                    .and_then(|at| self.pending.get(at))
-                    .map(|pending| pending.target)
-                {
-                    let place = self.target_of(ctx);
-                    self.pass.waits.push(Wait {
-                        key,
-                        place,
-                        step: WaitStep::Changes,
-                        target,
-                        invocation,
-                    });
-                }
+                let place = self.target_of(ctx);
+                self.pass.waits.push(Wait {
+                    key,
+                    place,
+                    step: WaitStep::Changes,
+                    target,
+                    invocation,
+                });
                 release_into(previous, &mut out.released_values);
             }
             (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => {

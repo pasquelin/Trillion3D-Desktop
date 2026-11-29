@@ -49,7 +49,8 @@ pub struct PendingReload {
     /// The setting.
     pub key: SettingKey,
     /// The value that waits to become the running one, when its wait begins or the value that
-    /// waits changes; `None` when the wait ends without a reload: nothing waits any more.
+    /// waits changes; `None` when the wait ends, by a write that brings the running value back,
+    /// by its reload, or by its context removed: nothing waits any more.
     pub value: Option<SettingValue>,
 }
 
