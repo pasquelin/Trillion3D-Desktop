@@ -1,5 +1,6 @@
-//! The contract a module implements (`docs/design/core.md` §3.7, §4): six steps, the same in
-//! every scenario — `declare`, `prepare`, `install`, `trim`, `settings_changed`, `stop`.
+//! The contract a module implements (`docs/design/core.md` §3.7, §4): eight steps, the same in
+//! every scenario — `declare`, `prepare`, `install`, `trim`, `settings_changed`,
+//! `facts_changed`, `serve`, `stop`.
 //!
 //! - `declare` is pure: it gives back a private value, merged by the host in the order of the
 //!   sort; two calls give the same value. It declares everything the module may ever bring,
@@ -10,8 +11,8 @@
 //!   at once, none sees another's.
 //! - `install` runs at node S3 of the service lot, in the order of the sort: it places in the
 //!   world what `prepare` built, and writes its own `StartOutput`.
-//! - `trim`, `settings_changed`, `facts_changed` and `stop` run in the service lot too, on what
-//!   the module owns.
+//! - `trim`, `settings_changed`, `facts_changed`, `serve` and `stop` run in the service lot
+//!   too, on what the module owns.
 //!
 //! What a module opens of the scheduler goes through its `ModuleOpener`, and the facts it
 //! gives through its `FactOutbox`: both given at its preparation, kept by the module, used
@@ -162,8 +163,10 @@ pub trait RunningModule: Send {
         let _ = (set, changed, values, ctx);
     }
 
-    /// Facts it reads (`ModuleDeclarations::reads_fact`) changed: `changed` names them, `facts`
-    /// holds every fact as the registry has it now. Called at node S3 of the main track, after
+    /// Facts it reads (`ModuleDeclarations::reads_fact`) changed: `changed` names them as the
+    /// module declared them — for a family, the pattern declared (`platform.a11y.*`), never the
+    /// name of a member; `facts` holds every fact as the registry has it now, where the members
+    /// of a family are read (`FactSet::members`). Called at node S3 of the main track, after
     /// `settings_changed`, only when one of the facts it reads changed.
     fn facts_changed(
         &mut self,

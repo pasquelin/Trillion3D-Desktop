@@ -146,7 +146,7 @@ mod set {
         /// Its name, which is also its domain of commands.
         #[reflect(trusted)]
         pub name: String,
-        /// `absent`, `off`, `on`, `starting` or `stopping`.
+        /// `absent`, `off`, `on`, `starting`, `stopping` or `blocked`.
         #[reflect(trusted)]
         pub state: String,
         /// The domains of commands it owns, its name first.

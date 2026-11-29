@@ -14,9 +14,12 @@ pub enum ModuleState {
     Starting,
     /// Switching off: waiting for its stop at the next service point.
     Stopping,
-    /// Present, and missing a fact it needs: it cannot be switched on until the fact appears.
+    /// Present, switched on, and missing what it needs to run: its preparation said so
+    /// (`PrepareContext::blocked`) — no device good enough, for one. Its life stays; when one
+    /// of its threads asks its service, its preparation runs again, and it goes on as any
+    /// switch-on once that succeeds.
     Blocked {
-        /// The fact that is missing.
+        /// What is missing: the capability its preparation named.
         capability: &'static str,
     },
 }
