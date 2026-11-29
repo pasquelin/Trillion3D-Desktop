@@ -17,8 +17,9 @@
 //!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
 //!   is free, and grows a reservoir by its refusals since the last service point, up to its
 //!   bound, off the image; a growth refused (a queue at `gpu.pools.max_per_queue`, under Metal 4)
-//!   keeps the refusals it did not serve for the next point. A pool on the way back comes back with its parts: those of a spent
-//!   batch let go come home by its box, which it takes from when it is looked at.
+//!   forgets the refusals it did not serve, which the counts of `gpu.status` keep. A pool on the
+//!   way back comes back with its parts: those of a spent batch let go come home by its box, which
+//!   it takes from when it is looked at.
 
 use core::num::NonZeroUsize;
 use core::ops::{Deref, DerefMut};
@@ -276,26 +277,21 @@ impl PoolHome {
 
     /// Grows the reservoir `which` of `family` by its refusals since the last service point, up
     /// to its bound. A creation refused (its queue at its bound of pools alive, or Metal refusing)
-    /// stops the growth, and the refusals not served stay for the next point, which tries again.
+    /// stops the growth; the refusals not served are forgotten, the growth no longer able to
+    /// succeed, and the counts of the refusals of `gpu.status` keep them.
     fn grow(&self, family: &Family, which: Reservoir, device: &BridgeDevice, queue: NativeQueue) {
         let reservoir = self.reservoir(family, which);
         let asked = reservoir.refused.swap(0, Ordering::Relaxed);
         let room = reservoir
             .bound
             .saturating_sub(reservoir.made.load(Ordering::Relaxed));
-        let wanted = asked.min(room);
-        for served in 0..wanted {
+        for _ in 0..asked.min(room) {
             match self.add(family, which, device, queue) {
                 Ok(true) => {
                     self.grown.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(false) => {}
-                Err(_) => {
-                    reservoir
-                        .refused
-                        .fetch_add(wanted - served, Ordering::Relaxed);
-                    return;
-                }
+                Err(_) => return,
             }
         }
     }
@@ -743,8 +739,9 @@ mod tests {
     /// `pools_past_their_bound_are_refused` (§3.11): under Metal 4, with a bound of the test, the
     /// pool of too many is refused (`gpu.table_full`), a pool let go gives its place back, once,
     /// and a pool that goes back to its reservoir keeps it; another queue counts its own. A growth
-    /// of a reservoir refused at the bound keeps the refusals it did not serve, and grows once a
-    /// place is free; the count of the refusals of `gpu.status` keeps them. An opening whose
+    /// of a reservoir refused at the bound forgets the refusals it did not serve, and does not
+    /// grow once a place is free; the count of the refusals of `gpu.status` keeps them. An opening
+    /// whose
     /// reservoirs start past the bound is refused (`gpu.table_full`).
     #[test]
     fn pools_past_their_bound_are_refused() {
@@ -791,11 +788,11 @@ mod tests {
             PoolCounts {
                 spare_refused: 0,
                 background_refused: 1,
-                grown: 1,
+                grown: 0,
             },
-            "grown by the refusal kept"
+            "the refusal counted, not served again"
         );
-        assert_eq!(device.pool_home().len(queue, Reservoir::Background), 2);
+        assert_eq!(device.pool_home().len(queue, Reservoir::Background), 1);
         assert_eq!(
             open(adapter, &bounded(1)).map(|_| ()).err(),
             Some(BridgeError::TableFull)
