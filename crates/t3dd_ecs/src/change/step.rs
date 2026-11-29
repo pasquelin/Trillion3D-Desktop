@@ -651,16 +651,9 @@ impl World {
         let resources = self.node_resources.get(executed.graph);
         for rank in executed.ranks.iter() {
             let wrote_type = types.is_some_and(|types| types.wrote(step, rank, stores));
-            let wrote_resource = || {
-                resources
-                    .and_then(|by_rank| by_rank.get(rank))
-                    .is_some_and(|keys| {
-                        keys.iter().any(|&key| {
-                            step.contains(WorldVersion(self.cells.resources.version(key)))
-                        })
-                    })
-            };
-            if wrote_type || wrote_resource() {
+            if wrote_type
+                || resources.is_some_and(|by_rank| self.rank_wrote_resource(step, by_rank, rank))
+            {
                 out.ranks.insert(rank);
             }
         }
