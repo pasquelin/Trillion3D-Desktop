@@ -1192,6 +1192,37 @@ mod tests {
         assert_eq!(texture_side_of(AppleFamily::Apple10), 32_768);
     }
 
+    /// A depth format is taken only as a render target that no shader writes, so on memory
+    /// private to the GPU (P9): any other description is refused before any native call.
+    #[test]
+    fn depth_texture_is_only_a_target() {
+        let limits = MemoryLimits {
+            max_buffer_bytes: BUFFER_BYTES,
+            max_texture_side: SIDE,
+        };
+        let depth = |usage, kind| TextureDesc {
+            format: TextureFormat::Depth32Float,
+            ..texture_desc(usage, kind)
+        };
+        let target = TextureUsage::RENDER_TARGET;
+        for (usage, kind) in [
+            (TextureUsage::SHADER_READ, MemoryKind::Device),
+            (target.with(TextureUsage::SHADER_WRITE), MemoryKind::Device),
+            (target, MemoryKind::Upload),
+        ] {
+            assert_eq!(
+                memory::check_texture(&depth(usage, kind), &limits),
+                Err(BridgeError::InvalidDescription),
+                "{usage:?} {kind:?}"
+            );
+        }
+        let read_target = target.with(TextureUsage::SHADER_READ);
+        assert_eq!(
+            memory::check_texture(&depth(read_target, MemoryKind::Device), &limits),
+            Ok(())
+        );
+    }
+
     #[test]
     fn identities_are_never_given_twice() {
         let first = DeviceId::new();

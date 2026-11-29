@@ -474,8 +474,9 @@ pub(crate) fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(
     Ok(())
 }
 
-/// Checks a texture description (P9): not empty, within the family's limits; a depth format only
-/// as a target; a render target only on memory private to the GPU.
+/// Checks a texture description (P9): not empty, within the family's limits; a render target
+/// only on memory private to the GPU; a depth format only as a render target, which no shader
+/// writes.
 pub(crate) fn check_texture(desc: &TextureDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
     let sides_fit = desc.width != 0
         && desc.height != 0
@@ -483,7 +484,10 @@ pub(crate) fn check_texture(desc: &TextureDesc, limits: &MemoryLimits) -> Result
         && desc.height <= limits.max_texture_side;
     let kind_fits = desc.kind != MemoryKind::Readback
         && (!desc.usage.contains(TextureUsage::RENDER_TARGET) || desc.kind == MemoryKind::Device);
-    if !sides_fit || !kind_fits {
+    let depth_fits = !desc.format.is_depth()
+        || (desc.usage.contains(TextureUsage::RENDER_TARGET)
+            && !desc.usage.contains(TextureUsage::SHADER_WRITE));
+    if !sides_fit || !kind_fits || !depth_fits {
         return Err(BridgeError::InvalidDescription);
     }
     Ok(())
