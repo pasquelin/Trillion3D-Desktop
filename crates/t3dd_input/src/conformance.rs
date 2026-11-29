@@ -345,7 +345,7 @@ mod tests {
                         out.front(device, NO_WINDOW, InputKind::Button, code, down, time);
                     }
                     (HarnessStep::Detach, Some(device)) => {
-                        out.detach(device, InputKind::Button, time);
+                        out.detach(device, NO_WINDOW, InputKind::Button, time);
                     }
                     _ => {}
                 }
