@@ -995,12 +995,18 @@ fn a_burst_of_cancelled_waits_leaves_nothing() -> Outcome {
     let (registry, _boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
     let hold_all = |gate: &GateHost| -> Result<_, Box<dyn std::error::Error>> {
-        let waits = (0..=places)
-            .map(|_| {
-                let cancelled = Arc::new(AtomicBool::new(false));
-                launched(gate).map(|job| (cancellable_wait(gate, &job, &cancelled), cancelled))
-            })
+        // Every job launched first: a launch is a call too, which would wait for a place once
+        // the waits hold them all.
+        let jobs = (0..=places)
+            .map(|_| launched(gate))
             .collect::<Result<Vec<_>, _>>()?;
+        let waits: Vec<_> = jobs
+            .iter()
+            .map(|job| {
+                let cancelled = Arc::new(AtomicBool::new(false));
+                (cancellable_wait(gate, job, &cancelled), cancelled)
+            })
+            .collect();
         until(
             "every place held by a wait, one more waiting for one",
             || gate.calls_waiting_for_a_place() == 1,
