@@ -12,10 +12,10 @@ Décision du mainteneur : **la fenêtre d'abord**. Ce chemin passe avant tout au
 
 | Ordre | Lot | Chantier | Ce qu'il attend | État |
 |---|---|---|---|---|
-| 1 | `frame-L3b` | P1 | — | corrections du second tour en cours, puis troisième tour |
-| 1 | `core-L7a` | P1 | — | corrections du troisième tour faites, conformité finale en cours |
-| 1 | `metal-pont-L1` | P2 | — | corrections du premier tour en cours (`gpu.md` amendement 8) |
-| 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | pas lancé : part de la branche de `frame-L3b` au retour de son auteur |
+| 1 | `frame-L3b` | P1 | — | troisième tour rendu (deux moyens) ; corrections en cours, puis un quatrième tour sur elles ; `ecs-pas-de-piste`, dont il appelle `open_step`, est fusionné |
+| 1 | `core-L7a` | P1 | — | conformité finale faite, dernière retouche en cours, puis contrôle complet et fusion |
+| 1 | `metal-pont-L1` | P2 | — | graves et moyens du premier tour corrigés ; un auteur de relais finit la liste, puis second tour |
+| 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | **en écriture** depuis le 2026-11-29, sur la branche de `frame-L3b` |
 | 2 | `frame-L4` | P1 | `frame-L3b` | écrit (`60b1971e`), auteur neuf après `frame-L3b` |
 | 3 | `gpu-L1` | P2 | `core-L6` | pas lancé |
 | 3 | `entrees-L1` | P2 | `core-L6` | pas lancé |
