@@ -13,7 +13,9 @@ mod l2_common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use t3dd_base::{HostKind, HostProfile, Nanos, Rate, SessionSeed, TickIndex, TrackId};
+use t3dd_base::{
+    HostKind, HostProfile, NanoDuration, Nanos, Rate, SessionSeed, TickIndex, TrackId,
+};
 use t3dd_collections::InlineVec;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
@@ -22,15 +24,24 @@ use t3dd_command::{
 use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
-use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{
+    ConductorDrive, ConductorWaiter, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, ParkWaiter,
+};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
 
 use l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, wakes,
+    within,
 };
 
 /// The steps each track plays before the state is read.
 const STEPS: u64 = 12;
+
+/// The wakes at a deadline a waiter measures before the conductor takes it.
+const WAKES_MEASURED: u32 = 20;
+
+/// How far its deadlines are, in nanoseconds: what it sleeps to, whatever it is late by.
+const WAKE_IN_NS: u64 = 50_000;
 
 /// The facts of the host of the tests.
 fn host() -> HostFacts {
@@ -271,6 +282,45 @@ fn status_says_role_group_and_state() {
         // A track no number nor name names is refused.
         let envelope = call(&registry, "frame.track.describe", "{\"track\":\"l6.none\"}");
         assert_eq!(envelope.error_code(), Some(track_codes::UNKNOWN_TRACK));
+    });
+}
+
+#[test]
+fn wait_centiles_read_by_the_command() {
+    within(|| {
+        // A waiter that measured its wakes before the conductor takes it: the waits that slept
+        // to their deadline, whatever their lateness.
+        let settings = FrameSettings::default();
+        let mut rig = Rig::with_waiter(
+            &config(2, None),
+            &settings,
+            ConductorDrive::Owned,
+            |scheduler| {
+                let clock = scheduler.clock();
+                let mut waiter = ParkWaiter::new(
+                    clock,
+                    NanoDuration(0),
+                    wakes(settings.wait_precision_window),
+                );
+                while waiter.precision().samples < WAKES_MEASURED {
+                    let _ = waiter.wait_until(Some(Nanos(clock.now().0 + WAKE_IN_NS)));
+                }
+                Box::new(waiter)
+            },
+        );
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = registry(Some(reader));
+        let now = rig.conductor.time();
+        rig.settle(now);
+        let window = rig.conductor.wait_precision();
+        assert!(window.samples >= WAKES_MEASURED);
+        let status: FrameStatus = result(&registry, "frame.status", "{}");
+        let said = &status.conductor;
+        assert_eq!(said.wait_samples, window.samples);
+        assert_eq!(said.wait_p99_ns, window.p99_ns);
+        assert_eq!(said.wait_p999_ns, window.p999_ns);
+        assert_eq!(said.wait_method, "park");
     });
 }
 

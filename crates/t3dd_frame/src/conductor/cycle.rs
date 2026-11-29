@@ -574,9 +574,10 @@ impl FrameConductor {
     }
 
     /// The board each cycle writes its state on, from the next cycle; none: nothing written.
-    /// A board set is written whole at its first cycle.
-    pub fn set_status_board(&mut self, board: Option<Box<StatusBoard>>) {
-        if board.is_some() {
+    /// A board set is written whole at its first cycle, and reads the lateness of the wakes.
+    pub fn set_status_board(&mut self, mut board: Option<Box<StatusBoard>>) {
+        if let Some(board) = board.as_deref_mut() {
+            board.read_lateness(self.waiter.lateness());
             self.touched.every_track(&self.tracks);
             self.touched.every_stage(self.stages.len());
         }

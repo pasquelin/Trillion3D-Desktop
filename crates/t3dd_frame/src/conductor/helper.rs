@@ -24,7 +24,8 @@ use t3dd_tasks::{
 
 use super::config::within;
 use super::waiter::{
-    ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorWaiter, LatenessReader, LatenessWindow, WaitMethod, WaitPrecision, WakeCause,
+    WakeHandle,
 };
 use crate::settings::{FrameWaitHelperSettings, FrameWaitSettings};
 use crate::track::FrameError;
@@ -388,6 +389,10 @@ impl ConductorWaiter for HelperSleepWaiter {
 
     fn precision(&self) -> WaitPrecision {
         self.window.precision(WaitMethod::HelperSleep)
+    }
+
+    fn lateness(&self) -> LatenessReader {
+        self.window.reader(WaitMethod::HelperSleep)
     }
 }
 

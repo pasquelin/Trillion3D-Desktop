@@ -18,7 +18,7 @@ mod set {
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
-    use crate::conductor::{LotKind, WaitMethod};
+    use crate::conductor::{LotKind, WaitMethod, WaitPrecision};
     use crate::track::codes::UNKNOWN_TRACK;
 
     /// The board the host published, or why there is none.
@@ -324,7 +324,7 @@ mod set {
         /// Whether `frame.output.phase_master` named no stage and the loop took `main`, or
         /// the first stage (`frame.phase_master_fallback`).
         pub phase_master_fallback: bool,
-        /// The lateness of its wakes at the 99th centile, in nanoseconds.
+        /// The lateness of its wakes at the 99th centile, in nanoseconds, computed when read.
         pub wait_p99_ns: u64,
         /// The lateness of its wakes at the 99.9th centile, in nanoseconds.
         pub wait_p999_ns: u64,
@@ -348,9 +348,9 @@ mod set {
     }
 
     impl ConductorEntry {
-        /// The entry of the record `record` of the conductor and of the counts `cycle` of its
-        /// last cycle, read apart.
-        fn of(record: &ConductorRecord, cycle: &CycleCounts) -> Self {
+        /// The entry of the record `record` of the conductor, of the counts `cycle` of its
+        /// last cycle, and of the precision `wait` of its wakes, each read apart.
+        fn of(record: &ConductorRecord, cycle: &CycleCounts, wait: Option<WaitPrecision>) -> Self {
             Self {
                 now_ns: cycle.now,
                 deadline_ns: cycle.deadline,
@@ -373,10 +373,10 @@ mod set {
                 main_track: record.main_track.map(u32::from),
                 phase_master: record.phase_master.map(u32::from),
                 phase_master_fallback: record.master_fell_back,
-                wait_p99_ns: record.wait_p99_ns,
-                wait_p999_ns: record.wait_p999_ns,
+                wait_p99_ns: wait.map_or(0, |wait| wait.p99_ns),
+                wait_p999_ns: wait.map_or(0, |wait| wait.p999_ns),
                 wait_method: wait_method_text(record.wait_method).to_owned(),
-                wait_samples: record.wait_samples,
+                wait_samples: wait.map_or(0, |wait| wait.samples),
                 frame_period_ns: record.frame_period_ns,
                 clock_source: record.source.map(|kind| SourceEntry {
                     kind: source_kind_text(kind).to_owned(),
@@ -489,7 +489,7 @@ mod set {
         let mut outputs = Vec::new();
         reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
         Ok(FrameStatus {
-            conductor: ConductorEntry::of(&conductor, &reader.cycle()),
+            conductor: ConductorEntry::of(&conductor, &reader.cycle(), reader.wait_precision()),
             tracks,
             outputs,
         })

@@ -19,7 +19,9 @@ use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing}
 
 use crate::clock::{ClockMode, Due, StepMode, tick_start};
 use crate::clock_source::ClockSourceKind;
-use crate::conductor::{FrameConductor, LotKind, OutputId, WaitMethod};
+use crate::conductor::{
+    FrameConductor, LatenessReader, LotKind, OutputId, WaitMethod, WaitPrecision,
+};
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
 /// Fixed (structure): the records a ring of the board keeps, the one a reader may be reading
@@ -524,14 +526,8 @@ pub struct ConductorRecord {
     pub phase_master: Option<u16>,
     /// Whether the name of the phase master named no stage and the loop fell back.
     pub master_fell_back: bool,
-    /// The lateness of its wakes at the 99th centile, in nanoseconds.
-    pub wait_p99_ns: u64,
-    /// The lateness of its wakes at the 99.9th centile, in nanoseconds.
-    pub wait_p999_ns: u64,
     /// How it waits.
     pub wait_method: WaitMethod,
-    /// The wakes at a deadline the precision is measured on.
-    pub wait_samples: u32,
     /// The period of an image it aims at, in nanoseconds, if any.
     pub frame_period_ns: Option<u64>,
     /// The kind of the external source that drives the loop, if one does.
@@ -558,7 +554,7 @@ pub struct ConductorRecord {
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 30;
+    const WORDS: usize = 27;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -576,10 +572,7 @@ impl FixedRecord for ConductorRecord {
         out.put(opt(self.main_track.map(u64::from)));
         out.put(opt(self.phase_master.map(u64::from)));
         out.put(u64::from(self.master_fell_back));
-        out.put(self.wait_p99_ns);
-        out.put(self.wait_p999_ns);
         out.put(rank_of(WAIT_METHODS, self.wait_method));
-        out.put(u64::from(self.wait_samples));
         out.put(opt(self.frame_period_ns));
         out.put(
             self.source
@@ -619,10 +612,7 @@ impl FixedRecord for ConductorRecord {
             main_track: narrow(read_opt(words.take())),
             phase_master: narrow(read_opt(words.take())),
             master_fell_back: words.flag(),
-            wait_p99_ns: words.take(),
-            wait_p999_ns: words.take(),
             wait_method: variant(WAIT_METHODS, words.take(), WaitMethod::Park),
-            wait_samples: words.small(),
             frame_period_ns: read_opt(words.take()),
             source: read_opt(words.take())
                 .map(|word| variant(SOURCE_KINDS, word, ClockSourceKind::Test)),
@@ -762,6 +752,8 @@ fn newest<R: FixedRecord>(reader: &RingReader<R>) -> Option<R> {
 struct BoardShared {
     conductor: RingReader<ConductorRecord>,
     cycle: CycleWords,
+    /// The lateness of the wakes of the conductor, given once its board is set.
+    lateness: OnceLock<LatenessReader>,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
@@ -785,6 +777,12 @@ impl StatusReader {
     /// What the last cycle of the conductor changed at once: its instant, its counts.
     pub(crate) fn cycle(&self) -> CycleCounts {
         self.shared.cycle.load()
+    }
+
+    /// The precision of the wakes of the conductor, its centiles computed now, on the calling
+    /// thread; none before the board is set on a conductor.
+    pub(crate) fn wait_precision(&self) -> Option<WaitPrecision> {
+        self.shared.lateness.get().map(LatenessReader::precision)
     }
 
     /// The newest record of every track that exists, in the order of their numbers.
@@ -835,6 +833,8 @@ pub struct StatusBoard {
     conductor: SequencedRing<ConductorRecord>,
     /// The record of the conductor written last; none before the first.
     conductor_last: Option<ConductorRecord>,
+    /// How the conductor waits, read once from its waiter.
+    wait_method: WaitMethod,
     tracks: Vec<Option<Written<TrackRecord>>>,
     outputs: Vec<Option<Written<OutputRecord>>>,
 }
@@ -846,6 +846,7 @@ impl StatusBoard {
         let shared = Arc::new(BoardShared {
             conductor: conductor.reader(),
             cycle: CycleWords::default(),
+            lateness: OnceLock::new(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
             #[cfg(test)]
@@ -859,6 +860,7 @@ impl StatusBoard {
                 shared,
                 conductor,
                 conductor_last: None,
+                wait_method: WaitMethod::Park,
                 tracks: Vec::new(),
                 outputs: Vec::new(),
             },
@@ -908,11 +910,20 @@ impl StatusBoard {
         }
         #[cfg(debug_assertions)]
         self.guard(conductor);
-        let record = conductor_record(conductor, swaps);
+        let record = conductor_record(conductor, swaps, self.wait_method);
         if self.conductor_last != Some(record) {
             self.conductor.push(record);
             self.conductor_last = Some(record);
         }
+    }
+
+    /// Reads the lateness of the wakes of the conductor through `lateness`, from its waiter:
+    /// when the board is set on the conductor, off the frame. The commands compute its
+    /// centiles; a cycle never walks its classes.
+    pub(crate) fn read_lateness(&mut self, lateness: LatenessReader) {
+        self.wait_method = lateness.method();
+        // Set once: a board moved to another conductor keeps the first.
+        let _ = self.shared.lateness.set(lateness);
     }
 
     /// The guard of a construction of debugging: every track and stage not marked is built
@@ -1119,13 +1130,14 @@ fn cycle_counts(conductor: &FrameConductor, now: Nanos, deadline: Option<Nanos>)
     }
 }
 
-/// The record of `conductor`, with the counts of the swaps of the game code `swaps`.
+/// The record of `conductor`, with the counts of the swaps of the game code `swaps`, which
+/// waits by `wait_method`.
 fn conductor_record(
     conductor: &FrameConductor,
     (swaps, swaps_failed, swaps_overran): (u64, u64, u64),
+    wait_method: WaitMethod,
 ) -> ConductorRecord {
     let status = conductor.status();
-    let precision = conductor.wait_precision();
     let source = conductor.clock_source();
     let master = conductor.phase_master();
     ConductorRecord {
@@ -1140,10 +1152,7 @@ fn conductor_record(
         main_track: conductor.main_track().map(TrackId::to_raw),
         phase_master: master.map(|(output, _)| output.0),
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
-        wait_p99_ns: precision.p99_ns,
-        wait_p999_ns: precision.p999_ns,
-        wait_method: precision.method,
-        wait_samples: precision.samples,
+        wait_method,
         frame_period_ns: conductor.target_frame_period().map(|period| period.0),
         source: source.map(|state| state.kind),
         source_num: source.map_or(0, |state| state.cadence.num()),

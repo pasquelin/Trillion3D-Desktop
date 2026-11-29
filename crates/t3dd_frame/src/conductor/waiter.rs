@@ -3,6 +3,7 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 use std::thread::Thread;
 
@@ -152,6 +153,9 @@ pub trait ConductorWaiter: Send {
     fn wake_handle(&self) -> WakeHandle;
     /// The lateness of its wakes past their deadlines, and how it waits.
     fn precision(&self) -> WaitPrecision;
+    /// The reading end of the lateness of its wakes, and how it waits: what the board of the
+    /// state of the loop shares, so that a command computes the centiles, never a cycle.
+    fn lateness(&self) -> LatenessReader;
 }
 
 /// Fixed (format): the classes of the lateness of a wake, four per power of two, so that a
@@ -203,15 +207,87 @@ fn class_top(class: usize) -> u64 {
     }
 }
 
+/// What a window of lateness counts: how many wakes it holds, and how many fall in each class.
+/// Written by plain relaxed stores of the waiter alone, read without a lock from any thread.
+#[derive(Debug)]
+struct LatenessCounts {
+    filled: AtomicUsize,
+    classes: [AtomicU32; CLASSES],
+}
+
+impl LatenessCounts {
+    /// Nothing counted.
+    fn new() -> Self {
+        Self {
+            filled: AtomicUsize::new(0),
+            classes: [const { AtomicU32::new(0) }; CLASSES],
+        }
+    }
+
+    /// One wake more in the class `class`: a relaxed load and store, the writer alone writes.
+    #[inline]
+    fn count_in(&self, class: usize) {
+        if let Some(count) = self.classes.get(class) {
+            count.store(
+                count.load(Ordering::Relaxed).saturating_add(1),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// One wake less in the class `class`.
+    #[inline]
+    fn count_out(&self, class: usize) {
+        if let Some(count) = self.classes.get(class) {
+            count.store(
+                count.load(Ordering::Relaxed).saturating_sub(1),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// The precision the counts give, for `method`: the centiles the design names, 99 and
+    /// 99.9, in thousandths, over the counts read once each.
+    fn precision(&self, method: WaitMethod) -> WaitPrecision {
+        let mut classes = [0_u32; CLASSES];
+        for (read, count) in classes.iter_mut().zip(&self.classes) {
+            *read = count.load(Ordering::Relaxed);
+        }
+        WaitPrecision {
+            p99_ns: centile(&classes, P99_PERMILLE),
+            p999_ns: centile(&classes, P999_PERMILLE),
+            method,
+            samples: u32::try_from(self.filled.load(Ordering::Relaxed)).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// The lateness at the `permille`-th thousandth of the wakes counted in `classes`, rounded up
+/// to its class; 0 when none is.
+fn centile(classes: &[u32; CLASSES], permille: u64) -> u64 {
+    let total: u64 = classes.iter().map(|&count| u64::from(count)).sum();
+    if total == 0 {
+        return 0;
+    }
+    let rank = (total * permille).div_ceil(PERMILLE).max(1);
+    let mut seen = 0_u64;
+    for (class, &count) in classes.iter().enumerate() {
+        seen += u64::from(count);
+        if seen >= rank {
+            return class_top(class);
+        }
+    }
+    u64::MAX
+}
+
 /// The lateness of the last wakes at a deadline: a ring of `window` values reserved once,
 /// and a histogram of fixed classes over them, so that a centile is read in a constant time
-/// and nothing is allocated per wake.
+/// and nothing is allocated per wake. Its fill and its histogram are shared with a reader.
 #[derive(Debug)]
 pub(crate) struct LatenessWindow {
     values: Vec<u64>,
     next: usize,
-    filled: usize,
-    counts: [u32; CLASSES],
+    counts: Arc<LatenessCounts>,
 }
 
 impl LatenessWindow {
@@ -220,8 +296,7 @@ impl LatenessWindow {
         Self {
             values: vec![0; window.get()],
             next: 0,
-            filled: 0,
-            counts: [0; CLASSES],
+            counts: Arc::new(LatenessCounts::new()),
         }
     }
 
@@ -238,54 +313,57 @@ impl LatenessWindow {
         }
     }
 
-    /// Records a wake `late_ns` past its deadline; the oldest leaves the window.
+    /// Records a wake `late_ns` past its deadline; the oldest leaves the window. One or two
+    /// relaxed stores of a class, one of the fill until the window is full.
     #[inline]
     pub(crate) fn record(&mut self, late_ns: u64) {
         let window = self.values.len();
-        if self.filled == window {
-            if let Some(old) = self.values.get(self.next).copied()
-                && let Some(count) = self.counts.get_mut(class_of(old))
-            {
-                *count = count.saturating_sub(1);
+        let filled = self.counts.filled.load(Ordering::Relaxed);
+        if filled == window {
+            if let Some(old) = self.values.get(self.next).copied() {
+                self.counts.count_out(class_of(old));
             }
         } else {
-            self.filled += 1;
+            self.counts.filled.store(filled + 1, Ordering::Relaxed);
         }
         if let Some(slot) = self.values.get_mut(self.next) {
             *slot = late_ns;
         }
-        if let Some(count) = self.counts.get_mut(class_of(late_ns)) {
-            *count = count.saturating_add(1);
-        }
+        self.counts.count_in(class_of(late_ns));
         self.next = (self.next + 1) % window;
     }
 
-    /// The lateness at the `permille`-th thousandth, rounded up to its class; 0 when empty.
-    pub(crate) fn centile(&self, permille: u64) -> u64 {
-        let filled = u64::try_from(self.filled).unwrap_or(u64::MAX);
-        if filled == 0 {
-            return 0;
-        }
-        let rank = (filled * permille).div_ceil(PERMILLE).max(1);
-        let mut seen = 0_u64;
-        for (class, count) in self.counts.iter().enumerate() {
-            seen += u64::from(*count);
-            if seen >= rank {
-                return class_top(class);
-            }
-        }
-        u64::MAX
+    /// The precision the window gives, for `method`.
+    pub(crate) fn precision(&self, method: WaitMethod) -> WaitPrecision {
+        self.counts.precision(method)
     }
 
-    /// The precision the window gives, for `method`: the centiles the design names, 99 and
-    /// 99.9, in thousandths.
-    pub(crate) fn precision(&self, method: WaitMethod) -> WaitPrecision {
-        WaitPrecision {
-            p99_ns: self.centile(P99_PERMILLE),
-            p999_ns: self.centile(P999_PERMILLE),
+    /// The reading end of the window, for a waiter that waits by `method`.
+    pub(crate) fn reader(&self, method: WaitMethod) -> LatenessReader {
+        LatenessReader {
+            counts: Arc::clone(&self.counts),
             method,
-            samples: u32::try_from(self.filled).unwrap_or(u32::MAX),
         }
+    }
+}
+
+/// The reading end of the lateness of the wakes of a waiter, and how it waits: cloned at will,
+/// read from any thread without a lock. The centiles are computed by who reads them.
+#[derive(Clone, Debug)]
+pub struct LatenessReader {
+    counts: Arc<LatenessCounts>,
+    method: WaitMethod,
+}
+
+impl LatenessReader {
+    /// How the waiter waits.
+    pub(crate) fn method(&self) -> WaitMethod {
+        self.method
+    }
+
+    /// The precision of the wakes now: the centiles computed on the calling thread.
+    pub(crate) fn precision(&self) -> WaitPrecision {
+        self.counts.precision(self.method)
     }
 }
 
@@ -368,6 +446,10 @@ impl ConductorWaiter for ParkWaiter {
     fn precision(&self) -> WaitPrecision {
         self.window.precision(self.method())
     }
+
+    fn lateness(&self) -> LatenessReader {
+        self.window.reader(self.method())
+    }
 }
 
 #[cfg(test)]
@@ -399,11 +481,14 @@ mod tests {
         for _ in 0..100 {
             window.record(1_000_000);
         }
-        assert!(window.centile(990) >= 1_000_000);
+        assert!(window.precision(WaitMethod::Park).p99_ns >= 1_000_000);
         for _ in 0..100 {
             window.record(10);
         }
-        assert!(window.centile(990) < 16);
-        assert_eq!(window.precision(WaitMethod::Park).samples, 100);
+        let precision = window.precision(WaitMethod::Park);
+        assert!(precision.p99_ns < 16);
+        assert_eq!(precision.samples, 100);
+        // Its reader reads the same.
+        assert_eq!(window.reader(WaitMethod::Park).precision(), precision);
     }
 }
