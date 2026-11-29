@@ -38,7 +38,8 @@ use super::service::{
     two_tracks_with,
 };
 use super::trial::{
-    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
+    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, install_copies, play,
+    service_graph, service_lots,
 };
 use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
@@ -468,8 +469,8 @@ fn slot_settings_wait_for_the_ring_reload() {
     });
 }
 
-/// The reloads of the ring a test counts, the first one included: the lists they fill have their
-/// room from the moment the tracks were added.
+/// The reloads of the ring and of the clock a test counts, the first one included: the lists
+/// they fill have their room from the moment the tracks were added.
 const RELOADS_COUNTED: u64 = 6;
 
 /// The steps served for each reload of the ring: it takes three (the lot of service of the main
@@ -477,34 +478,114 @@ const RELOADS_COUNTED: u64 = 6;
 /// that puts it in place); the others are the margin of the test.
 const RELOAD_STEPS: u64 = 6;
 
+/// Writes, reload after reload, a new count of steps pending and of steps per image for every
+/// track, which reload both the ring and the clock of each, and serves the main track `main` from
+/// the step `first` of `start`, until each of `tracks` runs them: none of these cycles allocates
+/// on the conductor, the first reload included.
+fn reloads_allocate_nothing(
+    rig: &mut Rig,
+    main: TrackId,
+    tracks: &[TrackId],
+    start: Nanos,
+    first: u64,
+) {
+    let mut step = first;
+    // No track nor stage added between them: only the reloads retire rings. The new ring is
+    // reserved by node S6, on a worker; the conductor only keeps the rings it retires.
+    for round in 0..RELOADS_COUNTED {
+        let (pending, substeps) = if round % 2 == 0 { (6, 2) } else { (5, 3) };
+        let service = home_service(rig);
+        let entry = project_writes(
+            service.registry().decl_index(),
+            [
+                (
+                    "frame.pipeline.max_pending_ticks",
+                    SettingValue::Unsigned(pending),
+                ),
+                ("frame.lockstep.substeps", SettingValue::Unsigned(substeps)),
+            ],
+            round + 1,
+        );
+        assert!(service.push(entry).is_ok());
+        let steps = step..step + RELOAD_STEPS;
+        step += RELOAD_STEPS;
+        let allocations = allocation_counter::measure(|| {
+            served(rig, &[main], start, steps);
+        });
+        assert_eq!(
+            allocations.count_total, 0,
+            "the conductor allocated while it reloaded, reload {round}"
+        );
+        for &track in tracks {
+            let held = limits(rig, track).map(|limits| u64::from(limits.max_pending_ticks));
+            assert_eq!(held, Some(pending), "reload {round}");
+            assert_eq!(
+                running(rig, track, "frame.lockstep.substeps"),
+                Some(SettingValue::Unsigned(substeps)),
+                "reload {round}"
+            );
+        }
+    }
+}
+
 #[test]
 fn ring_reloads_allocate_nothing_on_the_conductor() {
     within(|| {
         let (mut rig, main, other) = two_tracks_of(&SETS, |_| {}, None);
-        let pending = |rig: &Rig| limits(rig, other).map(|limits| limits.max_pending_ticks);
         let start = rig.conductor.time();
-        let mut step = 0;
-        // No track nor stage added between them: only the reloads retire rings. The new ring
-        // is reserved by node S6, on a worker; the conductor only keeps the rings it retires.
-        for round in 0..RELOADS_COUNTED {
-            let value = if round % 2 == 0 { 6 } else { 5 };
-            write_project(
-                &mut rig,
-                "frame.pipeline.max_pending_ticks",
-                u64::from(value),
-                round + 1,
-            );
-            let steps = step..step + RELOAD_STEPS;
-            step += RELOAD_STEPS;
-            let allocations = allocation_counter::measure(|| {
-                served(&mut rig, &[main], start, steps);
+        reloads_allocate_nothing(&mut rig, main, &[main, other], start, 0);
+    });
+}
+
+#[test]
+fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
+    within(|| {
+        let hold = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, other) = two_tracks_served(
+            &SETS,
+            (|_: &mut SettingsService| {}, None),
+            &[core(&SECOND)],
+            |rig, template| service_held(rig, template, true, &hold),
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let start = rig.conductor.time();
+        let at = Nanos(start.0 + 2 * STEP_120);
+        play(&mut rig, start, 0..2);
+        let mut tracks = vec![main, other];
+        let mut names = Vec::new();
+        {
+            let _held = Lift::holding(&hold);
+            let lots = service_lots(&rig, main);
+            rig.ask_service(main);
+            wait_for("the lot of service of the main track out", || {
+                rig.cycle(at);
+                service_lots(&rig, main) > lots
             });
-            assert_eq!(pending(&rig), Some(value), "reload {round}");
-            assert_eq!(
-                allocations.count_total, 0,
-                "the conductor allocated while it reloaded its ring, reload {round}"
-            );
+            // Tracks added while the main service state is out, until the table of the tracks
+            // grows past its first room and the tracks fill the new one: the lists of reloads
+            // take theirs in exchange at its return.
+            let room = rig.conductor.tracks().capacity();
+            while tracks.len() < rig.conductor.tracks().capacity() || tracks.len() <= room {
+                let name = format!("added{}", tracks.len());
+                let service = service_graph(&rig, ServiceTemplate::track());
+                let label = format!("l3b.{name}");
+                let (track, _) =
+                    add_served_track(&mut rig, &label, &[core(&SECOND)], false, service);
+                tracks.push(track);
+                names.push(name);
+            }
         }
+        // Home: the tracks added are born in the settings service.
+        rig.settle(at);
+        assert!(!rig.conductor.in_flight_of(main));
+        for (&track, name) in tracks[2..].iter().zip(&names) {
+            let copies =
+                home_service(&mut rig)
+                    .registry_mut()
+                    .track_born(track, Some(key(name)), None);
+            install_copies(&mut rig, track, copies);
+        }
+        reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
     });
 }
 
