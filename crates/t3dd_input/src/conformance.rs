@@ -260,8 +260,9 @@ fn trial(
     settle(harness, shared, setup, played, written)?;
     focus.focus_gained(NO_WINDOW);
     play(harness, &mut played, HarnessStep::Press(codes[1]));
+    written += 1;
     play(harness, &mut played, HarnessStep::Release(codes[1]));
-    written += 2;
+    written += 1;
     settle(harness, shared, setup, played, written)?;
     seen.clear();
     drain_into(rings, &mut seen, report);
