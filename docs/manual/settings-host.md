@@ -3,9 +3,15 @@
 `p1-settings-host` is a program without a window that starts the engine's foundation and serves
 its settings to an MCP client — an agent, an editor, a script — on its standard input and
 output. It is a host of the kind `tool` with the launch profile `headless`: never a game, it
-runs no simulation and opens no window. Every setting of the engine can be listed, described,
-read and written through it, with the same rules as anywhere else (bounds, sources, who may
-write, when a value takes effect).
+runs no simulation and opens no window. Every setting the host inscribes can be listed,
+described, read and written through it, with the same rules as anywhere else (bounds, sources,
+who may write, when a value takes effect): those of the registry of settings (`setting.*`), of
+the scheduler (`task.*`), of the engine core (`memory.*`, `journal.*`, `name.*`, `math.*`,
+`profiling.*`, `reflect.*`, the commands — `command.*`, `job.*`, `persist.*`, `history.*`… — and
+`engine.*`), of the world (`ecs.*`) and of the conductor (`frame.*`).
+
+Not served by this host yet: `scene.*`, `project.*`, `utcp.*` and `ecs.spatial.*`, nor
+`frame.idle`, `frame.reload` and `frame.family.quota_weight`.
 
 ## Launching it
 
