@@ -36,7 +36,7 @@ mod apple {
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
     use objc2_app_kit::{NSScreen, NSView};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
-    use objc2_quartz_core::{CACurrentMediaTime, CAEDRMetadata, CAMetalLayer, CATransaction};
+    use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer, CATransaction};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool, Cut,
@@ -136,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 26] = [
+    const TESTS: [Test; 27] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -181,6 +181,11 @@ mod apple {
             name: "late_present_thread_takes_the_newest_link_update",
             allocation: false,
             body: late_present_thread_takes_the_newest_link_update,
+        },
+        Test {
+            name: "presented_times_read_once_per_turn",
+            allocation: false,
+            body: presented_times_read_once_per_turn,
         },
         Test {
             name: "replaced_link_updates_never_starve_the_layer",
@@ -1147,10 +1152,13 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// `late_present_thread_takes_the_newest_link_update` (§3.20, "le puits"): updates of the link
-    /// come while the thread of presentation reads none, more of them than the images in flight;
-    /// each replaced the one before, counted, and the one the thread then takes is the newest:
-    /// shown after now, where the oldest would have been shown already.
+    /// `late_present_thread_takes_the_newest_link_update` (§3.20, "le puits"): a first update is
+    /// taken; then more updates come than the images in flight while the thread of presentation
+    /// reads none, each replacing the one before, counted; the one the thread then takes is the
+    /// newest. Each update the link gives is shown at least one period of its fastest rate after
+    /// the one before, so the newest, `late` updates past the first taken, is shown at least `late`
+    /// such periods after it, where the oldest kept would be one period after it: a comparison of
+    /// the times the link gives, never of the clock now, so no load of the machine moves it.
     fn late_present_thread_takes_the_newest_link_update(main: MainThreadMarker) -> Ran {
         if no_screen(main) {
             return Ok(Outcome::Skipped(NO_SCREEN));
@@ -1163,23 +1171,111 @@ mod apple {
         };
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        // Past the images in flight, the oldest update is shown before now.
-        let late = u64::from(LINK.latency_frames) + 2;
+        let mut first = None;
         run_until(
             || {
-                made.surface
-                    .as_ref()
-                    .is_some_and(|surface| surface.counters().link_replaced >= late)
+                first = made.surface.as_mut().and_then(BridgeSurface::link_update);
+                first.is_some()
             },
+            "a first update",
+        )?;
+        let first = some(first, "the first update")?;
+        let replaced = |made: &Made| {
+            made.surface
+                .as_ref()
+                .map_or(0, |surface| surface.counters().link_replaced)
+        };
+        let before = replaced(&made);
+        // Past the images in flight.
+        let late = u64::from(LINK.latency_frames) + 2;
+        run_until(
+            || replaced(&made) >= before + late,
             "updates replaced while none is read",
         )?;
-        let now = CACurrentMediaTime();
         let surface = some(made.surface.as_mut(), "the surface")?;
         let update = some(surface.link_update(), "the newest update")?;
+        let fastest_period = 1.0 / f64::from(LINK.rate.maximum_hz);
         check(
-            update.target_display >= now,
-            "the update taken is the newest, shown after now",
+            update.target_display - first.target_display >= late as f64 * fastest_period,
+            "the update taken is the newest, shown late periods after the first",
         )?;
+        must(control.set_paused(true, main), "the link paused")?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `presented_times_read_once_per_turn` (§3.20, P149): on a surface set to estimate, the time
+    /// of an image presented enters its history when the images presented are read, and only
+    /// then. Without a link, `acquire` reads; `present` never does. With a link, `link_update`
+    /// reads, and the `acquire` after it does not: a time presented between the two waits for the
+    /// next `link_update`.
+    fn presented_times_read_once_per_turn(main: MainThreadMarker) -> Ran {
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
+        let Some(mut opened) = device(ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
+        let device = &opened.device;
+        let estimate = SurfaceTimes {
+            mode: PresentedTimesMode::Estimate,
+            ..TIMES
+        };
+        // A surface set to estimate, on a view of its own.
+        let made = |parent: &NSView| {
+            must(
+                create_surface(
+                    device,
+                    &handle_of(parent),
+                    &COPY_LAYER,
+                    EXTENT,
+                    estimate,
+                    main,
+                ),
+                "a surface set to estimate",
+            )
+        };
+        let parents = [
+            new_view(main, 0.0, 0.0, SIDE, SIDE),
+            new_view(main, 0.0, 0.0, SIDE, SIDE),
+        ];
+        let mut surface = made(&parents[0])?;
+        let entries = |surface: &BridgeSurface| surface.presented_times().concat().len();
+        // Without a link: two images presented one after the other, the second while the time of
+        // the first waits to be read.
+        let images = [
+            some(surface.acquire(), "an image")?,
+            some(surface.acquire(), "a second image")?,
+        ];
+        for image in images {
+            must(
+                presenter.present(device, &mut surface, image, None)?,
+                "present",
+            )?;
+        }
+        check(entries(&surface) == 0, "present reads nothing")?;
+        drop(surface.acquire());
+        check(entries(&surface) == 2, "acquire without a link reads")?;
+        // With a link, on a layer no image was taken from without it.
+        let mut surface = made(&parents[1])?;
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        run_until(|| surface.link_update().is_some(), "an update of the link")?;
+        let kept = some(surface.acquire(), "the image of the update")?;
+        run_until(|| surface.link_update().is_some(), "an update of the link")?;
+        must(
+            presenter.present(device, &mut surface, kept, None)?,
+            "present",
+        )?;
+        drop(surface.acquire());
+        check(
+            entries(&surface) == 0,
+            "the acquire after link_update reads nothing",
+        )?;
+        run_until(|| surface.link_update().is_some(), "an update of the link")?;
+        check(entries(&surface) == 1, "link_update reads")?;
         must(control.set_paused(true, main), "the link paused")?;
         Ok(Outcome::Passed)
     }
@@ -1236,7 +1332,10 @@ mod apple {
 
     /// `layer_frame_changes_without_animation` (§3.20): a resize of the layer leaves no animation
     /// on it, and no transaction open: the next change of a property of a layer outside any
-    /// transaction of its own is animated as before.
+    /// transaction of its own is animated as before. What it holds under macOS: the transaction is
+    /// closed after the resize. What it does not hold: that the resize itself is not animated,
+    /// since AppKit does not animate the layer its child view hosts, so a resize with its actions
+    /// left on passes too; that half is the one of a bare sublayer under UIKit, not run here.
     fn layer_frame_changes_without_animation(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -1438,7 +1537,7 @@ mod apple {
         };
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        // The sink full: an image of the layer as it was waits in it.
+        // An update replaced in the sink: an image of the layer as it was waits in it.
         run_until(
             || {
                 made.surface
@@ -1715,21 +1814,21 @@ mod apple {
         };
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        let refused_more = |surface: &Option<BridgeSurface>, before: u64| {
+        let replaced_more = |surface: &Option<BridgeSurface>, before: u64| {
             surface
                 .as_ref()
                 .is_some_and(|surface| surface.counters().link_replaced > before)
         };
         // A link serves images only while few of them are out: counted from the first update of
-        // a fresh link, a deposit, then a refusal with the sink full, then the deposit taken by
-        // `link_update`, its image taken and presented.
+        // a fresh link, a deposit, then an update that replaces it in the sink, then the newest
+        // taken by `link_update`, its image taken and presented.
         let mut deposits = 0;
         let mut outcome: Result<(), String> = Ok(());
         let (counted, ()) = allocations(|| {
             outcome = (|| {
                 run_until(
-                    || refused_more(&made.surface, 0),
-                    "an image refused, the sink full",
+                    || replaced_more(&made.surface, 0),
+                    "an update replaced in the sink",
                 )?;
                 let update = made.surface.as_mut().and_then(BridgeSurface::link_update);
                 deposits += usize::from(update.is_some());
@@ -1744,10 +1843,7 @@ mod apple {
         outcome?;
         must(control.set_paused(true, main), "the link pauses")?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        check(
-            deposits == 1,
-            "the deposit counted was taken by link_update",
-        )?;
+        check(deposits == 1, "the update counted was taken by link_update")?;
         check(
             surface.counters().delegate_off_main == 0,
             "the delegate ran off the counted thread",

@@ -289,7 +289,7 @@ fn mac_facts(_device: &ProtocolObject<dyn MTLDevice>) -> (bool, bool, bool) {
 
 /// What the opening of a device reserves: every size here is a setting of the engine, given by
 /// its caller (`gpu.queue.*`, `gpu.objects.*`, `gpu.epoch.snapshots`, `gpu.table.resource_slots`,
-/// the readback slots of `t3dd_gpu`).
+/// `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the readback slots of `t3dd_gpu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenOptions {
     /// The path of the API.
@@ -348,11 +348,11 @@ pub struct OpenedDevice {
 /// What the system gives to be released later (the error of a refused residency set among them)
 /// goes in the call's own pool (P181).
 pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
-    crate::autorelease::per_call(|| open_on(this_system(), adapter, options))
+    crate::autorelease::per_call(|| open_on_system(this_system(), adapter, options))
 }
 
 /// The body of [`open`], inside its pool, on a system of verdict `system`.
-fn open_on(
+fn open_on_system(
     system: FloorVerdict,
     adapter: u64,
     options: &OpenOptions,
@@ -1264,7 +1264,7 @@ mod tests {
     fn system_below_its_floor_is_refused_before_metal() {
         let below = system_verdict(THIS_SYSTEM, major_version(0));
         assert_eq!(
-            super::open_on(below, u64::MAX, &options(ApiPath::Metal3))
+            open_on_system(below, u64::MAX, &options(ApiPath::Metal3))
                 .map(|_| ())
                 .err(),
             Some(BridgeError::BelowFloor)

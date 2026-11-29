@@ -219,7 +219,7 @@ pub struct DisplayLinkDesc {
 }
 
 /// What the caller gives a display link (§4): the thread the delegate wakes
-/// after every update, deposited or refused. No code of the caller runs on the main thread.
+/// after every update, which replaces the one not taken. No code of the caller runs on the main thread.
 #[derive(Debug, Clone)]
 pub struct DisplayLinkSink {
     /// The thread to wake (`unpark`): the thread of presentation.
@@ -1041,8 +1041,8 @@ impl AcquireCounts {
     }
 }
 
-/// Whether the images presented were read in the turn of the thread of presentation (§3.20): the
-/// decision, apart from the reading, so that the tests try it by values (§12). A turn begins at
+/// Whether the images presented were read in the turn of the thread of presentation (§3.20). A
+/// turn begins at
 /// `link_update`, which always reads, or at an `acquire` with no `link_update` since the last
 /// `acquire`; the `acquire` after a `link_update` and the presentation read nothing more.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1933,34 +1933,6 @@ mod tests {
             layer.superlayer().is_none(),
             "the layer is added to nothing"
         );
-    }
-
-    /// `presented_times_read_once_per_turn` (§12): with a link, `link_update` reads and the
-    /// `acquire` of its turn does not; without one, or with no `link_update` since the last
-    /// `acquire`, each `acquire` reads; a second `link_update` begins a turn of its own. The
-    /// presentation never reads (`present` holds no call to it).
-    #[test]
-    fn presented_times_read_once_per_turn() {
-        let mut turn = TurnReads::default();
-        let mut reads = 0;
-        // Two turns with a link: `link_update`, then `acquire`.
-        for _ in 0..2 {
-            turn.link_update_read();
-            reads += 1;
-            reads += usize::from(turn.acquire_reads());
-        }
-        assert_eq!(reads, 2, "one reading per turn with a link");
-        // Two turns without a link: `acquire` alone.
-        for _ in 0..2 {
-            reads += usize::from(turn.acquire_reads());
-        }
-        assert_eq!(reads, 4, "one reading per turn without a link");
-        // Two `link_update` in a row, then `acquire`: two turns begun, nothing read by `acquire`.
-        turn.link_update_read();
-        turn.link_update_read();
-        reads += 2;
-        reads += usize::from(turn.acquire_reads());
-        assert_eq!(reads, 6, "the acquire after a link update reads nothing");
     }
 
     /// `expired_acquisition_is_counted` (§12): an acquisition whose `nextDrawable`

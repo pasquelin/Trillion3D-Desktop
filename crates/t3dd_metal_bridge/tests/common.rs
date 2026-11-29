@@ -34,10 +34,12 @@ pub(crate) const POOLS: PoolSizes = PoolSizes {
     },
 };
 
-/// The bytes of the neutral buffer of a device of the tests: the default of the setting.
+/// The bytes of the neutral buffer of a device of the tests: a value of the tests, not the default
+/// of `gpu.bind.neutral_buffer_bytes`, which the engine declares and this crate does not see.
 const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
 
-/// The rings of readback slots of a device of the tests: the default of the setting.
+/// The rings of readback slots of a device of the tests: a value of the tests, not the default of
+/// `gpu.readback.max_rings`, which the engine declares and this crate does not see.
 const MAX_RINGS: usize = 64;
 
 /// What a device of the tests reserves, on the path `api`.
