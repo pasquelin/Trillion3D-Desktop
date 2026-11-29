@@ -8,10 +8,12 @@
 //! makes precise: a batch birth with its companion, a type declared twice, a companion outside
 //! the archetype, a bundle written by hand.
 
+#[path = "common/changed_rows.rs"]
+mod changed_rows;
 #[path = "common/machine.rs"]
 mod machine;
-#[path = "common/reads.rs"]
-mod reads;
+#[path = "common/type_key.rs"]
+mod type_key;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +28,8 @@ use t3dd_ecs::{
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_tasks::NodeRank;
 
-use crate::reads::{changed, key};
+use crate::changed_rows::changed;
+use crate::type_key::key;
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;

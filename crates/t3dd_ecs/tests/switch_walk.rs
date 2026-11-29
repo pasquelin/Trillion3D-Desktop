@@ -5,10 +5,12 @@
 //! once, only when its bit changes; the accesses are a read and a write; a walk allocates
 //! nothing.
 
+#[path = "common/changed_rows.rs"]
+mod changed_rows;
 #[path = "common/machine.rs"]
 mod machine;
-#[path = "common/reads.rs"]
-mod reads;
+#[path = "common/type_key.rs"]
+mod type_key;
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,7 +24,8 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-use crate::reads::{changed, key};
+use crate::changed_rows::changed;
+use crate::type_key::key;
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
