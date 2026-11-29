@@ -1,69 +1,233 @@
-//! The table of paths: for each capability, the path each family of API takes, its fallback,
-//! and how a setting forces it; and the pure selection that turns what a device carries and
-//! what the settings force into one state per capability.
+//! The table of paths: for each capability, the chain of paths each family of API offers, in
+//! the order of preference, its fallback, and how a setting forces it.
 //!
-//! The selection runs once, when a device opens, off the frame. A capability is never left
-//! out in silence: it is taken, forced, or blocked with its reason, and `gpu.capability.list`
-//! reads it so.
+//! A path is a byte, the rank of its name in one table of names: a capability is read in a
+//! frame by one indexed load and compared by one byte, never by a text. The names serve the
+//! commands, the messages and the settings only.
 
 use core::fmt;
 
 use crate::model::identity::ApiFamily;
 
-/// A path, by its name: what `gpu.capability.list` says and what a setting forces.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct PathId(&'static str);
+/// A path: the rank of its name in `PATH_NAMES`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct PathId(u8);
+
+/// Writes the one table of path names and one constant of `PathId` per name, in the same
+/// order: a name is written once.
+macro_rules! path_names {
+    ($($constant:ident = $name:literal,)*) => {
+        /// Fixed (format): the names of the paths, by rank; `off` is rank 0.
+        pub static PATH_NAMES: &[&str] = &[$($name,)*];
+
+        impl PathId {
+            $(
+                #[doc = concat!("The path `", $name, "`.")]
+                pub const $constant: Self = Self::of($name);
+            )*
+        }
+    };
+}
+
+path_names! {
+    OFF = "off",
+    ARGUMENT_TABLE = "argument_table",
+    ARGUMENT_BUFFER = "argument_buffer",
+    DESCRIPTOR_HEAP = "descriptor_heap",
+    DESCRIPTOR_BUFFER = "descriptor_buffer",
+    DESCRIPTOR_INDEXING = "descriptor_indexing",
+    KIT = "kit",
+    BOUNDED = "bounded",
+    SHARED_EVENT = "shared_event",
+    TIMELINE_SEMAPHORE = "timeline_semaphore",
+    FENCE = "fence",
+    FOLDED_QUEUE = "folded_queue",
+    QUEUE_BARRIER = "queue_barrier",
+    FENCE_AND_MEMORY_BARRIER = "fence_and_memory_barrier",
+    SYNCHRONIZATION2 = "synchronization2",
+    ENHANCED_BARRIER = "enhanced_barrier",
+    IMPLICIT = "implicit",
+    SECOND_QUEUE = "second_queue",
+    COMPUTE_FAMILY = "compute_family",
+    COMPUTE_QUEUE = "compute_queue",
+    MAIN_QUEUE = "main_queue",
+    COPY_QUEUE = "copy_queue",
+    TRANSFER_FAMILY = "transfer_family",
+    GLOBAL_PRIORITY = "global_priority",
+    IDLE_PRIORITY = "idle_priority",
+    SLICES = "slices",
+    ICB_RANGE_ADDRESS = "icb_range_address",
+    ICB_RANGE_OFFSET = "icb_range_offset",
+    DRAW_INDIRECT_COUNT = "draw_indirect_count",
+    MULTI_DRAW_ZEROED = "multi_draw_zeroed",
+    EXECUTE_INDIRECT = "execute_indirect",
+    DRAW_INDIRECT = "draw_indirect",
+    INDIRECT_LOOP = "indirect_loop",
+    INDIRECT_PIPELINE_COMMANDS = "indirect_pipeline_commands",
+    GENERATED_COMMANDS = "generated_commands",
+    EXECUTE_INDIRECT_STATE = "execute_indirect_state",
+    SHADER_ENQUEUE = "shader_enqueue",
+    WORK_GRAPHS = "work_graphs",
+    MESH_SHADER = "mesh_shader",
+    COMPUTE_AND_INDIRECT = "compute_and_indirect",
+    MEMORYLESS = "memoryless",
+    LAZILY_ALLOCATED = "lazily_allocated",
+    RENDER_PASS = "render_pass",
+    SEPARATE_PASSES = "separate_passes",
+    PLACEMENT_HEAP = "placement_heap",
+    BOUND_AT_OFFSET = "bound_at_offset",
+    PLACED = "placed",
+    DEDICATED = "dedicated",
+    PLACEMENT_SPARSE = "placement_sparse",
+    SPARSE_TEXTURE = "sparse_texture",
+    SPARSE_BINDING = "sparse_binding",
+    RESERVED = "reserved",
+    SOFTWARE_TABLE = "software_table",
+    SAMPLER_FEEDBACK = "sampler_feedback",
+    SOFTWARE_FEEDBACK = "software_feedback",
+    IO_QUEUE = "io_queue",
+    DIRECT_STORAGE = "direct_storage",
+    ENGINE_READ_AND_UPLOAD = "engine_read_and_upload",
+    INTERSECTOR = "intersector",
+    RAY_QUERY = "ray_query",
+    DXR = "dxr",
+    SOFTWARE_RAYS = "software_rays",
+    TENSOR = "tensor",
+    SIMDGROUP_MATRIX = "simdgroup_matrix",
+    COOPERATIVE_MATRIX = "cooperative_matrix",
+    SHADER_MODEL_MATRIX = "shader_model_matrix",
+    PLAIN_COMPUTE = "plain_compute",
+    RASTERIZATION_RATE_MAP = "rasterization_rate_map",
+    FRAGMENT_SHADING_RATE = "fragment_shading_rate",
+    VARIABLE_RATE_SHADING = "variable_rate_shading",
+    FULL_RATE = "full_rate",
+    COUNTER_HEAP = "counter_heap",
+    STAGE_BOUNDARY_SAMPLES = "stage_boundary_samples",
+    TIMESTAMP_QUERY = "timestamp_query",
+    COMMAND_BUFFER = "command_buffer",
+    MARKERS_AND_ENCODER_STATUS = "markers_and_encoder_status",
+    DEVICE_FAULT = "device_fault",
+    DRED = "dred",
+    DEVICE_LOST_REPORT = "device_lost_report",
+    MARKERS_ONLY = "markers_only",
+    PIPELINE_ARCHIVE = "pipeline_archive",
+    BINARY_ARCHIVE = "binary_archive",
+    PIPELINE_BINARY = "pipeline_binary",
+    PIPELINE_CACHE = "pipeline_cache",
+    PIPELINE_LIBRARY = "pipeline_library",
+    COMPILE_AT_LOAD = "compile_at_load",
+    EXTERNAL_MEMORY = "external_memory",
+    SHARED_HEAP = "shared_heap",
+    SINGLE_GPU = "single_gpu",
+    SHARED_SURFACE = "shared_surface",
+    SHARED_HANDLE = "shared_handle",
+    CPU_COPY = "cpu_copy",
+    VERTEX_AMPLIFICATION = "vertex_amplification",
+    MULTIVIEW = "multiview",
+    VIEW_INSTANCING = "view_instancing",
+    PASS_PER_VIEW = "pass_per_view",
+    ATOMIC64 = "atomic64",
+    SHADER_INT64 = "shader_int64",
+    TWO_WRITES = "two_writes",
+    FORWARD_PROGRESS = "forward_progress",
+    LOCK_FREE = "lock_free",
+    EXTENDED_RANGE = "extended_range",
+    SWAPCHAIN_COLORSPACE = "swapchain_colorspace",
+    DXGI_COLORSPACE = "dxgi_colorspace",
+    BROWSER = "browser",
+    SDR = "sdr",
+    COMPOSITOR_SERVICES = "compositor_services",
+    OPENXR_VULKAN = "openxr_vulkan",
+    OPENXR_D3D12 = "openxr_d3d12",
+}
+
+const _: () = assert!(PATH_NAMES.len() <= u8::MAX as usize);
+
+/// Whether two texts are equal, at compile time.
+const fn same_text(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < left.len() {
+        if left[at] != right[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
 
 impl PathId {
-    /// Fixed (format): the path of a capability a setting turned off.
-    pub const OFF: Self = Self("off");
+    /// The path named `name`; a name outside the table fails the build.
+    const fn of(name: &str) -> Self {
+        let mut rank = 0;
+        while rank < PATH_NAMES.len() {
+            if same_text(PATH_NAMES[rank], name) {
+                return Self(rank as u8);
+            }
+            rank += 1;
+        }
+        panic!("a path is named in PATH_NAMES")
+    }
 
-    /// The name of the path.
-    pub const fn name(self) -> &'static str {
-        self.0
+    /// Its name: for the commands, the messages and the settings.
+    pub fn name(self) -> &'static str {
+        PATH_NAMES[usize::from(self.0)]
     }
 }
 
 impl fmt::Display for PathId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
+        f.write_str(self.name())
     }
 }
 
-/// The state of one capability on one device.
+/// Why a capability has no path.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BlockReason {
+    /// The device carries none of its links, and its row has no fallback.
+    NotCarried,
+    /// A setting asks for a link the device does not carry.
+    ForcedNotCarried,
+    /// The module that brings it is not chosen.
+    ModuleNotChosen,
+}
+
+impl BlockReason {
+    /// Its text, for the commands and the refusals.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::NotCarried => "not_carried",
+            Self::ForcedNotCarried => "forced_not_carried",
+            Self::ModuleNotChosen => "module_not_chosen",
+        }
+    }
+}
+
+/// The state of one capability on one device: two bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PathState {
-    /// The path the device carries, chosen by what was read.
+    /// The path chosen by what was read.
     Taken(PathId),
     /// The path a setting forced (`PathId::OFF` when it turned the capability off).
     Forced(PathId),
-    /// No path: the device does not carry the capability, and it has no fallback, or a
-    /// setting forced a path the device does not carry.
-    Blocked {
-        /// The capability, as the table names it.
-        capability: &'static str,
-        /// Why, in words.
-        reason: &'static str,
-    },
+    /// No path, and why.
+    Blocked(BlockReason),
 }
+
+const _: () = assert!(core::mem::size_of::<PathState>() == core::mem::size_of::<u16>());
 
 impl PathState {
     /// The path in use, if any: `None` when blocked or turned off.
     pub fn path(self) -> Option<PathId> {
         match self {
             Self::Taken(path) | Self::Forced(path) if path != PathId::OFF => Some(path),
-            Self::Taken(_) | Self::Forced(_) | Self::Blocked { .. } => None,
+            Self::Taken(_) | Self::Forced(_) | Self::Blocked(_) => None,
         }
     }
 }
-
-/// Fixed (format): the reason of a capability the device does not carry and that has no
-/// fallback.
-pub const REASON_NOT_CARRIED: &str = "the device does not carry it, and it has no fallback";
-/// Fixed (format): the reason of a capability forced to a native path the device does not
-/// carry.
-pub const REASON_FORCED_NOT_CARRIED: &str =
-    "a setting forces its native path, which the device does not carry";
 
 /// How a setting asks a capability to go.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -71,7 +235,7 @@ pub enum PathForce {
     /// Follow what the device carries.
     #[default]
     Follow,
-    /// The native path of its family of API, or blocked.
+    /// The first link the device carries, or blocked.
     Native,
     /// Its fallback, whatever the device carries.
     Fallback,
@@ -79,37 +243,67 @@ pub enum PathForce {
     Off,
 }
 
+/// One link of a chain: a path, and whether only Metal 4 speaks it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Link {
+    /// The path.
+    pub path: PathId,
+    /// Whether the link is Metal 4 only: left out when the device speaks Metal 3.
+    pub metal4_only: bool,
+}
+
+/// Fixed (structure): the longest chain of a cell; a `LinkSet` holds one bit per link.
+pub const MAX_LINKS: usize = 3;
+
+/// The links of a cell a device carries: bit `i` is link `i` of the cell of its column.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LinkSet(pub u8);
+
+impl LinkSet {
+    /// No link.
+    pub const NONE: Self = Self(0);
+    /// Every link.
+    pub const ALL: Self = Self(u8::MAX);
+
+    /// Whether link `rank` is carried.
+    pub const fn carries(self, rank: usize) -> bool {
+        rank < u8::BITS as usize && self.0 & (1 << rank) != 0
+    }
+}
+
 /// One line of the table of paths.
 #[derive(Clone, Copy, Debug)]
 pub struct PathRow {
-    /// The capability, as `gpu.capability.*` and the key of `gpu.path.force` name it.
+    /// The capability, as the commands and the key of `gpu.path.force` name it.
     pub capability: &'static str,
-    /// The setting that forces it; empty when nothing forces it (one path per API).
+    /// The settings that force it; empty when nothing forces it.
     pub forced_by: &'static str,
-    /// Its native path per family of API, in the order of `ApiFamily::COLUMNS`; `None` where
-    /// the family has none.
-    pub native: [Option<PathId>; ApiFamily::COLUMNS.len()],
-    /// Its fallback, when the native path is absent.
+    /// The chain of each column, in the order of `ApiFamily::COLUMNS`, most preferred first;
+    /// empty where the family has no native path.
+    pub cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
+    /// Its fallback, when no link is carried.
     pub fallback: Option<PathId>,
-    /// The name a setting gives its native path (`native`, or `placed` for the alias of
-    /// transients); empty when no setting forces it.
+    /// The name a setting gives its native chain (`native`, `placed`, `on`); empty when no
+    /// setting forces it so.
     pub native_force: &'static str,
-    /// The name a setting gives its fallback (`command_buffer`, `cpu_copy`), if a setting may
-    /// force it.
+    /// The name a setting gives its fallback (`fold`, `slices`, `command_buffer`,
+    /// `cpu_copy`), if a setting may force it.
     pub fallback_force: Option<&'static str>,
     /// Whether a setting may turn it off.
     pub may_turn_off: bool,
+    /// The refusal of a value of `gpu.path.force` outside the row, with the values it takes;
+    /// empty for a row that key does not force.
+    pub force_refusal: &'static str,
 }
 
 impl PathRow {
-    /// The native path of the column `family`.
-    pub fn native_of(&self, family: ApiFamily) -> Option<PathId> {
-        self.native[family.column()]
+    /// The chain of the column `family`.
+    pub fn cell(&self, family: ApiFamily) -> &'static [Link] {
+        self.cells[family.column()]
     }
 
-    /// The force a setting value names for this row (`native`, `placed`, `off`,
-    /// `command_buffer`, `cpu_copy`, or `auto` to follow); `None` when the row does not take
-    /// that value, refused by its name.
+    /// The force a setting value names for this row (`auto` follows); `None` when the row
+    /// does not take that value.
     pub fn force_named(&self, value: &str) -> Option<PathForce> {
         if value == FOLLOW_NAME {
             Some(PathForce::Follow)
@@ -133,38 +327,16 @@ impl PathRow {
             PathForce::Off => self.may_turn_off,
         }
     }
-
-    /// The state of this row on a device of the column `family` that carries the native path
-    /// or not, under `force`. A force the row does not take is read as following.
-    pub fn select(&self, family: ApiFamily, carried: bool, force: PathForce) -> PathState {
-        let native = self.native_of(family).filter(|_| carried);
-        let blocked = |reason| PathState::Blocked {
-            capability: self.capability,
-            reason,
-        };
-        let force = if self.takes(force) {
-            force
-        } else {
-            PathForce::Follow
-        };
-        match force {
-            PathForce::Follow => match (native, self.fallback) {
-                (Some(path), _) | (None, Some(path)) => PathState::Taken(path),
-                (None, None) => blocked(REASON_NOT_CARRIED),
-            },
-            PathForce::Native => native.map_or(blocked(REASON_FORCED_NOT_CARRIED), |path| {
-                PathState::Forced(path)
-            }),
-            PathForce::Fallback => self
-                .fallback
-                .map_or(blocked(REASON_NOT_CARRIED), PathState::Forced),
-            PathForce::Off => PathState::Forced(PathId::OFF),
-        }
-    }
 }
 
 /// Fixed (format): the value of `gpu.path.force` that follows what the device carries.
 pub const FOLLOW_NAME: &str = "auto";
+/// Fixed (format): the keyed setting that forces the rows without a setting of their own.
+pub const PATH_FORCE_SETTING: &str = "gpu.path.force";
+/// Fixed (format): the setting that bounds the levels of driving by the GPU.
+pub const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
+/// Fixed (format): the name of the native chain a setting forces.
+const NATIVE: &str = "native";
 
 /// A capability: one line of the table of paths.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -227,362 +399,476 @@ pub enum Technique {
     XrSession,
 }
 
-/// Shortens the table below: a path named once.
-const fn path(name: &'static str) -> Option<PathId> {
-    Some(PathId(name))
+/// A link every generation speaks.
+const fn link(path: PathId) -> Link {
+    Link {
+        path,
+        metal4_only: false,
+    }
 }
 
-/// Fixed (format): the name of the native path a setting forces.
-const NATIVE: &str = "native";
+/// A link only Metal 4 speaks.
+const fn metal4(path: PathId) -> Link {
+    Link {
+        path,
+        metal4_only: true,
+    }
+}
 
-/// A row that nothing forces.
+/// A row nothing forces.
 const fn unforced(
     capability: &'static str,
-    native: [Option<PathId>; ApiFamily::COLUMNS.len()],
+    cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
     fallback: Option<PathId>,
 ) -> PathRow {
     PathRow {
         capability,
         forced_by: "",
-        native,
+        cells,
         fallback,
         native_force: "",
         fallback_force: None,
         may_turn_off: false,
+        force_refusal: "",
     }
 }
 
-/// A row `gpu.path.force` forces to `native` or `off`.
-const fn native_or_off(
-    capability: &'static str,
-    native: [Option<PathId>; ApiFamily::COLUMNS.len()],
-    fallback: Option<PathId>,
-) -> PathRow {
-    PathRow {
-        capability,
-        forced_by: PATH_FORCE_SETTING,
-        native,
-        fallback,
-        native_force: NATIVE,
-        fallback_force: None,
-        may_turn_off: true,
-    }
+/// A row `gpu.path.force` forces to its native chain or off; its refusal is written here.
+macro_rules! native_or_off {
+    ($capability:literal, $cells:expr, $fallback:expr) => {
+        PathRow {
+            capability: $capability,
+            forced_by: PATH_FORCE_SETTING,
+            cells: $cells,
+            fallback: Some($fallback),
+            native_force: NATIVE,
+            fallback_force: None,
+            may_turn_off: true,
+            force_refusal: concat!("gpu.path.force.", $capability, " takes: auto, native, off"),
+        }
+    };
 }
 
-/// Fixed (format): the keyed setting that forces the rows without a setting of their own.
-pub const PATH_FORCE_SETTING: &str = "gpu.path.force";
+/// The one link of every cell of the console column: the kit's interface.
+const KIT: &[Link] = &[link(PathId::KIT)];
+/// No native path.
+const NONE: &[Link] = &[];
 
 /// The table of paths, one row per `Technique`, in its order. Columns: Metal, Vulkan,
-/// Direct3D 12, WebGPU (simulated: the export's contract).
-pub static PATH_TABLE: [PathRow; Technique::ALL.len()] = [
-    unforced(
-        "binding",
-        [
-            path("argument_table"),
-            path("descriptor_heap"),
-            path("descriptor_heap"),
-            path("bounded"),
+/// Direct3D 12, console, WebGPU (simulated: the export's contract).
+pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
+    PathRow {
+        capability: "binding",
+        forced_by: "gpu.vulkan.binding, gpu.metal.api",
+        cells: [
+            &[
+                metal4(PathId::ARGUMENT_TABLE),
+                link(PathId::ARGUMENT_BUFFER),
+            ],
+            &[
+                link(PathId::DESCRIPTOR_HEAP),
+                link(PathId::DESCRIPTOR_BUFFER),
+                link(PathId::DESCRIPTOR_INDEXING),
+            ],
+            &[link(PathId::DESCRIPTOR_HEAP)],
+            KIT,
+            &[link(PathId::BOUNDED)],
         ],
-        None,
-    ),
+        fallback: None,
+        native_force: "",
+        fallback_force: None,
+        may_turn_off: false,
+        force_refusal: "",
+    },
     unforced(
         "queue_sync",
         [
-            path("shared_event"),
-            path("timeline_semaphore"),
-            path("fence"),
-            None,
+            &[link(PathId::SHARED_EVENT)],
+            &[link(PathId::TIMELINE_SEMAPHORE)],
+            &[link(PathId::FENCE)],
+            KIT,
+            NONE,
         ],
-        path("folded_queue"),
+        Some(PathId::FOLDED_QUEUE),
     ),
     unforced(
         "cuts",
         [
-            path("queue_barrier"),
-            path("synchronization2"),
-            path("enhanced_barrier"),
-            path("implicit"),
+            &[
+                metal4(PathId::QUEUE_BARRIER),
+                link(PathId::FENCE_AND_MEMORY_BARRIER),
+            ],
+            &[link(PathId::SYNCHRONIZATION2)],
+            &[link(PathId::ENHANCED_BARRIER)],
+            KIT,
+            &[link(PathId::IMPLICIT)],
         ],
         None,
     ),
     PathRow {
         capability: "async_compute",
         forced_by: "gpu.queue.compute",
-        native: [
-            path("second_queue"),
-            path("compute_family"),
-            path("compute_queue"),
-            None,
+        cells: [
+            &[link(PathId::SECOND_QUEUE)],
+            &[link(PathId::COMPUTE_FAMILY)],
+            &[link(PathId::COMPUTE_QUEUE)],
+            KIT,
+            NONE,
         ],
-        fallback: path("main_queue"),
+        fallback: Some(PathId::MAIN_QUEUE),
         native_force: NATIVE,
         fallback_force: Some("fold"),
         may_turn_off: false,
+        force_refusal: "",
     },
     PathRow {
         capability: "copy_queue",
         forced_by: "gpu.queue.copy",
-        native: [
-            path("copy_queue"),
-            path("transfer_family"),
-            path("copy_queue"),
-            None,
+        cells: [
+            &[link(PathId::COPY_QUEUE)],
+            &[link(PathId::TRANSFER_FAMILY)],
+            &[link(PathId::COPY_QUEUE)],
+            KIT,
+            NONE,
         ],
-        fallback: path("main_queue"),
+        fallback: Some(PathId::MAIN_QUEUE),
         native_force: NATIVE,
         fallback_force: Some("fold"),
         may_turn_off: false,
+        force_refusal: "",
     },
     PathRow {
         capability: "background_queue",
         forced_by: "gpu.queue.background",
-        native: [None, path("global_priority"), path("idle_priority"), None],
-        fallback: path("slices"),
+        cells: [
+            NONE,
+            &[link(PathId::GLOBAL_PRIORITY)],
+            &[link(PathId::IDLE_PRIORITY)],
+            KIT,
+            NONE,
+        ],
+        fallback: Some(PathId::SLICES),
         native_force: NATIVE,
         fallback_force: Some("slices"),
         may_turn_off: true,
+        force_refusal: "",
     },
     PathRow {
         capability: "indirect_level1",
         forced_by: INDIRECT_LEVEL_SETTING,
-        native: [
-            path("indirect_command_buffer"),
-            path("draw_indirect_count"),
-            path("execute_indirect"),
-            path("draw_indirect"),
+        cells: [
+            &[
+                metal4(PathId::ICB_RANGE_ADDRESS),
+                link(PathId::ICB_RANGE_OFFSET),
+            ],
+            &[
+                link(PathId::DRAW_INDIRECT_COUNT),
+                link(PathId::MULTI_DRAW_ZEROED),
+            ],
+            &[link(PathId::EXECUTE_INDIRECT)],
+            KIT,
+            &[link(PathId::DRAW_INDIRECT)],
         ],
-        fallback: path("indirect_loop"),
+        fallback: Some(PathId::INDIRECT_LOOP),
         native_force: "",
         fallback_force: None,
         may_turn_off: false,
+        force_refusal: "",
     },
     PathRow {
         capability: "indirect_level2",
         forced_by: INDIRECT_LEVEL_SETTING,
-        native: [
-            path("indirect_pipeline_commands"),
-            path("generated_commands"),
-            path("execute_indirect_state"),
-            None,
+        cells: [
+            &[link(PathId::INDIRECT_PIPELINE_COMMANDS)],
+            &[link(PathId::GENERATED_COMMANDS)],
+            &[link(PathId::EXECUTE_INDIRECT_STATE)],
+            KIT,
+            NONE,
         ],
         fallback: None,
         native_force: "",
         fallback_force: None,
         may_turn_off: true,
+        force_refusal: "",
     },
     PathRow {
         capability: "indirect_level3",
         forced_by: INDIRECT_LEVEL_SETTING,
-        native: [None, path("shader_enqueue"), path("work_graphs"), None],
+        cells: [
+            NONE,
+            &[link(PathId::SHADER_ENQUEUE)],
+            &[link(PathId::WORK_GRAPHS)],
+            NONE,
+            NONE,
+        ],
         fallback: None,
         native_force: "",
         fallback_force: None,
         may_turn_off: true,
+        force_refusal: "",
     },
     PathRow {
         capability: "mesh",
         forced_by: "gpu.mesh.mode",
-        native: [
-            path("mesh_shader"),
-            path("mesh_shader"),
-            path("mesh_shader"),
-            None,
+        cells: [
+            &[link(PathId::MESH_SHADER)],
+            &[link(PathId::MESH_SHADER)],
+            &[link(PathId::MESH_SHADER)],
+            KIT,
+            NONE,
         ],
-        fallback: path("compute_and_indirect"),
+        fallback: Some(PathId::COMPUTE_AND_INDIRECT),
         native_force: "",
         fallback_force: None,
         may_turn_off: true,
+        force_refusal: "",
     },
     PathRow {
         capability: "tile_memory",
         forced_by: "gpu.tile.mode",
-        native: [
-            path("memoryless"),
-            path("lazily_allocated"),
-            path("render_pass"),
-            None,
+        cells: [
+            &[link(PathId::MEMORYLESS)],
+            &[link(PathId::LAZILY_ALLOCATED)],
+            &[link(PathId::RENDER_PASS)],
+            KIT,
+            NONE,
         ],
-        fallback: path("separate_passes"),
+        fallback: Some(PathId::SEPARATE_PASSES),
         native_force: "on",
         fallback_force: None,
         may_turn_off: true,
+        force_refusal: "",
     },
     PathRow {
         capability: "alias",
         forced_by: PATH_FORCE_SETTING,
-        native: [
-            path("placement_heap"),
-            path("bound_at_offset"),
-            path("placed"),
-            None,
+        cells: [
+            &[link(PathId::PLACEMENT_HEAP)],
+            &[link(PathId::BOUND_AT_OFFSET)],
+            &[link(PathId::PLACED)],
+            KIT,
+            NONE,
         ],
-        fallback: path("dedicated"),
+        fallback: Some(PathId::DEDICATED),
         native_force: "placed",
         fallback_force: None,
         may_turn_off: true,
+        force_refusal: "gpu.path.force.alias takes: auto, placed, off",
     },
-    native_or_off(
+    native_or_off!(
         "sparse",
         [
-            path("sparse_texture"),
-            path("sparse_binding"),
-            path("reserved"),
-            None,
+            &[
+                metal4(PathId::PLACEMENT_SPARSE),
+                link(PathId::SPARSE_TEXTURE),
+            ],
+            &[link(PathId::SPARSE_BINDING)],
+            &[link(PathId::RESERVED)],
+            KIT,
+            NONE,
         ],
-        path("software_table"),
+        PathId::SOFTWARE_TABLE
     ),
-    native_or_off(
+    native_or_off!(
         "sampler_feedback",
-        [None, None, path("sampler_feedback"), None],
-        path("software_feedback"),
+        [NONE, NONE, &[link(PathId::SAMPLER_FEEDBACK)], KIT, NONE],
+        PathId::SOFTWARE_FEEDBACK
     ),
-    native_or_off(
+    native_or_off!(
         "file_to_gpu",
-        [path("io_queue"), None, path("direct_storage"), None],
-        path("engine_read_and_upload"),
+        [
+            &[link(PathId::IO_QUEUE)],
+            NONE,
+            &[link(PathId::DIRECT_STORAGE)],
+            KIT,
+            NONE,
+        ],
+        PathId::ENGINE_READ_AND_UPLOAD
     ),
     PathRow {
         capability: "rays",
         forced_by: "gpu.rays.mode",
-        native: [path("intersector"), path("ray_query"), path("dxr"), None],
-        fallback: path("software_rays"),
+        cells: [
+            &[link(PathId::INTERSECTOR)],
+            &[link(PathId::RAY_QUERY)],
+            &[link(PathId::DXR)],
+            KIT,
+            NONE,
+        ],
+        fallback: Some(PathId::SOFTWARE_RAYS),
         native_force: "",
         fallback_force: None,
         may_turn_off: true,
+        force_refusal: "",
     },
-    native_or_off(
+    native_or_off!(
         "cooperative_matrix",
         [
-            path("simdgroup_matrix"),
-            path("cooperative_matrix"),
-            path("wave_matrix"),
-            None,
+            &[metal4(PathId::TENSOR), link(PathId::SIMDGROUP_MATRIX)],
+            &[link(PathId::COOPERATIVE_MATRIX)],
+            &[link(PathId::SHADER_MODEL_MATRIX)],
+            KIT,
+            NONE,
         ],
-        path("plain_compute"),
+        PathId::PLAIN_COMPUTE
     ),
-    native_or_off(
+    native_or_off!(
         "variable_rate",
         [
-            path("rasterization_rate_map"),
-            path("fragment_shading_rate"),
-            path("variable_rate_shading"),
-            None,
+            &[link(PathId::RASTERIZATION_RATE_MAP)],
+            &[link(PathId::FRAGMENT_SHADING_RATE)],
+            &[link(PathId::VARIABLE_RATE_SHADING)],
+            KIT,
+            NONE,
         ],
-        path("full_rate"),
+        PathId::FULL_RATE
     ),
     PathRow {
         capability: "timing",
         forced_by: PATH_FORCE_SETTING,
-        native: [
-            path("counter_heap"),
-            path("timestamp_query"),
-            path("timestamp_query"),
-            path("timestamp_query"),
+        cells: [
+            &[
+                metal4(PathId::COUNTER_HEAP),
+                link(PathId::STAGE_BOUNDARY_SAMPLES),
+            ],
+            &[link(PathId::TIMESTAMP_QUERY)],
+            &[link(PathId::TIMESTAMP_QUERY)],
+            KIT,
+            &[link(PathId::TIMESTAMP_QUERY)],
         ],
-        fallback: path("command_buffer"),
+        fallback: Some(PathId::COMMAND_BUFFER),
         native_force: NATIVE,
         fallback_force: Some("command_buffer"),
         may_turn_off: false,
+        force_refusal: "gpu.path.force.timing takes: auto, native, command_buffer",
     },
     PathRow {
         capability: "fault_diagnosis",
-        forced_by: "gpu.diag.markers",
-        native: [
-            path("markers_and_encoder_status"),
-            path("device_fault"),
-            path("dred"),
-            path("device_lost_report"),
+        forced_by: "gpu.diag.markers, gpu.diag.api_fault_trail",
+        cells: [
+            &[link(PathId::MARKERS_AND_ENCODER_STATUS)],
+            &[link(PathId::DEVICE_FAULT)],
+            &[link(PathId::DRED)],
+            KIT,
+            &[link(PathId::DEVICE_LOST_REPORT)],
         ],
-        fallback: path("markers_only"),
+        fallback: Some(PathId::MARKERS_ONLY),
         native_force: "",
         fallback_force: None,
         may_turn_off: false,
+        force_refusal: "",
     },
-    native_or_off(
+    native_or_off!(
         "native_pipeline_cache",
         [
-            path("binary_archive"),
-            path("pipeline_cache"),
-            path("pipeline_library"),
-            None,
+            &[
+                metal4(PathId::PIPELINE_ARCHIVE),
+                link(PathId::BINARY_ARCHIVE),
+            ],
+            &[link(PathId::PIPELINE_BINARY), link(PathId::PIPELINE_CACHE)],
+            &[link(PathId::PIPELINE_LIBRARY)],
+            KIT,
+            NONE,
         ],
-        path("compile_at_load"),
+        PathId::COMPILE_AT_LOAD
     ),
-    native_or_off(
+    native_or_off!(
         "multi_gpu",
         [
-            path("shared_event"),
-            path("external_memory"),
-            path("shared_heap"),
-            None,
+            &[link(PathId::SHARED_EVENT)],
+            &[link(PathId::EXTERNAL_MEMORY)],
+            &[link(PathId::SHARED_HEAP)],
+            KIT,
+            NONE,
         ],
-        path("single_gpu"),
+        PathId::SINGLE_GPU
     ),
     PathRow {
         capability: "shared_surface",
         forced_by: PATH_FORCE_SETTING,
-        native: [
-            path("shared_surface"),
-            path("external_memory"),
-            path("shared_handle"),
-            None,
+        cells: [
+            &[link(PathId::SHARED_SURFACE)],
+            &[link(PathId::EXTERNAL_MEMORY)],
+            &[link(PathId::SHARED_HANDLE)],
+            KIT,
+            NONE,
         ],
-        fallback: path("cpu_copy"),
+        fallback: Some(PathId::CPU_COPY),
         native_force: NATIVE,
         fallback_force: Some("cpu_copy"),
         may_turn_off: false,
+        force_refusal: "gpu.path.force.shared_surface takes: auto, native, cpu_copy",
     },
-    native_or_off(
+    native_or_off!(
         "multiview",
         [
-            path("vertex_amplification"),
-            path("multiview"),
-            path("view_instancing"),
-            None,
+            &[link(PathId::VERTEX_AMPLIFICATION)],
+            &[link(PathId::MULTIVIEW)],
+            &[link(PathId::VIEW_INSTANCING)],
+            KIT,
+            NONE,
         ],
-        path("pass_per_view"),
+        PathId::PASS_PER_VIEW
     ),
-    native_or_off(
+    native_or_off!(
         "atomic64",
         [
-            path("atomic64"),
-            path("shader_int64"),
-            path("atomic64"),
-            None,
+            &[link(PathId::ATOMIC64)],
+            &[link(PathId::SHADER_INT64)],
+            &[link(PathId::ATOMIC64)],
+            KIT,
+            NONE,
         ],
-        path("two_writes"),
+        PathId::TWO_WRITES
     ),
-    native_or_off(
+    native_or_off!(
         "forward_progress",
-        [path("forward_progress"), None, None, None],
-        path("lock_free"),
+        [&[link(PathId::FORWARD_PROGRESS)], NONE, NONE, KIT, NONE],
+        PathId::LOCK_FREE
     ),
-    native_or_off(
+    native_or_off!(
         "hdr_output",
         [
-            path("extended_range"),
-            path("swapchain_colorspace"),
-            path("dxgi_colorspace"),
-            path("browser"),
+            &[link(PathId::EXTENDED_RANGE)],
+            &[link(PathId::SWAPCHAIN_COLORSPACE)],
+            &[link(PathId::DXGI_COLORSPACE)],
+            KIT,
+            &[link(PathId::BROWSER)],
         ],
-        path("sdr"),
+        PathId::SDR
     ),
     unforced(
         "xr_session",
         [
-            path("compositor_services"),
-            path("openxr_vulkan"),
-            path("openxr_d3d12"),
-            None,
+            &[link(PathId::COMPOSITOR_SERVICES)],
+            &[link(PathId::OPENXR_VULKAN)],
+            &[link(PathId::OPENXR_D3D12)],
+            KIT,
+            NONE,
         ],
         None,
     ),
 ];
 
-/// Fixed (format): the setting that bounds the levels of driving by the GPU.
-pub const INDIRECT_LEVEL_SETTING: &str = "gpu.indirect.max_level";
+const _: () = {
+    let mut row = 0;
+    while row < PATH_TABLE.len() {
+        let mut column = 0;
+        while column < ApiFamily::COLUMNS.len() {
+            assert!(PATH_TABLE[row].cells[column].len() <= MAX_LINKS);
+            column += 1;
+        }
+        row += 1;
+    }
+};
+
+/// Fixed (format): the three levels of driving by the GPU, in order.
+pub const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
 
 impl Technique {
+    /// Fixed (structure): the number of capabilities.
+    pub const COUNT: usize = Self::ALL.len();
+
     /// Fixed (structure): every capability, in the order of the table.
     pub const ALL: [Self; 28] = [
         Self::Binding,
@@ -625,11 +911,16 @@ impl Technique {
         &PATH_TABLE[self.rank()]
     }
 
-    /// The capability named `name` in the table.
+    /// Its name, as the commands say it.
+    pub fn name(self) -> &'static str {
+        self.row().capability
+    }
+
+    /// The capability named `name` in the table: what `gpu.capability.get` reads.
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
-            .find(|technique| technique.row().capability == name)
+            .find(|technique| technique.name() == name)
     }
 
     /// The level of driving by the GPU this capability is, if it is one.
@@ -643,49 +934,13 @@ impl Technique {
     }
 }
 
-/// Fixed (format): the three levels of driving by the GPU, in order.
-pub const INDIRECT_LEVELS: [u8; 3] = [1, 2, 3];
-
-/// A set of capabilities: what a device carries natively.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct TechniqueSet(u32);
-
-const _: () = assert!(Technique::ALL.len() <= u32::BITS as usize);
-
-impl TechniqueSet {
-    /// No capability.
-    pub const EMPTY: Self = Self(0);
-
-    /// Every capability.
-    pub const fn all() -> Self {
-        Self(u32::MAX >> (u32::BITS as usize - Technique::ALL.len()))
-    }
-
-    /// This set with `technique`.
-    #[must_use]
-    pub const fn with(self, technique: Technique) -> Self {
-        Self(self.0 | (1 << technique as u32))
-    }
-
-    /// This set without `technique`.
-    #[must_use]
-    pub const fn without(self, technique: Technique) -> Self {
-        Self(self.0 & !(1 << technique as u32))
-    }
-
-    /// Whether the set holds `technique`.
-    pub const fn contains(self, technique: Technique) -> bool {
-        self.0 & (1 << technique as u32) != 0
-    }
-}
-
 /// What the settings force, one value per capability, in the order of the table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct PathForces([PathForce; Technique::ALL.len()]);
+pub struct PathForces([PathForce; Technique::COUNT]);
 
 impl PathForces {
     /// Nothing forced: every capability follows what the device carries.
-    pub const FOLLOW: Self = Self([PathForce::Follow; Technique::ALL.len()]);
+    pub const FOLLOW: Self = Self([PathForce::Follow; Technique::COUNT]);
 
     /// What is forced for `technique`.
     pub fn get(&self, technique: Technique) -> PathForce {
@@ -699,7 +954,7 @@ impl PathForces {
             self.0[technique.rank()] = force;
             Ok(())
         } else {
-            Err(technique.row().capability)
+            Err(technique.name())
         }
     }
 
@@ -717,16 +972,57 @@ impl PathForces {
     }
 }
 
-/// The state of every capability on a device of the column `family` that carries `carried`,
-/// under `forces`: the pure selection, the same for every backend.
-pub fn select_paths(
-    family: ApiFamily,
-    carried: TechniqueSet,
-    forces: &PathForces,
-) -> [PathState; Technique::ALL.len()] {
-    Technique::ALL.map(|technique| {
-        technique
-            .row()
-            .select(family, carried.contains(technique), forces.get(technique))
-    })
+/// What one row of the selection receives besides its row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowInput {
+    /// The column of the device.
+    pub column: ApiFamily,
+    /// The links of the cell the device carries.
+    pub carried: LinkSet,
+    /// Whether the device speaks Metal 3: the links Metal 4 only are left out.
+    pub metal3: bool,
+    /// The force of the settings.
+    pub force: PathForce,
+    /// The link a setting asks for by its rank in the cell, if one does.
+    pub requested: Option<usize>,
+}
+
+impl PathRow {
+    /// The state of this row on a device, under the settings: the pure selection, the same
+    /// for every backend.
+    pub(crate) fn select(&self, input: RowInput) -> PathState {
+        let cell = self.cell(input.column);
+        let usable = |rank: usize| {
+            cell.get(rank)
+                .filter(|link| input.carried.carries(rank) && !(input.metal3 && link.metal4_only))
+                .map(|link| link.path)
+        };
+        let first_usable = || (0..cell.len()).find_map(usable);
+        let forced_link = |path: Option<PathId>| {
+            path.map_or(
+                PathState::Blocked(BlockReason::ForcedNotCarried),
+                PathState::Forced,
+            )
+        };
+        if let Some(rank) = input.requested {
+            return forced_link(usable(rank));
+        }
+        let force = if self.takes(input.force) {
+            input.force
+        } else {
+            PathForce::Follow
+        };
+        match force {
+            PathForce::Native => forced_link(first_usable()),
+            PathForce::Fallback => self.fallback.map_or(
+                PathState::Blocked(BlockReason::NotCarried),
+                PathState::Forced,
+            ),
+            PathForce::Off => PathState::Forced(PathId::OFF),
+            PathForce::Follow => match (first_usable(), self.fallback) {
+                (Some(path), _) | (None, Some(path)) => PathState::Taken(path),
+                (None, None) => PathState::Blocked(BlockReason::NotCarried),
+            },
+        }
+    }
 }

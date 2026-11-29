@@ -1,9 +1,13 @@
-//! What a device carries: the profile a backend reads (limits, memory, the native paths it
-//! has), and the capabilities of an open device, a value of that device and never a global
-//! table: the profile with one state per line of the table of paths.
+//! What a device carries: the profile a backend reads at the listing (limits, memory, the
+//! links of each cell of the table of paths it carries), and the capabilities of an open
+//! device, a value of that device and never a global table: the generation it speaks and one
+//! state per capability, chosen once at its opening.
 
-use crate::model::identity::{ApiFamily, GpuApiLevel};
-use crate::model::path::{PathForces, PathState, Technique, TechniqueSet, select_paths};
+use crate::backend::DeviceOptions;
+use crate::model::error::GpuError;
+use crate::model::identity::{ApiFamily, GpuAdapterInfo, GpuApiLevel};
+use crate::model::path::{BlockReason, LinkSet, PathForce, PathId, PathState, RowInput, Technique};
+use crate::settings::base::{MetalApi, VulkanBinding};
 
 /// The limits an adapter gives, read and never written: imposed by the hardware.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -22,30 +26,26 @@ pub struct GpuLimits {
     pub descriptor_bytes: u32,
 }
 
-/// The memory of an adapter, read.
+/// The memory of an adapter, read at the listing.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AdapterMemory {
     /// The memory of the device, in bytes (the processor's, where it is unified).
     pub device_bytes: u64,
-    /// The memory the system lets the engine keep resident, in bytes; read again when the
-    /// system says it changed.
+    /// The memory the system lets the engine keep resident, in bytes, as listed.
     pub budget_bytes: u64,
 }
 
-/// What an adapter carries, as its backend reads it, without opening a device where the API
-/// allows it. The reference backend takes any profile: that is how every path is tested on a
-/// machine that does not carry it.
+/// What an adapter carries, as its backend reads it at the listing, opening a device there
+/// if the API reads some capability only so. The generation it carries is `driver.api`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CapabilityProfile {
-    /// The generation of API.
-    pub api: GpuApiLevel,
     /// The column of the table of paths it follows.
     pub column: ApiFamily,
     /// Its family, as the fact `gpu.family` says it: the Apple family, the Vulkan level, the
     /// shader model.
     pub family: &'static str,
-    /// The capabilities whose native path it carries.
-    pub carried: TechniqueSet,
+    /// For each capability, the links of the cell of its column it carries.
+    pub links: [LinkSet; Technique::COUNT],
     /// Whether it renders by tiles.
     pub tile_based: bool,
     /// The tier of render passes, under Direct3D 12 alone.
@@ -56,31 +56,110 @@ pub struct CapabilityProfile {
     pub limits: GpuLimits,
 }
 
-/// The capabilities of an open device: its profile, and one state per line of the table of
-/// paths, chosen once at the opening.
+/// Fixed (structure): the rank of `argument_table` in the binding cell of Metal.
+const METAL4_BINDING: usize = 0;
+/// Fixed (structure): the rank of `argument_buffer` in the binding cell of Metal.
+const METAL3_BINDING: usize = 1;
+/// Fixed (structure): the rank of `descriptor_heap` in the binding cell of Vulkan.
+const VULKAN_HEAP: usize = 0;
+/// Fixed (structure): the rank of `descriptor_buffer` in the binding cell of Vulkan.
+const VULKAN_BUFFER: usize = 1;
+/// Fixed (structure): the rank of `descriptor_indexing` in the binding cell of Vulkan.
+const VULKAN_INDEXING: usize = 2;
+
+/// The capabilities of an open device: its profile, the generation it speaks, and one state
+/// per capability. Fixed at the opening, read without synchronisation by every thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GpuCapabilities {
     profile: CapabilityProfile,
-    paths: [PathState; Technique::ALL.len()],
+    api: GpuApiLevel,
+    paths: [PathState; Technique::COUNT],
 }
 
 impl GpuCapabilities {
-    /// The capabilities of a device of `profile` under `forces`.
-    pub fn select(profile: CapabilityProfile, forces: &PathForces) -> Self {
-        Self {
-            profile,
-            paths: select_paths(profile.column, profile.carried, forces),
+    /// The capabilities of a device opened on `adapter` under `options`: off the frame, once
+    /// per opening.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.path_blocked` when the binding is blocked: the device does not open.
+    pub fn select(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> Result<Self, GpuError> {
+        let profile = adapter.profile;
+        let column = profile.column;
+        let on_metal = column == ApiFamily::Metal;
+        let argument_table = profile.links[Technique::Binding.rank()].carries(METAL4_BINDING);
+        let metal3 = on_metal
+            && match options.metal_api {
+                MetalApi::Metal3 => true,
+                MetalApi::Metal4 => false,
+                MetalApi::Auto => !argument_table,
+            };
+        let binding_link = match (column, options.metal_api, options.vulkan_binding) {
+            (ApiFamily::Metal, MetalApi::Metal4, _) => Some(METAL4_BINDING),
+            (ApiFamily::Metal, MetalApi::Metal3, _) => Some(METAL3_BINDING),
+            (ApiFamily::Vulkan, _, VulkanBinding::Heap) => Some(VULKAN_HEAP),
+            (ApiFamily::Vulkan, _, VulkanBinding::Buffer) => Some(VULKAN_BUFFER),
+            (ApiFamily::Vulkan, _, VulkanBinding::Indexing) => Some(VULKAN_INDEXING),
+            _ => None,
+        };
+        let paths = Technique::ALL.map(|technique| {
+            let row = technique.row();
+            let force = options.paths.get(technique);
+            match technique {
+                // Its extension comes with the module of work graphs, which `select` does
+                // not receive yet.
+                Technique::IndirectLevel3 => PathState::Blocked(BlockReason::ModuleNotChosen),
+                // Never presumed: folded until a measured policy says a pair wins.
+                Technique::AsyncCompute if force == PathForce::Follow => row.fallback.map_or(
+                    PathState::Blocked(BlockReason::NotCarried),
+                    PathState::Taken,
+                ),
+                _ => row.select(RowInput {
+                    column,
+                    carried: profile.links[technique.rank()],
+                    metal3,
+                    force,
+                    requested: binding_link.filter(|_| technique == Technique::Binding),
+                }),
+            }
+        });
+        if let PathState::Blocked(reason) = paths[Technique::Binding.rank()] {
+            return Err(GpuError::PathBlocked {
+                capability: Technique::Binding.name(),
+                reason: reason.text(),
+            });
         }
+        let api = match (adapter.driver.api, on_metal, metal3) {
+            (GpuApiLevel::Reference, _, _) => GpuApiLevel::Reference,
+            (_, true, true) => GpuApiLevel::Metal3,
+            (_, true, false) => GpuApiLevel::Metal4,
+            (api, false, _) => api,
+        };
+        Ok(Self {
+            profile,
+            api,
+            paths,
+        })
     }
 
-    /// The profile read.
+    /// The generation the device speaks: the value of the fact `gpu.api`.
+    pub fn api(&self) -> GpuApiLevel {
+        self.api
+    }
+
+    /// The profile read at the listing.
     pub fn profile(&self) -> &CapabilityProfile {
         &self.profile
     }
 
-    /// The state of `technique`.
+    /// The state of `technique`: one indexed load.
     pub fn path(&self, technique: Technique) -> PathState {
         self.paths[technique.rank()]
+    }
+
+    /// Whether `technique` goes by `path`: one byte compared.
+    pub fn takes(&self, technique: Technique, path: PathId) -> bool {
+        self.path(technique).path() == Some(path)
     }
 
     /// Every capability and its state, in the order of the table.
@@ -106,50 +185,325 @@ mod tests {
     use t3dd_settings::{KeyedSetting, choice_value};
 
     use super::*;
-    use crate::model::path::{
-        PathForce, PathId, REASON_FORCED_NOT_CARRIED, REASON_NOT_CARRIED, TechniqueSet,
-    };
-    use crate::reference::simulated_profile;
+    use crate::model::handles::AdapterId;
+    use crate::model::identity::{AdapterKind, FloorVerdict};
+    use crate::reference::{ALL_LINKS, simulated_adapter, simulated_profile};
     use crate::settings::base::{
         GpuPathSettings, GpuQueueSettings, OnOffChoice, PathForceChoice, PathSettingValues,
         QueueChoice, path_force_keys,
     };
 
-    /// The capabilities of a simulated device of `column` carrying `carried` under `forces`.
-    fn caps(column: ApiFamily, carried: TechniqueSet, forces: &PathForces) -> GpuCapabilities {
-        GpuCapabilities::select(simulated_profile(column, carried), forces)
+    /// An adapter of `column` carrying `links`, of the generation `api`.
+    fn adapter(
+        column: ApiFamily,
+        api: GpuApiLevel,
+        links: [LinkSet; Technique::COUNT],
+    ) -> GpuAdapterInfo {
+        let mut adapter = simulated_adapter(
+            AdapterId(1),
+            AdapterKind::Discrete,
+            FloorVerdict::Meets,
+            simulated_profile(column, links),
+        )
+        .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
+        adapter.driver.api = api;
+        adapter
     }
 
-    /// The profiles simulated for one column: all carried, none, and each one missing.
-    fn profiles() -> impl Iterator<Item = TechniqueSet> {
-        [TechniqueSet::all(), TechniqueSet::EMPTY]
-            .into_iter()
-            .chain(Technique::ALL.map(|missing| TechniqueSet::all().without(missing)))
+    /// Every link carried but `links` for `technique`.
+    fn all_but(technique: Technique, links: u8) -> [LinkSet; Technique::COUNT] {
+        let mut all = ALL_LINKS;
+        all[technique.rank()] = LinkSet(links);
+        all
     }
 
-    /// `name` taken.
-    fn taken(name: &str, state: PathState) -> bool {
-        matches!(state, PathState::Taken(path) if path.name() == name)
+    /// The capabilities of `adapter` under `options`.
+    fn caps(adapter: &GpuAdapterInfo, options: &DeviceOptions) -> GpuCapabilities {
+        GpuCapabilities::select(adapter, options)
+            .unwrap_or_else(|error| panic!("the device opens: {error}"))
+    }
+
+    /// The options with `metal_api` and `vulkan_binding`.
+    fn options(metal_api: MetalApi, vulkan_binding: VulkanBinding) -> DeviceOptions {
+        DeviceOptions {
+            metal_api,
+            vulkan_binding,
+            ..DeviceOptions::default()
+        }
+    }
+
+    /// Checks each `(technique, state)` of `cases` on `caps`.
+    fn check(caps: &GpuCapabilities, cases: &[(Technique, PathState)]) {
+        for &(technique, state) in cases {
+            assert_eq!(caps.path(technique), state, "{technique:?}");
+        }
+    }
+
+    use PathState::{Blocked, Forced, Taken};
+
+    #[test]
+    fn capability_paths_follow_profiles() {
+        let defaults = DeviceOptions::default();
+        // Metal 4: the links Metal 4 only lead their chain.
+        let metal4 = caps(
+            &adapter(ApiFamily::Metal, GpuApiLevel::Metal4, ALL_LINKS),
+            &defaults,
+        );
+        assert_eq!(metal4.api(), GpuApiLevel::Metal4);
+        check(
+            &metal4,
+            &[
+                (Technique::Binding, Taken(PathId::ARGUMENT_TABLE)),
+                (Technique::Cuts, Taken(PathId::QUEUE_BARRIER)),
+                (Technique::IndirectLevel1, Taken(PathId::ICB_RANGE_ADDRESS)),
+                (Technique::Sparse, Taken(PathId::PLACEMENT_SPARSE)),
+                (Technique::CooperativeMatrix, Taken(PathId::TENSOR)),
+                (Technique::Timing, Taken(PathId::COUNTER_HEAP)),
+                (
+                    Technique::NativePipelineCache,
+                    Taken(PathId::PIPELINE_ARCHIVE),
+                ),
+                (Technique::BackgroundQueue, Taken(PathId::SLICES)),
+                (Technique::SamplerFeedback, Taken(PathId::SOFTWARE_FEEDBACK)),
+                (Technique::AsyncCompute, Taken(PathId::MAIN_QUEUE)),
+                (
+                    Technique::IndirectLevel3,
+                    Blocked(BlockReason::ModuleNotChosen),
+                ),
+            ],
+        );
+        assert!(metal4.takes(Technique::Binding, PathId::ARGUMENT_TABLE));
+        // Metal 3, the argument table not carried: every link Metal 4 only is left out.
+        let metal3 = caps(
+            &adapter(
+                ApiFamily::Metal,
+                GpuApiLevel::Metal4,
+                all_but(Technique::Binding, 0b10),
+            ),
+            &defaults,
+        );
+        assert_eq!(metal3.api(), GpuApiLevel::Metal3);
+        check(
+            &metal3,
+            &[
+                (Technique::Binding, Taken(PathId::ARGUMENT_BUFFER)),
+                (Technique::Cuts, Taken(PathId::FENCE_AND_MEMORY_BARRIER)),
+                (Technique::IndirectLevel1, Taken(PathId::ICB_RANGE_OFFSET)),
+                (Technique::Sparse, Taken(PathId::SPARSE_TEXTURE)),
+                (
+                    Technique::CooperativeMatrix,
+                    Taken(PathId::SIMDGROUP_MATRIX),
+                ),
+                (Technique::Timing, Taken(PathId::STAGE_BOUNDARY_SAMPLES)),
+                (
+                    Technique::NativePipelineCache,
+                    Taken(PathId::BINARY_ARCHIVE),
+                ),
+            ],
+        );
+        // Vulkan: each link of the binding chain; a card without a heap takes the next.
+        let vulkan = |binding| {
+            caps(
+                &adapter(
+                    ApiFamily::Vulkan,
+                    GpuApiLevel::Vulkan13,
+                    all_but(Technique::Binding, binding),
+                ),
+                &defaults,
+            )
+        };
+        assert!(vulkan(0b111).takes(Technique::Binding, PathId::DESCRIPTOR_HEAP));
+        assert!(vulkan(0b110).takes(Technique::Binding, PathId::DESCRIPTOR_BUFFER));
+        assert!(vulkan(0b100).takes(Technique::Binding, PathId::DESCRIPTOR_INDEXING));
+        let level1 = |links| {
+            caps(
+                &adapter(
+                    ApiFamily::Vulkan,
+                    GpuApiLevel::Vulkan14,
+                    all_but(Technique::IndirectLevel1, links),
+                ),
+                &defaults,
+            )
+        };
+        assert!(level1(0b10).takes(Technique::IndirectLevel1, PathId::MULTI_DRAW_ZEROED));
+        assert!(level1(0).takes(Technique::IndirectLevel1, PathId::INDIRECT_LOOP));
+        let bare = caps(
+            &adapter(
+                ApiFamily::Vulkan,
+                GpuApiLevel::Vulkan13,
+                all_but(Technique::IndirectLevel2, 0),
+            ),
+            &defaults,
+        );
+        assert_eq!(bare.api(), GpuApiLevel::Vulkan13);
+        check(
+            &bare,
+            &[
+                (Technique::IndirectLevel2, Blocked(BlockReason::NotCarried)),
+                (
+                    Technique::NativePipelineCache,
+                    Taken(PathId::PIPELINE_BINARY),
+                ),
+            ],
+        );
+        assert_eq!(bare.indirect_level(), 1);
+        // Direct3D 12.
+        let d3d12 = caps(
+            &adapter(ApiFamily::D3d12, GpuApiLevel::D3d12Sm66, ALL_LINKS),
+            &defaults,
+        );
+        check(
+            &d3d12,
+            &[
+                (Technique::FileToGpu, Taken(PathId::DIRECT_STORAGE)),
+                (
+                    Technique::CooperativeMatrix,
+                    Taken(PathId::SHADER_MODEL_MATRIX),
+                ),
+                (Technique::Binding, Taken(PathId::DESCRIPTOR_HEAP)),
+            ],
+        );
+        assert_eq!(d3d12.indirect_level(), 2);
+        // A console: its kit, but the compute queue never presumed and level 3.
+        let console = caps(
+            &adapter(ApiFamily::Console, GpuApiLevel::Reference, ALL_LINKS),
+            &defaults,
+        );
+        for (technique, state) in console.paths() {
+            let expected = match technique {
+                Technique::AsyncCompute => Taken(PathId::MAIN_QUEUE),
+                Technique::IndirectLevel3 => Blocked(BlockReason::ModuleNotChosen),
+                _ => Taken(PathId::KIT),
+            };
+            assert_eq!(state, expected, "{technique:?}");
+        }
+        // The export's contract never assumes the tables by index, mesh nor rays.
+        let web = caps(
+            &adapter(ApiFamily::WebGpu, GpuApiLevel::Reference, ALL_LINKS),
+            &defaults,
+        );
+        assert_eq!(web.api(), GpuApiLevel::Reference);
+        check(
+            &web,
+            &[
+                (Technique::Binding, Taken(PathId::BOUNDED)),
+                (Technique::QueueSync, Taken(PathId::FOLDED_QUEUE)),
+                (Technique::Mesh, Taken(PathId::COMPUTE_AND_INDIRECT)),
+                (Technique::Rays, Taken(PathId::SOFTWARE_RAYS)),
+                (Technique::Timing, Taken(PathId::TIMESTAMP_QUERY)),
+            ],
+        );
+        // No binding: the device does not open.
+        assert_eq!(
+            GpuCapabilities::select(
+                &adapter(
+                    ApiFamily::Vulkan,
+                    GpuApiLevel::Vulkan13,
+                    all_but(Technique::Binding, 0)
+                ),
+                &defaults,
+            ),
+            Err(GpuError::PathBlocked {
+                capability: "binding",
+                reason: "not_carried"
+            })
+        );
+    }
+
+    #[test]
+    fn binding_link_follows_settings_and_profile() {
+        let full_metal = adapter(ApiFamily::Metal, GpuApiLevel::Metal4, ALL_LINKS);
+        let spoken3 = caps(&full_metal, &options(MetalApi::Metal3, VulkanBinding::Auto));
+        assert_eq!(spoken3.api(), GpuApiLevel::Metal3);
+        check(
+            &spoken3,
+            &[
+                (Technique::Binding, Forced(PathId::ARGUMENT_BUFFER)),
+                (Technique::Cuts, Taken(PathId::FENCE_AND_MEMORY_BARRIER)),
+            ],
+        );
+        let spoken4 = caps(&full_metal, &options(MetalApi::Metal4, VulkanBinding::Auto));
+        assert_eq!(spoken4.api(), GpuApiLevel::Metal4);
+        assert_eq!(
+            spoken4.path(Technique::Binding),
+            Forced(PathId::ARGUMENT_TABLE)
+        );
+        let blocked = Err(GpuError::PathBlocked {
+            capability: "binding",
+            reason: "forced_not_carried",
+        });
+        let without_table = adapter(
+            ApiFamily::Metal,
+            GpuApiLevel::Metal4,
+            all_but(Technique::Binding, 0b10),
+        );
+        assert_eq!(
+            GpuCapabilities::select(
+                &without_table,
+                &options(MetalApi::Metal4, VulkanBinding::Auto)
+            ),
+            blocked
+        );
+        let indexing_only = adapter(
+            ApiFamily::Vulkan,
+            GpuApiLevel::Vulkan13,
+            all_but(Technique::Binding, 0b100),
+        );
+        assert_eq!(
+            GpuCapabilities::select(
+                &indexing_only,
+                &options(MetalApi::Auto, VulkanBinding::Heap)
+            ),
+            blocked
+        );
+        let indexed = caps(
+            &indexing_only,
+            &options(MetalApi::Auto, VulkanBinding::Indexing),
+        );
+        assert_eq!(
+            indexed.path(Technique::Binding),
+            Forced(PathId::DESCRIPTOR_INDEXING)
+        );
+        let full_vulkan = adapter(ApiFamily::Vulkan, GpuApiLevel::Vulkan14, ALL_LINKS);
+        let buffer = caps(
+            &full_vulkan,
+            &options(MetalApi::Auto, VulkanBinding::Buffer),
+        );
+        assert_eq!(
+            buffer.path(Technique::Binding),
+            Forced(PathId::DESCRIPTOR_BUFFER)
+        );
+        assert_eq!(buffer.api(), GpuApiLevel::Vulkan14);
     }
 
     /// The forces of the settings at their defaults, then `change`d.
     fn forces_with(
-        change: impl FnOnce(&mut GpuQueueSettings, &mut OnOffChoice, &mut KeyedSetting<PathForceChoice>),
-    ) -> PathForces {
+        change: impl FnOnce(
+            &mut GpuQueueSettings,
+            &mut OnOffChoice,
+            &mut Option<u8>,
+            &mut KeyedSetting<PathForceChoice>,
+        ),
+    ) -> DeviceOptions {
         let mut queue = GpuQueueSettings::default();
         let mut tile = OnOffChoice::Auto;
+        let mut max_level = None;
         let mut force = GpuPathSettings::default().force;
-        change(&mut queue, &mut tile, &mut force);
-        PathSettingValues {
+        change(&mut queue, &mut tile, &mut max_level, &mut force);
+        let paths = PathSettingValues {
             queue: &queue,
             tile,
             mesh: Default::default(),
             rays: Default::default(),
-            indirect_max_level: None,
+            indirect_max_level: max_level,
             force: &force,
         }
         .forces()
-        .unwrap_or_else(|error| panic!("{}: {error:?}", "the values are paths of their rows"))
+        .unwrap_or_else(|capability| panic!("{capability} takes the value written"));
+        DeviceOptions {
+            paths,
+            ..DeviceOptions::default()
+        }
     }
 
     /// Writes `value` for the key of `technique` in `force`.
@@ -158,124 +512,91 @@ mod tests {
         technique: Technique,
         value: PathForceChoice,
     ) {
-        let key = path_force_keys()
-            .position(|key| key == technique)
-            .unwrap_or_else(|| panic!("a key of gpu.path.force"));
+        let key = path_force_keys().position(|key| key == technique);
         let rank = PathForceChoice::ALL
             .iter()
-            .position(|&choice| choice == value)
-            .unwrap_or_else(|| panic!("a value of the choice"));
-        force
-            .write(key, &choice_value(rank))
-            .unwrap_or_else(|error| panic!("{}: {error:?}", "a choice is written"));
-    }
-
-    #[test]
-    fn capability_paths_follow_profiles() {
-        // Every row, every column, every profile: the native path of the column where it is
-        // carried, the fallback of the row otherwise, blocked with its reason only where the
-        // row has none.
-        for column in ApiFamily::COLUMNS {
-            for carried in profiles() {
-                let caps = caps(column, carried, &PathForces::FOLLOW);
-                for (technique, state) in caps.paths() {
-                    let row = technique.row();
-                    let native = row
-                        .native_of(column)
-                        .filter(|_| carried.contains(technique));
-                    match (native, row.fallback) {
-                        (Some(path), _) | (None, Some(path)) => {
-                            assert_eq!(state, PathState::Taken(path), "{technique:?} {column:?}");
-                        }
-                        (None, None) => assert_eq!(
-                            state,
-                            PathState::Blocked {
-                                capability: row.capability,
-                                reason: REASON_NOT_CARRIED
-                            }
-                        ),
-                    }
-                }
-            }
+            .position(|&choice| choice == value);
+        let (Some(key), Some(rank)) = (key, rank) else {
+            panic!("{technique:?} is a key and {value:?} a value");
+        };
+        if let Err(error) = force.write(key, &choice_value(rank)) {
+            panic!("a choice is written: {error:?}");
         }
-        // Lines of the table, read as written.
-        let all = TechniqueSet::all();
-        let metal = caps(ApiFamily::Metal, all, &PathForces::FOLLOW);
-        assert!(taken("argument_table", metal.path(Technique::Binding)));
-        assert!(taken("slices", metal.path(Technique::BackgroundQueue)));
-        assert!(taken(
-            "software_feedback",
-            metal.path(Technique::SamplerFeedback)
-        ));
-        assert!(taken("intersector", metal.path(Technique::Rays)));
-        let bare_vulkan = caps(ApiFamily::Vulkan, TechniqueSet::EMPTY, &PathForces::FOLLOW);
-        assert!(taken(
-            "indirect_loop",
-            bare_vulkan.path(Technique::IndirectLevel1)
-        ));
-        assert!(bare_vulkan.path(Technique::IndirectLevel2).path().is_none());
-        assert!(taken(
-            "compute_and_indirect",
-            bare_vulkan.path(Technique::Mesh)
-        ));
-        assert_eq!(bare_vulkan.indirect_level(), 1);
-        // The export's contract never assumes the tables by index, mesh nor rays.
-        let web = caps(ApiFamily::WebGpu, all, &PathForces::FOLLOW);
-        assert!(taken("bounded", web.path(Technique::Binding)));
-        assert!(taken("compute_and_indirect", web.path(Technique::Mesh)));
-        assert!(taken("software_rays", web.path(Technique::Rays)));
-        let d3d12 = caps(ApiFamily::D3d12, all, &PathForces::FOLLOW);
-        assert!(taken("direct_storage", d3d12.path(Technique::FileToGpu)));
-        assert_eq!(d3d12.indirect_level(), 3);
     }
 
     #[test]
     fn settings_force_the_paths() {
-        let all = TechniqueSet::all();
-        // At their defaults, the settings leave every capability to what is read, but level 3
-        // of driving by the GPU, which its own module turns on.
-        let defaults = caps(ApiFamily::D3d12, all, &forces_with(|_, _, _| {}));
-        assert_eq!(
-            defaults.path(Technique::IndirectLevel3),
-            PathState::Forced(PathId::OFF)
+        let d3d12 = adapter(ApiFamily::D3d12, GpuApiLevel::D3d12Sm66, ALL_LINKS);
+        // At their defaults the settings leave every capability to what is read; level 3
+        // waits for its module.
+        let defaults = caps(&d3d12, &forces_with(|_, _, _, _| {}));
+        check(
+            &defaults,
+            &[
+                (
+                    Technique::IndirectLevel2,
+                    Taken(PathId::EXECUTE_INDIRECT_STATE),
+                ),
+                (
+                    Technique::IndirectLevel3,
+                    Blocked(BlockReason::ModuleNotChosen),
+                ),
+                (Technique::Alias, Taken(PathId::PLACED)),
+            ],
         );
-        assert_eq!(defaults.indirect_level(), 2);
-        assert!(taken("placed", defaults.path(Technique::Alias)));
-        // A queue folded, a capability off, a fallback forced, a native path forced.
-        let forces = forces_with(|queue, tile, force| {
-            queue.compute = QueueChoice::Fold;
-            *tile = OnOffChoice::On;
-            force_key(force, Technique::Alias, PathForceChoice::Off);
-            force_key(force, Technique::Timing, PathForceChoice::CommandBuffer);
+        // Level 2 turned off by the bound; level 3 still waits for its module.
+        let bounded = caps(&d3d12, &forces_with(|_, _, level, _| *level = Some(1)));
+        assert_eq!(bounded.path(Technique::IndirectLevel2), Forced(PathId::OFF));
+        assert_eq!(bounded.indirect_level(), 1);
+        // A queue native or folded, a capability off, a fallback forced, a native chain forced.
+        let partial = all_but(Technique::TileMemory, 0);
+        let forced = caps(
+            &adapter(ApiFamily::D3d12, GpuApiLevel::D3d12Sm66, partial),
+            &forces_with(|queue, tile, _, force| {
+                queue.copy = QueueChoice::Fold;
+                queue.compute = QueueChoice::Native;
+                *tile = OnOffChoice::On;
+                force_key(force, Technique::Alias, PathForceChoice::Off);
+                force_key(force, Technique::Timing, PathForceChoice::CommandBuffer);
+                force_key(force, Technique::Sparse, PathForceChoice::Native);
+            }),
+        );
+        check(
+            &forced,
+            &[
+                (Technique::AsyncCompute, Forced(PathId::COMPUTE_QUEUE)),
+                (Technique::CopyQueue, Forced(PathId::MAIN_QUEUE)),
+                (Technique::Alias, Forced(PathId::OFF)),
+                (Technique::Timing, Forced(PathId::COMMAND_BUFFER)),
+                (Technique::Sparse, Forced(PathId::RESERVED)),
+                (
+                    Technique::TileMemory,
+                    Blocked(BlockReason::ForcedNotCarried),
+                ),
+            ],
+        );
+        // `native` asks for the first link the card carries in the generation it speaks.
+        let sparse_native = forces_with(|_, _, _, force| {
             force_key(force, Technique::Sparse, PathForceChoice::Native);
         });
-        let forced = caps(
-            ApiFamily::D3d12,
-            all.without(Technique::TileMemory)
-                .without(Technique::Sparse),
-            &forces,
+        let metal4 = adapter(ApiFamily::Metal, GpuApiLevel::Metal4, ALL_LINKS);
+        assert_eq!(
+            caps(&metal4, &sparse_native).path(Technique::Sparse),
+            Forced(PathId::PLACEMENT_SPARSE)
         );
-        assert!(
-            matches!(forced.path(Technique::AsyncCompute), PathState::Forced(path) if path.name() == "main_queue")
+        let mut metal3_options = sparse_native;
+        metal3_options.metal_api = MetalApi::Metal3;
+        let placement_only = adapter(
+            ApiFamily::Metal,
+            GpuApiLevel::Metal4,
+            all_but(Technique::Sparse, 0b01),
         );
         assert_eq!(
-            forced.path(Technique::Alias),
-            PathState::Forced(PathId::OFF)
+            caps(&placement_only, &metal3_options).path(Technique::Sparse),
+            Blocked(BlockReason::ForcedNotCarried)
         );
-        assert!(
-            matches!(forced.path(Technique::Timing), PathState::Forced(path) if path.name() == "command_buffer")
-        );
-        let not_carried = |capability| PathState::Blocked {
-            capability,
-            reason: REASON_FORCED_NOT_CARRIED,
-        };
-        assert_eq!(
-            forced.path(Technique::TileMemory),
-            not_carried("tile_memory")
-        );
-        assert_eq!(forced.path(Technique::Sparse), not_carried("sparse"));
         // A force a row does not take is refused by the capability's name.
-        let mut refused = PathForces::FOLLOW;
+        let mut refused = crate::model::path::PathForces::FOLLOW;
         assert_eq!(
             refused.set(Technique::Binding, PathForce::Off),
             Err("binding")

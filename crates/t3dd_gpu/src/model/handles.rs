@@ -1,4 +1,4 @@
-//! The names of the model: adapters, displays, and the generational handles of the objects a
+//! The names of the model: adapters, and the generational handles of the objects a
 //! device makes.
 //!
 //! A handle carries an index and a generation (`t3dd_base::RawHandle`): once its slot is
@@ -20,10 +20,29 @@ impl fmt::Display for AdapterId {
     }
 }
 
-/// A display an adapter drives, as the system names it. The common display key of the
-/// engine replaces it once the foundation offers one.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct DisplayId(pub u64);
+/// Fixed (format): the prefix of a rank in the text of an adapter asked for.
+pub(crate) const ASKED_RANK: &str = "rank:";
+/// Fixed (format): the prefix of an identifier in the text of an adapter asked for.
+pub(crate) const ASKED_ID: &str = "id:";
+
+/// An adapter asked for by rank or by identifier: what `gpu.adapter_not_found` names. Written
+/// `rank:<n>` in decimal or `id:<x>` in lowercase hexadecimal.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AdapterAsked {
+    /// The rank in the list.
+    Rank(u32),
+    /// The identifier.
+    Id(AdapterId),
+}
+
+impl fmt::Display for AdapterAsked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rank(rank) => write!(f, "{ASKED_RANK}{rank}"),
+            Self::Id(AdapterId(id)) => write!(f, "{ASKED_ID}{id:x}"),
+        }
+    }
+}
 
 t3dd_base::define_handle! {
     /// A buffer of a device.

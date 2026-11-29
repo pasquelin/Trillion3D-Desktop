@@ -3,13 +3,18 @@
 //! here runs off the frame.
 
 use core::any::Any;
+use core::fmt;
+
+use t3dd_base::DisplayKey;
 
 use crate::backend::{DeviceOptions, GpuBackend};
 use crate::device::GpuDevice;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
-use crate::model::handles::{AdapterId, DisplayId};
-use crate::model::identity::{AdapterKind, FloorVerdict, GpuAdapterInfo, OsVersion};
+use crate::model::handles::{ASKED_ID, ASKED_RANK, AdapterAsked, AdapterId};
+use crate::model::identity::{
+    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion,
+};
 
 /// The adapters added and removed by a new reading of the list.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -44,7 +49,8 @@ impl AdapterChange {
     }
 }
 
-/// Which adapter a device opens on (`gpu.adapter.choice`).
+/// Which adapter a device opens on (`gpu.adapter.choice`): `auto`, `rank:<n>` in decimal, or
+/// `id:<x>` in lowercase hexadecimal, one written form for each value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AdapterChoice {
     /// The adapter that drives the display of the window if it is a high performance one;
@@ -54,6 +60,51 @@ pub enum AdapterChoice {
     Rank(u32),
     /// The adapter of this identifier.
     Id(AdapterId),
+}
+
+/// Fixed (format): the text of `AdapterChoice::Auto`.
+const CHOICE_AUTO: &str = "auto";
+/// Fixed (format): the most digits of a rank, nine, which `u32` always holds.
+const RANK_DIGITS: usize = 9;
+/// Fixed (format): the base of the digits of an identifier.
+const ID_RADIX: u32 = 16;
+
+impl AdapterChoice {
+    /// Reads a text of the pattern of `gpu.adapter.choice` (the registry refuses any other
+    /// first); every rank of the pattern holds in `u32`. `None` for a text outside it.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text == CHOICE_AUTO {
+            return Some(Self::Auto);
+        }
+        let canonical = |digits: &str, is_digit: fn(&u8) -> bool| {
+            !digits.is_empty()
+                && digits.as_bytes().iter().all(is_digit)
+                && (digits.len() == 1 || !digits.starts_with('0'))
+        };
+        if let Some(digits) = text.strip_prefix(ASKED_RANK) {
+            return (canonical(digits, u8::is_ascii_digit) && digits.len() <= RANK_DIGITS)
+                .then(|| digits.parse().ok().map(Self::Rank))
+                .flatten();
+        }
+        let digits = text.strip_prefix(ASKED_ID)?;
+        let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+        if !canonical(digits, lower_hex) {
+            return None;
+        }
+        u64::from_str_radix(digits, ID_RADIX)
+            .ok()
+            .map(|id| Self::Id(AdapterId(id)))
+    }
+}
+
+impl fmt::Display for AdapterChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str(CHOICE_AUTO),
+            Self::Rank(rank) => AdapterAsked::Rank(*rank).fmt(f),
+            Self::Id(id) => AdapterAsked::Id(*id).fmt(f),
+        }
+    }
 }
 
 /// Fixed (structure): the kinds of adapter from the least performance promised to the most;
@@ -72,9 +123,9 @@ fn performance(kind: AdapterKind) -> Option<usize> {
 
 /// The system side of the layer: its backend and the adapters it lists.
 pub struct GpuSystem {
-    backend: Box<dyn GpuBackend>,
     adapters: Vec<GpuAdapterInfo>,
     os_version: u64,
+    backend: Box<dyn GpuBackend>,
 }
 
 impl GpuSystem {
@@ -92,9 +143,9 @@ impl GpuSystem {
         let os_version = os_version.map_or(0, OsVersion::packed);
         let adapters = list(backend.as_mut(), os_version)?;
         Ok(Self {
-            backend,
             adapters,
             os_version,
+            backend,
         })
     }
 
@@ -115,67 +166,102 @@ impl GpuSystem {
         Ok(change)
     }
 
-    /// The adapter `choice` names among those that meet the floor; `None` when none
-    /// qualifies, which blocks the module with its reason. `auto` takes an adapter that runs
+    /// The adapter `choice` names. A rank or an identifier opens the adapter it names at the
+    /// floor, one on the processor included: the choice is explicit. `auto` takes an adapter
     /// on the processor only if `allow_software`, and prefers the adapter that drives
-    /// `window_display` when it is the one of highest performance.
+    /// `window_display` among those of highest performance.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.adapter_not_found` for a rank past the list or an identifier absent;
+    /// `gpu.adapter_below_floor` for an adapter under the floor; `gpu.no_usable_adapter` when
+    /// `auto` finds none, with the count of those on the processor it refused.
     pub fn choose(
         &self,
         choice: AdapterChoice,
         allow_software: bool,
-        window_display: Option<DisplayId>,
-    ) -> Option<AdapterId> {
-        let usable = |adapter: &&GpuAdapterInfo| adapter.floor == FloorVerdict::Meets;
+        window_display: Option<DisplayKey>,
+    ) -> Result<AdapterId, GpuError> {
+        let at_floor = |adapter: &GpuAdapterInfo| match adapter.floor {
+            FloorVerdict::Meets => Ok(adapter.id),
+            FloorVerdict::Below { missing, reason } => Err(GpuError::AdapterBelowFloor {
+                adapter: adapter.id,
+                missing,
+                reason,
+            }),
+        };
         match choice {
             AdapterChoice::Rank(rank) => usize::try_from(rank)
                 .ok()
                 .and_then(|rank| self.adapters.get(rank))
-                .filter(usable)
-                .map(|adapter| adapter.id),
+                .ok_or(GpuError::AdapterNotFound {
+                    asked: AdapterAsked::Rank(rank),
+                })
+                .and_then(at_floor),
             AdapterChoice::Id(id) => self
                 .adapters
                 .iter()
-                .filter(usable)
                 .find(|adapter| adapter.id == id)
-                .map(|adapter| adapter.id),
-            AdapterChoice::Auto => self
-                .adapters
-                .iter()
-                .filter(usable)
-                .filter(|adapter| allow_software || adapter.kind != AdapterKind::Software)
-                .max_by_key(|adapter| {
-                    let drives_window =
-                        window_display.is_some_and(|display| adapter.displays.contains(&display));
-                    (performance(adapter.kind), drives_window)
+                .ok_or(GpuError::AdapterNotFound {
+                    asked: AdapterAsked::Id(id),
                 })
-                .map(|adapter| adapter.id),
+                .and_then(at_floor),
+            AdapterChoice::Auto => {
+                let usable = self
+                    .adapters
+                    .iter()
+                    .filter(|adapter| adapter.floor == FloorVerdict::Meets);
+                let software = |adapter: &&GpuAdapterInfo| adapter.kind == AdapterKind::Software;
+                usable
+                    .clone()
+                    .filter(|adapter| allow_software || !software(adapter))
+                    .max_by_key(|adapter| {
+                        let drives_window = window_display
+                            .is_some_and(|display| adapter.displays.contains(&display));
+                        (performance(adapter.kind), drives_window)
+                    })
+                    .map(|adapter| adapter.id)
+                    .ok_or_else(|| GpuError::NoUsableAdapter {
+                        software_refused: u32::try_from(usable.filter(software).count())
+                            .unwrap_or(u32::MAX),
+                    })
+            }
         }
     }
 
-    /// Opens a device on `adapter`, off the frame; its capabilities are chosen here, once,
-    /// from what the adapter carries and what `options` force.
+    /// Opens a device on `adapter`, off the frame: its capabilities are chosen here, once,
+    /// and the backend opens exactly what they say.
     ///
     /// # Errors
     ///
     /// `gpu.adapter_not_found` when no adapter of the list has this identifier;
     /// `gpu.adapter_below_floor`, with what it misses, when the adapter is under the floor;
-    /// what the backend refused.
+    /// `gpu.path_blocked` when its binding is blocked, before any call to the backend; what
+    /// the backend refused.
     pub fn open(
         &mut self,
         adapter: AdapterId,
         options: &DeviceOptions,
     ) -> Result<GpuDevice, GpuError> {
-        let info = self
-            .adapters
-            .iter()
-            .find(|info| info.id == adapter)
-            .ok_or(GpuError::AdapterNotFound { adapter })?;
-        if let FloorVerdict::Below { missing } = info.floor {
-            return Err(GpuError::AdapterBelowFloor { adapter, missing });
+        let info = self.adapters.iter().find(|info| info.id == adapter).ok_or(
+            GpuError::AdapterNotFound {
+                asked: AdapterAsked::Id(adapter),
+            },
+        )?;
+        if let FloorVerdict::Below { missing, reason } = info.floor {
+            return Err(GpuError::AdapterBelowFloor {
+                adapter,
+                missing,
+                reason,
+            });
         }
-        let capabilities = GpuCapabilities::select(info.profile, &options.paths);
-        let backend = self.backend.open(adapter, options)?;
-        Ok(GpuDevice::new(backend, adapter, capabilities))
+        let capabilities = GpuCapabilities::select(info, options)?;
+        let identity = DriverIdentity {
+            api: capabilities.api(),
+            ..info.driver
+        };
+        let backend = self.backend.open(adapter, &capabilities, options)?;
+        Ok(GpuDevice::new(adapter, identity, capabilities, backend))
     }
 
     /// The realization itself, cold: only the realization names its type, so only it can find
@@ -185,8 +271,8 @@ impl GpuSystem {
     }
 }
 
-impl core::fmt::Debug for GpuSystem {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for GpuSystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GpuSystem")
             .field("adapters", &self.adapters)
             .field("os_version", &self.os_version)
@@ -205,130 +291,169 @@ fn list(backend: &mut dyn GpuBackend, os_version: u64) -> Result<Vec<GpuAdapterI
 
 #[cfg(test)]
 mod tests {
+    use t3dd_collections::intern;
+
     use super::*;
-    use crate::model::identity::ApiFamily;
-    use crate::model::path::TechniqueSet;
+    use crate::backend::RuntimeConstraints;
+    use crate::model::identity::{ApiFamily, GpuApiLevel};
+    use crate::model::path::{LinkSet, PathId, Technique};
     use crate::reference::{
-        ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
+        ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
+    };
+    use crate::settings::base::MetalApi;
+
+    /// What an adapter misses in these tests, and why.
+    const BELOW: FloorVerdict = FloorVerdict::Below {
+        missing: "gpu.family.apple7",
+        reason: "Mac with an Intel processor (family Mac2)",
     };
 
-    /// What an adapter misses in these tests.
-    const MISSING: &str = "gpu.family.apple7";
-
-    /// An adapter `id` of `kind` and `floor`, of the column `column` carrying `carried`.
+    /// An adapter `id` of `kind` and `floor`, of the column `column` carrying every link.
     fn adapter(
         id: u64,
         kind: AdapterKind,
         floor: FloorVerdict,
         column: ApiFamily,
-        carried: TechniqueSet,
     ) -> GpuAdapterInfo {
         simulated_adapter(
             AdapterId(id),
             kind,
             floor,
-            simulated_profile(column, carried),
+            simulated_profile(column, ALL_LINKS),
         )
-        .unwrap_or_else(|error| {
-            panic!(
-                "{}: {error:?}",
-                "the name of a simulated adapter is interned"
-            )
-        })
+        .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"))
     }
 
-    /// An adapter `id` of `kind` at the floor, of the column of Direct3D 12, carrying nothing.
+    /// An adapter `id` of `kind` at the floor, of the column of Direct3D 12.
     fn plain(id: u64, kind: AdapterKind) -> GpuAdapterInfo {
-        adapter(
-            id,
-            kind,
-            FloorVerdict::Meets,
-            ApiFamily::D3d12,
-            TechniqueSet::EMPTY,
-        )
+        adapter(id, kind, FloorVerdict::Meets, ApiFamily::D3d12)
     }
 
     /// A system over the reference backend listing `adapters`.
     fn system(adapters: Vec<GpuAdapterInfo>, os: Option<OsVersion>) -> GpuSystem {
-        GpuSystem::new(Box::new(ReferenceBackend::new(adapters)), os).unwrap_or_else(|error| {
-            panic!("{}: {error:?}", "the reference backend lists its adapters")
-        })
+        GpuSystem::new(Box::new(ReferenceBackend::new(adapters)), os)
+            .unwrap_or_else(|error| panic!("the reference backend lists its adapters: {error}"))
     }
 
     #[test]
     fn adapter_below_floor_is_named() {
-        let below = FloorVerdict::Below { missing: MISSING };
         let mut system = system(
             vec![
-                adapter(
-                    1,
-                    AdapterKind::Discrete,
-                    below,
-                    ApiFamily::Metal,
-                    TechniqueSet::all(),
-                ),
+                adapter(1, AdapterKind::Discrete, BELOW, ApiFamily::Metal),
                 plain(2, AdapterKind::Integrated),
             ],
             None,
         );
-        // Listed, with what it misses.
-        assert_eq!(system.adapters()[0].floor, below);
+        // Listed, with what it misses and why.
+        assert_eq!(system.adapters()[0].floor, BELOW);
+        let refusal = Err(GpuError::AdapterBelowFloor {
+            adapter: AdapterId(1),
+            missing: "gpu.family.apple7",
+            reason: "Mac with an Intel processor (family Mac2)",
+        });
         // Never chosen, though it promises the most: by rule, by rank, by identifier.
         assert_eq!(
             system.choose(AdapterChoice::Auto, true, None),
-            Some(AdapterId(2))
+            Ok(AdapterId(2))
         );
-        assert_eq!(system.choose(AdapterChoice::Rank(0), true, None), None);
+        assert_eq!(system.choose(AdapterChoice::Rank(0), true, None), refusal);
         assert_eq!(
             system.choose(AdapterChoice::Id(AdapterId(1)), true, None),
-            None
+            refusal
         );
         // Refused by its name when asked to open.
         assert_eq!(
             system.open(AdapterId(1), &DeviceOptions::default()).err(),
-            Some(GpuError::AdapterBelowFloor {
-                adapter: AdapterId(1),
-                missing: MISSING
-            })
+            refusal.err()
         );
-        // No adapter at the floor: nothing chosen, which blocks the module.
+        // No adapter at the floor: nothing chosen, by name.
         let none = self::system(
-            vec![adapter(
-                1,
-                AdapterKind::Discrete,
-                below,
-                ApiFamily::Vulkan,
-                TechniqueSet::all(),
-            )],
+            vec![adapter(1, AdapterKind::Discrete, BELOW, ApiFamily::Vulkan)],
             None,
         );
-        assert_eq!(none.choose(AdapterChoice::Auto, true, None), None);
+        assert_eq!(
+            none.choose(AdapterChoice::Auto, true, None),
+            Err(GpuError::NoUsableAdapter {
+                software_refused: 0
+            })
+        );
     }
 
     #[test]
     fn auto_prefers_performance_then_the_window_display() {
         let mut integrated = plain(1, AdapterKind::Integrated);
-        integrated.displays = Box::new([DisplayId(7)]);
+        integrated.displays = Box::new([DisplayKey(7)]);
         let software = plain(2, AdapterKind::Software);
         let mut drives = plain(3, AdapterKind::Discrete);
-        drives.displays = Box::new([DisplayId(8)]);
+        drives.displays = Box::new([DisplayKey(8)]);
         let other = plain(4, AdapterKind::Discrete);
         let system = system(vec![integrated, software.clone(), other, drives], None);
         // The window's adapter is integrated: a high performance one is taken instead.
-        let taken = system.choose(AdapterChoice::Auto, false, Some(DisplayId(7)));
-        assert!(matches!(taken, Some(AdapterId(3 | 4))), "{taken:?}");
+        let taken = system.choose(AdapterChoice::Auto, false, Some(DisplayKey(7)));
+        assert!(matches!(taken, Ok(AdapterId(3 | 4))), "{taken:?}");
         // Two high performance ones: the one that drives the window.
         assert_eq!(
-            system.choose(AdapterChoice::Auto, false, Some(DisplayId(8))),
-            Some(AdapterId(3))
+            system.choose(AdapterChoice::Auto, false, Some(DisplayKey(8))),
+            Ok(AdapterId(3))
         );
-        // An adapter on the processor alone is taken only where it is allowed.
+        // An adapter on the processor: taken by `auto` only where allowed, always when named.
         let alone = self::system(vec![software], None);
-        assert_eq!(alone.choose(AdapterChoice::Auto, false, None), None);
+        assert_eq!(
+            alone.choose(AdapterChoice::Auto, false, None),
+            Err(GpuError::NoUsableAdapter {
+                software_refused: 1
+            })
+        );
         assert_eq!(
             alone.choose(AdapterChoice::Auto, true, None),
-            Some(AdapterId(2))
+            Ok(AdapterId(2))
         );
+        assert_eq!(
+            alone.choose(AdapterChoice::Rank(0), false, None),
+            Ok(AdapterId(2))
+        );
+        assert_eq!(
+            alone.choose(AdapterChoice::Rank(1), false, None),
+            Err(GpuError::AdapterNotFound {
+                asked: AdapterAsked::Rank(1)
+            })
+        );
+    }
+
+    #[test]
+    fn adapter_choice_text_round_trips() {
+        for choice in [
+            AdapterChoice::Auto,
+            AdapterChoice::Rank(0),
+            AdapterChoice::Rank(17),
+            AdapterChoice::Id(AdapterId(0)),
+            AdapterChoice::Id(AdapterId(0x1f)),
+            AdapterChoice::Id(AdapterId(u64::MAX)),
+        ] {
+            assert_eq!(AdapterChoice::parse(&choice.to_string()), Some(choice));
+        }
+        assert_eq!(AdapterChoice::Id(AdapterId(0x1f)).to_string(), "id:1f");
+        // Nine digits at most: every rank of the pattern holds in `u32`.
+        assert_eq!(
+            AdapterChoice::parse("rank:999999999"),
+            Some(AdapterChoice::Rank(999_999_999))
+        );
+        for outside in [
+            "rank:9999999999",
+            "rank:1000000000",
+            "",
+            "Auto",
+            "rank:",
+            "rank:01",
+            "rank:-1",
+            "id:",
+            "id:01",
+            "id:1F",
+            "id:x",
+            "1",
+        ] {
+            assert_eq!(AdapterChoice::parse(outside), None, "{outside}");
+        }
     }
 
     #[test]
@@ -340,33 +465,38 @@ mod tests {
                     AdapterKind::Discrete,
                     FloorVerdict::Meets,
                     ApiFamily::Vulkan,
-                    TechniqueSet::all(),
                 ),
                 adapter(
                     2,
                     AdapterKind::Integrated,
                     FloorVerdict::Meets,
                     ApiFamily::Metal,
-                    TechniqueSet::EMPTY,
                 ),
             ],
             None,
         );
         let options = DeviceOptions::default();
-        let first = system
-            .open(AdapterId(1), &options)
-            .unwrap_or_else(|error| panic!("{}: {error:?}", "the first opens"));
-        let second = system
-            .open(AdapterId(2), &options)
-            .unwrap_or_else(|error| panic!("{}: {error:?}", "the second opens"));
-        let again = system.open(AdapterId(1), &options).unwrap_or_else(|error| {
-            panic!("{}: {error:?}", "a second device on one adapter opens")
-        });
+        let open = |system: &mut GpuSystem, id| {
+            system
+                .open(AdapterId(id), &options)
+                .unwrap_or_else(|error| panic!("adapter {id} opens: {error}"))
+        };
+        let first = open(&mut system, 1);
+        let second = open(&mut system, 2);
+        let again = open(&mut system, 1);
         // Each its own capabilities, chosen from its own adapter.
         assert_ne!(first.capabilities(), second.capabilities());
         assert_eq!(first.capabilities(), again.capabilities());
-        assert_eq!(first.capabilities().profile().column, ApiFamily::Vulkan);
-        assert_eq!(second.capabilities().profile().column, ApiFamily::Metal);
+        assert!(
+            first
+                .capabilities()
+                .takes(Technique::Binding, PathId::DESCRIPTOR_HEAP)
+        );
+        assert!(
+            second
+                .capabilities()
+                .takes(Technique::Binding, PathId::ARGUMENT_TABLE)
+        );
         // Each its own realization, which its own crate alone finds again.
         let adapter_of = |device: &GpuDevice| {
             device
@@ -390,17 +520,85 @@ mod tests {
     }
 
     #[test]
+    fn device_identity_carries_the_generation_spoken() {
+        let mut metal = adapter(
+            1,
+            AdapterKind::Integrated,
+            FloorVerdict::Meets,
+            ApiFamily::Metal,
+        );
+        metal.driver.api = GpuApiLevel::Metal4;
+        let reference = adapter(
+            2,
+            AdapterKind::Software,
+            FloorVerdict::Meets,
+            ApiFamily::Metal,
+        );
+        let mut system = system(vec![metal, reference], OsVersion::parse("15.2"));
+        let metal3 = DeviceOptions {
+            metal_api: MetalApi::Metal3,
+            ..DeviceOptions::default()
+        };
+        let open = |system: &mut GpuSystem, id, options: &DeviceOptions| {
+            system
+                .open(AdapterId(id), options)
+                .unwrap_or_else(|error| panic!("adapter {id} opens: {error}"))
+        };
+        let listed = system.adapters()[0].driver;
+        let spoken3 = open(&mut system, 1, &metal3);
+        assert_eq!(
+            *spoken3.identity(),
+            DriverIdentity {
+                api: GpuApiLevel::Metal3,
+                ..listed
+            }
+        );
+        let spoken4 = open(&mut system, 1, &DeviceOptions::default());
+        assert_eq!(spoken4.identity().api, GpuApiLevel::Metal4);
+        assert_ne!(spoken3.identity(), spoken4.identity());
+        // The reference backend keeps its own generation, whatever column it simulates.
+        assert_eq!(
+            open(&mut system, 2, &metal3).identity().api,
+            GpuApiLevel::Reference
+        );
+    }
+
+    #[test]
+    fn the_constraints_of_a_runtime_reach_the_device() {
+        let mut system = system(vec![plain(1, AdapterKind::Discrete)], None);
+        let extension = intern("ext_one").unwrap_or_else(|error| panic!("{error:?}"));
+        let runtime = RuntimeConstraints {
+            instance_extensions: Box::new([extension]),
+            device_extensions: Box::default(),
+            api_version: (1, 3),
+            adapter: Some(AdapterId(1)),
+        };
+        let options = DeviceOptions {
+            runtime: Some(runtime.clone()),
+            ..DeviceOptions::default()
+        };
+        let device = system
+            .open(AdapterId(1), &options)
+            .unwrap_or_else(|error| panic!("the device opens: {error}"));
+        let reached = device
+            .realization()
+            .downcast_ref::<ReferenceDevice>()
+            .and_then(ReferenceDevice::runtime);
+        assert_eq!(reached, Some(&runtime));
+    }
+
+    #[test]
     fn an_adapter_that_left_is_not_found() {
         let mut system = system(vec![plain(1, AdapterKind::Discrete)], None);
         assert_eq!(
             system.open(AdapterId(9), &DeviceOptions::default()).err(),
             Some(GpuError::AdapterNotFound {
-                adapter: AdapterId(9)
+                asked: AdapterAsked::Id(AdapterId(9))
             })
         );
         let change = system
             .reread_adapters()
-            .unwrap_or_else(|error| panic!("{}: {error:?}", "the list is read again"));
+            .unwrap_or_else(|error| panic!("the list is read again: {error}"));
         assert!(change.is_empty());
         let before = [
             plain(1, AdapterKind::Discrete),
@@ -414,14 +612,15 @@ mod tests {
             AdapterChange::between(&before, &after),
             AdapterChange {
                 added: vec![AdapterId(3)],
-                removed: vec![AdapterId(1)],
+                removed: vec![AdapterId(1)]
             }
         );
     }
 
     #[test]
     fn every_adapter_carries_the_version_of_the_system() {
-        let version = |text| OsVersion::parse(text).unwrap_or_else(|| panic!("a version"));
+        let version =
+            |text| OsVersion::parse(text).unwrap_or_else(|| panic!("{text} is a version"));
         let adapters = || {
             vec![
                 plain(1, AdapterKind::Discrete),
@@ -440,6 +639,20 @@ mod tests {
                 .adapters()
                 .iter()
                 .all(|adapter| adapter.driver.os_version == 0)
+        );
+    }
+
+    #[test]
+    fn a_device_without_binding_does_not_open() {
+        let mut bare = plain(1, AdapterKind::Discrete);
+        bare.profile.links[Technique::Binding.rank()] = LinkSet::NONE;
+        let mut system = system(vec![bare], None);
+        assert_eq!(
+            system.open(AdapterId(1), &DeviceOptions::default()).err(),
+            Some(GpuError::PathBlocked {
+                capability: "binding",
+                reason: "not_carried"
+            })
         );
     }
 }

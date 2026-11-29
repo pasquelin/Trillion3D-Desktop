@@ -23,6 +23,8 @@ pub enum BackendChoice {
     Vulkan,
     /// Direct3D 12.
     D3d12,
+    /// A console's realization, brought by its maker's crate of module.
+    Console,
     /// The reference backend, on the processor (tests).
     Reference,
 }
@@ -176,9 +178,11 @@ pub fn path_force_keys() -> impl Iterator<Item = Technique> {
 #[reflect(name = "gpu.settings", version = 1, default)]
 #[settings(domain = "gpu", group = none)]
 pub struct GpuSettings {
-    /// Which realization opens the devices; `auto` is the realization of the platform.
+    /// Which realization opens the devices; `auto` is the first realization of the binary
+    /// that lists an adapter at the floor. A realization that is not in the binary is refused
+    /// by its name when the module is prepared: the registry does not know the list.
     #[setting(default = BackendChoice::Auto, machine = none,
-              origin = "reasoning: auto is the rule, the realization of the platform read from the fact os, Direct3D 12 under Windows",
+              origin = "reasoning: auto is the rule applied at the preparation, the first realization of the binary that lists an adapter at the floor, Direct3D 12 before Vulkan under Windows",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the system of the module is made with its backend"))]
     pub backend: BackendChoice,
@@ -197,8 +201,10 @@ pub struct GpuSettings {
 #[reflect(name = "gpu.adapter_settings", version = 1, default)]
 #[settings(domain = "gpu.adapter", group = none)]
 pub struct GpuAdapterSettings {
-    /// `auto`, a rank in the list, or the identifier of an adapter.
-    #[reflect(length(1..=ADAPTER_CHOICE_MAX_BYTES))]
+    /// `auto`, `rank:<n>` (the rank in `gpu.adapter.list`, in decimal) or `id:<x>` (the
+    /// identifier of the adapter, in lowercase hexadecimal). A choice that names no adapter
+    /// at the floor takes the rule of `auto`, and says so.
+    #[reflect(pattern = "^(auto|rank:(0|[1-9][0-9]{0,8})|id:(0|[1-9a-f][0-9a-f]{0,15}))$")]
     #[setting(default = String::from(ADAPTER_CHOICE_AUTO), machine = none,
               origin = "reasoning: the adapter of the window's display if it is a high performance one, the high performance one otherwise",
               sources = "project, platform, user, session", writer = player,
@@ -212,10 +218,6 @@ pub struct GpuAdapterSettings {
               takes_effect = reload(module, reason = "the device opens on the adapter chosen"))]
     pub allow_software: bool,
 }
-
-/// Setting bound (gpu.adapter.choice): 64 bytes, far above the text of a rank or of an
-/// identifier of 64 bits.
-pub const ADAPTER_CHOICE_MAX_BYTES: u32 = 64;
 
 /// Setting default (gpu.adapter.choice): the rule of the choice.
 pub const ADAPTER_CHOICE_AUTO: &str = "auto";
@@ -251,9 +253,10 @@ pub struct GpuVulkanSettings {
 #[reflect(name = "gpu.queue_settings", version = 1, default)]
 #[settings(domain = "gpu.queue", group = none)]
 pub struct GpuQueueSettings {
-    /// The compute queue: native, or folded into the main queue.
+    /// The compute queue: `auto` folds it into the main queue while no measured policy
+    /// shows a pair that wins; `native` forces the native queue.
     #[setting(default = QueueChoice::Auto, machine = none,
-              origin = "to_measure: B-GPU-3; native where a distinct queue exists",
+              origin = "reasoning: never presumed, folded while no measured policy shows a winning pair (B-GPU-3)",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the queues are made at the opening"))]
     pub compute: QueueChoice,
@@ -327,7 +330,7 @@ pub const INDIRECT_MAX_LEVEL_RULE_CAP: u8 = INDIRECT_LEVELS[1];
 pub struct GpuIndirectSettings {
     /// The highest level of driving by the GPU. Empty (`{}` in a file, `null` in JSON): the
     /// rule, the highest level the device carries, at most 2.
-    #[reflect(range(INDIRECT_MAX_LEVEL_LOWEST..=INDIRECT_MAX_LEVEL_HIGHEST), unit = "none")]
+    #[reflect(range(INDIRECT_MAX_LEVEL_LOWEST..=INDIRECT_MAX_LEVEL_HIGHEST), unit = "count(levels)")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule, the highest level carried, at most 2",
               sources = "project, platform, user, session", writer = author,
@@ -367,7 +370,7 @@ fn path_forces_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> 
         {
             return Err(CombinationError {
                 settings: PATH_FORCE_IN_CAUSE,
-                reason: "a value of gpu.path.force is not a path of its capability's row",
+                reason: technique.row().force_refusal,
             });
         }
     }
@@ -435,7 +438,7 @@ impl PathSettingValues<'_> {
             let force = technique
                 .row()
                 .force_named(self.force.get(key).as_str())
-                .ok_or(technique.row().capability)?;
+                .ok_or(technique.name())?;
             forces.set(technique, force)?;
         }
         Ok(forces)
@@ -491,6 +494,10 @@ mod tests {
             panic!("refused");
         };
         assert_eq!(refusal.settings, PATH_FORCE_IN_CAUSE);
+        assert_eq!(
+            refusal.reason,
+            "gpu.path.force.sparse takes: auto, native, off"
+        );
         let values = PathSettingValues {
             queue: &GpuQueueSettings::default(),
             tile: OnOffChoice::Auto,
@@ -504,9 +511,7 @@ mod tests {
 
     #[test]
     fn the_keys_of_path_force_are_the_rows_it_forces() {
-        let keys: Vec<&str> = path_force_keys()
-            .map(|technique| technique.row().capability)
-            .collect();
+        let keys: Vec<&str> = path_force_keys().map(Technique::name).collect();
         assert_eq!(
             keys,
             [

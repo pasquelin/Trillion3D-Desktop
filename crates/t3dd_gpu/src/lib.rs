@@ -39,22 +39,23 @@ pub use device::GpuDevice;
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{
-    AccelId, AdapterId, BindIndex, BufferId, DisplayId, HeapId, PipelineId, SamplerIndex, TextureId,
+    AccelId, AdapterAsked, AdapterId, BindIndex, BufferId, HeapId, PipelineId, SamplerIndex,
+    TextureId,
 };
 pub use model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel, OsVersion,
 };
 pub use model::path::{
-    FOLLOW_NAME, INDIRECT_LEVEL_SETTING, INDIRECT_LEVELS, PATH_FORCE_SETTING, PATH_TABLE,
-    PathForce, PathForces, PathId, PathRow, PathState, REASON_FORCED_NOT_CARRIED,
-    REASON_NOT_CARRIED, Technique, TechniqueSet, select_paths,
+    BlockReason, FOLLOW_NAME, INDIRECT_LEVEL_SETTING, INDIRECT_LEVELS, Link, LinkSet, MAX_LINKS,
+    PATH_FORCE_SETTING, PATH_NAMES, PATH_TABLE, PathForce, PathForces, PathId, PathRow, PathState,
+    Technique,
 };
 pub use settings::base::{
-    ADAPTER_CHOICE_AUTO, ADAPTER_CHOICE_MAX_BYTES, AutoOffChoice, BackendChoice,
-    BackgroundQueueChoice, GpuAdapterSettings, GpuIndirectSettings, GpuMeshSettings,
-    GpuMetalSettings, GpuPathSettings, GpuQueueSettings, GpuRaysSettings, GpuSettings,
-    GpuTileSettings, GpuVulkanSettings, HeadlessChoice, INDIRECT_MAX_LEVEL_HIGHEST,
-    INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi, OnOffChoice, PATH_FORCE_KEYS,
-    PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding, path_force_keys,
+    ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
+    GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,
+    GpuRaysSettings, GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice,
+    INDIRECT_MAX_LEVEL_HIGHEST, INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi,
+    OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
+    path_force_keys,
 };
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};

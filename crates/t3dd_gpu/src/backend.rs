@@ -7,6 +7,7 @@ use core::any::Any;
 
 use t3dd_collections::NameId;
 
+use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
@@ -52,7 +53,8 @@ pub trait GpuBackend: Send {
     /// What the API refused, by its code.
     fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError>;
 
-    /// Opens a device on `adapter`.
+    /// Opens a device on `adapter`, exactly as `capabilities` chose it: the generation, the
+    /// link of binding, the queues native or folded.
     ///
     /// # Errors
     ///
@@ -60,6 +62,7 @@ pub trait GpuBackend: Send {
     fn open(
         &mut self,
         adapter: AdapterId,
+        capabilities: &GpuCapabilities,
         options: &DeviceOptions,
     ) -> Result<Box<dyn DeviceBackend>, GpuError>;
 
@@ -68,7 +71,9 @@ pub trait GpuBackend: Send {
     fn as_any(&self) -> &dyn Any;
 }
 
-/// The device's side of a backend: what an open device asks of its realization.
+/// The device's side of a backend: what an open device asks of its realization. It grows by
+/// supertraits, one trait per part of the layer, so that it stays one trait object and every
+/// method one indirect call.
 pub trait DeviceBackend: Send + Sync {
     /// The realization's device itself, read through `GpuDevice::realization` only: cold,
     /// never on the path of an image.

@@ -8,7 +8,7 @@ use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
-use crate::model::handles::AdapterId;
+use crate::model::handles::{AdapterAsked, AdapterId};
 
 /// The codes of the domain `gpu` that the device and its adapters give.
 pub mod codes {
@@ -20,9 +20,16 @@ pub mod codes {
         pub ADAPTER_BELOW_FLOOR = "gpu.adapter_below_floor"
     );
     t3dd_base::error_code!(
-        /// The adapter asked for no longer exists when the device opens. What to do: read the
-        /// adapters again (`gpu.adapter.reread`) and choose one of the list.
+        /// The adapter asked for is not in the list (an identifier absent, a rank past its
+        /// end). What to do: read the adapters again (`gpu.adapter.reread`) and choose one of
+        /// the list.
         pub ADAPTER_NOT_FOUND = "gpu.adapter_not_found"
+    );
+    t3dd_base::error_code!(
+        /// No adapter of the list meets the floor, or the only ones run on the processor and
+        /// `gpu.adapter.allow_software` refuses them. What to do: read `gpu.adapter.list`; on
+        /// a machine of tests, allow the adapters that run on the processor.
+        pub NO_USABLE_ADAPTER = "gpu.no_usable_adapter"
     );
     t3dd_base::error_code!(
         /// A path the device does not carry, or that a setting turned off. What to do: read
@@ -38,6 +45,7 @@ pub mod codes {
     pub static ALL: &[&ErrorCode] = &[
         &ADAPTER_BELOW_FLOOR,
         &ADAPTER_NOT_FOUND,
+        &NO_USABLE_ADAPTER,
         &PATH_BLOCKED,
         &NATIVE_REFUSED,
     ];
@@ -46,25 +54,32 @@ pub mod codes {
 /// A refusal of the layer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GpuError {
-    /// `gpu.adapter_below_floor`: the adapter misses what the floor asks; `missing` is a dotted
-    /// path of the published fact and the value asked (`gpu.family.apple7`,
-    /// `system.version`).
+    /// `gpu.adapter_below_floor`: the adapter misses what the floor asks.
     AdapterBelowFloor {
         /// The adapter refused.
         adapter: AdapterId,
-        /// What it misses.
+        /// What it misses: a dotted path of the published fact and the value asked
+        /// (`gpu.family.apple7`, `system.version`).
         missing: &'static str,
+        /// Why, in words.
+        reason: &'static str,
     },
-    /// `gpu.adapter_not_found`: no adapter of the list has this identifier.
+    /// `gpu.adapter_not_found`: the list has no adapter of this rank or identifier.
     AdapterNotFound {
-        /// The identifier asked for.
-        adapter: AdapterId,
+        /// The adapter asked for.
+        asked: AdapterAsked,
+    },
+    /// `gpu.no_usable_adapter`: no adapter meets the floor and may be taken.
+    NoUsableAdapter {
+        /// The adapters at the floor that run on the processor, refused by
+        /// `gpu.adapter.allow_software`.
+        software_refused: u32,
     },
     /// `gpu.path_blocked`: a path the device does not carry or a setting turned off.
     PathBlocked {
         /// The capability, as the table of paths names it.
         capability: &'static str,
-        /// Why, in words.
+        /// Why (`BlockReason::text`).
         reason: &'static str,
     },
     /// `gpu.native_refused`: the API refused to make an object.
@@ -79,6 +94,7 @@ impl HasErrorCode for GpuError {
         match self {
             Self::AdapterBelowFloor { .. } => codes::ADAPTER_BELOW_FLOOR,
             Self::AdapterNotFound { .. } => codes::ADAPTER_NOT_FOUND,
+            Self::NoUsableAdapter { .. } => codes::NO_USABLE_ADAPTER,
             Self::PathBlocked { .. } => codes::PATH_BLOCKED,
             Self::NativeRefused { .. } => codes::NATIVE_REFUSED,
         }
@@ -89,13 +105,21 @@ impl fmt::Display for GpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = self.code();
         match self {
-            Self::AdapterBelowFloor { adapter, missing } => write!(
+            Self::AdapterBelowFloor {
+                adapter,
+                missing,
+                reason,
+            } => write!(
                 f,
-                "{code}: adapter {adapter} misses {missing}; choose an adapter that meets the floor"
+                "{code}: adapter {adapter} misses {missing} ({reason}); choose an adapter that meets the floor"
             ),
-            Self::AdapterNotFound { adapter } => write!(
+            Self::AdapterNotFound { asked } => write!(
                 f,
-                "{code}: no adapter {adapter}; read the adapters again and choose one of the list"
+                "{code}: no adapter {asked}; read the adapters again and choose one of the list"
+            ),
+            Self::NoUsableAdapter { software_refused } => write!(
+                f,
+                "{code}: no adapter meets the floor and may be taken ({software_refused} on the processor refused by gpu.adapter.allow_software)"
             ),
             Self::PathBlocked { capability, reason } => {
                 write!(f, "{code}: {capability} is blocked: {reason}")
@@ -119,13 +143,17 @@ mod tests {
             GpuError::AdapterBelowFloor {
                 adapter: AdapterId(1),
                 missing: "gpu.family.apple7",
+                reason: "Mac with an Intel processor (family Mac2)",
             },
             GpuError::AdapterNotFound {
-                adapter: AdapterId(1),
+                asked: AdapterAsked::Id(AdapterId(1)),
+            },
+            GpuError::NoUsableAdapter {
+                software_refused: 1,
             },
             GpuError::PathBlocked {
                 capability: "alias",
-                reason: "off",
+                reason: "not_carried",
             },
             GpuError::NativeRefused { object: "device" },
         ];
@@ -133,5 +161,12 @@ mod tests {
             assert_eq!(refusal.code(), **code);
             assert!(refusal.to_string().starts_with(code.as_str()));
         }
+        let rank = GpuError::AdapterNotFound {
+            asked: AdapterAsked::Rank(4),
+        };
+        assert_eq!(
+            rank.to_string(),
+            "gpu.adapter_not_found: no adapter rank:4; read the adapters again and choose one of the list"
+        );
     }
 }

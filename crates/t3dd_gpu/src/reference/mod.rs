@@ -10,13 +10,13 @@ use core::any::Any;
 use t3dd_collections::{NameError, intern};
 
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
-use crate::model::capability::{AdapterMemory, CapabilityProfile, GpuLimits};
+use crate::model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
 };
-use crate::model::path::TechniqueSet;
+use crate::model::path::{LinkSet, Technique};
 
 pub use open::ReferenceDevice;
 
@@ -31,11 +31,6 @@ impl ReferenceBackend {
     pub fn new(adapters: Vec<GpuAdapterInfo>) -> Self {
         Self { adapters }
     }
-
-    /// The adapters it simulates.
-    pub fn simulated(&self) -> &[GpuAdapterInfo] {
-        &self.adapters
-    }
 }
 
 impl GpuBackend for ReferenceBackend {
@@ -46,6 +41,7 @@ impl GpuBackend for ReferenceBackend {
     fn open(
         &mut self,
         adapter: AdapterId,
+        _capabilities: &GpuCapabilities,
         options: &DeviceOptions,
     ) -> Result<Box<dyn DeviceBackend>, GpuError> {
         open::open(&self.adapters, adapter, options)
@@ -59,15 +55,22 @@ impl GpuBackend for ReferenceBackend {
 /// Fixed (format): the name of every simulated adapter, and its family.
 pub const SIMULATED_NAME: &str = "reference";
 
-/// A simulated profile of the column `column` that carries `carried`: the paths of that
-/// column, on the processor. Its limits and its memory are those of no hardware: the most
-/// each field holds (Fixed (structure): the reference backend has no limit of its own).
-pub fn simulated_profile(column: ApiFamily, carried: TechniqueSet) -> CapabilityProfile {
+/// Every link of every cell carried.
+pub const ALL_LINKS: [LinkSet; Technique::COUNT] = [LinkSet::ALL; Technique::COUNT];
+
+/// A simulated profile of the column `column` that carries `links`: the paths of that column,
+/// on the processor. Its limits and its memory are those of no hardware, the most each field
+/// holds (Fixed (structure): the reference backend has no limit of its own), WebGPU's
+/// simulated profile included, until its limits are those the WebGPU specification
+/// guarantees.
+pub fn simulated_profile(
+    column: ApiFamily,
+    links: [LinkSet; Technique::COUNT],
+) -> CapabilityProfile {
     CapabilityProfile {
-        api: GpuApiLevel::Reference,
         column,
         family: SIMULATED_NAME,
-        carried,
+        links,
         tile_based: false,
         render_pass_tier: None,
         memory: AdapterMemory {
@@ -85,7 +88,8 @@ pub fn simulated_profile(column: ApiFamily, carried: TechniqueSet) -> Capability
     }
 }
 
-/// A simulated adapter `id` of `kind`, with its verdict and its profile.
+/// A simulated adapter `id` of `kind`, with its verdict and its profile; it speaks the
+/// generation `reference`.
 ///
 /// # Errors
 ///
@@ -105,7 +109,7 @@ pub fn simulated_adapter(
             device: 0,
             driver_version: 0,
             os_version: 0,
-            api: profile.api,
+            api: GpuApiLevel::Reference,
         },
         unified_memory: true,
         floor,

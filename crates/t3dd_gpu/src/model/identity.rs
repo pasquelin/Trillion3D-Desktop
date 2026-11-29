@@ -4,7 +4,9 @@
 use t3dd_collections::NameId;
 
 use crate::model::capability::CapabilityProfile;
-use crate::model::handles::{AdapterId, DisplayId};
+use t3dd_base::DisplayKey;
+
+use crate::model::handles::AdapterId;
 
 /// What kind of adapter it is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -72,13 +74,22 @@ pub enum ApiFamily {
     Vulkan,
     /// Direct3D 12, on Windows and Xbox.
     D3d12,
+    /// A console, through its maker's kit: its backend says in its profile what the kit
+    /// carries.
+    Console,
     /// WebGPU, the contract of the export, simulated by the reference backend.
     WebGpu,
 }
 
 impl ApiFamily {
     /// Fixed (structure): the columns, in the order of the table.
-    pub const COLUMNS: [Self; 4] = [Self::Metal, Self::Vulkan, Self::D3d12, Self::WebGpu];
+    pub const COLUMNS: [Self; 5] = [
+        Self::Metal,
+        Self::Vulkan,
+        Self::D3d12,
+        Self::Console,
+        Self::WebGpu,
+    ];
 
     /// Its rank among the columns.
     pub const fn column(self) -> usize {
@@ -142,7 +153,8 @@ pub struct DriverIdentity {
     /// The version of the system, packed (`OsVersion::packed`): left 0 by a backend and
     /// written by the system from the fact `os.version` when it lists the adapters.
     pub os_version: u64,
-    /// The generation of API.
+    /// The generation of API: listed, the highest the adapter carries; for an open device
+    /// (`GpuDevice::identity`), the generation it speaks.
     pub api: GpuApiLevel,
 }
 
@@ -156,6 +168,8 @@ pub enum FloorVerdict {
     Below {
         /// What it misses.
         missing: &'static str,
+        /// Why, in words (`Mac with an Intel processor (family Mac2)`).
+        reason: &'static str,
     },
 }
 
@@ -175,7 +189,7 @@ pub struct GpuAdapterInfo {
     /// Its verdict against the floor.
     pub floor: FloorVerdict,
     /// The displays it drives, without a cap: read off the frame.
-    pub displays: Box<[DisplayId]>,
+    pub displays: Box<[DisplayKey]>,
     /// What it carries, read without opening a device where the API allows it.
     pub profile: CapabilityProfile,
 }
