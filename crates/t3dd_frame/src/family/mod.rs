@@ -1,8 +1,7 @@
 //! Families of systems with a cadence and a budget: the cadence gate, sub-steps, and the
 //! quota computed for each step.
 //!
-//! Written by the lot frame-L3 (`docs/design/frame.md` §3.16 point 9, amendment 10 point 36,
-//! amendment 12 points 67 and 70 (c), (f)).
+//! `docs/design/frame.md` §3.16.
 //!
 //! - **A family** (`SystemFamily`, declared by its module) has a name of one segment, a
 //!   cadence and a default budget, a fraction of the step. A name taken by another family is
@@ -19,7 +18,7 @@
 //!   units for the step, by the mean duration of one unit over the steps before
 //!   (`frame.family.quota_weight`), and shares it, at the opening of the step, among the nodes
 //!   of the family in the step (systems × passes), pass by pass, in the order of the members
-//!   in a pass (amendment 13 point 74), one task each (point 73): never by an
+//!   in a pass, one task each: never by an
 //!   atomic take of the parallel nodes, whose order of arrival would change the world. What
 //!   does not fit waits for the next step: the step never slows down. The quota of a step is
 //!   what the history records (frame-L6).
@@ -129,7 +128,7 @@ pub struct SystemFamily {
     pub cadence: FamilyCadence,
     /// Its budget by default, in thousandths of the nominal step: the default its module gives
     /// the key of the family, its value, its module and the constant that gives it, written by
-    /// `t3dd_settings::key_default!` (amendment 13 point 75).
+    /// `t3dd_settings::key_default!`.
     pub default_budget: KeyDefault,
     /// Where its setting `n` is read; `None`: the bound of its cadence at each step.
     pub passes: Option<FamilyPasses>,

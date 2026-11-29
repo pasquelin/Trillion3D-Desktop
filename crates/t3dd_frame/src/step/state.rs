@@ -1,5 +1,5 @@
 //! The state of the boundary of a track, which travels with its lot (`docs/design/frame.md`
-//! amendment 12 points 55, 57 to 59): the table of the commands of the track
+//! §3.7): the table of the commands of the track
 //! (`Registry::open_track`), the history of its documents, the hook of its boundary, and the
 //! budget and the bounds of node 1 with the version of the world it compared them at. Never in
 //! the world (a double borrow) nor in a task (a lock): in the lot, where node 1 reaches it in
@@ -71,8 +71,7 @@ impl BoundaryCommands {
 pub struct TrackBoundary {
     /// The table of the commands of the track, once opened, with what node 1 read.
     open: Option<OpenBoundary>,
-    /// The settings of the clock of the track, as node 1 last read them in its copies
-    /// (amendment 12 point 64).
+    /// The settings of the clock of the track, as node 1 last read them in its copies.
     clock: TrackClockSettings,
     /// Whether node 1 read them again since the conductor last took them.
     clock_read: bool,
@@ -82,8 +81,7 @@ pub struct TrackBoundary {
     /// that deadline left may still wait.
     reads_left: bool,
     /// Whether step 1c of node 1 applied a version since node S1 last read the budget of a
-    /// lot of service in the copies, in a lot of steps or of no step (amendment 13 point 101
-    /// (d)): true at first, so that the first lot reads it.
+    /// lot of service in the copies, in a lot of steps or of no step: true at first, so that the first lot reads it.
     budget_moved: bool,
     /// Whether the boundary of the last step node 1 opened played a command, of a system or of
     /// a surface: what keeps the track awake at the node that closes that step.

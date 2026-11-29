@@ -1,4 +1,4 @@
-//! What a lot carries (`docs/design/frame.md` §3.6, §3.8, amendment 7): the owned input of
+//! What a lot carries (`docs/design/frame.md` §3.6, §3.8): the owned input of
 //! the lots of a track — steps and service — and of the images of an output stage. Each input
 //! is boxed once, when its owner is born, and the box moves between the conductor and the
 //! workers at each lot, without allocation; the nodes reach it in `&mut` through
@@ -156,22 +156,21 @@ pub struct ServiceLoad {
     /// What the facade lends the lot for its track (`ServiceSource::take`).
     pub bundle: Option<ServiceBundle>,
     /// The graph of steps the lot bound (node S6): installed by the conductor on return,
-    /// before the next lot of the track (amendment 12 point 63).
+    /// before the next lot of the track.
     pub next_step_graph: Option<BoundGraph>,
     /// The graph of service the lot bound (node S6): installed by the conductor on return,
     /// before the next lot of the track.
     pub next_service_graph: Option<crate::service::ServiceGraph>,
     /// The tracks node S2 made, which the conductor adds at their place, paused.
     pub born: Vec<BornTrack>,
-    /// The reload of the clock of the track the conductor keeps waiting (amendment 12 point
-    /// 64): node S6 gives its world the facts of its step and reserves its ring.
+    /// The reload of the clock of the track the conductor keeps waiting: node S6 gives its world the facts of its step and reserves its ring.
     pub clock_reload: Option<ClockReload>,
     /// The ring node S6 reserved for the reload: put in place once the slots of the ring
     /// before are home.
     pub new_ring: Option<FrameRing>,
-    /// The mode of authority the world waits for, as node S6 read it (amendment 12 point 69).
+    /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,
-    /// The costs of the propagation measured on this machine (amendment 12 point 71): given to
+    /// The costs of the propagation measured on this machine: given to
     /// each track born in the lot, and to the world of the track when `costs_due` says so.
     pub costs: Option<PropagationCosts>,
     /// Whether node S6 gives `costs` to the world of the track: the measure changed since its
@@ -181,7 +180,7 @@ pub struct ServiceLoad {
     pub main: Option<Box<MainServiceLoad>>,
 }
 
-/// What the clock of a track changes at its service point (amendment 12 point 64): the bounds
+/// What the clock of a track changes at its service point: the bounds
 /// of catching up and the steps per image read from its settings, the nominal step its world
 /// counts in, whether the steps the track tolerates late changed (the facts of the world are
 /// given again) and, when the steps pending changed, the shape of the ring that holds them.
@@ -204,7 +203,7 @@ pub struct ClockReload {
 }
 
 /// The state of the service of the main track, kept by the conductor between two of its
-/// service lots and moved into each (amendment 7): the settings service, the global ring of
+/// service lots and moved into each: the settings service, the global ring of
 /// the record of calls, the route of the next version, the lists of returns of the tracks and
 /// stages at home, the first step not planned of each track, and the deadline the lot gives
 /// back. Filled and used by the nodes of service; the conductor only moves it.
@@ -226,7 +225,7 @@ pub struct MainServiceLoad {
     pub returned: Vec<SettingsReturns>,
     /// For each place of the table of the tracks (a track's identity is its place), the first
     /// step not planned when the lot left: its next step at home, the step after its lot in
-    /// flight, step 0 for a track born in the lot (amendment 13 point 83).
+    /// flight, step 0 for a track born in the lot.
     pub first_unplanned: Vec<TickIndex>,
     /// The deadline of the settings service, written at node S6.
     pub due: ServiceDue,
@@ -246,7 +245,7 @@ pub struct MainServiceLoad {
     /// at each lot that has some, each keeping its room, so that a full queue costs no list.
     pub(crate) entries_spare: Vec<SettingsEntry>,
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
-    /// track divided by `frame.service.budget_fraction` (amendment 13 point 93 (c)).
+    /// track divided by `frame.service.budget_fraction`.
     pub budget: LotBudget,
     /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (for
     /// `frame.status`).
@@ -317,7 +316,7 @@ impl MainServiceLoad {
     }
 
     /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
-    /// a track or a stage was added meanwhile (amendment 9, point 30). No allocation.
+    /// a track or a stage was added meanwhile. No allocation.
     pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
         self.route.exchange_room(&mut spare.route);
         exchange_room(&mut self.returned, &mut spare.returned);
@@ -326,7 +325,7 @@ impl MainServiceLoad {
 }
 
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
-/// service, when a track or a stage is added (amendment 9, point 30): the state that comes back
+/// service, when a track or a stage is added: the state that comes back
 /// takes them in exchange for its own (`MainServiceLoad::exchange_room`).
 #[derive(Default)]
 pub(crate) struct SpareOwnerLists {

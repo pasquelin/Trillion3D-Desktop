@@ -1,5 +1,5 @@
-//! Nodes S1 and S2 of the main track's lots of service (`docs/design/frame.md` §3.8,
-//! amendment 13 points 82, 86 and 88 (b)): the saves due started at S1, the lot of a deadline of
+//! Nodes S1 and S2 of the main track's lots of service (`docs/design/frame.md` §3.8): the saves
+//! due started at S1, the lot of a deadline of
 //! the settings service launched at that deadline, the fan-out told at S2
 //! of each buffer of a track with the step it applies at, the notes of a series written once,
 //! the settings given while the main service state is out placed when it comes back.

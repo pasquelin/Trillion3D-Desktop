@@ -1,5 +1,5 @@
-//! The template of the step and its assembly (`docs/design/frame.md` §3.7, amendment 10 point
-//! 36): the phases in their order, the template's own nodes, the systems of each phase built
+//! The template of the step and its assembly (`docs/design/frame.md` §3.7): the phases in their
+//! order, the template's own nodes, the systems of each phase built
 //! at their rank, the points of application, and the systems the graph holds
 //! (`GraphSystems`), kept with the compiled graph and given to `World::prepare_systems` before
 //! the graph is bound. Off the frame: it allocates. The graph is compiled without the world
@@ -105,7 +105,7 @@ impl<'a> StepTarget<'a> {
     }
 }
 
-/// The settings a graph of a step is compiled with (amendment 12 point 71): the index of the
+/// The settings a graph of a step is compiled with: the index of the
 /// settings of the build, which judges the setting a system declared in passes names
 /// (`SystemDecl::passes_setting`), and the reading of its value, the count of passes the graph
 /// is compiled for. A change of that value compiles the graph again.
@@ -197,7 +197,7 @@ impl StepTemplate {
         systems: &[StepSystem],
     ) -> Result<StepGraph, FrameError> {
         // The systems the world brings itself for its types come first, with no flag of
-        // presence (`ecs.md` amendment 31 point 17), then those of the modules.
+        // presence, then those of the modules.
         let systems: Vec<StepSystem> = foundation_systems(target.types)
             .iter()
             .map(|&decl| StepSystem {
@@ -317,7 +317,7 @@ impl StepTemplate {
         let count = rank_of(spec.nodes.len().saturating_add(1))?;
         // The nodes whose writes say whether the step wrote, made once: the systems placed,
         // but the later passes of a family of sub-steps, which write the types of their first
-        // pass (amendment 13 point 78). Node 1, node 10 and the points of application are seen
+        // pass. Node 1, node 10 and the points of application are seen
         // by the log of the structure, or write what does not count.
         let mut executed = NodeSet::for_graph(STEP_GRAPH, count);
         for &rank in &written_ranks {
@@ -394,7 +394,7 @@ fn has_members(layout: &[FamilyNodes]) -> bool {
 
 /// The passes `system` is placed for: the bound of its family of sub-steps; for a system
 /// declared in passes, the value of its setting, judged in the index of the settings of
-/// `target` and read there (amendment 12 point 71), without a part of the step, a budget nor a
+/// `target` and read there, without a part of the step, a budget nor a
 /// quota; one otherwise.
 fn passes_of(
     system: &StepSystem,
@@ -429,8 +429,8 @@ fn passes_of(
 }
 
 /// Refuses a family of several passes whose members declare several phases: its passes follow
-/// each other with no point of application between them, and two phases would put one there
-/// (amendment 13 point 74). A family of one pass may span phases.
+/// each other with no point of application between them, and two phases would put one there.
+/// A family of one pass may span phases.
 /// One walk of the systems: for each family of several passes, its first member and the first
 /// member after it of another phase. The family said is the one whose first member comes
 /// first, with that other member, as a walk from each member over those after it would say.
@@ -479,7 +479,7 @@ fn check_passes_in_one_phase(
 /// Refuses a constraint of order of `system` with a system of another phase that the order of
 /// the phases contradicts: after a system of a later phase, or before one of an earlier phase;
 /// and a constraint on a module with no system in the phase of `system`, all of whose systems
-/// run in phases the constraint contradicts (amendment 13 point 88 (c)). A module is judged by
+/// run in phases the constraint contradicts. A module is judged by
 /// the systems it declares, never by those a world keeps: the same project is accepted or
 /// refused the same in every world. A constraint on a system or a module the graph does not
 /// hold binds nothing; one on a module with systems in the phase binds those
@@ -690,8 +690,7 @@ struct Placing<'p, 't> {
 
 impl Placing<'_, '_> {
     /// Places a unit: a system at its rank, or a family of several passes pass by pass — every
-    /// node of a pass before those of the next, each after every node of the pass before
-    /// (amendment 10 point 36, amendment 13 point 77).
+    /// node of a pass before those of the next, each after every node of the pass before.
     fn unit(&mut self, unit: &OrderUnit) -> Result<(), FrameError> {
         let mut before: Vec<usize> = Vec::new();
         for pass in 0..unit.passes {
@@ -785,7 +784,7 @@ impl Placing<'_, '_> {
         {
             // Its rank among the members of the family placed in this world at this pass: a
             // member left out takes no place, and the members of a family of one pass, placed
-            // as units of their own, follow each other (amendment 13 point 74).
+            // as units of their own, follow each other.
             let placed = nodes.nodes.iter().filter(|node| node.pass == pass).count();
             let member = u32::try_from(placed).map_err(|_| {
                 errors::of_code(t3dd_tasks::graph_codes::GRAPH_TOO_LARGE, system.decl.name)

@@ -1,5 +1,5 @@
-//! The commands of the boundary of the tests, written once: read by the tests of frame-L3b and
-//! by the tests of the crate itself, which take this file by its path. A tally of digits in the
+//! The commands of the boundary of the tests, written once: read by the tests of the boundary
+//! and by the tests of the crate itself, which take this file by its path. A tally of digits in the
 //! world, a command that appends one (played at node 1, sent by a system or called by a
 //! surface), the same as a game action and as a global command (played at node S2 of the main
 //! track), a read of the tally (played at node 2), the systems that send digits at each step,

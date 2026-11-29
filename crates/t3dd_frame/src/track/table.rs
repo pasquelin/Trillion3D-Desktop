@@ -59,7 +59,7 @@ impl SimTrack {
     }
 
     /// The same track, its dated queue reserved for `capacity` entries: the queue node 1 fills
-    /// while the lot of the track is out, which never grows in a step (amendment 13 point 79).
+    /// while the lot of the track is out, which never grows in a step.
     #[must_use]
     pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
         self.queue = DatedQueue::with_capacity(capacity);
@@ -177,7 +177,7 @@ impl TrackTable {
         Ok(id)
     }
 
-    /// Reserves the first free place for a track being born (amendment 12 point 63): counted
+    /// Reserves the first free place for a track being born: counted
     /// against the limit, given to no other track until it is filled (`fill`) or released
     /// (`release`). When there is none and the table is full, the table doubles first. Refused
     /// at the limit (`frame.track_limit`).
@@ -239,7 +239,7 @@ impl TrackTable {
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
-    /// the group are alone again (`frame.md` amendment 5, point 2).
+    /// the group are alone again.
     pub fn remove(&mut self, id: TrackId) -> Option<SimTrack> {
         let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
         self.live -= 1;

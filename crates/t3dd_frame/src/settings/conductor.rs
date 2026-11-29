@@ -1,11 +1,11 @@
 //! The settings the conductor reads (`docs/design/frame.md` §9, amendments 7 to 9 and 11
 //! points 38 to 41 and 49): each default and each bound is written once, here, and
 //! `FrameSettings::read` turns them into the plain values of the conductor. The nine settings
-//! of the clock of a track take effect as the §9 says (amendment 13 point 98 (b)): three at the
+//! of the clock of a track take effect as the §9 says: three at the
 //! next boundary of the track, the others when the loop reloads the ring or the clock of the
 //! track, at its next lot of service. A setting whose `auto` rule reads the rate of a track is
 //! optional, empty by default: empty is the rule, which the conductor applies track by track
-//! with the rate of the track, within the bounds declared here (amendment 11 point 49 (b)).
+//! with the rate of the track, within the bounds declared here.
 //! Until a set declares `frame.sim.rate_hz` and makes them derived defaults, the word `auto` is
 //! refused for them: their empty value is written `{}` in a file and `null` in JSON.
 
@@ -389,9 +389,8 @@ mod tests {
     }
 
     /// The ten settings the conductor reads when it is made take effect when the host starts,
-    /// none promising an effect it does not have (amendment 11 point 51 (e)); the nine of the
-    /// clock of a track take effect as the §9 says, by the resources the loop reloads
-    /// (amendment 13 point 98 (b)).
+    /// none promising an effect it does not have; the nine of the
+    /// clock of a track take effect as the §9 says, by the resources the loop reloads.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);

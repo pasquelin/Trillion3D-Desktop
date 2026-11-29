@@ -16,8 +16,8 @@
 //! (docs/design/ecs.md amendment 31 point 10). In all it lasts at least 2 forms × rounds ×
 //! ticks. A task of the frame workers runs it (`core-L7b`), before the first batch and again
 //! when the topology of the machine changes, and the world receives the costs
-//! (`World::set_propagation_costs`, by `frame-L3b`), which refuses a cost that is not finite and
-//! strictly positive.
+//! (`World::set_propagation_costs`, at the lots of service of its track), which refuses a cost
+//! that is not finite and strictly positive.
 
 use t3dd_base::MonotonicClock;
 use t3dd_base::noise::real;

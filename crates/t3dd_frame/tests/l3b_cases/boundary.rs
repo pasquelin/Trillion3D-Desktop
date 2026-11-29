@@ -1,5 +1,5 @@
-//! The boundary in the step (`docs/design/frame.md` §3.7, amendment 12 points 55 to 59,
-//! amendment 13 point 81): the commands of the systems then those of the surfaces in one order
+//! The boundary in the step (`docs/design/frame.md` §3.7): the commands of the systems then those
+//! of the surfaces in one order
 //! of ranks, the same on every machine; the budget and the bounds read from the copies of the
 //! settings of each track, and only when they change; the state of the boundary in the lot; a
 //! track without a table that pays nothing; the reads of node 2 after the writes of node 1, under

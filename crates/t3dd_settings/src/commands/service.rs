@@ -1040,7 +1040,7 @@ mod tests {
         )
     }
 
-    /// `reglages.md` amendment 20 points 9 and 10 (a): the notes a series leaves are read after
+    /// The notes a series leaves are read after
     /// it closes, once: a lot without a series gives none, and the next series replaces them.
     #[test]
     fn the_notes_of_a_series_are_read_after_it() {

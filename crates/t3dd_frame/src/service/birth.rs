@@ -1,5 +1,5 @@
-//! The typed part of what a lot of service carries (`docs/design/frame.md` amendment 12 point
-//! 63, §3.8 S2 and S6): the graphs compiled for the track served, which node S6 binds and the
+//! The typed part of what a lot of service carries (`docs/design/frame.md` §3.8, S2
+//! and S6): the graphs compiled for the track served, which node S6 binds and the
 //! conductor installs on the return of the lot; and the tracks to be born, which node S2 makes
 //! in the order of the bundle — world, settings, copies, the facts of its step, the graphs
 //! bound, the table of its commands, player 0 — and the conductor adds at their place, paused.
@@ -27,8 +27,8 @@ pub struct CompiledTrackGraphs {
     pub step: Option<CompiledStep>,
     /// The graph of its service lot.
     pub service: Option<CompiledService>,
-    /// The mode of authority they were compiled for, when it is one the world waits for
-    /// (amendment 12 point 69): node S6 sets it on the world before it binds them.
+    /// The mode of authority they were compiled for, when it is one the world waits for:
+    /// node S6 sets it on the world before it binds them.
     pub authority: Option<AuthorityCheck>,
 }
 
@@ -114,7 +114,8 @@ pub struct BornTrack {
 /// reserved, its settings resolved and their copies installed (`track_born`), the facts of its
 /// step given (`World::apply_step_facts`), the costs of the propagation measured, its two
 /// graphs bound, the table of its commands opened, player 0 added. A refusal undoes what the
-/// registry took and gives the graphs back to `birth`. Off the steady state: it allocates.
+/// registry took; a binding refused gives the graphs back to `birth`, a refusal after it drops
+/// them, the birth being spent. Off the steady state: it allocates.
 pub(crate) fn give_birth(
     birth: &mut TrackBirth,
     service: &mut SettingsService,

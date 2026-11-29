@@ -71,7 +71,7 @@ impl ExclusiveTask for BoundaryNode {
         // The buffers delivered while the track was home, at this step at the earliest: the
         // first step of the lot, since nothing fills the mailbox while the lot is out. As many
         // as the dated queue holds without growing; the rest wait in the mailbox for the next
-        // lot, dated at its first step (amendment 13 point 79). An empty mailbox costs the room
+        // lot, dated at its first step. An empty mailbox costs the room
         // of the queue and the read of its own length.
         while lot.queue.free() > 0
             && let Some((delta, at)) = lot.mailbox.pop()
@@ -158,8 +158,7 @@ impl ExclusiveTask for BoundaryNode {
             }
         }
         // The nine settings of the clock, read again only when a version moved one of their
-        // sets, in a lot without a step too: the conductor takes them when the lot is back
-        // (amendment 12 point 64).
+        // sets, in a lot without a step too: the conductor takes them when the lot is back.
         if clock_moved {
             lot.boundary.read_clock(&lot.world);
         }

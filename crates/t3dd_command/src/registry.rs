@@ -1589,8 +1589,8 @@ impl Registry {
     }
 
     /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
-    /// queue (`frame.md` amendment 13 points 90 (b) and 92 (f)): what the conductor reads for
-    /// a track in pause or asleep, never for one that plays, to give it its lot. Two atomic
+    /// queue (`frame.md` §3.10): what the conductor reads for a track in pause or asleep, to give
+    /// it its lot, and the node that closes a step for a track that would fall asleep. Two atomic
     /// reads at most, no lock; `false` for a track whose place was never opened.
     pub fn calls_waiting(&self, track: TrackId) -> bool {
         self.tracks

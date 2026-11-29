@@ -426,7 +426,7 @@ mod tests {
         }
     }
 
-    /// `ordonnanceur.md` amendment 27 points 7 and 8: a slot emptied keeps its place; its run
+    /// A slot emptied keeps its place; its run
     /// is refused until a graph is installed in it again, and the graph comes back.
     #[test]
     fn a_cleared_slot_keeps_its_place() {

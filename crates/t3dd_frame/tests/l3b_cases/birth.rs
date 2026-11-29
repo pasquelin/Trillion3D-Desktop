@@ -1,5 +1,5 @@
-//! The typed part of the bundle of a lot of service (`docs/design/frame.md` amendment 12 point
-//! 63): a track born at node S2 of the main track's lot, with its world, its copies, its table
+//! The typed part of the bundle of a lot of service (`docs/design/frame.md` §3.8): a
+//! track born at node S2 of the main track's lot, with its world, its copies, its table
 //! of commands and player 0, its two graphs bound there and installed by the conductor on the
 //! return of the lot, before its step 0, at the place reserved when the lot left; a refusal
 //! given back with the bundle, its place free again; the graphs a facade compiled for a track

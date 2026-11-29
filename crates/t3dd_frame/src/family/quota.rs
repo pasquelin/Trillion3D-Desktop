@@ -1,9 +1,9 @@
 //! The state of the families in a world, and the parameter of their systems
-//! (`docs/design/frame.md` §3.16 point 9, amendment 12 points 67 and 70 (c), (f), amendment 13
-//! points 73, 74 and 76): node 1 opens the step of each family — its passes, its cadence, the
-//! rule of the entities due, its quota and the share of each of its nodes — and the plans and
-//! tasks of its systems read it through `StepQuota`. What does not change from one step to the
-//! next is computed once: the budget in nanoseconds, the duration of a sub-step and the share
+//! (`docs/design/frame.md` §3.16): node 1 opens the step of each family — its passes, its
+//! cadence, the rule of the entities due, its quota and the share of each of its nodes — and
+//! the plans and tasks of its systems read it through `StepQuota`. What does not change from
+//! one step to the next is computed once: the budget in nanoseconds, the duration of a
+//! sub-step and the share
 //! follow what they depend on, the target of « one step in n » moves by a subtraction, and a
 //! family at a rate of its own keeps the instant it opens next.
 
@@ -31,7 +31,7 @@ use crate::settings::{FrameFamilyBudgets, FrameFamilySettings, read_copy};
 /// Fixed (structure): the least quota of a step for each node of the family that plays in it,
 /// one unit: every pass of a family moves on, and the duration of its units is measured again,
 /// even when one unit alone costs more than its budget; past the budget by at most the nodes of
-/// the family (amendment 12 point 70 (f)).
+/// the family.
 const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
@@ -234,7 +234,7 @@ impl FamilyState {
             let quota = next_quota(self.budget_ns, self.mean_ns)
                 .max(self.active.saturating_mul(LEAST_QUOTA));
             // The share follows the quota and the nodes that play: a change of the passes
-            // shares it again even when the quota stays (amendment 13 point 76).
+            // shares it again even when the quota stays.
             if quota != self.quota || self.active != active_before || served == 0 {
                 self.quota = quota;
                 if let (Some(share), Some(extra)) = (
@@ -368,7 +368,7 @@ impl FamilySteps {
             places,
         };
         // The copies that exist already, read once here; the first step reads them again only
-        // if they moved since (amendment 13 point 76).
+        // if they moved since.
         if let Some(version) = copy_version(world, FrameFamilySettings::DECL) {
             steps.weight_seen = Some(version);
             if let Some(weight) = read_weight(world) {
@@ -560,7 +560,7 @@ impl FamilyReads {
     /// since the last comparison, the state is borrowed once and the step opens; otherwise each
     /// copy followed whose version differs from the one read is read again, and the comparison
     /// moves to this boundary. A copy changed after it is changed at a version past it, the
-    /// step being open (amendment 13 point 89 (b)). No allocation.
+    /// step being open. No allocation.
     pub(crate) fn open(
         &self,
         world: &mut World,
@@ -680,7 +680,7 @@ pub struct QuotaNeed {
     pass: u32,
     rank: usize,
     /// The key of the state of the families, found when the system is built: the gate and the
-    /// tasks read it by its key, never by a search (amendment 13 point 80).
+    /// tasks read it by its key, never by a search.
     key: ResourceKey,
 }
 
@@ -779,7 +779,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
             .push(AccessKey::Resource(key), AccessMode::Read);
         need.accesses().changes_every_step();
         // One task: each task of a node cut in blocks would be given the whole share, and the
-        // rows served would follow the cut, so the machine (amendment 13 point 73).
+        // rows served would follow the cut, so the machine.
         need.single_task();
         Ok(QuotaNeed {
             pass: need.pass(),

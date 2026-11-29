@@ -53,7 +53,7 @@ impl ServiceDemand {
 }
 
 /// What the facade lends a service lot: its track, why it runs, the graphs compiled for the
-/// track and the tracks to be born (the typed part, amendment 12 point 63), and the facade's
+/// track and the tracks to be born (the typed part), and the facade's
 /// own load (the running modules to serve), which only the nodes of the service lot read.
 /// Given back on the lot's return, the refusals of the births, the graphs a binding refused and
 /// the refusal of the scheduler to install the graph of steps in it.
@@ -71,7 +71,7 @@ pub struct ServiceBundle {
     /// them without naming their type.
     pub load: Option<Box<dyn Any + Send>>,
     /// Why the scheduler refused to install the graph of steps the lot bound, written on the
-    /// lot's return (amendment 13 point 98 (a)). For graphs of a mode of authority, whose slot
+    /// lot's return. For graphs of a mode of authority, whose slot
     /// was emptied, the conductor keeps the graph bound, pauses the track and tries again at
     /// its next lot of service; otherwise the graph before stays.
     pub step_graph_refused: Option<FrameError>,
@@ -121,7 +121,7 @@ pub trait ServiceSource {
         let _ = (track, entries);
     }
 
-    /// The world of `track` waits for the mode of authority `mode` (amendment 12 point 69):
+    /// The world of `track` waits for the mode of authority `mode`:
     /// the graphs compiled for it are asked, which a later bundle of the track brings
     /// (`ServiceBundle::graphs`, `CompiledTrackGraphs::authority`). Told once for a mode, again
     /// only when the mode the world waits for changes. Nothing by default.

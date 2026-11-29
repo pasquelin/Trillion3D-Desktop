@@ -1,5 +1,5 @@
-//! Node 2 of the step, the reads of the boundary (`docs/design/frame.md` §3.7, amendment 12
-//! point 56): parallel, after node 1, before the systems. It holds the share of the storage of
+//! Node 2 of the step, the reads of the boundary (`docs/design/frame.md` §3.7): parallel, after
+//! node 1, before the systems. It holds the share of the storage of
 //! its world from the binding, and passes the share itself to the reads, which see the state
 //! after the writes of node 1, the one the systems will see; nothing writes while it runs. Its
 //! plan is the count of the reads node 1 ranged, read by its key in the table of the reads: none,

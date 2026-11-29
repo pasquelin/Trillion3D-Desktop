@@ -1,7 +1,6 @@
-//! A system declared in passes (`docs/design/frame.md` amendment 12 point 71, `ecs.md`
-//! amendment 27 point 2): compiled in n nodes, one per pass, ranked pass by pass, each after the
-//! one before, n the value of its setting read when the graph is compiled; without the settings
-//! of the build, refused.
+//! A system declared in passes (`docs/design/frame.md` §3.7): compiled in n nodes, one per
+//! pass, ranked pass by pass, each after the one before, n the value of its setting read when
+//! the graph is compiled; without the settings of the build, refused.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

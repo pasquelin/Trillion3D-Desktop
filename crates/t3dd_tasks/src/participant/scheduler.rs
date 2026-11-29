@@ -1637,7 +1637,7 @@ mod tests {
         assert!(spin(Family::Frame) > 0);
     }
 
-    /// Amendment 27 point 5: the cost of a wake is none before the calibration gives it, then
+    /// The cost of a wake is none before the calibration gives it, then
     /// the value it gave, read from outside and in `task.status`.
     #[test]
     fn the_wake_cost_is_read_once_calibrated() {

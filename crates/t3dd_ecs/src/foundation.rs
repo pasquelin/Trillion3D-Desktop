@@ -1,5 +1,5 @@
-//! The systems the world brings itself for the types of a build (`docs/design/ecs.md`
-//! amendment 31 point 17): today the propagation of the placement, when the types of the module
+//! The systems the world brings itself for the types of a build (`docs/design/ecs.md`):
+//! today the propagation of the placement, when the types of the module
 //! `spatial` are frozen there. The template of a step puts them first among its systems, with no
 //! flag of presence; a system of the foundation added later enters every graph through this
 //! one list.

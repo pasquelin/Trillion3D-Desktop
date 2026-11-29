@@ -1,4 +1,4 @@
-//! The nodes of the graph of service (`docs/design/frame.md` §3.8, amendment 7), each
+//! The nodes of the graph of service (`docs/design/frame.md` §3.8), each
 //! exclusive: it receives the lot of its track, in `&mut`, while no other node runs.
 
 use core::any::{Any, TypeId};
@@ -27,7 +27,7 @@ use crate::step::{ClockWaits, FRAME_SLOTS, StepBindRefused, TRACK_CLOCK, lot_of}
 /// applied go back to the service (the main track's own list, those the conductor exchanged at
 /// launch, and those the route kept for a target gone), the entries waiting are applied, then
 /// the saves of the files of the player that are due start, by the source of the saves
-/// (`start_due_saves`, amendment 13 point 86): a save started is no longer due, so a write of
+/// (`start_due_saves`): a save started is no longer due, so a write of
 /// the source `user` never launches a lot of service at each cycle.
 pub(crate) struct SettingsIntake {
     pub(crate) commands: Arc<Registry>,
@@ -71,7 +71,7 @@ impl ExclusiveTask for SettingsIntake {
         // no clock.
         let now = self.clock.now();
         // The budget is read again in the copies only after a version was applied to them, or
-        // for another nominal step (amendment 13 point 101 (d)): a lot where nothing changed
+        // for another nominal step: a lot where nothing changed
         // takes no borrow for it.
         let mut duration = budget.duration;
         if boundary.take_budget_moved() || *budget_step_ns != step_ns {
@@ -84,8 +84,8 @@ impl ExclusiveTask for SettingsIntake {
             duration,
         };
         service.begin_lot(now, &self.commands);
-        // The entries the facade gave, before the entries waiting are applied (amendment 7
-        // point 1): one the full queue refuses waits for the next lot, in its order.
+        // The entries the facade gave, before the entries waiting are applied: one the full queue
+        // refuses waits for the next lot, in its order.
         if !entries.is_empty() {
             // The two lists change places, each keeping its room: what the full queue refuses
             // goes back to the list of the entries, nothing allocated once both have room.
@@ -116,12 +116,12 @@ impl ExclusiveTask for SettingsIntake {
 }
 
 /// Node S2, the global commands, the births and the publication of the settings: the global
-/// commands the boundary of the main track accepted run first (`apply_global_writes`,
-/// amendment 13 point 86), on what the lot lends (the settings service, the world of the main
-/// track), each written to the global ring; then each track of the bundle is born, in its order
-/// (amendment 12 point 63); then the pass of the lot closes, which gives one version at most,
+/// commands the boundary of the main track accepted run first (`apply_global_writes`), on what the
+/// lot lends (the settings service, the world of the main
+/// track), each written to the global ring; then each track of the bundle is born, in its order;
+/// then the pass of the lot closes, which gives one version at most,
 /// and its notes go to the journal; the fan-out is told of each buffer of a track
-/// (`SettingsFanout`, point 82), which goes on the route dated at the first step the track had
+/// (`SettingsFanout`), which goes on the route dated at the first step the track had
 /// not planned when the lot left (step 0 for a track the conductor does not know yet: born in
 /// this lot); a profile's goes back to the service at once, no owner holding copies per profile
 /// in P1; then the shell of the version goes back. What the lot took up to its end is measured
@@ -182,8 +182,8 @@ impl ExclusiveTask for SettingsPublication {
             // accepted the newest of these commands.
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
-            // The pass receives what remains of the budget of the lot (amendment 13 point 101
-            // (b), `commandes.md` amendment 37 point 20 (b)): what it does not begin by its end
+            // The pass receives what remains of the budget of the lot: what it does not begin by
+            // its end
             // waits for the next pass.
             let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
             t3dd_command::apply_global_writes(
@@ -394,12 +394,12 @@ fn trim_world(world: &mut t3dd_ecs::World) {
 
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
 /// carries (the facts of the step given to the world, `World::apply_step_facts`, then the ring
-/// of the new `max_pending_ticks` reserved: amendment 12 points 64 and 68); the mode of
+/// of the new `max_pending_ticks` reserved); the mode of
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
-/// bound (amendment 12 points 63 and 69), for the conductor to install on the return of the
-/// lot; the costs of the propagation given when they changed (point 71); the mode of authority
+/// bound, for the conductor to install on the return of the lot; the costs of the propagation
+/// given when they changed; the mode of authority
 /// the world waits for noted; the deadline of the settings service, which the conductor keeps
-/// in its sleep (amendment 7, point 6). A lot without a reload, graphs nor costs pays three
+/// in its sleep. A lot without a reload, graphs nor costs pays three
 /// tests of an `Option` and one comparison. The last node of the graph.
 pub(crate) struct ServiceEnd;
 
@@ -496,8 +496,7 @@ fn bind_graphs(
     if let Some(mode) = graphs.authority {
         // Refused while a graph is still bound to the world (the graph before holds its storage
         // until the scheduler frees its body): the graphs go back with their mode, which the
-        // conductor sees, says once and has tried again at the next service (amendment 13
-        // point 103).
+        // conductor sees, says once and has tried again at the next service.
         if world.set_authority_check(mode).is_err() {
             return;
         }

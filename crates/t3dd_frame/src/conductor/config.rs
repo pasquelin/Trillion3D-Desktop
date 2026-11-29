@@ -1,5 +1,5 @@
 //! What the conductor reads of the settings of the domain `frame` (`docs/design/frame.md`
-//! §9, amendment 11 points 38 to 41): plain values, read from the declarations of
+//! §9): plain values, read from the declarations of
 //! `crate::settings` by `FrameSettings::read`, and checked against their declared bounds
 //! when a conductor is made, so that a conductor made without a registry refuses a value out
 //! of its range and never brings it back in silence.
@@ -55,8 +55,7 @@ const fn declared_speed(scale: f64) -> SimSpeed {
 const DEFAULT_TIME_SCALE: SimSpeed = declared_speed(FrameTimeSettings::TIME_SCALE_DEFAULT);
 
 /// The speeds of the declared bounds of `frame.time_scale`, converted as a value is: a speed
-/// is compared to them, so that a bound is never refused for the rounding of its conversion
-/// (amendment 11 point 51 (g)).
+/// is compared to them, so that a bound is never refused for the rounding of its conversion.
 const TIME_SCALE_SPEEDS: (SimSpeed, SimSpeed) = (
     declared_speed(*FrameTimeSettings::TIME_SCALE_RANGE.start()),
     declared_speed(*FrameTimeSettings::TIME_SCALE_RANGE.end()),
@@ -100,7 +99,7 @@ pub struct FrameSettings {
     pub max_step_ticks: Option<u32>,
     /// `frame.lockstep.substeps`; `None`: `auto`.
     pub lockstep_substeps: Option<u32>,
-    /// `frame.settings.mailbox_slots` (amendment 7, point 12).
+    /// `frame.settings.mailbox_slots`.
     pub settings_mailbox_slots: usize,
     /// `frame.clock.external_timeout_periods`.
     pub external_timeout_periods: u32,
@@ -109,10 +108,10 @@ pub struct FrameSettings {
     pub phase_master: NameKey,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
-    /// `frame.wait.precision_window` (amendment 8, point 8): the wakes over which the
+    /// `frame.wait.precision_window`: the wakes over which the
     /// precision of the wait is measured, the window a host gives the waiter it builds.
     pub wait_precision_window: usize,
-    /// `frame.wait.helper_slice_ms` (amendment 9, point 15): under Windows and Xbox, the
+    /// `frame.wait.helper_slice_ms`: under Windows and Xbox, the
     /// longest sleep of a helper of the wait, the stop read between two.
     pub wait_helper_slice_ms: u32,
 }
@@ -307,8 +306,7 @@ impl FrameSettings {
     /// have refused; `setting.invalid_combination`, naming both settings, when
     /// `frame.tracks.initial` is above `frame.tracks.limit`.
     pub fn read(sets: &FrameConductorSettings) -> Result<Self, FrameError> {
-        // The values converted are checked as written, before their conversion (amendment 11
-        // point 51 (g)): every value within the bounds converts.
+        // The values converted are checked as written, before their conversion: every value within the bounds converts.
         let scale = sets.time.time_scale;
         let scales = FrameTimeSettings::TIME_SCALE_RANGE;
         within(FrameTimeSettings::TIME_SCALE, scale, &scales)?;
@@ -362,7 +360,7 @@ impl FrameSettings {
     }
 
     /// Whether every value is within the bounds its setting declares: what a conductor made
-    /// without a registry checks first (`reglages.md` amendment 19 point 14).
+    /// without a registry checks first.
     ///
     /// # Errors
     ///
@@ -479,7 +477,7 @@ impl FrameSettings {
     }
 
     /// The settings of the clock every track reads when its own copies say nothing: the nine
-    /// values of `frame.*` of scope `track` the conductor holds (amendment 12 point 64).
+    /// values of `frame.*` of scope `track` the conductor holds.
     pub fn track_clock(&self) -> TrackClockSettings {
         TrackClockSettings {
             time_scale: self.time_scale,
@@ -495,7 +493,7 @@ impl FrameSettings {
     }
 }
 
-/// The nine settings of the clock of one track, of scope `track` (amendment 12 point 64): read
+/// The nine settings of the clock of one track, of scope `track`: read
 /// in the copies of its world when a version changes one of their five sets, the values every
 /// track reads (`FrameSettings::track_clock`) where its world holds no copy.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -563,7 +561,7 @@ impl TrackClockSettings {
     /// What the clock of a track at `rate` in the mode `mode` reads, with `output`, the rate of
     /// the phase master, for the `auto` rule of the steps per image in lockstep. In lockstep,
     /// the steps of an image are published together: `max_pending_ticks` is raised to the steps
-    /// per image when it is lower (`frame.md` amendment 4, point 6).
+    /// per image when it is lower.
     pub fn clock_settings(
         &self,
         mode: ClockMode,
@@ -633,7 +631,7 @@ mod tests {
     }
 
     /// `frame.sim.backlog_lots` sets the lag a track tolerates: three lots of the steps of a
-    /// lot, where the default gives its own count of lots (amendment 11 point 40).
+    /// lot, where the default gives its own count of lots.
     #[test]
     fn backlog_lots_sets_the_lag_tolerated() {
         let settings = FrameSettings {
@@ -698,7 +696,7 @@ mod tests {
 
     /// Each setting converted for the conductor is read at both of its bounds: a bound is
     /// checked as written, before its conversion, and the lowest time scale used to be refused
-    /// once rounded to a speed (amendment 11 point 51 (g)).
+    /// once rounded to a speed.
     #[test]
     fn converted_settings_hold_at_both_bounds() {
         let read = |sets: &FrameConductorSettings, what: &str| {

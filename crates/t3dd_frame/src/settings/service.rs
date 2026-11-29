@@ -1,6 +1,5 @@
 //! The settings the service point and the step read, and their readers
-//! (`docs/design/frame.md` §9, amendment 12 point 66, amendment 13
-//! points 75 and 93 (c)): the weight of the quota of the families and the budget of each
+//! (`docs/design/frame.md` §9): the weight of the quota of the families and the budget of each
 //! family, read by node 1 when their copies change; the caps of the swap of the game code, read
 //! by the node of the hook at each swap; the budget of a lot of service, read by node S1 of the
 //! main track's lot. None asks to compile again nor to restart.

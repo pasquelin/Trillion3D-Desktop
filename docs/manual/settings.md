@@ -58,7 +58,7 @@ the change otherwise. The refusals of a fact of the device that changes, or of a
 are notes of the change that applied them. A line that holds for every world but breaks the
 check in one of them leaves for all, and the refusal names that world. The notes of a change
 are written to the journal, one line each, under the domain `setting`, with the code of the
-refusal first.
+note first.
 
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.
