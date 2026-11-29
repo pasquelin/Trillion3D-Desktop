@@ -7,6 +7,10 @@
 mod machine;
 
 #[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these open steps at its next one and play none by hand"
+)]
 mod track;
 
 #[path = "l6c_world/support.rs"]

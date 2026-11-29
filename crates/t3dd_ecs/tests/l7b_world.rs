@@ -12,6 +12,10 @@
 mod machine;
 
 #[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these open steps at its next one and play none by hand"
+)]
 mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1080,7 +1084,7 @@ fn in_a_node(world: &mut World) -> Result<(), EcsError> {
             start: t3dd_ecs::change::WorldVersion(10),
             end: t3dd_ecs::change::WorldVersion(14),
         },
-        track::next(world),
+        crate::track::next(world),
     )?;
     world.enter_node(t3dd_ecs::change::WorldVersion(12))
 }

@@ -10,29 +10,26 @@
 )]
 mod machine;
 
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these play its steps by hand"
+)]
+mod track;
+
 use t3dd_base::{Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
-    Component, EcsError, GraphSlot, GraphSystems, ReflectedValues, Resource, ResourceSet, StepTime,
+    Component, EcsError, GraphSlot, GraphSystems, ReflectedValues, Resource, ResourceSet,
     TestWorld, TypeRegistry, WakeAt, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
+use crate::track::{RATE, at, on, track_step};
+
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-/// The rate of the tracks of these tests.
-const RATE: Rate = Rate::whole(120);
-
-/// The step `tick` of a track of `RATE` born at step 0.
-fn at(tick: u64) -> StepTime {
-    StepTime {
-        tick: TickIndex(tick),
-        anchor: RateAnchor::at_birth(RATE),
-        variable_step: false,
-    }
-}
 
 /// The versions of a step of `nodes` nodes after the boundary of `world`.
 fn next_step(world: &World, nodes: u64) -> VersionRange {
@@ -41,15 +38,6 @@ fn next_step(world: &World, nodes: u64) -> VersionRange {
         start: WorldVersion(start),
         end: WorldVersion(start + nodes),
     }
-}
-
-/// The step `time` of the track of `world`: opened at that time and closed, no node in it. The
-/// systems run alone after it read that step.
-fn track_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
-    let step = next_step(world, 1);
-    world.open_step(step, time)?;
-    world.written_in(step, &NodeSet::with_capacity(0));
-    Ok(())
 }
 
 /// The step the nearest deadline of the graph of the tests is at.
@@ -255,11 +243,7 @@ fn open_step_allocates_nothing() -> Outcome {
             };
             anchor = anchor.moved_to(TickIndex(tick), rate);
         }
-        let time = StepTime {
-            tick: TickIndex(tick),
-            anchor,
-            variable_step: false,
-        };
+        let time = on(anchor, tick);
         let step = next_step(&world, 1);
         let mut opened = Ok(());
         let allocations = allocation_counter::measure(|| {

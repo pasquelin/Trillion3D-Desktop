@@ -1,9 +1,9 @@
 //! The step of a world is the step of its track (docs/design/ecs.md §3.6): a deadline counts
 //! the steps of the track, those it skipped while it slept included, and a duration of
 //! simulated time falls on the first step that starts at or after its instant, the same instant
-//! at every rate and under a variable step. The track is played by hand: each of its steps is opened with its time and
-//! closed, then the systems run alone at that step, kept from one step to the next as a graph
-//! keeps them (`TestWorld`).
+//! at every rate and under a variable step. The track is played by hand (`track::track_step`):
+//! each of its steps is opened with its time and closed, then the systems run alone at that
+//! step, kept from one step to the next as a graph keeps them (`TestWorld`).
 
 #[path = "common/machine.rs"]
 #[expect(
@@ -12,12 +12,20 @@
 )]
 mod machine;
 
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these play its steps by hand"
+)]
+mod track;
+
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, World, system};
+use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, system};
+
+use crate::track::{RATE, at, on, track_step};
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -27,35 +35,10 @@ fn test_world() -> Result<TestWorld, EcsError> {
     TestWorld::new(&[], &[], &machine::rules())
 }
 
-/// The step `time` of the track of `world`: opened at that time and closed, no node in it. The
-/// systems run alone after it read that step.
-fn track_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
-    world.open_step(step, time)?;
-    world.written_in(step, &NodeSet::with_capacity(0));
-    Ok(())
-}
-
-/// The step of a track of `anchor`.
-fn at(anchor: RateAnchor, tick: u64) -> StepTime {
-    StepTime {
-        tick: TickIndex(tick),
-        anchor,
-        variable_step: false,
-    }
-}
-
 /// Locks `records`, kept by a test that failed or not.
 fn locked<T>(records: &Mutex<T>) -> MutexGuard<'_, T> {
     records.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// The rate of the track of the test of the steps skipped.
-const SLEEP_RATE: Rate = Rate::whole(120);
 
 /// The last step the track plays before it sleeps.
 const SLEPT_FROM: u64 = 5;
@@ -104,10 +87,9 @@ fn skipped_over(mut wake: WakeAt<'_>) {
 #[test]
 fn wake_at_counts_track_ticks() -> Outcome {
     let mut world = test_world()?;
-    let anchor = RateAnchor::at_birth(SLEEP_RATE);
     let ticks = (0..=SLEPT_FROM).chain(WOKEN_AT..=WOKEN_AT + PAST_WAKE + 1);
     for tick in ticks {
-        track_step(&mut world, at(anchor, tick))?;
+        track_step(&mut world, at(tick))?;
         world.run(&CALLED_BACK)?;
         world.run(&SKIPPED_OVER)?;
         // Each runs at step 0, then only at its deadline.
@@ -164,7 +146,7 @@ fn after_duration_of_n_steps_equals_after_n() -> Outcome {
     let mut steps_world = test_world()?;
     let mut duration_world = test_world()?;
     for rate in rates {
-        let anchor = RateAnchor::at_birth(SLEEP_RATE).moved_to(TickIndex(MOVED_TO), rate);
+        let anchor = RateAnchor::at_birth(RATE).moved_to(TickIndex(MOVED_TO), rate);
         for from in FROM_ANCHOR {
             let tick = anchor.tick.0 + from;
             let start = tick_start(anchor, TickIndex(tick)).0;
@@ -172,9 +154,9 @@ fn after_duration_of_n_steps_equals_after_n() -> Outcome {
                 let span = tick_start(anchor, TickIndex(tick + n)).0 - start;
                 ASKED_STEPS.store(n, Ordering::Relaxed);
                 ASKED_NS.store(span, Ordering::Relaxed);
-                track_step(&mut steps_world, at(anchor, tick))?;
+                track_step(&mut steps_world, on(anchor, tick))?;
                 steps_world.run(&BY_STEPS)?;
-                track_step(&mut duration_world, at(anchor, tick))?;
+                track_step(&mut duration_world, on(anchor, tick))?;
                 duration_world.run(&BY_DURATION)?;
                 let expected = Some(TickIndex(tick + n));
                 assert_eq!(steps_world.next_deadline(GraphSlot::TESTS), expected);
@@ -218,7 +200,7 @@ fn after_duration_is_the_same_instant_at_every_rate() -> Outcome {
         // From the step that starts at 1 s, for one second of steps.
         let first = u64::from(hz);
         for tick in first..=2 * first {
-            track_step(&mut world, at(anchor, tick))?;
+            track_step(&mut world, on(anchor, tick))?;
             world.run(&IN_HALF_A_SECOND)?;
         }
         let ran: Vec<u64> = locked(&HALF_RUNS)
