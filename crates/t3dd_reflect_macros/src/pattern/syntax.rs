@@ -2,6 +2,8 @@
 //! the documentation of `t3dd_reflect::TextPattern`. A pattern outside the subset is refused
 //! here, or one too big once its repetitions are unrolled.
 
+use std::num::IntErrorKind;
+
 use super::PatternError;
 
 /// Fixed (structure): the most instructions a loop or an alternative of a program spans: a
@@ -117,14 +119,49 @@ fn offset(from: usize, to: usize) -> Result<i16, PatternError> {
     i16::try_from(to - from).map_err(|_| PatternError::Span)
 }
 
-/// The compiler: a descent over the syntax.
+/// A group open while the pattern is read, or the pattern itself: where its alternatives start
+/// in the program, and the branch being read after a `|`, if any: the jump that ends the
+/// branches before it, and where it starts.
+struct Open {
+    start: usize,
+    branch: Option<(usize, usize)>,
+}
+
+/// A count of a repetition, as written: digits, however many.
+#[derive(Clone, Copy)]
+struct Count<'p> {
+    digits: &'p str,
+}
+
+impl Count<'_> {
+    /// Its value, held at `usize::MAX` past it: a count that large meets the refusal of any
+    /// count too large, the room of the program, and an empty block repeated stays empty.
+    fn value(self) -> Result<usize, PatternError> {
+        match self.digits.parse() {
+            Ok(value) => Ok(value),
+            Err(error) if *error.kind() == IntErrorKind::PosOverflow => Ok(usize::MAX),
+            Err(_) => Err(PatternError::Unsupported),
+        }
+    }
+
+    /// Whether it is less than `other`, however long their digits.
+    fn is_less_than(self, other: Self) -> bool {
+        let (this, other) = (
+            self.digits.trim_start_matches('0'),
+            other.digits.trim_start_matches('0'),
+        );
+        (this.len(), this) < (other.len(), other)
+    }
+}
+
+/// The compiler: the syntax read in one pass, without recursion.
 struct Compiler<'p> {
     pattern: &'p str,
     at: usize,
     program: Program,
 }
 
-impl Compiler<'_> {
+impl<'p> Compiler<'p> {
     fn peek(&self) -> Option<char> {
         self.pattern[self.at..].chars().next()
     }
@@ -143,33 +180,85 @@ impl Compiler<'_> {
         found
     }
 
-    fn alternatives(&mut self) -> Result<(), PatternError> {
-        let start = self.program.insts.len();
-        self.sequence()?;
-        while self.eat('|') {
-            // Split before everything so far: the first branch or this one.
-            self.program.insert(start, Inst::Split(1, 0))?;
-            let jump = self.program.insts.len();
-            self.program.push(Inst::Jump(0))?;
-            let second = self.program.insts.len();
-            self.sequence()?;
+    /// Reads the whole pattern, one element at a time and without recursion: the groups open
+    /// are kept in a list, so that a pattern nested however deep is compiled or refused like
+    /// any other.
+    fn read(&mut self) -> Result<(), PatternError> {
+        let mut enclosing: Vec<Open> = Vec::new();
+        let mut current = Open {
+            start: 0,
+            branch: None,
+        };
+        loop {
+            match self.peek() {
+                None => {
+                    self.end_branch(&current)?;
+                    // A group never closed.
+                    return if enclosing.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(PatternError::Unsupported)
+                    };
+                }
+                Some('|') => {
+                    self.end_branch(&current)?;
+                    self.next();
+                    current.branch = Some(self.begin_branch(current.start)?);
+                }
+                Some(')') => {
+                    self.end_branch(&current)?;
+                    // A `)` that closes no group.
+                    let Some(outer) = enclosing.pop() else {
+                        return Err(PatternError::Unsupported);
+                    };
+                    self.next();
+                    let group = std::mem::replace(&mut current, outer);
+                    self.repetition(group.start, true)?;
+                }
+                Some(c) => {
+                    let start = self.program.insts.len();
+                    self.next();
+                    if c == '(' {
+                        if self.eat('?') && !self.eat(':') {
+                            return Err(PatternError::Unsupported);
+                        }
+                        let group = Open {
+                            start,
+                            branch: None,
+                        };
+                        enclosing.push(std::mem::replace(&mut current, group));
+                    } else {
+                        let repeatable = self.atom(c)?;
+                        self.repetition(start, repeatable)?;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Begins the branch after a `|` of the alternatives that start at `start`: a split before
+    /// everything so far, the first branch or this one. Where the jump that ends the branches
+    /// before lies, and where this one starts.
+    fn begin_branch(&mut self, start: usize) -> Result<(usize, usize), PatternError> {
+        self.program.insert(start, Inst::Split(1, 0))?;
+        let jump = self.program.insts.len();
+        self.program.push(Inst::Jump(0))?;
+        Ok((jump, self.program.insts.len()))
+    }
+
+    /// Ends the branch of `open` being read, if it follows a `|`: its split and the jump
+    /// before it take their targets.
+    fn end_branch(&mut self, open: &Open) -> Result<(), PatternError> {
+        if let Some((jump, second)) = open.branch {
             let end = self.program.insts.len();
-            self.program.insts[start] = Inst::Split(1, offset(start, second)?);
+            self.program.insts[open.start] = Inst::Split(1, offset(open.start, second)?);
             self.program.insts[jump] = Inst::Jump(offset(jump, end)?);
         }
         Ok(())
     }
 
-    fn sequence(&mut self) -> Result<(), PatternError> {
-        while !matches!(self.peek(), None | Some('|' | ')')) {
-            self.repetition()?;
-        }
-        Ok(())
-    }
-
-    fn repetition(&mut self) -> Result<(), PatternError> {
-        let start = self.program.insts.len();
-        let repeatable = self.atom()?;
+    /// The repetition that may follow the element compiled from `start`, `repeatable` or not.
+    fn repetition(&mut self, start: usize, repeatable: bool) -> Result<(), PatternError> {
         let (least, most) = match self.peek() {
             Some('*') => {
                 self.next();
@@ -197,30 +286,33 @@ impl Compiler<'_> {
     /// Reads `{n}`, `{n,}` or `{n,m}`.
     fn counted(&mut self) -> Result<(usize, Option<usize>), PatternError> {
         self.next();
-        let least = self.number()?;
+        let least = self.count()?;
         let most = if self.eat(',') {
             if self.peek() == Some('}') {
                 None
             } else {
-                Some(self.number()?)
+                Some(self.count()?)
             }
         } else {
             Some(least)
         };
-        if !self.eat('}') || most.is_some_and(|most| most < least) {
+        if !self.eat('}') || most.is_some_and(|most| most.is_less_than(least)) {
             return Err(PatternError::Unsupported);
         }
-        Ok((least, most))
+        Ok((least.value()?, most.map(Count::value).transpose()?))
     }
 
-    fn number(&mut self) -> Result<usize, PatternError> {
+    /// The digits of a count, at least one.
+    fn count(&mut self) -> Result<Count<'p>, PatternError> {
         let start = self.at;
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.at += 1;
         }
-        self.pattern[start..self.at]
-            .parse()
-            .map_err(|_| PatternError::Unsupported)
+        let digits = &self.pattern[start..self.at];
+        if digits.is_empty() {
+            return Err(PatternError::Unsupported);
+        }
+        Ok(Count { digits })
     }
 
     /// Repeats the block from `start` to the end, `least` to `most` times.
@@ -262,21 +354,10 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// Compiles one atom; whether a repetition may follow it.
-    fn atom(&mut self) -> Result<bool, PatternError> {
-        let Some(c) = self.next() else {
-            return Err(PatternError::Unsupported);
-        };
+    /// Compiles the atom `c`, read, which neither opens a group nor ends one or a branch;
+    /// whether a repetition may follow it.
+    fn atom(&mut self, c: char) -> Result<bool, PatternError> {
         match c {
-            '(' => {
-                if self.eat('?') && !self.eat(':') {
-                    return Err(PatternError::Unsupported);
-                }
-                self.alternatives()?;
-                if !self.eat(')') {
-                    return Err(PatternError::Unsupported);
-                }
-            }
             '[' => self.class()?,
             '.' => self.program.push(Inst::Any)?,
             '^' => {
@@ -296,7 +377,7 @@ impl Compiler<'_> {
                 self.program.push(inst)?;
             }
             // Out of place, or alone where the strict mode refuses them.
-            '*' | '+' | '?' | '{' | '}' | ']' | ')' | '|' => {
+            '*' | '+' | '?' | '{' | '}' | ']' => {
                 return Err(PatternError::Unsupported);
             }
             other => self.program.push(Inst::Char(other))?,
@@ -404,10 +485,7 @@ pub(crate) fn compile(pattern: &str, capacity: usize) -> Result<Program, Pattern
             capacity,
         },
     };
-    compiler.alternatives()?;
-    if compiler.at != pattern.len() {
-        return Err(PatternError::Unsupported);
-    }
+    compiler.read()?;
     compiler.program.push(Inst::Match)?;
     Ok(compiler.program)
 }

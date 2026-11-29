@@ -360,6 +360,63 @@ fn unsupported_patterns_are_refused() {
     }
 }
 
+/// Groups nested far deeper than the stack of the compiler would hold, were each read by a
+/// call of its own.
+const DEEP_NESTING: usize = 100_000;
+
+/// The tables of `pattern` at the capacity of this build, as values one can compare.
+fn table_values(pattern: &str) -> Result<(Vec<u8>, Vec<u16>, u16, u16), PatternError> {
+    compiled(pattern, PATTERN_PROGRAM_CAPACITY).map(|tables| {
+        (
+            tables.classes.to_vec(),
+            tables.next,
+            tables.start,
+            tables.stride,
+        )
+    })
+}
+
+#[test]
+fn a_pattern_nested_deep_or_counted_past_any_number_meets_the_ordinary_refusals() {
+    // A group adds no instruction: nested however deep, it is read without recursion, the
+    // same pattern as its content alone, or refused as any other pattern is, at its text.
+    let opened = "(".repeat(DEEP_NESTING);
+    let nested = format!("{opened}a{}", ")".repeat(DEEP_NESTING));
+    assert!(table_values(&nested).is_ok_and(|nested| table_values("a") == Ok(nested)));
+    let unclosed = format!("{opened}a");
+    assert_eq!(
+        table_values(&unclosed).err(),
+        Some(PatternError::Unsupported)
+    );
+    let literal = syn::LitStr::new(&unclosed, proc_macro2::Span::call_site());
+    let refused = pattern_expression(&quote::quote!(::t3dd_reflect), &literal, "this pattern")
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.starts_with("this pattern is outside the subset")),
+        "{refused:?}"
+    );
+    // A count past any number a `usize` holds: refused for the room of its program, as any
+    // count too large is; an empty block repeated stays empty; counts out of order stay
+    // outside the subset, however long.
+    let past_any = format!("{}0", usize::MAX);
+    for refused in [format!("a{{{past_any}}}"), format!("a{{0,{past_any}}}")] {
+        assert_eq!(
+            table_values(&refused).err(),
+            Some(PatternError::Program),
+            "{refused}"
+        );
+    }
+    assert!(table_values(&format!("x(?:){{{past_any}}}")).is_ok());
+    let out_of_order = format!("a{{{past_any}1,{past_any}}}");
+    assert_eq!(
+        table_values(&out_of_order).err(),
+        Some(PatternError::Unsupported)
+    );
+}
+
 #[test]
 fn a_pattern_fills_its_program_capacity() {
     // Each optional repetition a split and its character, and one instruction to end: an
