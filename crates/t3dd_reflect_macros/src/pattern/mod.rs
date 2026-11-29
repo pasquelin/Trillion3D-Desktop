@@ -75,8 +75,8 @@ fn refusal(error: PatternError, subject: &str) -> String {
         ),
         PatternError::Table => format!(
             "{subject} makes an automaton of more than {PATTERN_TABLE_ENTRIES_MOST} entries in \
-             its table while it is built, whatever the build settings: anchor it at its start \
-             with `^`, or write fewer counted repetitions"
+             its table while it is built, before it is made minimal, whatever the build \
+             settings: anchor it at its start with `^`, or write fewer counted repetitions"
         ),
     }
 }

@@ -152,10 +152,12 @@ it is too big:
   message gives the value compiled. Write fewer repetitions, or raise the setting;
 - a loop or an alternative spans more than 32 767 instructions, or its classes hold more than
   65 535 characters and ranges together, whatever the setting;
-- its table would pass 65 536 entries while it is built, whatever the setting. This comes
+- its table passes 65 536 entries while it is built, before it is made minimal, whatever the
+  setting: a pattern whose finished table would be small can still be refused. This comes
   from many counted repetitions of a choice in a pattern searched anywhere in the text:
-  `a[ab]{16}$` must remember each of the last seventeen characters it has read. Anchor the
-  pattern at its start, or write fewer repetitions.
+  `a[ab]{16}` goes through more than ten thousand states while it is built, though its
+  finished table has about twenty rows. Anchor the pattern at its start (`^a[ab]{16}` is
+  admitted), or write fewer repetitions.
 
 ## Exporting the catalog
 
