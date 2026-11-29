@@ -1,6 +1,6 @@
-//! The proofs of the compiler of patterns: the automaton gives the verdict of the search it
-//! replaces on every pattern of a corpus and every text of an alphabet up to a length, the
-//! subset and the limits are kept, and the tables have their form.
+//! The proofs of the compiler of patterns: the automaton gives the verdict of the reference
+//! search on every pattern of a corpus and every text of an alphabet up to a length, the subset
+//! and the limits are kept, each refusal says what to write, and the tables have their form.
 
 use t3dd_base::{BuildSetting, BuildSettingFault, BuildSettingRefusal};
 
@@ -23,8 +23,8 @@ fn found(tables: &Tables, text: &str) -> bool {
     )
 }
 
-/// The search the automaton replaces, kept here as its reference: every path of the program at
-/// once, one character at a time, each instruction once per position.
+/// The reference search: every path of the program at once, one character at a time, each
+/// instruction once per position.
 mod reference {
     use super::{Inst, Program, Shorthand};
 

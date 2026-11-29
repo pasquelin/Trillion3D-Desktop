@@ -12,9 +12,8 @@
 //! by `#[path]`, so that the tables it writes and the search that reads them follow the one
 //! definition below.
 //!
-//! The build setting `reflect.pattern.program_capacity` (docs/design/reglages.md §3.13,
-//! amendment 19 points 10 and 34) bounds the instructions of a pattern once its repetitions are
-//! unrolled. Only the derivation reads it, at compile time, by `t3dd_base::build_setting!`: it
+//! The build setting `reflect.pattern.program_capacity` (docs/design/reglages.md §3.13) bounds
+//! the instructions of a pattern once its repetitions are unrolled. Only the derivation reads it, at compile time, by `t3dd_base::build_setting!`: it
 //! bounds the work of compiling a pattern and the size a pattern may have; nothing at run time
 //! depends on it. A value outside its bounds, or not a whole number, stops the compilation, its
 //! bounds in the message; it is never brought back within them.
@@ -22,12 +21,14 @@
 use t3dd_base::{BuildSetting, build_setting};
 
 /// Setting default (reflect.pattern.program_capacity): the instructions a pattern holds, its
-/// repetitions unrolled (docs/design/ecs.md, amendment 5 point 6), when the variable of the
-/// build `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY` is not set.
+/// repetitions unrolled, when the variable of the build `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`
+/// is not set: room for the patterns the engine writes several times over (the longest, the
+/// decimal text of an integer of 64 bits, unrolls to 42 instructions), while the work of
+/// compiling one stays small.
 pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 
-/// Setting bound (reflect.pattern.program_capacity): the least program of a pattern
-/// (docs/design/ecs.md, amendment 25 point 10).
+/// Setting bound (reflect.pattern.program_capacity): the least program of a pattern, which still
+/// holds a pattern of dotted names (14 instructions).
 pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 16;
 
 /// Fixed (structure): the most instructions the program of a pattern can name: an instruction

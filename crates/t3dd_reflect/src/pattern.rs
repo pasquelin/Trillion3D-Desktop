@@ -1,22 +1,8 @@
 //! The patterns of texts (`#[reflect(pattern = "…")]`, `text_pattern!`), checked while a value
 //! is read.
 //!
-//! A pattern is written in the syntax of the regular expressions of JSON Schema, in their
-//! strict (unicode) mode, which the schemas of the commands carry as is, and has their
-//! meaning: it is **searched** in the text, anchored only by `^` and `$`. The reflection
-//! checks the subset below, the one the fields of the engine need; any other pattern stops the
-//! compilation of the crate that writes it:
-//!
-//! - characters, `.` (any but a line terminator), classes `[a-z_]`, `[^…]`, the
-//!   shorthands `\d`, `\w`, `\s` and their negations, inside or outside a class;
-//! - escapes of a character of the syntax (`\.`, `\(`, `\/`…; `\-` too, in a class only)
-//!   and `\n`, `\r`, `\t`, `\f`, `\v`;
-//! - groups `(…)` and `(?:…)`, alternatives `|`, anchors `^` and `$`;
-//! - repetitions `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, greedy or lazy (the same verdict).
-//!
-//! Left out: back references, look-around, word boundaries, classes of properties,
-//! escapes by code. As in the strict mode, a `]` or a `}` alone is refused, as is the
-//! escape of a letter or a sign that has no meaning.
+//! The syntax, the meaning and the subset of a pattern are in the documentation of
+//! `TextPattern`.
 //!
 //! A pattern is compiled when the crate that writes it compiles (`t3dd_reflect_macros`), into
 //! a deterministic automaton over the bytes of a text, minimal, placed in a `static`: a
@@ -33,6 +19,23 @@ use crate::pattern_tables::{
 
 /// A pattern of texts, compiled when the crate that writes it compiles: its text as written,
 /// and the tables of its automaton. Made by `text_pattern!` or by `#[reflect(pattern = "…")]`.
+///
+/// A pattern is written in the syntax of the regular expressions of JSON Schema, in their
+/// strict (unicode) mode, which the schemas of the commands carry as is, and has their
+/// meaning: it is **searched** in the text, anchored only by `^` and `$`. The reflection
+/// checks the subset below, the one the fields of the engine need; any other pattern stops the
+/// compilation of the crate that writes it:
+///
+/// - characters, `.` (any but a line terminator), classes `[a-z_]`, `[^…]`, the
+///   shorthands `\d`, `\w`, `\s` and their negations, inside or outside a class;
+/// - escapes of a character of the syntax (`\.`, `\(`, `\/`…; `\-` too, in a class only)
+///   and `\n`, `\r`, `\t`, `\f`, `\v`;
+/// - groups `(…)` and `(?:…)`, alternatives `|`, anchors `^` and `$`;
+/// - repetitions `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, greedy or lazy (the same verdict).
+///
+/// Left out: back references, look-around, word boundaries, classes of properties,
+/// escapes by code. As in the strict mode, a `]` or a `}` alone is refused, as is the
+/// escape of a letter or a sign that has no meaning.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TextPattern {
     /// The pattern, as written.

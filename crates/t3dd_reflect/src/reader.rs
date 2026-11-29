@@ -42,9 +42,9 @@
 //!
 //! A loader that reads many values lends the same `ReaderStacks` to the reader of each
 //! (`ReflectReader::reusing`): the stacks are emptied, never given back, and the copies made
-//! stay for the next values. Past the first values, a reading
-//! allocates nothing of its own: what it allocates is what the value read owns (a text
-//! longer than the one it replaces, an item more in a list).
+//! stay for the next values. Past the first values, a reading allocates nothing of its own:
+//! what it allocates is what the value read owns (a text longer than the one it replaces, an
+//! item more in a list).
 
 use core::fmt;
 use std::collections::VecDeque;
@@ -624,8 +624,9 @@ impl ReaderStacks {
         Self::default()
     }
 
-    /// Empties what one value left, its memory kept; the spare copies stay for the next values, and so do the copies the frames of a value left in
-    /// the middle held to put their value back.
+    /// Empties what one value left, its memory kept; the spare copies stay for the next values,
+    /// and so do the copies the frames of a value left in the middle held to put their value
+    /// back.
     fn clear(&mut self) {
         while let Some(frame) = self.frames.pop() {
             self.discard(frame.undo);
