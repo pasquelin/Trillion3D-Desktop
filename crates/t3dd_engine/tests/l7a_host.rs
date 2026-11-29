@@ -605,18 +605,24 @@ fn service_only_loop_sleeps_at_rest() {
         host.service_loop()
             .run_until(&|_| stop.load(Ordering::Acquire));
     });
+    // At rest: asleep, and no record of the journal left that would wake it.
+    let at_rest = || state.asleep() && !t3dd_journal::any_ring_pending();
     for _ in 0..3 {
-        wait_for("the sleep of the loop", || state.asleep());
-        let (lots, sleeps) = (state.lots(), state.sleeps());
+        wait_for("the rest of the loop", at_rest);
+        // The sleeps read before the lots, then the lots before the sleeps: a sleep counted
+        // between two readings only widens the margin.
+        let sleeps = state.sleeps();
+        let lots = state.lots();
         waker.wake();
-        wait_for("the lot of the wake, then the sleep", || {
-            state.lots() > lots && state.asleep()
+        wait_for("the lot of the wake, then the rest", || {
+            state.lots() > lots && at_rest()
         });
+        let lots = state.lots() - lots;
+        let sleeps = state.sleeps() - sleeps;
         // Each lot run at rest follows a sleep the loop woke from: it never spins.
-        assert_eq!(
-            state.lots() - lots,
-            state.sleeps() - sleeps,
-            "one lot per sleep"
+        assert!(
+            lots <= sleeps,
+            "at most one lot per sleep: {lots} lots, {sleeps} sleeps"
         );
     }
     done.store(true, Ordering::Release);
@@ -950,6 +956,11 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
     let file = project.root.join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     let host = project.launch(&["--set", &journal], &[]);
+    // Open and written before the stop.
+    t3dd_journal::journal!(warn, "engine", "a record written before the stop");
+    wait_for("a drain of the journal", || !t3dd_journal::drain().busy);
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(written.contains("before the stop"), "{written}");
     let (_code, _report) = host.serve_and_report(Box::new(|_served| Ok(())));
     // Written after the stop: the file is closed, nothing reaches it.
     t3dd_journal::journal!(warn, "engine", "a record written after the stop");
@@ -1239,6 +1250,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
         &[],
     );
     let (warning, critical) = thresholds(&host);
+    // What the rule of the warning gives at 64 GiB allowed.
+    let warning_at_most = warning;
     // Written above the warning resolved by its rule.
     let written = set(
         &mut host,
@@ -1276,12 +1289,15 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     // One written, then the fact its rule reads grows the other past it: the registry stays
     // in order.
     drop(host);
+    // The fact that gives memory back is taken at once.
     let mut host = project.launch(
         &[
             "--fact",
             "memory.allowed_bytes=1073741824",
             "--set",
             &journal,
+            "--set",
+            "setting.fact_settle_ms=0",
         ],
         &[],
     );
@@ -1299,8 +1315,17 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
             .is_ok()
     );
     host.service_loop().lot();
-    let (warning, critical) = thresholds(&host);
-    assert!(critical <= warning, "{critical} over {warning}");
+    assert_eq!(
+        host.settings().facts().get("memory.allowed_bytes"),
+        &FactValue::Unsigned(68_719_476_736),
+        "the fact is taken"
+    );
+    // The rule now puts the critical threshold past the warning written: the registry lets the
+    // written value go, the warning takes its rule, and the two stay in order.
+    let (warning, grown) = thresholds(&host);
+    assert_eq!(warning, warning_at_most);
+    assert!(grown > critical + 1, "{grown} over the warning written");
+    assert!(grown <= warning, "{grown} over {warning}");
     // The watcher never had to refuse: the registry refused first.
     t3dd_journal::journal!(warn, "engine", "the last record of the test");
     wait_for("the last record in the file of the journal", || {
@@ -1322,6 +1347,12 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
         Err(error) => t3dd_engine::error_text(&error),
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
+    for threshold in [
+        "memory.pressure.available_warning_bytes",
+        "memory.pressure.available_critical_bytes",
+    ] {
+        assert!(refused.contains(threshold), "{threshold}: {refused}");
+    }
 }
 
 /// The sets `memory.*` the registry resolves with `values` in the file of the project, 8 GiB of
@@ -1369,11 +1400,22 @@ fn memory_rules_follow_each_of_their_factors() {
         t3dd_alloc::DirectMinBytes::Bytes(bytes) => Some(bytes),
         t3dd_alloc::DirectMinBytes::Never => None,
     };
-    let (sets, page) = memory_with("\"memory.block.direct_min_pages\" = 5");
-    assert_eq!(
-        sets.block.direct_min_bytes,
-        direct((page, 5), r::DEFAULT_DIRECT_MIN_FLOOR_BYTES)
+    // Pages past the floor and past the default on the page read: a rule that forgot them
+    // would give another size.
+    let (_, page) = memory_with("");
+    let pages = u32::try_from(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
+        .unwrap_or(u32::MAX)
+        .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
+    let (sets, page) = memory_with(&format!("\"memory.block.direct_min_pages\" = {pages}"));
+    let written = direct((page, pages), r::DEFAULT_DIRECT_MIN_FLOOR_BYTES);
+    assert_ne!(
+        written,
+        direct(
+            (page, r::DEFAULT_DIRECT_MIN_PAGES),
+            r::DEFAULT_DIRECT_MIN_FLOOR_BYTES
+        )
     );
+    assert_eq!(sets.block.direct_min_bytes, written);
     let (sets, page) = memory_with("\"memory.block.direct_min_floor_bytes\" = 8388608");
     assert_eq!(
         sets.block.direct_min_bytes,

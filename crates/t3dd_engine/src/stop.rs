@@ -131,10 +131,14 @@ fn said_if_busy(drained: t3dd_journal::DrainReport, what: &str) {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::NanoDuration;
+
+    use super::{StopReport, write_pending_user_files};
     use crate::service_only::test_host::{alone, host};
 
     /// A storage that never answers a write (a folder of the network that froze, a disk that no
-    /// longer answers): the stop ends past its budget, the file not written counted.
+    /// longer answers): the stop ends past its budget, the file of the player not written
+    /// counted, its write begun and never ended.
     #[test]
     fn the_stop_ends_past_its_budget_on_a_storage_that_never_answers() {
         let _alone = alone();
@@ -147,6 +151,20 @@ mod tests {
         assert_eq!(host.settings_service().user_saves().len(), 1);
         // From now on, no operation of the storage answers.
         files.answer_later(true);
+        // The step of the stop that writes the files of the player, past its budget: the write
+        // retained is that of the file of the player, begun and not ended.
+        let mut step = StopReport::default();
+        write_pending_user_files(host.service_loop(), NanoDuration(0), &mut step);
+        assert_eq!(step.user_files_failed, 1, "{step:?}");
+        let saves = host.settings_service().user_saves();
+        assert!(
+            saves.len() == 1
+                && saves
+                    .iter()
+                    .all(|save| save.writing && save.profile.is_none()),
+            "the file of the player is still being written"
+        );
+        // The whole stop ends all the same.
         let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
         assert_eq!(report.user_files_failed, 1, "{report:?}");
         assert_eq!(report.user_files_written, 0, "{report:?}");
