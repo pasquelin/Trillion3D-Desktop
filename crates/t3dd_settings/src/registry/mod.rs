@@ -168,8 +168,8 @@ pub(crate) struct Context {
     /// The values imposed by the world that decides, sorted (a world only).
     pub(crate) imposed: Vec<(SettingKey, SettingValue)>,
     /// The values imposed before the imposition not yet judged, sorted: what comes back when
-    /// the check of a set refuses it. Kept
-    /// from `impose` to the end of the series that applies it.
+    /// the check of a set refuses it. Kept from `impose` to the end of the series that applies
+    /// it.
     pub(crate) imposed_before: Vec<(SettingKey, SettingValue)>,
     /// Whether `imposed_before` holds the imposition of before this series: its buffer stays
     /// with the world from one series to the next, never freed in the task.

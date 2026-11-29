@@ -100,7 +100,7 @@ pub struct CalibrationReport {
     pub level: LevelMeasureReport,
 }
 
-/// The state of the scheduler, for `task.status` (lot L5); read off the frame.
+/// The state of the scheduler, for `task.status`; read off the frame.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SchedulerStatus {
     /// The numbers applied.
@@ -138,9 +138,9 @@ pub struct SchedulerStatus {
     pub graph_tail_handoffs: u64,
     /// The tasks waiting in the inboxes of the attached threads, every band.
     pub inbox_waiting: usize,
-    /// The background jobs (lot L4).
+    /// The background jobs.
     pub jobs: JobStatus,
-    /// The timers (lot L4).
+    /// The timers.
     pub timers: TimerStatus,
 }
 
@@ -1351,8 +1351,8 @@ impl Scheduler {
         }
     }
 
-    /// Opens a run of a frame band: the probe waits while one is open (lot L3 opens and
-    /// closes the runs of its graphs; a conductor may open one around its own work).
+    /// Opens a run of a frame band: the probe waits while one is open (the graphs open and
+    /// close their runs; a conductor may open one around its own work).
     pub fn open_frame_run(&self) {
         self.shared.runs_open.fetch_add(1, Ordering::AcqRel);
     }

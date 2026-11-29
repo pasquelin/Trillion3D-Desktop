@@ -818,9 +818,9 @@ fn a_slow_skipping_stage_never_starves_the_master() {
     });
 }
 
-/// In lockstep, the master's image leaves no slot behind: a
-/// recording that must show every step holds its slots with long images, and still each image
-/// of the master shows the steps of its own turn, never two turns at once.
+/// In lockstep, the master's image leaves no slot behind: a recording that must show every step
+/// holds its slots with long images, and still each image of the master shows the steps of its
+/// own turn, never two turns at once.
 #[test]
 fn in_lockstep_each_image_shows_its_own_turn() {
     within(|| {
@@ -876,10 +876,9 @@ fn in_lockstep_each_image_shows_its_own_turn() {
     });
 }
 
-/// In lockstep, a track that wakes plays only in its turn:
-/// two tracks in lockstep; B falls asleep, and wakes at the cycle where A has done its turn and
-/// the image leaves. B's step waits for the next turn: each image shows one step of each
-/// track, never two of B.
+/// In lockstep, a track that wakes plays only in its turn: two tracks in lockstep; B falls asleep,
+/// and wakes at the cycle where A has done its turn and the image leaves. B's step waits for the
+/// next turn: each image shows one step of each track, never two of B.
 #[test]
 fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     within(|| {
@@ -1041,9 +1040,8 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     });
 }
 
-/// After a lot of service, the steps due go first; refused by
-/// a full queue, the track is done for the cycle: no lot of service is tried behind them, which
-/// the same queue would refuse (DEC-080).
+/// After a lot of service, the steps due go first; refused by a full queue, the track is done for
+/// the cycle: no lot of service is tried behind them, which the same queue would refuse (DEC-080).
 #[test]
 fn a_refused_lot_of_steps_tries_no_service_behind_it() {
     within(|| {

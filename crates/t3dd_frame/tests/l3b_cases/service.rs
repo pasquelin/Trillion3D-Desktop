@@ -78,8 +78,7 @@ pub(crate) fn two_tracks_with(
     systems: &[StepSystem],
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
-    let main = |rig: &Rig, template| service_graph(rig, template);
-    two_tracks_served(sets, (prepare, fanout), systems, main, other)
+    two_tracks_served(sets, (prepare, fanout), systems, service_graph, other)
 }
 
 /// `two_tracks_with`, the main graph of service the one `main` makes of the main template of the

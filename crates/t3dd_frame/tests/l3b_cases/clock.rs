@@ -12,7 +12,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{HasErrorCode, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
@@ -308,13 +308,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
         served(&mut rig, &[main], start, 0..8);
-        let substeps = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(other)
-                .map(|sim| sim.clock.lockstep_substeps())
-        };
-        assert_eq!(substeps(&rig), Some(3));
+        assert_eq!(substeps_of(&rig, other), Some(3));
         let read = rig.home_lot(other).boundary.clock_settings();
         assert_eq!(read.lockstep_substeps, Some(3), "read in its copies");
         // In lockstep, a stage added: the steps per image follow the phase master, as the
@@ -325,7 +319,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         }
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(key("side"), TestStage::new(graph, 30, start));
-        assert_eq!(substeps(&rig), Some(3));
+        assert_eq!(substeps_of(&rig, other), Some(3));
         // A track that reads `auto` follows the new phase master, whatever waits or is out.
         master_moved_with_a_reload_waiting();
         master_moved_with_steps_out();
@@ -340,6 +334,14 @@ fn substeps_of(rig: &Rig, track: TrackId) -> Option<u32> {
         .map(|sim| sim.clock.lockstep_substeps())
 }
 
+/// Adds to `rig` the stage `name`, `hz` images a second from the time of the conductor, its
+/// images seen by `images`.
+fn image_stage(rig: &mut Rig, name: NameKey, hz: u32, images: &Arc<ImageProbe>) {
+    let start = rig.conductor.time();
+    let graph = rig.install(image_graph(&rig.scheduler, images));
+    rig.add_stage(name, TestStage::new(graph, hz, start));
+}
+
 /// Puts `track` of `rig` in lockstep under a first phase master of 60 images a second: its steps
 /// of 1/120 s, `auto`, are 2 per image.
 fn in_lockstep_at_60(rig: &mut Rig, track: TrackId, images: &Arc<ImageProbe>) {
@@ -347,16 +349,8 @@ fn in_lockstep_at_60(rig: &mut Rig, track: TrackId, images: &Arc<ImageProbe>) {
     if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
         sim.clock.set_mode(ClockMode::Lockstep, start);
     }
-    let graph = rig.install(image_graph(&rig.scheduler, images));
-    rig.add_stage(key("first"), TestStage::new(graph, 60, start));
+    image_stage(rig, key("first"), 60, images);
     assert_eq!(substeps_of(rig, track), Some(2));
-}
-
-/// Adds the main output, 30 images a second: it becomes the phase master.
-fn master_at_30(rig: &mut Rig, images: &Arc<ImageProbe>) {
-    let start = rig.conductor.time();
-    let graph = rig.install(image_graph(&rig.scheduler, images));
-    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 30, start));
 }
 
 /// A track in lockstep whose reload, made under the first master, waits at home, refused by its
@@ -393,7 +387,8 @@ fn master_moved_with_a_reload_waiting() {
         rig.cycle(at);
         rig.conductor.status().clock_reloads_refused == 1 && !rig.conductor.in_flight_of(track)
     });
-    master_at_30(&mut rig, &images);
+    // The main output, 30 images a second, becomes the phase master.
+    image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
     assert_eq!(substeps_of(&rig, track), Some(4));
     // The next lot of service of the track reloads its clock under the new master.
     open.store(false, Ordering::Release);
@@ -441,7 +436,7 @@ fn master_moved_with_steps_out() {
             rig.cycle(Nanos(start.0 + step * STEP_120));
             rig.conductor.in_flight_of(track)
         });
-        master_at_30(&mut rig, &images);
+        image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
         assert_eq!(substeps_of(&rig, track), Some(2), "out: followed when back");
     }
     let at = Nanos(start.0 + step * STEP_120);
@@ -486,16 +481,16 @@ const RELOADS_WARM: u64 = 2;
 /// The reloads of the ring a test counts.
 const RELOADS_COUNTED: u64 = 6;
 
+/// The steps a reload of the ring takes at most: the lot of service of the main track that reads
+/// the value, the lot of service of the track that reserves the ring, the step that puts it in
+/// place.
+const RELOAD_STEPS: u64 = 6;
+
 #[test]
 fn ring_reloads_allocate_nothing_on_the_conductor() {
     within(|| {
         let (mut rig, main, other) = two_tracks_of(&SETS, |_| {}, None);
-        let pending = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(other)
-                .map(|sim| sim.clock.limits().max_pending_ticks)
-        };
+        let pending = |rig: &Rig| limits(rig, other).map(|limits| limits.max_pending_ticks);
         let start = rig.conductor.time();
         let mut step = 0;
         let mut counted = 0;
@@ -503,14 +498,12 @@ fn ring_reloads_allocate_nothing_on_the_conductor() {
         // is reserved by node S6, on a worker; the conductor only keeps the rings it retires.
         for round in 0..RELOADS_WARM + RELOADS_COUNTED {
             let value = if round % 2 == 0 { 6 } else { 5 };
-            let service = home_service(&mut rig);
-            let write = project_write(
-                service.registry().decl_index(),
+            write_project(
+                &mut rig,
                 "frame.pipeline.max_pending_ticks",
-                SettingValue::Unsigned(u64::from(value)),
+                u64::from(value),
                 round + 1,
             );
-            assert!(service.push(write).is_ok());
             let steps = step..step + RELOAD_STEPS;
             step += RELOAD_STEPS;
             let allocations = allocation_counter::measure(|| {
@@ -527,11 +520,6 @@ fn ring_reloads_allocate_nothing_on_the_conductor() {
         );
     });
 }
-
-/// The steps a reload of the ring takes at most: the lot of service of the main track that reads
-/// the value, the lot of service of the track that reserves the ring, the step that puts it in
-/// place.
-const RELOAD_STEPS: u64 = 6;
 
 #[test]
 fn a_reload_is_running_once_the_ring_is_in_place() {
@@ -617,21 +605,6 @@ fn rings_alike(rig: &Rig, track: TrackId, main: TrackId) {
     assert_eq!(shape(track), shape(main));
 }
 
-/// A first stage, of 60 images a second, then a second one, of 30, added to `rig` while the ring
-/// of a reload waits or is out.
-fn first_stage(rig: &mut Rig, images: &Arc<ImageProbe>) {
-    let start = rig.conductor.time();
-    let graph = rig.install(image_graph(&rig.scheduler, images));
-    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-}
-
-/// The second stage.
-fn second_stage(rig: &mut Rig, images: &Arc<ImageProbe>) {
-    let start = rig.conductor.time();
-    let graph = rig.install(image_graph(&rig.scheduler, images));
-    rig.add_stage(key("side"), TestStage::new(graph, 30, start));
-}
-
 /// The steps pending of `track` are 5: its ring is in place.
 fn five_pending(rig: &Rig, track: TrackId) -> bool {
     limits(rig, track).is_some_and(|limits| limits.max_pending_ticks == 5)
@@ -661,7 +634,7 @@ fn stage_added_while_a_ring_reload_waits() {
     // Paused: no lot of steps meets the step its lot of service leaves open.
     pause(&mut rig, track);
     let images = Arc::new(ImageProbe::default());
-    first_stage(&mut rig, &images);
+    image_stage(&mut rig, MAIN_OUTPUT, 60, &images);
     open.store(true, Ordering::Release);
     rig.ask_service(main);
     let at = rig.conductor.time();
@@ -671,7 +644,7 @@ fn stage_added_while_a_ring_reload_waits() {
         1,
         "the reload waits"
     );
-    second_stage(&mut rig, &images);
+    image_stage(&mut rig, key("side"), 30, &images);
     open.store(false, Ordering::Release);
     rig.ask_service(track);
     rig.settle(at);
@@ -693,18 +666,14 @@ fn stage_added_while_a_ring_reload_is_out() {
     );
     let first = Arc::new(ImageProbe::default());
     let second = Arc::new(ImageProbe::default());
-    first_stage(&mut rig, &first);
+    image_stage(&mut rig, MAIN_OUTPUT, 60, &first);
     let start = rig.conductor.time();
     served(&mut rig, &[main, track], start, 0..2);
     let at = Nanos(start.0 + 2 * STEP_120);
     let served_before = service_lots(&rig, track);
     {
         let _held = Lift::holding(&hold);
-        let service = home_service(&mut rig);
-        let index = service.registry().decl_index();
-        let value = SettingValue::Unsigned(5);
-        let write = project_write(index, "frame.pipeline.max_pending_ticks", value, 1);
-        assert!(service.push(write).is_ok());
+        write_project(&mut rig, "frame.pipeline.max_pending_ticks", 5, 1);
         // The lot of service of the main track reads the value that waits; the lot of service of
         // the track leaves with the reload, held before node S6 reserves its ring.
         serve_main(&mut rig, main, at);
@@ -715,7 +684,7 @@ fn stage_added_while_a_ring_reload_is_out() {
                 service_lots(&rig, track) > served_before && rig.conductor.in_flight_of(track)
             },
         );
-        second_stage(&mut rig, &second);
+        image_stage(&mut rig, key("side"), 30, &second);
     }
     // Paused, its slots come home through the images: the ring takes its place then.
     pause(&mut rig, track);
@@ -881,13 +850,12 @@ fn a_pending_clock_value_changed_reloads_the_last() {
     });
 }
 
-/// Writes `value` to `frame.sim.backlog_lots` in the `made`-th file of the project, in the
-/// settings service of `rig`, at home.
-fn write_lots(rig: &mut Rig, value: u32, made: u64) {
+/// Writes `value` to `name` in the `made`-th file of the project, in the settings service of
+/// `rig`, at home.
+fn write_project(rig: &mut Rig, name: &str, value: u64, made: u64) {
     let service = home_service(rig);
     let index = service.registry().decl_index();
-    let value = SettingValue::Unsigned(u64::from(value));
-    let entry = project_write(index, "frame.sim.backlog_lots", value, made);
+    let entry = project_write(index, name, SettingValue::Unsigned(value), made);
     assert!(service.push(entry).is_ok());
 }
 
@@ -915,7 +883,8 @@ fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
         play(&mut rig, start, 0..2);
         let at = Nanos(start.0 + 2 * STEP_120);
         // 4 waits: the lot of service of the track leaves with its reload, held.
-        write_lots(&mut rig, 4, 1);
+        let name = "frame.sim.backlog_lots";
+        write_project(&mut rig, name, 4, 1);
         let track_lots = service_lots(&rig, track);
         track_hold.store(true, Ordering::Release);
         serve_main(&mut rig, main, at);
@@ -924,7 +893,7 @@ fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
             service_lots(&rig, track) > track_lots && rig.conductor.in_flight_of(track)
         });
         // 6 is written; the lot of service of the main track that reads it leaves, held.
-        write_lots(&mut rig, 6, 2);
+        write_project(&mut rig, name, 6, 2);
         let main_lots = service_lots(&rig, main);
         main_hold.store(true, Ordering::Release);
         rig.ask_service(main);
@@ -949,7 +918,6 @@ fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
         });
         let main_lots = service_lots(&rig, main);
         rig.ask_service(main);
-        let name = "frame.sim.backlog_lots";
         let six = Some(SettingValue::Unsigned(6));
         wait_for("one more lot of the main track, or 6 in force", || {
             rig.cycle(at);

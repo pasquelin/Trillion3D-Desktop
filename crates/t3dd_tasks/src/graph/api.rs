@@ -28,7 +28,7 @@ pub struct InstallRefused {
     pub graph: BoundGraph,
 }
 
-/// What a node of a graph installed is, for `task.graph.get` (lot L5).
+/// What a node of a graph installed is, for `task.graph.get`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct NodeReading {
     /// Its rank.

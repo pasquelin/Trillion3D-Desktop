@@ -955,8 +955,7 @@ fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry, CallSou
 }
 
 /// The local source the facade keeps for the writes of the player's files, lent to
-/// `start_due_saves`: one per test, made once and kept, whose identity
-/// the service is given.
+/// `start_due_saves`: one per test, made once and kept, whose identity the service is given.
 fn saves_source() -> CallSource {
     CallSource::interface(6)
 }
