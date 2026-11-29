@@ -514,8 +514,9 @@ fn minimal_blocks(raw: &Raw) -> Vec<usize> {
         *slot += 1;
     }
     let mut partition = Partition::of(states);
-    let mut waiting = vec![true, true];
-    let mut work = vec![0, 1];
+    // Every block the partition starts with waits to split the others.
+    let mut work: Vec<usize> = (0..partition.first.len()).collect();
+    let mut waiting = vec![true; work.len()];
     let mut splitter = Vec::new();
     while let Some(block) = work.pop() {
         waiting[block] = false;
