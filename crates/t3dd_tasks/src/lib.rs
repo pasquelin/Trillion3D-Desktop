@@ -74,7 +74,7 @@ pub use job::{
 };
 pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
-pub use opener::TaskOpener;
+pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
@@ -91,6 +91,6 @@ pub use queue::Band;
 pub use sleep::{SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT};
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
-    NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
+    NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState, ThreadWatch,
 };
 pub use timer::{TimerConfig, TimerHandle, TimerReading, TimerSpec, TimerStatus};

@@ -4,16 +4,33 @@
 //! a step, where opening a lane would allocate.
 //!
 //! Each opening calls the very function `Scheduler` calls, so it refuses with the same errors.
+//! A thread or a timer may be opened for a module: the tables of the scheduler then note the
+//! module, and `close_owned` closes, after the stop of that module, what it still holds.
 //! Its cost: one clone of a reference count when it is handed out; nothing else.
 
 use std::sync::Arc;
+
+use t3dd_base::{ModuleName, NanoDuration};
 
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::lane::{Lane, LaneSpec};
 use crate::participant::{Poster, Shared, TaskError, post};
 use crate::queue::Band;
-use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread};
+use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, ThreadWatch};
 use crate::timer::{TimerHandle, TimerSpec};
+
+/// What `TaskOpener::close_owned` did for a module: the timers it disarmed, the threads it
+/// asked to stop because nobody had, and a watch of each thread that was asked before and
+/// still runs.
+#[derive(Debug, Default)]
+pub struct OwnedReport {
+    /// The timers of the module still armed, disarmed.
+    pub timers_disarmed: u32,
+    /// The threads of the module still running that nobody had asked to stop, asked now.
+    pub threads_asked: u32,
+    /// The threads of the module asked to stop before, still running.
+    pub still_running: Vec<ThreadWatch>,
+}
 
 /// Opens, off the frame, what a background work keeps (`Scheduler::task_opener`): it holds the
 /// shared state of the scheduler, never the scheduler itself, so it never keeps the workers
@@ -51,6 +68,21 @@ impl TaskOpener {
         crate::threads::spawn_dedicated(&self.shared, spec, body)
     }
 
+    /// Starts a dedicated thread for the module `module`, as `spawn_dedicated`: the list of the
+    /// threads notes the module, which `close_owned` reads.
+    ///
+    /// # Errors
+    ///
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    pub fn spawn_dedicated_for(
+        &self,
+        module: ModuleName,
+        spec: DedicatedSpec,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        crate::threads::spawn_dedicated_for(&self.shared, Some(module), spec, body)
+    }
+
     /// Posts a task of fixed payload from a thread that does not participate, as
     /// `Scheduler::spawn_fixed`: on the global shelf of its band, refused when full.
     ///
@@ -86,6 +118,29 @@ impl TaskOpener {
     /// that runs ends. Whether it was armed.
     pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
         crate::timer::disarm_timer(&self.shared, timer, None)
+    }
+
+    /// Changes the period of a timer, from its next due on, as `Scheduler::retime_timer`.
+    /// Whether it is armed; a period of zero is refused.
+    pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
+        crate::timer::retime_timer(&self.shared, timer, period, None)
+    }
+
+    /// Closes what the module `module` still holds, after its stop: every timer of its name
+    /// still armed is disarmed; every thread opened for it still running and never asked to
+    /// stop is asked; a watch of every thread asked before and still running goes to
+    /// `report`, which this call adds to. It never waits for a thread. Off the frame: one walk
+    /// of the timers (atomic reads) and one of the threads, under the lock of their list.
+    pub fn close_owned(&self, module: ModuleName, report: &mut OwnedReport) {
+        report.timers_disarmed = report
+            .timers_disarmed
+            .saturating_add(crate::timer::close_owned_timers(&self.shared, module));
+        crate::threads::close_owned_threads(
+            &self.shared,
+            module,
+            &mut report.threads_asked,
+            &mut report.still_running,
+        );
     }
 }
 
