@@ -1436,6 +1436,41 @@ mod tests {
         }
     }
 
+    /// `metal3_command_buffers_retain_what_they_name` (amendment 6, line 1): under Metal 3, the
+    /// command buffer of a batch and the one of the waits of its submission hold what they name
+    /// until they complete. Under Metal 4, "skipped", by its name: its command buffers retain
+    /// nothing, by the API.
+    #[test]
+    fn metal3_command_buffers_retain_what_they_name() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
+        let device = &opened.device;
+        let (first, second) = (device.queue(0).must(), device.queue(1).must());
+        let mut pool_a = device.create_pool(first).must();
+        let mut pool_b = device.create_pool(second).must();
+        let earlier = send(
+            device,
+            device.open_batch(&mut pool_b, BatchKind::Frame).must(),
+            &[],
+        );
+        let wait = NativeWait {
+            queue: second,
+            value: earlier.value,
+        };
+        let waiting = send(
+            device,
+            device.open_batch(&mut pool_a, BatchKind::Frame).must(),
+            &[wait],
+        );
+        assert_eq!(waiting.spent.metal3_retains(), Some((true, Some(true))));
+        wait_done(&opened, first, waiting.value);
+        pool_a.recycle(waiting.spent).must();
+        pool_b.recycle(earlier.spent).must();
+        settle(&mut opened);
+    }
+
     /// `clear_then_copy_is_ordered_by_its_cut` (F16j, P139): in one batch, a pass clears a
     /// target, a cut orders the render pass before the copy, and the copy reads the target back:
     /// the bytes are the cleared ones, and the boundary wrote both sides of the cut, one barrier
@@ -2781,7 +2816,7 @@ mod tests {
                     assert!(kept_at_close() > kept_before, "{api:?}");
                     if let Some(held) = held {
                         held.setSignaledValue(1);
-                        // The command buffer of Metal 3 does not retain the event it waits on,
+                        // Nothing written says a queue of Metal 4 retains the event it waits on,
                         // and the device that would await it is gone: the event is kept.
                         let _kept = objc2::rc::Retained::into_raw(held);
                     }
@@ -2827,8 +2862,8 @@ mod tests {
                 }
                 if let Some(held) = &held {
                     held.setSignaledValue(1);
-                    // The event lives until the GPU is done with the wait on it: the command
-                    // buffer of Metal 3 does not retain it.
+                    // The event lives until the GPU is done with the wait on it: nothing written
+                    // says a queue of Metal 4 retains it.
                     wait_done(&opened, queue, value);
                 }
             }

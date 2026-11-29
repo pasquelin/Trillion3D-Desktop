@@ -252,9 +252,7 @@ impl BatchParts {
             }
             Parts::Metal3 { queue, buffer, .. } => {
                 // Given to be released later: the pool of the call (P181).
-                let made = queue
-                    .commandBufferWithUnretainedReferences()
-                    .ok_or(BridgeError::NativeRefused)?;
+                let made = queue.commandBuffer().ok_or(BridgeError::NativeRefused)?;
                 *buffer = made;
             }
         }
@@ -268,9 +266,10 @@ impl BatchParts {
     /// until their value. Each wait was checked against this device's queues. The caller holds
     /// the queue's token.
     ///
-    /// The event a wait or a signal names lives until the end of that wait or signal (P184): that
-    /// a command buffer of Metal 3 made without references, a command buffer of Metal 4 or a queue
-    /// of Metal 4 retains it is not written, so the rule holds on both paths. Every event awaited
+    /// The event a wait or a signal names lives until the end of that wait or signal (P184): a
+    /// command buffer of Metal 3 is made with retained references, and holds what it names until it
+    /// completes; that a command buffer of Metal 4 or a queue of Metal 4 retains it is not
+    /// written, so the rule does not lean on either, and holds on both paths. Every event awaited
     /// here, and every event a batch signals, is a queue's, owned by the device, which gives it
     /// back only after the one wait of its destruction, and keeps it otherwise (F3); a batch let go
     /// in flight lets no event go; no event comes from the caller.
@@ -301,9 +300,7 @@ impl BatchParts {
             }
             Parts::Metal3 { queue, .. } => {
                 // Given to be released later: the pool of the call (P181).
-                let made = queue
-                    .commandBufferWithUnretainedReferences()
-                    .ok_or(BridgeError::NativeRefused)?;
+                let made = queue.commandBuffer().ok_or(BridgeError::NativeRefused)?;
                 for wait in waits.iter().filter(|wait| !dropped(wait)) {
                     if let Some(other) = events.event(wait.queue) {
                         made.encodeWaitForEvent_value(ProtocolObject::from_ref(other), wait.value);
@@ -539,6 +536,22 @@ pub struct SpentBatch {
 
 #[cfg(test)]
 impl SpentBatch {
+    /// Under Metal 3, whether the command buffer of the batch and, if any, the one of its waits
+    /// retain what they name (`retainedReferences`); `None` under Metal 4.
+    pub(crate) fn metal3_retains(&self) -> Option<(bool, Option<bool>)> {
+        match &self.parts.native.parts {
+            Parts::Metal4 { .. } => None,
+            Parts::Metal3 {
+                buffer,
+                wait_buffer,
+                ..
+            } => Some((
+                buffer.retainedReferences(),
+                wait_buffer.as_ref().map(|waits| waits.retainedReferences()),
+            )),
+        }
+    }
+
     /// Weak references to the command buffer and, under Metal 4, the allocator of the batch, for
     /// the tests that watch their life.
     pub(crate) fn watch(&self) -> Vec<objc2::rc::Weak<objc2::runtime::AnyObject>> {
@@ -1039,8 +1052,8 @@ impl NativeBatch {
 
     /// Makes the batch wait, on the GPU, for the value 1 of a new event that the test signals
     /// from the processor (`setSignaledValue`): until then, the batch is in flight and not done,
-    /// whatever the load of the machine. The test keeps the event until the GPU is done: the
-    /// command buffer of Metal 3 does not retain it.
+    /// whatever the load of the machine. The test keeps the event until the GPU is done: nothing
+    /// written says a queue of Metal 4 retains it.
     #[cfg(test)]
     pub(crate) fn hold_on_gpu(
         &self,
@@ -1569,9 +1582,7 @@ impl BridgeDevice {
                 Parts::Metal3 {
                     wait_buffer: None,
                     fence: Retained::clone(fence),
-                    buffer: queue
-                        .commandBufferWithUnretainedReferences()
-                        .ok_or(BridgeError::NativeRefused)?,
+                    buffer: queue.commandBuffer().ok_or(BridgeError::NativeRefused)?,
                     queue: Retained::clone(queue),
                     attachment: clearing(attachment),
                     pass,
