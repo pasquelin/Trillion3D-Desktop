@@ -137,6 +137,9 @@ const FAMILIES: [(MTLGPUFamily, AppleFamily); 4] = [
     (MTLGPUFamily::Apple7, AppleFamily::Apple7),
 ];
 
+// The lowest family the table names is the floor: a family it finds is never below it.
+const _: () = assert!(FAMILIES[FAMILIES.len() - 1].1 as u8 == APPLE_FAMILY_FLOOR as u8);
+
 /// The family of an Apple GPU, the newest it supports, from the floor up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AppleFamily {
@@ -217,8 +220,7 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) ->
     let family = FAMILIES
         .iter()
         .find(|(native, _)| device.supportsFamily(*native))
-        .map(|(_, family)| *family)
-        .filter(|family| *family >= APPLE_FAMILY_FLOOR);
+        .map(|(_, family)| *family);
     let floor = match family {
         None => FloorVerdict::Below {
             missing: "gpu.family.apple7",
@@ -1007,11 +1009,11 @@ impl Drop for BridgeDevice {
 
 impl TimelineValues for BridgeDevice {
     fn submitted(&self, queue: NativeQueue) -> u64 {
-        self.timelines.submitted(queue)
+        Self::submitted(self, queue)
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
-        self.events.completed(queue)
+        Self::completed(self, queue)
     }
 }
 
@@ -1019,7 +1021,8 @@ impl TimelineValues for BridgeDevice {
 /// the identities are exactly the 2³² values a tag can hold.
 const FIRST_DEVICE_ID: u64 = 0;
 
-/// The highest identity a device may take: past it, two devices would share a tag.
+/// Fixed (format): the highest identity a device may take, the largest value of a tag: past it,
+/// two devices would share a tag.
 const LAST_DEVICE_ID: u64 = u32::MAX as u64;
 
 /// The next identity to give. Its only use is uniqueness: every change is one read-modify-write
@@ -1747,10 +1750,15 @@ mod tests {
     /// nothing, by the API.
     #[test]
     fn metal3_command_buffers_retain_what_they_name() {
-        let Some(mut opened) = metal3() else {
+        let Some(adapter) = adapter() else {
             return;
         };
-        eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
+        if adapter.metal4 {
+            eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
+        } else {
+            eprintln!("skipped: Metal4: the adapter does not take this path");
+        }
+        let mut opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
         let device = &opened.device;
         let (first, second) = (device.queue(0).must(), device.queue(1).must());
         let mut pool_a = device.create_pool(first).must();
