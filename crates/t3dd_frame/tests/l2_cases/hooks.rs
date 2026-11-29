@@ -244,13 +244,19 @@ fn run_end_hook_called_on_worker_before_deposit() {
         // A lot of steps that fails inside a step: the conductor's own hook leaves the step on
         // the worker, so the world comes back out of it.
         let failing = graph_of(&rig.scheduler, "test.failing_in_a_step", |_, input| {
-            let world = &mut lot(input).world;
+            let lot = lot(input);
+            let time = t3dd_ecs::StepTime {
+                tick: lot.plan.first,
+                anchor: lot.plan.anchor,
+                variable_step: lot.plan.variable_ns.is_some(),
+            };
+            let world = &mut lot.world;
             let start = world.version().0 + 1;
             let step = t3dd_ecs::change::VersionRange {
                 start: t3dd_ecs::change::WorldVersion(start),
                 end: t3dd_ecs::change::WorldVersion(start + 1),
             };
-            if world.open_step(step).is_err() {
+            if world.open_step(step, time).is_err() {
                 return Ok(ExclusiveOutcome::Finish);
             }
             STEP_OPENED.store(true, Ordering::Release);

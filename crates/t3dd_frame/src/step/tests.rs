@@ -535,7 +535,12 @@ fn written_set_holds_only_system_ranks() -> Outcome {
                 start: WorldVersion(start),
                 end: WorldVersion(start + u64::from(count)),
             };
-            world.open_step(step)?;
+            let time = t3dd_ecs::StepTime {
+                tick: TickIndex(0),
+                anchor: RateAnchor::at_birth(Rate::whole(120)),
+                variable_step: false,
+            };
+            world.open_step(step, time)?;
             if let Some(rank) = writer {
                 // The version of the node of rank r: the boundary's, before the step, plus r.
                 world.enter_node(WorldVersion(start - 1 + u64::from(rank.0)))?;
