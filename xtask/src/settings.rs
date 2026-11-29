@@ -76,16 +76,17 @@ pub struct HardcodedSettings {
 
     /// The paths of the code the check reads, relative to the root of the repository, `*`
     /// standing for any text within one part: by default the code of the crates of the engine,
-    /// of the tooling (`xtask`, the conformity check) and of the machine side of the benches;
-    /// the tests have their own data.
+    /// of the tooling (`xtask`, every program of `tools/`) and of the machine side of the
+    /// benches; the tests have their own data. The example of `examples/` and the sources of
+    /// the benches themselves are not read by default.
     #[reflect(length(1..=256), path)]
     #[setting(default = SettingList::of(&[
                   String::from("crates/*/src"),
                   String::from("xtask/src"),
-                  String::from("tools/conformity/src"),
+                  String::from("tools/*/src"),
                   String::from("bench/shared/src"),
               ]), machine = none,
-              origin = "reasoning: rule n°4 holds for the engine, the tooling and the benches; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md, amendment 16, point 4)",
+              origin = "reasoning: rule n°4 holds for the engine, the tooling and the machine side of the benches, a program added under tools/ read with no change; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md §15.4)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
@@ -840,7 +841,7 @@ mod tests {
             [
                 "crates/*/src",
                 "xtask/src",
-                "tools/conformity/src",
+                "tools/*/src",
                 "bench/shared/src"
             ]
         );

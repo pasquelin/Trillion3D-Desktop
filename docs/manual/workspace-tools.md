@@ -16,7 +16,7 @@ of the workspace in one go.
 | `dev.target.check` | compile crates for the phone and web targets |
 | `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
-| `dev.hardcoded.check` | check that the code of the engine holds no value of behaviour written as a literal |
+| `dev.hardcoded.check` | check that the code of the engine, of the tooling and of the machine side of the benches holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
 | `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
 | `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
@@ -112,7 +112,7 @@ format = "t3dd.settings.v1"
 | Setting | What it says | Default | Bounds | Sources |
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
-| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/conformity/src","bench/shared/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src","xtask/src","tools/*/src","bench/shared/src"]` | `1` to `256` items | project, session |
 | `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
@@ -938,9 +938,11 @@ cargo xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_base/src"],
 No value of behaviour is written as a bare number in the code of the engine, of the tooling or
 of the benches: a value is a setting, or a constant with a name and a reason. The check reads
 every file of Rust under the paths of `dev.hardcoded.paths` (by default the code of the crates
-of the engine, of `xtask`, of the conformity check and of the machine side of the benches,
-`bench/shared`, as the table of the settings of the tooling says; `*` stands for any text within one part of a path), in
-parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
+of the engine, of `xtask`, of every program of `tools/` and of the machine side of the benches,
+`bench/shared`, as the table of the settings of the tooling says; `*` stands for any text within
+one part of a path). By default it does not read the example of `examples/` nor the sources of
+the benches themselves, under `bench/` but `bench/shared`: give their paths to check them. It
+reads the files in parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
 never more than the files; set it to `1` while a bench holds the machine, or give the argument
 `threads`), and refuses every numeric literal in the position of an expression, but:
 
