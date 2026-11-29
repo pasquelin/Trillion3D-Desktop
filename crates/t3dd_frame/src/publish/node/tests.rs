@@ -526,12 +526,18 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
         version: world.version().0 + 1,
     };
     assert!(t3dd_tasks::FrameTask::plan(&node, &input).blocks > 0);
-    // In the graph: steps where nothing moves publish no lane.
+    // In the graph: steps where nothing moves publish no lane, and their node 9 plans nothing:
+    // no round begun, no version planned, no setting read.
     let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
     let _ = bench.step(|_| Ok(()))?;
+    let planned = |feed: &PublishFeed| feed.planned.load(core::sync::atomic::Ordering::Relaxed);
+    let (at_rest, generation) = (planned(&bench.feed), bench.feed.generation());
     for _ in 0..4 {
         let seen = bench.step(|_| Ok(()))?;
         assert_eq!(seen, Seen::default());
+        assert_eq!(planned(&bench.feed), at_rest, "a round planned");
+        assert_eq!(bench.feed.generation(), generation);
+        assert_eq!(bench.feed.output.cases(), 0);
     }
     Ok(())
 }
