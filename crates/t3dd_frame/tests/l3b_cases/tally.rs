@@ -2,9 +2,8 @@
 //! by the tests of the crate itself, which take this file by its path. A tally of digits in the
 //! world, a command that appends one (played at node 1, sent by a system or called by a
 //! surface), the same as a game action and as a global command (played at node S2 of the main
-//! track), a read of the tally (played at node 2), a system that
-//! sends two digits at each
-//! step, the two sets of the settings of the boundary and their reader. The module that takes
+//! track), a read of the tally (played at node 2), the systems that send digits at each step,
+//! the two sets of the settings of the boundary and their reader. The module that takes
 //! this file names, for it, the reader of the crate (`BoundarySettingsReader`), its nominal
 //! step (`SimStep`) and the commands of the tests (`commands`), each by its own path.
 
@@ -30,6 +29,13 @@ use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep};
 pub struct Tally {
     /// The digits, the first one highest.
     pub digits: u64,
+}
+
+impl Tally {
+    /// Appends `digit`, wrapping around past the digits a tally holds.
+    pub fn append(&mut self, digit: u32) {
+        self.digits = self.digits.wrapping_mul(10).wrapping_add(u64::from(digit));
+    }
 }
 
 /// Fixed (format): the description of the tally as a resource.
@@ -83,12 +89,7 @@ pub mod calls {
         _result: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        with_resource_mut::<Tally, _>(ctx.world()?, |tally| {
-            tally.digits = tally
-                .digits
-                .wrapping_mul(10)
-                .wrapping_add(u64::from(args.digit));
-        })?;
+        with_resource_mut::<Tally, _>(ctx.world()?, |tally| tally.append(args.digit))?;
         Ok(Applied::Done)
     }
 
@@ -125,12 +126,7 @@ pub mod calls {
     #[command(name = "tally.action.run", play = input, alloc_free,
               example(args = r#"{"digit": 1}"#))]
     pub fn play_digit(args: &DigitArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
-        with_resource_mut::<Tally, _>(ctx.world(), |tally| {
-            tally.digits = tally
-                .digits
-                .wrapping_mul(10)
-                .wrapping_add(u64::from(args.digit));
-        })?;
+        with_resource_mut::<Tally, _>(ctx.world(), |tally| tally.append(args.digit))?;
         Ok(NoResult::default())
     }
 

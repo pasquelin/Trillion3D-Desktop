@@ -337,25 +337,34 @@ fn solve(quota: StepQuota<'_>) {
 
 /// The families of the tests: one step in four, and two sub-steps.
 fn test_families() -> Outcome<Families> {
+    families_with(None)
+}
+
+/// The families of the tests, the passes of the family of sub-steps read by `solve_passes`.
+fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
     let mut families = Families::new();
-    families.declare(SystemFamily {
-        name: NameKey::new("frame_test_crowd")?,
-        cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("frame_test"),
-            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+    for (name, cadence, passes) in [
+        (
+            "frame_test_crowd",
+            FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
+            None,
         ),
-        passes: None,
-    })?;
-    families.declare(SystemFamily {
-        name: NameKey::new("frame_test_solve")?,
-        cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("frame_test"),
-            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+        (
+            "frame_test_solve",
+            FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
+            solve_passes,
         ),
-        passes: None,
-    })?;
+    ] {
+        families.declare(SystemFamily {
+            name: NameKey::new(name)?,
+            cadence,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("frame_test"),
+                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
+            passes,
+        })?;
+    }
     Ok(families)
 }
 
@@ -866,7 +875,10 @@ fn family_budget_follows_its_setting() -> Outcome {
     let track = TrackId::from_raw(0);
     // No copy: the default the module declared with its family.
     family_step(&mut world, &reads, 0)?;
-    assert_eq!(crowd_budget(&world), Some(100));
+    assert_eq!(
+        crowd_budget(&world),
+        Some(crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE)
+    );
     // The copies placed: the default the module gives its key.
     let mut versions = Versions::of(family_registry()?);
     versions.born(&mut world, track)?;
@@ -896,28 +908,10 @@ fn counted_passes(_copy: &dyn t3dd_settings::SettingSetValue) -> Option<u32> {
 
 #[test]
 fn family_settings_read_again_only_when_copies_change() -> Outcome {
-    let mut families = Families::new();
-    families.declare(SystemFamily {
-        name: NameKey::new("frame_test_crowd")?,
-        cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("frame_test"),
-            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-        ),
-        passes: None,
-    })?;
-    families.declare(SystemFamily {
-        name: NameKey::new("frame_test_solve")?,
-        cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("frame_test"),
-            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-        ),
-        passes: Some(FamilyPasses {
-            set: tally::TallyPlaySettings::DECL,
-            read: counted_passes,
-        }),
-    })?;
+    let families = families_with(Some(FamilyPasses {
+        set: tally::TallyPlaySettings::DECL,
+        read: counted_passes,
+    }))?;
     let (mut world, reads) = family_world(&families)?;
     let track = TrackId::from_raw(0);
     let mut versions = Versions::of(family_registry()?);

@@ -9,12 +9,11 @@
 //! systems, in one order of ranks, in a lot without a step too, then, only in a lot that opens
 //! the step, the game actions dated for it, and the reads of the step ranged for node 2; the
 //! version of settings due at this step is applied to the world (step 1c) and its buffer goes
-//! to the list
-//! of returns, and the settings of the clock of the track are read again when that version
-//! moved one of their sets. Then, unless the lot has no step left — a pause, or a lot that only applies
-//! settings — it opens the step one version past the boundary (step (f)) and writes the clock of
-//! the step. A lot with no step ends here, the world out of a step: the calls of the surfaces
-//! and the edits of the scene are played in a pause too.
+//! to the list of returns, and the settings of the clock of the track are read again when that
+//! version moved one of their sets. Then, unless the lot has no step left — a pause, or a lot
+//! that only applies settings — it opens the step one version past the boundary (step (f)) and
+//! writes the clock of the step. A lot with no step ends here, the world out of a step: the
+//! calls of the surfaces and the edits of the scene are played in a pause too.
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{ResourceKey, World, WorldId};

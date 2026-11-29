@@ -135,9 +135,7 @@ impl TrackBoundary {
             open.applied = true;
         }
     }
-}
 
-impl TrackBoundary {
     /// A boundary not opened: no table, no history, no hook; the settings of the clock of the
     /// track `clock`. No allocation.
     pub(crate) fn new(clock: TrackClockSettings) -> Self {
@@ -197,8 +195,9 @@ impl TrackBoundary {
     /// registry the graph of steps bound to the world plays (`StepTemplate::with_commands`):
     /// the budget and the bounds read in its copies by the reader of that graph, the table
     /// opened with those bounds (`Registry::open_track`), and the table of its reads, made from
-    /// that table, placed in the world with their deadline. Off the frame, the world out of a step. A table
-    /// opened again replaces the one before, whose calls left answer that the track closed.
+    /// that table, placed in the world with their deadline. Off the frame, the world out of a
+    /// step. A table opened again replaces the one before, whose calls left answer that the
+    /// track closed.
     ///
     /// # Errors
     ///
@@ -389,9 +388,7 @@ impl TrackBoundary {
             },
         ))
     }
-}
 
-impl TrackBoundary {
     /// Node 1, after step (b): the deadline of the reads written for node 2
     /// (`BoundaryReport::reads_deadline`) when step (b) ranged reads, or when reads a deadline
     /// before left in the table still wait. A step without reads writes nothing: one test of a

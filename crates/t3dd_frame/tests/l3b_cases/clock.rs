@@ -15,7 +15,7 @@ use std::sync::Arc;
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_frame::clock::SimSpeed;
-use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, TrackClockSettings};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
 use t3dd_frame::settings::{
@@ -28,7 +28,7 @@ use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, Ta
 
 use super::commands::project_write;
 use super::journal::lines_with;
-use super::service::{two_tracks_of, two_tracks_with};
+use super::service::{pause, play, served, service_lots, two_tracks_of, two_tracks_with};
 use super::trial::{SECOND, TestSettings, add_served_track, core, service_graph};
 use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
@@ -72,20 +72,6 @@ fn speed(rig: &Rig, track: TrackId) -> Option<f64> {
         .map(|sim| sim.clock.real_anchor().speed.as_f64())
 }
 
-/// The lots of service `track` launched.
-fn service_lots(rig: &Rig, track: TrackId) -> u64 {
-    rig.conductor
-        .track_lots(track)
-        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
-}
-
-/// Plays the steps `from..to` of the tracks, each at its instant from `start`.
-fn play(rig: &mut Rig, start: Nanos, steps: core::ops::Range<u64>) {
-    for step in steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
-    }
-}
-
 #[test]
 fn track_reads_its_own_clock_settings() {
     within(|| {
@@ -113,7 +99,7 @@ fn next_boundary_clock_settings_apply_at_lot_return() {
         let (mut rig, mut settings, one, _) = two_tracks();
         let start = rig.conductor.time();
         play(&mut rig, start, 0..2);
-        let served = service_lots(&rig, one);
+        let lots = service_lots(&rig, one);
         settings.write(
             &mut rig,
             one,
@@ -124,7 +110,7 @@ fn next_boundary_clock_settings_apply_at_lot_return() {
         // without a lot of service.
         play(&mut rig, start, 2..3);
         assert_eq!(speed(&rig, one), Some(0.5));
-        assert_eq!(service_lots(&rig, one), served);
+        assert_eq!(service_lots(&rig, one), lots);
         assert!(!rig.home_lot(one).wants_service);
     });
 }
@@ -176,15 +162,6 @@ fn written(name: &str, value: SettingValue, project: bool) -> (Rig, TrackId, Tra
     )
 }
 
-/// Plays `rounds` steps from step `from` of `start`, the main track asking for its lot of
-/// service at each.
-fn served(rig: &mut Rig, main: TrackId, start: Nanos, steps: core::ops::Range<u64>) {
-    for step in steps {
-        rig.ask_service(main);
-        rig.settle(Nanos(start.0 + step * STEP_120));
-    }
-}
-
 /// The running value of `name` for `track`, as the settings service of the main track says.
 fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
     let service = rig
@@ -229,7 +206,7 @@ fn clock_settings_take_effect_as_declared() {
         for (name, value, project) in cases {
             let (mut rig, main, other) = written(name, value.clone(), project);
             let start = rig.conductor.time();
-            served(&mut rig, main, start, 0..4);
+            served(&mut rig, &[main], start, 0..4);
             let clock = rig.home_lot(other).boundary.clock_settings();
             let taken = match name {
                 "frame.time_scale" => speed(&rig, other) == value.as_float(),
@@ -279,7 +256,7 @@ fn clock_settings_take_effect_as_declared() {
             let (mut rig, main, other) = written(name, SettingValue::Unsigned(value), true);
             let before = service_lots(&rig, other);
             let start = rig.conductor.time();
-            served(&mut rig, main, start, 0..8);
+            served(&mut rig, &[main], start, 0..8);
             let sim = rig.conductor.tracks().get(other);
             let wanted_limits = wanted.catchup_limits(rate);
             assert_eq!(
@@ -322,7 +299,7 @@ fn slot_settings_wait_for_the_ring_reload() {
         // The lot of service of the main track reads the value that waits; the lot of service
         // of the track that follows reserves the ring at node S6; the ring takes its place once
         // the slots of the one before are home, and the steps pending with it.
-        served(&mut rig, main, start, 0..6);
+        served(&mut rig, &[main], start, 0..6);
         assert_ne!(before, Some(5));
         assert_eq!(pending(&rig, other), Some(5));
         assert!(service_lots(&rig, other) > served_before);
@@ -350,10 +327,7 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
         let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         play(&mut rig, start, 0..3);
         // The track pauses, a slot of its ring published; the next image takes it and is held.
-        let now = rig.conductor.time();
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
-            let _ = sim.pause(now);
-        }
+        pause(&mut rig, other);
         let held = Lift::holding(&images.hold);
         let at = Nanos(start.0 + 3 * STEP_120);
         // The lot of service of the main track reads the value that waits; the lot of service
@@ -440,25 +414,22 @@ fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
 fn a_refused_reload_waits_for_the_next_lot_of_service() {
     within(|| {
         let name = "frame.sim.max_backlog_ticks";
-        let wanted = 30;
+        let wanted: u32 = 30;
         let open = Arc::new(AtomicBool::new(false));
         let (mut rig, main, track) = two_tracks_with(
             &SETS,
             |service| {
                 let index = service.registry().decl_index();
-                let entry = project_write(index, name, SettingValue::Unsigned(wanted), 1);
+                let value = SettingValue::Unsigned(u64::from(wanted));
+                let entry = project_write(index, name, value, 1);
                 assert!(service.push(entry).is_ok());
             },
             None,
             &[core(&SECOND)],
             |rig| service_opening_a_step(rig, &open),
         );
-        let wanted = u32::try_from(wanted).unwrap_or(u32::MAX);
         // Paused: no lot of steps meets the step its lot of service leaves open.
-        let now = rig.conductor.time();
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = sim.pause(now);
-        }
+        pause(&mut rig, track);
         let limits = |rig: &Rig| {
             rig.conductor
                 .tracks()

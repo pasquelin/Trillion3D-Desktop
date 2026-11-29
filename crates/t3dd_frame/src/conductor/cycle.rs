@@ -2211,16 +2211,7 @@ impl FrameConductor {
                 load,
             );
         }
-        if !self.reloaded.is_empty() {
-            self.reloaded_due();
-        }
-    }
-
-    /// A ring or a clock said reloaded waits for node S1 of the main track: its next lot of
-    /// service is due now.
-    fn reloaded_due(&mut self) {
-        let now = self.last_now;
-        self.service_due = Some(self.service_due.map_or(now, |due| due.min(now)));
+        reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
     }
 
     /// Installs the graph of steps node S6 bound for `track` in its slot, emptied or not for a
@@ -2355,9 +2346,7 @@ impl FrameConductor {
             }
         }
         self.clock_fresh = fresh;
-        if !self.reloaded.is_empty() {
-            self.reloaded_due();
-        }
+        reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
     }
 
     /// A track node S2 made, added at its place, paused, with its graphs installed; a refusal
@@ -2975,10 +2964,7 @@ impl FrameConductor {
         // no allocation.
         if take_raised_ring(sim, entry) {
             say_reloaded(track, entry, &mut self.reloaded);
-            if !self.reloaded.is_empty() {
-                // Said to node S1 of the main track: its next lot of service is due now.
-                self.service_due = Some(self.service_due.map_or(now, |due| due.min(now)));
-            }
+            reloaded_due(&self.reloaded, &mut self.service_due, now);
         }
         let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
         let mut calls = false;
@@ -3583,6 +3569,14 @@ fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
     true
+}
+
+/// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
+/// its next lot of service (`due`) is due at `now`.
+fn reloaded_due(reloaded: &[SettingsEntry], due: &mut Option<Nanos>, now: Nanos) {
+    if !reloaded.is_empty() {
+        *due = Some(due.map_or(now, |due| due.min(now)));
+    }
 }
 
 /// The values of the settings of the clock of `track` that waited, now running: the clock's

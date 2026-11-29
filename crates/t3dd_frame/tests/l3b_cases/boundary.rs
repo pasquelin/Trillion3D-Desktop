@@ -11,11 +11,11 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
-    BoundaryBudget, BoundaryHook, CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket,
-    ChangeRoute, CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits,
-    PlayStamp, PlayerChange, PlayerTable, Registry, Status,
+    BoundaryBudget, BoundaryHook, CallOrigin, CallRequest, CallSource, CallTicket, ChangeRoute,
+    CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
+    PlayerChange, PlayerTable, Registry, Status,
 };
 use t3dd_ecs::{Component, EcsRules, ReflectedValues, World};
 use t3dd_frame::conductor::{FrameSettings, LotKind};
@@ -26,7 +26,7 @@ use t3dd_frame::step::{
 use t3dd_frame::track::TrackState;
 use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
-use super::global::served_tally_rig;
+use super::global::{calls_source, served_tally_rig};
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, Tally, TallyBoundarySettings,
     TallyPlaySettings, Total, read_boundary, tally_commands, tally_registry,
@@ -85,7 +85,7 @@ impl Bench {
         Self {
             rig,
             registry: Arc::new(tally_commands()),
-            source: CallSource::interface(9),
+            source: calls_source(),
             now,
         }
     }
@@ -163,10 +163,7 @@ impl Bench {
 
     /// The tally of the world of `track`, at home.
     fn tally(&mut self, track: TrackId) -> u64 {
-        match self.rig.home_lot(track).world.resource::<Tally>() {
-            Ok(tally) => tally.digits,
-            Err(error) => panic!("the tally: {error}"),
-        }
+        tally_of(&mut self.rig, track)
     }
 
     /// The answer to `invocation`, among those the boundary gave back.
@@ -197,21 +194,37 @@ impl Bench {
             Err(error) => panic!("the deadline of the reads: {error}"),
         }
     }
+}
 
-    /// The calls the boundary of `track` recorded, in their order.
-    fn recorded(&self, track: TrackId) -> Vec<CallRecordEntry> {
-        self.registry.calls_page(track, 0, usize::MAX).calls
+/// The tally of the world of `track`, at home.
+pub(crate) fn tally_of(rig: &mut Rig, track: TrackId) -> u64 {
+    match rig.home_lot(track).world.resource::<Tally>() {
+        Ok(tally) => tally.digits,
+        Err(error) => panic!("the tally: {error}"),
     }
 }
 
 /// The digits appended in order, as one number.
 fn digits(list: &[u32]) -> u64 {
-    list.iter()
-        .fold(0, |tally, &digit| tally * 10 + u64::from(digit))
+    let mut tally = Tally::default();
+    for &digit in list {
+        tally.append(digit);
+    }
+    tally.digits
 }
 
 /// What a boundary played: the step, the rank, the origin and the command of each call.
 type Played = Vec<(u64, u32, u8, u32)>;
+
+/// The calls the boundary of `track` recorded in `registry`, in their order.
+fn played(registry: &Registry, track: TrackId) -> Played {
+    registry
+        .calls_page(track, 0, usize::MAX)
+        .calls
+        .iter()
+        .map(|call| (call.tick, call.rank, call.origin, call.command))
+        .collect()
+}
 
 /// The rows of the world of the test of the order: many blocks for the system that sends by
 /// blocks, shared among the workers.
@@ -230,12 +243,7 @@ fn order_on(workers: u32) -> (u64, Played) {
     bench.step();
     bench.call(track, "tally.digit.add", r#"{"digit": 4}"#);
     bench.step();
-    let played = bench
-        .recorded(track)
-        .iter()
-        .map(|call| (call.tick, call.rank, call.origin, call.command))
-        .collect();
-    (bench.tally(track), played)
+    (bench.tally(track), played(&bench.registry, track))
 }
 
 #[test]
@@ -352,10 +360,7 @@ fn play_limits_follow_track_settings() {
 static READS: AtomicU32 = AtomicU32::new(0);
 
 /// `read_boundary`, counted.
-fn counted_read(
-    world: &World,
-    rate: t3dd_base::Rate,
-) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits) {
+fn counted_read(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
     READS.fetch_add(1, Ordering::Relaxed);
     read_boundary(world, rate)
 }
@@ -461,7 +466,7 @@ fn track_without_commands_skips_the_boundary() {
         assert!(!bench.rig.home_lot(track).boundary.is_open());
         assert_eq!(bench.rig.conductor.track_steps(track), Some(5));
         assert_eq!(bench.tally(track), 0);
-        assert!(bench.recorded(track).is_empty());
+        assert!(played(&bench.registry, track).is_empty());
     });
 }
 
@@ -609,7 +614,7 @@ const SPENT_PERMILLE: u32 = 1;
 
 /// `read_boundary`, but a budget of `SPENT_PERMILLE` is a thousandth of a step of one
 /// nanosecond: nothing, the deadline of the reads is the instant the boundary began.
-fn read_spent(world: &World, rate: t3dd_base::Rate) -> (BoundaryBudget, PlayLimits) {
+fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
     let (budget, limits) = read_boundary(world, rate);
     if budget.budget_permille != SPENT_PERMILLE {
         return (budget, limits);
@@ -683,7 +688,7 @@ fn step_without_reads_touches_no_deadline() {
 /// A world of the tally with player 0, whose actions the calls of the tests stamp.
 fn played_world() -> World {
     let mut world = tally_world();
-    let (_, limits) = read_boundary(&world, t3dd_base::Rate::whole(120));
+    let (_, limits) = read_boundary(&world, Rate::whole(120));
     let mut players = PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));
     assert!(players.add(true).is_some());
     if let Err(error) = world.insert_resource(players) {
@@ -778,7 +783,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> (u64, Played) {
     if let Some(calls) = hooked {
         rig.home_lot(main).boundary.hook = Some(Box::new(CountingHook(Arc::clone(calls))));
     }
-    let mut source = CallSource::interface(9);
+    let mut source = calls_source();
     let start = rig.conductor.time();
     for round in 0..HOOK_ROUNDS {
         let args = format!(r#"{{"digit": {}}}"#, round % 10);
@@ -804,17 +809,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> (u64, Played) {
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
     }
-    let tally = match rig.home_lot(main).world.resource::<Tally>() {
-        Ok(tally) => tally.digits,
-        Err(error) => panic!("the tally: {error}"),
-    };
-    let played = registry
-        .calls_page(main, 0, usize::MAX)
-        .calls
-        .iter()
-        .map(|call| (call.tick, call.rank, call.origin, call.command))
-        .collect();
-    (tally, played)
+    (tally_of(&mut rig, main), played(&registry, main))
 }
 
 #[test]

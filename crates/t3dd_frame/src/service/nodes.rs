@@ -301,7 +301,8 @@ fn lot_budget(world: &World, step_ns: u64) -> NanoDuration {
             fraction = read;
         }
     });
-    NanoDuration(step_ns / fraction.max(1))
+    // The copy holds a value within the bounds of the setting: never zero.
+    NanoDuration(step_ns.checked_div(fraction).unwrap_or(step_ns))
 }
 
 /// What node S2 lends the global commands, as resources: the settings service, then the world

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, LotKind};
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_frame::step::StepSystem;
@@ -31,7 +31,6 @@ use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     INNER_LIMIT, Rig, STEP_120, ServiceScript, locked, main_graph, main_service, wait_for, within,
 };
-use t3dd_frame::conductor::LotKind;
 
 /// What the fan-out of the tests was told: the track, the version, the step.
 static TOLD: Mutex<Vec<(TrackId, u64, TickIndex)>> = Mutex::new(Vec::new());
@@ -110,6 +109,44 @@ pub(crate) fn serve_settings(
     rig.conductor.set_settings_service(given);
 }
 
+/// Plays the steps `steps` of the tracks, each at its instant from `start`.
+pub(crate) fn play(rig: &mut Rig, start: Nanos, steps: core::ops::Range<u64>) {
+    for step in steps {
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+/// Plays the steps `steps` of the tracks, each at its instant from `start`, each of `tracks`
+/// asking for its lot of service before each step.
+pub(crate) fn served(
+    rig: &mut Rig,
+    tracks: &[TrackId],
+    start: Nanos,
+    steps: core::ops::Range<u64>,
+) {
+    for step in steps {
+        for &track in tracks {
+            rig.ask_service(track);
+        }
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+/// The lots of service `track` launched.
+pub(crate) fn service_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
+}
+
+/// Pauses `track` at the time of the conductor.
+pub(crate) fn pause(rig: &mut Rig, track: TrackId) {
+    let now = rig.conductor.time();
+    if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+        let _ = sim.pause(now);
+    }
+}
+
 #[test]
 fn fanout_gets_the_dated_step() {
     within(|| {
@@ -123,9 +160,7 @@ fn fanout_gets_the_dated_step() {
         );
         let start = rig.conductor.time();
         // Three steps played first: the buffer of the other track is dated at its step 3.
-        for step in 0..3 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
-        }
+        play(&mut rig, start, 0..3);
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + 2 * STEP_120));
         let told = locked(&TOLD).clone();
@@ -246,10 +281,7 @@ fn setting_due_opens_the_pass_on_time() {
         );
         // Paused, the tracks play no step: the main track is home at every cycle.
         for track in [main, other] {
-            let now = rig.conductor.time();
-            if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-                let _ = sim.pause(now);
-            }
+            pause(&mut rig, track);
         }
         serve_now(&mut rig, main);
         // A fact that gives cores back settles: its lot of service leaves when it is posed.
@@ -286,30 +318,13 @@ fn setting_due_opens_the_pass_on_time() {
     });
 }
 
-/// Plays `rounds` rounds from step `from` of `start`: at each, both tracks ask for their lot
-/// of service, then the steps due play.
-fn served_rounds(rig: &mut Rig, tracks: [TrackId; 2], start: Nanos, from: u64, rounds: u64) {
-    for step in from..from + rounds {
-        for track in tracks {
-            rig.ask_service(track);
-        }
-        rig.settle(Nanos(start.0 + step * STEP_120));
-    }
-}
-
 #[test]
 fn service_lot_without_graphs_allocates_nothing() {
     within(|| {
         let (mut rig, main, other) = two_tracks(|_| {}, None);
         let start = rig.conductor.time();
-        served_rounds(&mut rig, [main, other], start, 0, 8);
-        let lots = |rig: &Rig| {
-            [main, other].map(|track| {
-                rig.conductor
-                    .track_lots(track)
-                    .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
-            })
-        };
+        served(&mut rig, &[main, other], start, 0..8);
+        let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
         let before = lots(&rig);
         // Lots of service with no graph, no birth, nothing of the facade: the conductor
         // launches and takes them back without one allocation. Only the thread of the
@@ -317,7 +332,7 @@ fn service_lot_without_graphs_allocates_nothing() {
         // counted by the test of the crate `service_at_rest_allocates_nothing`, which plays the
         // graph of service on the counted thread.
         let counted = allocation_counter::measure(|| {
-            served_rounds(&mut rig, [main, other], start, 8, 64);
+            served(&mut rig, &[main, other], start, 8..72);
         });
         assert_eq!(counted.count_total, 0);
         let after = lots(&rig);
@@ -363,9 +378,7 @@ fn service_respects_budget() {
         rig.ask_service(main);
         rig.settle(start);
         assert_eq!(budget(&mut rig), Some(STEP_120 / 4));
-        for step in 1..4 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
-        }
+        play(&mut rig, start, 1..4);
         // The next lot reads the value of the track: an eighth.
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + 4 * STEP_120));
@@ -404,29 +417,15 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         rig.ask_service(main);
         rig.settle(start);
         assert_eq!(read(&mut rig), Some((1, STEP_120 / 4)));
-        for step in 1..4 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
-        }
+        play(&mut rig, start, 1..4);
         // Read again once, after that version; then never while nothing changes.
-        for step in 4..10 {
-            rig.ask_service(main);
-            rig.settle(Nanos(start.0 + step * STEP_120));
-        }
+        served(&mut rig, &[main], start, 4..10);
         assert_eq!(read(&mut rig), Some((2, STEP_120 / 8)));
         // A change made during a pause: the lot of no step that applies it marks the budget,
         // and the next lot of service reads it again.
         let played = rig.conductor.track_steps(main);
-        let now = rig.conductor.time();
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(main) {
-            let _ = sim.pause(now);
-        }
-        if let Some(service) = rig
-            .conductor
-            .main_service_load()
-            .and_then(|load| load.settings.as_deref_mut())
-        {
-            write(service, 16, 2);
-        }
+        pause(&mut rig, main);
+        write(home_service(&mut rig), 16, 2);
         let at = Nanos(start.0 + 10 * STEP_120);
         rig.ask_service(main);
         rig.settle(at);
@@ -448,15 +447,15 @@ fn service_does_not_stop_other_tracks() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_graph(main_service(&rig.scheduler, &script));
-        let (served, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
+        let (held, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
         let (other, _) = add_track(&mut rig, "l3b.playing", &[core(&THIRD)], false);
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service of the first track that does not end while it is held.
         script.hold.store(true, Ordering::Release);
-        rig.ask_service(served);
+        rig.ask_service(held);
         let _ = rig.cycle(Nanos(start.0 + STEP_120));
-        assert!(rig.conductor.in_flight_of(served));
+        assert!(rig.conductor.in_flight_of(held));
         let before = rig.conductor.track_steps(other).unwrap_or(0);
         let mut step = 2;
         // The other track plays its steps meanwhile.
@@ -465,10 +464,10 @@ fn service_does_not_stop_other_tracks() {
             step += 1;
             rig.conductor.track_steps(other).unwrap_or(0) > before + 2
         });
-        assert!(rig.conductor.in_flight_of(served));
+        assert!(rig.conductor.in_flight_of(held));
         script.hold.store(false, Ordering::Release);
         rig.settle(Nanos(start.0 + step * STEP_120));
-        assert!(!rig.conductor.in_flight_of(served));
+        assert!(!rig.conductor.in_flight_of(held));
     });
 }
 
@@ -481,14 +480,8 @@ fn propagation_costs_reach_each_world_once() {
         wait_for("the calibrated wake", || {
             rig.scheduler.wake_cost().is_some()
         });
-        let service_lots = |rig: &Rig| {
-            [main, other].map(|track| {
-                rig.conductor
-                    .track_lots(track)
-                    .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
-            })
-        };
-        let before = service_lots(&rig);
+        let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
+        let before = lots(&rig);
         // A measure of the facade, completed by the conductor with its workers and the wake.
         rig.conductor.set_propagation_costs(PropagationCosts {
             dirty_trees_ns: 1.0,
@@ -496,9 +489,7 @@ fn propagation_costs_reach_each_world_once() {
             workers: 0,
             wake_ns: 0.0,
         });
-        for step in 1..8 {
-            rig.settle(Nanos(start.0 + step * STEP_120));
-        }
+        play(&mut rig, start, 1..8);
         let frame = rig.scheduler.worker_counts().frame;
         assert!(
             rig.conductor
@@ -506,7 +497,7 @@ fn propagation_costs_reach_each_world_once() {
                 .is_some_and(|costs| costs.workers == frame && costs.wake_ns > 0.0)
         );
         // One lot of service for each world to take it, then none.
-        assert_eq!(service_lots(&rig), before.map(|lots| lots + 1));
+        assert_eq!(lots(&rig), before.map(|lots| lots + 1));
     });
 }
 
@@ -576,7 +567,7 @@ fn a_note_is_written_once_per_series() {
         );
         let start = rig.conductor.time();
         // The lot that closes the series writes its note; the lots after it write none.
-        served_rounds(&mut rig, [main, other], start, 0, 8);
+        served(&mut rig, &[main, other], start, 0..8);
         assert_eq!(lines_with("setting", noted), said + 1);
     });
 }

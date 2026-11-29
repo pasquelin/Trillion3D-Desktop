@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::TrackId;
 use t3dd_command::{
     CallRecordEntry, CallRequest, CallSource, CallTicket, InvocationId, Registry, Status,
 };
@@ -14,12 +14,12 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
 use t3dd_frame::step::StepTemplate;
 
-use super::boundary::tally_world;
-use super::service::serve_settings;
-use super::tally::{TALLY_READER, Tally, tally_commands};
+use super::boundary::{tally_of, tally_world};
+use super::service::{play, serve_settings};
+use super::tally::{TALLY_READER, tally_commands};
 use super::trial::{THIRD, add_track_in, core, service_graph};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
-use crate::l2_common::{Rig, STEP_120, within};
+use crate::l2_common::{Rig, within};
 
 /// A conductor whose main track, the first, holds a tally, plays the commands of the tally at
 /// its boundary and carries the settings service: the rig, the registry of the commands, the
@@ -65,8 +65,8 @@ pub(crate) fn served_tally_rig(
     (rig, registry, main)
 }
 
-/// The source of calls of these tests.
-fn source() -> CallSource {
+/// The source of calls of the tests of the boundary.
+pub(crate) fn calls_source() -> CallSource {
     CallSource::interface(9)
 }
 
@@ -90,18 +90,11 @@ fn recorded(registry: &Registry, invocation: InvocationId) -> Vec<CallRecordEntr
         .collect()
 }
 
-/// Plays the steps `steps` of the tracks, each at its instant from `start`.
-fn play(rig: &mut Rig, start: Nanos, steps: core::ops::Range<u64>) {
-    for step in steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
-    }
-}
-
 #[test]
 fn s2_calls_written_to_the_global_ring() {
     within(|| {
         let (mut rig, registry, main) = global_rig();
-        let mut source = source();
+        let mut source = calls_source();
         let start = rig.conductor.time();
         play(&mut rig, start, 0..1);
         let digit = 7;
@@ -109,10 +102,7 @@ fn s2_calls_written_to_the_global_ring() {
         // The boundary of the next step accepts it, and asks for the lot of service whose node
         // S2 runs it on the world of the main track.
         play(&mut rig, start, 1..2);
-        match rig.home_lot(main).world.resource::<Tally>() {
-            Ok(tally) => assert_eq!(tally.digits, u64::from(digit)),
-            Err(error) => panic!("the tally: {error}"),
-        }
+        assert_eq!(tally_of(&mut rig, main), u64::from(digit));
         let answer = registry.take_outbound();
         assert!(
             answer.is_some_and(
@@ -128,7 +118,7 @@ fn s2_calls_written_to_the_global_ring() {
 fn a_global_call_is_recorded_at_the_step_that_accepted_it() {
     within(|| {
         let (mut rig, registry, main) = global_rig();
-        let mut source = source();
+        let mut source = calls_source();
         let start = rig.conductor.time();
         play(&mut rig, start, 0..3);
         // The step whose boundary accepts the call: the next one the main track plays.

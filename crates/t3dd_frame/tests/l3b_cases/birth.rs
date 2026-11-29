@@ -14,7 +14,8 @@ use t3dd_ecs::{AuthorityCheck, EcsRules, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
-use t3dd_frame::step::{StepTarget, StepTemplate};
+use t3dd_frame::step::{StepGraph, StepTarget, StepTemplate};
+use t3dd_frame::track::FrameError;
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::commands::test_settings_service;
@@ -144,17 +145,8 @@ fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> 
     };
     let step = StepTemplate::ordinary()
         .with_commands(Arc::clone(registry), TALLY_READER)
-        .assemble(&target, &[])
-        .and_then(|graph| graph.compile(&rig.scheduler, None));
-    let service = ServiceTemplate::track().compile(&rig.scheduler);
-    let (Ok(step), Ok(service)) = (step, service) else {
-        panic!("the graphs of the track to be born compile");
-    };
-    let graphs = CompiledTrackGraphs {
-        step: Some(step),
-        service: Some(service),
-        authority: None,
-    };
+        .assemble(&target, &[]);
+    let graphs = track_graphs(rig, step, None);
     let spec = spec("l3b.born", Rate::whole(120), StepMode::Fixed, false);
     let mut birth = TrackBirth::new(reserved, types, rules, spec, graphs);
     birth.name = Some(key("born"));
@@ -309,21 +301,7 @@ fn service_graph_installed_between_lots() {
         assert!(ran(world, "trial.second").is_empty());
         // The facade compiled new graphs for the world of the track, off the frame: its next
         // lot of service binds them at S6, the conductor installs them on its return.
-        let graphs = {
-            let lot = rig.home_lot(track);
-            let step = StepTemplate::ordinary()
-                .assemble(&StepTarget::of(&lot.world), &[core(&SECOND)])
-                .and_then(|graph| graph.compile(&rig.scheduler, None));
-            let service = ServiceTemplate::track().compile(&rig.scheduler);
-            let (Ok(step), Ok(service)) = (step, service) else {
-                panic!("the graphs compile");
-            };
-            CompiledTrackGraphs {
-                step: Some(step),
-                service: Some(service),
-                authority: None,
-            }
-        };
+        let graphs = graphs_of(&mut rig, track, None);
         facade.graphs = Some((track, graphs));
         for step in 1..4 {
             settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
@@ -343,26 +321,35 @@ fn service_graph_installed_between_lots() {
     });
 }
 
-/// The graphs of `track` compiled for the mode of authority `mode`, the system `SECOND` in
-/// its steps.
-fn graphs_for_mode(rig: &mut Rig, track: TrackId, mode: AuthorityCheck) -> CompiledTrackGraphs {
-    let lot = rig.home_lot(track);
-    let target = StepTarget {
-        authority: mode,
-        ..StepTarget::of(&lot.world)
-    };
-    let step = StepTemplate::ordinary()
-        .assemble(&target, &[core(&SECOND)])
-        .and_then(|graph| graph.compile(&rig.scheduler, None));
+/// The graphs of a track: the graph of steps `step`, compiled, and the frame's graph of
+/// service; for the mode of authority `authority` when it is one the world waits for.
+fn track_graphs(
+    rig: &Rig,
+    step: Result<StepGraph, FrameError>,
+    authority: Option<AuthorityCheck>,
+) -> CompiledTrackGraphs {
+    let step = step.and_then(|graph| graph.compile(&rig.scheduler, None));
     let service = ServiceTemplate::track().compile(&rig.scheduler);
     let (Ok(step), Ok(service)) = (step, service) else {
-        panic!("the graphs of the mode compile");
+        panic!("the graphs of the track compile");
     };
     CompiledTrackGraphs {
         step: Some(step),
         service: Some(service),
-        authority: Some(mode),
+        authority,
     }
+}
+
+/// The graphs of `track`, the system `SECOND` in its steps, compiled for the mode of
+/// authority `mode` when one is given, else for the mode of its world.
+fn graphs_of(rig: &mut Rig, track: TrackId, mode: Option<AuthorityCheck>) -> CompiledTrackGraphs {
+    let lot = rig.home_lot(track);
+    let mut target = StepTarget::of(&lot.world);
+    if let Some(mode) = mode {
+        target.authority = mode;
+    }
+    let step = StepTemplate::ordinary().assemble(&target, &[core(&SECOND)]);
+    track_graphs(rig, step, mode)
 }
 
 #[test]
@@ -383,7 +370,7 @@ fn authority_switch_never_loses_the_track() {
             Ok(binding) => binding,
             Err(error) => panic!("a binding of the storage: {error}"),
         };
-        let graphs = graphs_for_mode(&mut rig, track, AuthorityCheck::Remote);
+        let graphs = graphs_of(&mut rig, track, Some(AuthorityCheck::Remote));
         facade.graphs = Some((track, graphs));
         settle_with(&mut rig, &mut facade, Nanos(start.0 + 3 * STEP_120));
         let before = rig.conductor.track_steps(track);

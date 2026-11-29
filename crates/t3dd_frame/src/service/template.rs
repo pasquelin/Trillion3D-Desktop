@@ -131,11 +131,6 @@ pub struct ServiceBindRefused {
 }
 
 impl CompiledService {
-    /// Whether it holds the nodes of the main track (S1, S2, the hook).
-    pub fn is_main(&self) -> bool {
-        self.main
-    }
-
     /// Binds the graph: none of its nodes takes a share of the storage, so it binds without the
     /// world. Out of a step.
     ///
