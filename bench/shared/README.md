@@ -516,8 +516,8 @@ refuser aussi.
 | `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
 | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | écart, en %, sous lequel la valeur lue pour un cœur (capacité, fréquence la plus haute) le range dans le niveau de la plus haute ; 0 à 100 ; sert à la règle de la limite de charge, là où le système donne une valeur par cœur plutôt que son niveau (Linux, Android) |
-| `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changements de l'horloge lus pour son pas (`clock_step_ns`) ; au moins 1 ; lu par les bancs, jamais par une série |
-| `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | facteur de la règle du bruit (`noise_iqrs`), en millièmes du plus grand écart interquartile ; au moins 1 ; lu une fois par processus d'un banc, jamais par une série |
+| `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changements de l'horloge lus pour son pas (`clock_step_ns`) ; de 1 à 1 000 000 ; lu par les bancs, jamais par une série |
+| `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | facteur de la règle du bruit (`noise_iqrs`), en millièmes du plus grand écart interquartile ; de 1 à 100 000 ; lu une fois par processus d'un banc, jamais par une série |
 | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone dont un point `passive` a un appareil de refroidissement rattaché atteint le plus bas de ses points `passive`) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une telle zone ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans telle zone) est dite non lue, et ne compte pas |
 
 Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la

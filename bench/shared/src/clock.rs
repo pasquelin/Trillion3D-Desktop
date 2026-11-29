@@ -28,6 +28,13 @@ pub const DEFAULT_CLOCK_STEP_CHANGES: u64 = 1000;
 /// Setting bound (dev.bench.clock_step_changes): the fewest changes, one: none reads no step.
 pub const LEAST_CLOCK_STEP_CHANGES: u64 = 1;
 
+/// Setting bound (dev.bench.clock_step_changes): the most changes, a million. [`clock_step_ns`]
+/// reserves room for each change before it reads the clock (8 MB at this bound) and reads it at
+/// least that many steps (about 42 ms at a step of 41.67 ns); the mean is the step long before
+/// it, and a value past it, a slip of the keyboard, would ask for gigabytes after the wait and
+/// the build of a bench: it is refused at its start instead.
+pub const MOST_CLOCK_STEP_CHANGES: u64 = 1_000_000;
+
 /// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
 /// then the mean of the changes of one step (`step_of`). A clock whose step is not a whole
 /// number of nanoseconds (41.67 ns at 24 MHz) reads 41 or 42: their mean is its step, which a

@@ -308,6 +308,12 @@ const CLOCK_STEP_CHANGES_LEAST: u32 = machine_bound(bench_runner::LEAST_CLOCK_ST
 /// The least of `dev.bench.noise_iqr_permille`, that of the machine side.
 const NOISE_IQR_LEAST: u32 = machine_bound(bench_runner::LEAST_NOISE_IQR_PERMILLE);
 
+/// The most of `dev.bench.noise_iqr_permille`, that of the machine side.
+const NOISE_IQR_MOST: u32 = machine_bound(bench_runner::MOST_NOISE_IQR_PERMILLE);
+
+/// The most of `dev.bench.clock_step_changes`, that of the machine side.
+const CLOCK_STEP_CHANGES_MOST: u32 = machine_bound(bench_runner::MOST_CLOCK_STEP_CHANGES);
+
 /// The least of `dev.bench.listed_processes`, that of the machine side.
 const LISTED_LEAST: u32 = machine_bound(bench_runner::LEAST_LISTED_PROCESSES);
 
@@ -500,7 +506,7 @@ pub struct BenchSettings {
     /// `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings
     /// resolved yet, so the value the project file or a session gives here does not reach it.
     /// Never read by a series, which reads no step.
-    #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=u32::MAX), unit = "count(changes)")]
+    #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
               sources = "project, session", writer = author)]
@@ -513,7 +519,7 @@ pub struct BenchSettings {
     /// of the tool runs a bench with the settings resolved yet, so the value the project file or
     /// a session gives here does not reach it. Never read by a series, which gives no verdict of
     /// the rule.
-    #[reflect(range(NOISE_IQR_LEAST..=u32::MAX), unit = "count(thousandths)")]
+    #[reflect(range(NOISE_IQR_LEAST..=NOISE_IQR_MOST), unit = "count(thousandths)")]
     #[setting(default = NOISE_IQR_DEFAULT, machine = none,
               origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
               sources = "project, session", writer = author)]
@@ -1131,6 +1137,18 @@ mod tests {
                 BenchSettings::SAME_LEVEL_PERCENT,
                 0,
                 bench_runner::MOST_SAME_LEVEL_PERCENT,
+            ),
+            (
+                bench_runner::CLOCK_STEP_CHANGES,
+                BenchSettings::CLOCK_STEP_CHANGES,
+                bench_runner::LEAST_CLOCK_STEP_CHANGES,
+                bench_runner::MOST_CLOCK_STEP_CHANGES,
+            ),
+            (
+                bench_runner::NOISE_IQR,
+                BenchSettings::NOISE_IQR_PERMILLE,
+                bench_runner::LEAST_NOISE_IQR_PERMILLE,
+                bench_runner::MOST_NOISE_IQR_PERMILLE,
             ),
         ] {
             for value in [

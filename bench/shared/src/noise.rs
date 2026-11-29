@@ -27,6 +27,11 @@ pub const DEFAULT_NOISE_IQR_PERMILLE: u64 = 2000;
 /// read every gap, the noise with it.
 pub const LEAST_NOISE_IQR_PERMILLE: u64 = 1;
 
+/// Setting bound (dev.bench.noise_iqr_permille): the most factor, a hundred times the larger
+/// interquartile range of the two: past it the rule reads no gap a bench measures, the spread of
+/// a series being always more than a hundredth of the gap it could tell.
+pub const MOST_NOISE_IQR_PERMILLE: u64 = 100_000;
+
 /// Fixed (math): the thousandths in one, to read the factor of the rule from its setting.
 const PERMILLE_IN_ONE: f64 = 1000.0;
 
@@ -37,8 +42,9 @@ const PERMILLE_IN_ONE: f64 = 1000.0;
 ///
 /// # Panics
 ///
-/// When the variable holds a value that is not a whole number of at least
-/// [`LEAST_NOISE_IQR_PERMILLE`], with the message that says so: never replaced. A run of a bench
+/// When the variable holds a value that is not a whole number from
+/// [`LEAST_NOISE_IQR_PERMILLE`] to [`MOST_NOISE_IQR_PERMILLE`], with the message that says so:
+/// never replaced. A run of a bench
 /// refuses that value before it starts (exit status 2); only a process that reads the rule
 /// without a run gets here.
 pub fn noise_iqrs() -> f64 {

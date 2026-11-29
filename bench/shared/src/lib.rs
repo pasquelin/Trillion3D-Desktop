@@ -49,8 +49,8 @@
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
 //! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, 0 to 100, where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
-//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`]), at least 1; read by the benches, in each process of a run ([`clock_step_changes`]), never by a series |
-//! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), at least 1; read once by each process of a bench, never by a series |
+//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`]), 1 to 1000000; read by the benches, in each process of a run ([`clock_step_changes`]), never by a series |
+//! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), 1 to 100000; read once by each process of a bench, never by a series |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
@@ -67,7 +67,8 @@ mod variables;
 mod variant;
 
 pub use clock::{
-    DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns,
+    DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
+    clock_step_ns,
 };
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
@@ -77,8 +78,8 @@ pub use load_limit::{
 };
 pub use noise::{
     BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, Gap, IN_THE_NOISE, LEAST_NOISE_IQR_PERMILLE,
-    noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text, noise_rule_text_with_the_clock,
-    noise_threshold,
+    MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
+    noise_rule_text_with_the_clock, noise_threshold,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -471,6 +472,7 @@ pub fn clock_step_changes() -> Result<u64, String> {
         DEFAULT_CLOCK_STEP_CHANGES,
         LEAST_CLOCK_STEP_CHANGES,
     )
+    .and_then(|changes| at_most(CLOCK_STEP_CHANGES, changes, MOST_CLOCK_STEP_CHANGES))
     .map_err(|stop| stop.message().to_owned())
 }
 
@@ -485,6 +487,7 @@ pub fn noise_iqr_permille() -> Result<u64, String> {
             DEFAULT_NOISE_IQR_PERMILLE,
             LEAST_NOISE_IQR_PERMILLE,
         )
+        .and_then(|permille| at_most(NOISE_IQR, permille, MOST_NOISE_IQR_PERMILLE))
         .map_err(|stop| stop.message().to_owned())
     })
     .clone()
@@ -655,8 +658,16 @@ impl MachineSettings {
                 LoadLimit::Given(_) => CoreLevels::default(),
             },
             same_level,
-            clock_step_changes: whole_of!(CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES)?,
-            noise_iqr_permille: whole_of!(NOISE_IQR, LEAST_NOISE_IQR_PERMILLE)?,
+            clock_step_changes: at_most(
+                CLOCK_STEP_CHANGES,
+                whole_of!(CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES)?,
+                MOST_CLOCK_STEP_CHANGES,
+            )?,
+            noise_iqr_permille: at_most(
+                NOISE_IQR,
+                whole_of!(NOISE_IQR, LEAST_NOISE_IQR_PERMILLE)?,
+                MOST_NOISE_IQR_PERMILLE,
+            )?,
             load_limit,
             wait_limit: whole_of!(WAIT_LIMIT, 0)?,
             poll: whole_of!(POLL, LEAST_POLL_SECONDS)?,
