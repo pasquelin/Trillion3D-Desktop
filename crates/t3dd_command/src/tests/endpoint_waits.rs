@@ -284,9 +284,23 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
         topics: vec![finished],
         after,
         limit: 1,
+        seen: after,
     };
     let deadline = u64::MAX;
     assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    // A wait whose read went up to that pass already looks at nothing before it: no wake, even
+    // though its number to read after is older.
+    let on = crate::jobs::WaitOn::Events {
+        topics: vec![finished],
+        after,
+        limit: 1,
+        seen: registry.events_level(),
+    };
+    assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    // A pass that numbers nothing wakes no one.
+    registry.sort_events(&mut sorter);
     assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
     Ok(())
 }

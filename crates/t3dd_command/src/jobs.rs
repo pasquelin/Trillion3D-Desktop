@@ -663,6 +663,9 @@ pub enum WaitOn {
         after: u64,
         /// The events at most.
         limit: usize,
+        /// The level of the sorter the read that made the wait went up to, finding nothing:
+        /// only what the sorter numbers past it can be new to the wait.
+        seen: u64,
     },
     /// A prepared command, on its invocation: no job is known until node S2 starts it, in
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
@@ -3116,6 +3119,7 @@ impl Registry {
                     topics,
                     after,
                     limit,
+                    ..
                 } => {
                     // Nothing numbered past what it read: it sleeps on, reading nothing.
                     if !late && self.events_level() <= *after {
@@ -3165,10 +3169,16 @@ impl Registry {
         // A wait of events counted now: what the sorter numbered before it saw the count wakes
         // no one, so the wait looks itself, and wakes the endpoint when it finds something.
         if let Some(Waiting {
-            on: WaitOn::Events { topics, after, .. },
+            on:
+                WaitOn::Events {
+                    topics,
+                    after,
+                    seen,
+                    ..
+                },
             ..
         }) = source.waits.last()
-            && self.events_came(topics, *after)
+            && self.events_came(topics, (*after).max(*seen))
         {
             self.wake();
         }
