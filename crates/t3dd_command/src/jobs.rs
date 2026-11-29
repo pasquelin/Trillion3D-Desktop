@@ -628,8 +628,8 @@ impl NearestWait {
         Self(std::sync::Arc::new(AtomicU64::new(nearest_of(waits))))
     }
 
-    /// The nearest deadline is that of `waits`: a service of the waits.
-    fn set(&self, waits: &[Waiting]) {
+    /// The nearest deadline is that of `waits`: a service of the waits, or a wait dropped.
+    pub(crate) fn set(&self, waits: &[Waiting]) {
         self.0.store(nearest_of(waits), Ordering::Release);
     }
 

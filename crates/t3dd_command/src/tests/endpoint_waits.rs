@@ -141,6 +141,46 @@ fn a_wait_says_whether_it_brought_the_nearest_deadline_earlier() -> Outcome {
 }
 
 #[test]
+fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(11);
+    // A topic something reads, so that an event would answer a wait still there.
+    registry
+        .call(
+            &mut source,
+            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    let nearest = source.nearest_wait();
+    let long = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    let short = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    let short_left = nearest.time_left(&registry).ok_or("a deadline")?;
+    // The caller of the short one left: its wait goes, and the nearest deadline is the long one.
+    source.drop_wait(short.invocation);
+    assert!(!source.answers_later(short.invocation));
+    assert!(source.answers_later(long.invocation));
+    let left = nearest.time_left(&registry).ok_or("the long deadline")?;
+    assert!(left > short_left, "{left:?} after {short_left:?}");
+    // A call without a wait changes nothing.
+    let at_once = registry
+        .call(&mut source, CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    source.drop_wait(at_once.invocation);
+    assert!(source.answers_later(long.invocation));
+    // The last one goes: no wait left, nothing ever answers them.
+    source.drop_wait(long.invocation);
+    assert_eq!(nearest.time_left(&registry), None);
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    assert!(registry.service_waits(&mut source).is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_link_interrupted_envelope_reads_by_the_schema_of_the_envelopes() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(3);

@@ -373,6 +373,21 @@ impl CallSource {
             .any(|waiting| waiting.invocation == invocation)
     }
 
+    /// The call `invocation` waits no more: its caller left (it cancelled the call, or its
+    /// connection ended). Its wait leaves now, with its place among `command.max_waiting_calls`,
+    /// and the nearest deadline (`nearest_wait`) is set again without it; nothing answers it.
+    /// Nothing changes when the call has no wait.
+    pub fn drop_wait(&mut self, invocation: InvocationId) {
+        let held = self.waits.len();
+        self.waits
+            .retain(|waiting| waiting.invocation != invocation);
+        if self.waits.len() != held
+            && let Some(nearest) = &self.nearest
+        {
+            nearest.set(&self.waits);
+        }
+    }
+
     /// The arguments of a call of this source, when still in its journal.
     pub fn arguments(&self, envelope: &Envelope) -> Option<&[u8]> {
         self.args_log.read(envelope.args_ref)

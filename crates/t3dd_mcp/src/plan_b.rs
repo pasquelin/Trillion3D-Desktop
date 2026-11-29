@@ -860,6 +860,11 @@ pub fn serve_lines_on(
         gone: &mut gone,
     };
     let looped = serve_loop(server, &received, output, &places, &mut running);
+    // Stopped by a failure of its input or its output: the calls in flight are cancelled, so
+    // that a call the host holds gives its thread back now rather than at the end of its wait.
+    if looped.is_err() {
+        server.cancel_every_call();
+    }
     // The group stops when its queue closes, the watcher when its reads do; then every thread
     // started, the reader, the group and the watcher, is waited for, each by the last event it
     // sends.

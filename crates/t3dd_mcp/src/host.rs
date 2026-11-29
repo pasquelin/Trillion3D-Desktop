@@ -3,6 +3,8 @@
 //! process). No type of `rmcp` crosses it: both servers, `rmcp` and the plan B, reach the
 //! commands through it alone.
 
+use std::sync::atomic::AtomicBool;
+
 /// The gate, as the MCP surface sees it. Every operation of the surface is one of these, or a
 /// command of the catalogue called through [`McpHost::call`]:
 ///
@@ -30,6 +32,13 @@ pub trait McpHost: Send + Sync {
     /// One call through the gate: the envelope `t3dd.result.v1` it answers, as JSON. Never
     /// fails: a broken link to the host is an envelope too (`link.interrupted`).
     fn call(&self, call: &HostCall<'_>) -> Vec<u8>;
+
+    /// The call whose flag [`HostCall::cancelled`] is the one given is cancelled: its client
+    /// cancelled it, or its connection ended, and its answer goes nowhere. A host that holds
+    /// that call until an answer of end lets it go now, without an answer; the flag is set
+    /// before this is called. Called under the lock of the server: it never blocks. Nothing by
+    /// default: a host that answers every call at once holds none.
+    fn call_cancelled(&self, _cancelled: &AtomicBool) {}
 }
 
 /// One call of a command, as the surface hands it to the gate.
@@ -41,6 +50,10 @@ pub struct HostCall<'a> {
     pub args: &'a str,
     /// The context of trace the client sent (`traceparent`, `tracestate`).
     pub trace: Option<&'a TraceContext>,
+    /// Set once the call is cancelled (its client cancelled it, or its connection ended), when
+    /// the server can cancel it: what a host that holds the call until an answer of end looks
+    /// at, told by [`McpHost::call_cancelled`].
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'a> HostCall<'a> {
@@ -50,6 +63,7 @@ impl<'a> HostCall<'a> {
             name,
             args,
             trace: None,
+            cancelled: None,
         }
     }
 }

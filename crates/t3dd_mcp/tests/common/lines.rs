@@ -2,10 +2,10 @@
 //! messages and lines of MCP they write and read (a request, the `_meta` of the revision
 //! `2026-07-28`, a cancellation, an output that hands each line written to the test), the
 //! catalogue of a host of the tests and its envelope of a command done, the least value a
-//! setting of `mcp.*` admits, and how long a test waits for a fact.
+//! setting of `mcp.*` admits, and how long a test waits for a fact, and how it looks for one.
 
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use t3dd_mcp::McpSettings;
@@ -16,6 +16,23 @@ use t3dd_settings::SettingRef;
 /// fails: wide, it never decides a success (that is the fact seen); a fault that keeps the fact
 /// from coming fails the test instead of holding it, and a core with it.
 pub const FACT_WAIT: Duration = Duration::from_secs(30);
+
+/// The pause between two looks at a fact no event tells: it leaves the core to the threads the
+/// test waits for, and never decides anything (the fact does).
+const LOOK_PAUSE: Duration = Duration::from_millis(1);
+
+/// Looks at `fact` until it holds, the thread parked briefly between two looks; fails, saying
+/// `what` was waited for, past [`FACT_WAIT`].
+pub fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
+    let deadline = Instant::now() + FACT_WAIT;
+    while !fact() {
+        if Instant::now() > deadline {
+            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
+        }
+        std::thread::park_timeout(LOOK_PAUSE);
+    }
+    Ok(())
+}
 
 /// An envelope `done` with `result`, as a host of the tests answers a command.
 pub fn done(result: Value) -> Vec<u8> {

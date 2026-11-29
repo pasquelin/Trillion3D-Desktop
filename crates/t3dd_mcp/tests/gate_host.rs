@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
@@ -33,6 +33,7 @@ mod lines;
 
 use lines::{
     ChannelOutput, FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request,
+    until,
 };
 
 /// A value carried by a call and given back by it.
@@ -302,23 +303,6 @@ impl Boundary {
             applied >= count
         })
     }
-}
-
-/// The pause between two looks at a fact no event tells: it leaves the core to the threads the
-/// test waits for, and never decides anything (the fact does).
-const LOOK_PAUSE: Duration = Duration::from_millis(1);
-
-/// Looks at `fact` until it holds, the thread parked briefly between two looks; fails, saying
-/// `what` was waited for, past [`FACT_WAIT`].
-fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
-    let deadline = Instant::now() + FACT_WAIT;
-    while !fact() {
-        if Instant::now() > deadline {
-            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
-        }
-        std::thread::park_timeout(LOOK_PAUSE);
-    }
-    Ok(())
 }
 
 /// What the thread `handle` returned, once it ended; fails, saying `what` was waited for, past
@@ -774,6 +758,30 @@ fn wait_on_a_thread(gate: &GateHost, job: &str, wait_ms: u64) -> std::thread::Jo
     std::thread::spawn(move || gate.call(&HostCall::new("job.wait", &args)))
 }
 
+/// A `job.wait` of `job`, as long as no test lasts, through `gate`, on a thread of its own, as a
+/// server makes it: with its flag of cancellation, `cancelled`. What the gate answers it, once
+/// the thread ends.
+fn cancellable_wait(
+    gate: &GateHost,
+    job: &str,
+    cancelled: &Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    let (gate, args) = (gate.clone(), wait_args(job, LONG_WAIT_MS));
+    let cancelled = Arc::clone(cancelled);
+    std::thread::spawn(move || {
+        let mut call = HostCall::new("job.wait", &args);
+        call.cancelled = Some(&cancelled);
+        gate.call(&call)
+    })
+}
+
+/// Cancels the call whose flag is `cancelled`, as a server does: the flag set, then the host
+/// told.
+fn cancel_held(gate: &GateHost, cancelled: &AtomicBool) {
+    cancelled.store(true, Ordering::Release);
+    gate.call_cancelled(cancelled);
+}
+
 /// The sleeps of the router of `gate` once it fell asleep at rest, after its first round.
 fn asleep_at_rest(gate: &GateHost) -> Result<u64, String> {
     until("the router asleep after its first round", || {
@@ -842,6 +850,127 @@ fn held_waits_keep_their_bound_and_give_their_places_back() -> Outcome {
     assert_eq!(answer["status"], "done", "{answer}");
     assert_eq!(answer["result"]["id"], job, "{answer}");
     assert_eq!(answer["result"]["state"], "finished", "{answer}");
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_held_wait_gives_its_place_back() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let job = launched(&gate)?;
+    // A wait held: it brought the nearest deadline from none to its own, and the router fell
+    // asleep until it once it read it.
+    let asleep = asleep_at_rest(&gate)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let held = cancellable_wait(&gate, &job, &cancelled);
+    until("the router asleep again, the wait held", || {
+        gate.router_sleeps() > asleep
+    })?;
+    // Every other place taken by a call queued for a boundary, and one more such call waiting
+    // for a place: the wait holds one of them.
+    let places = u32::try_from(McpSettings::default().call_threads())?;
+    let queued: Vec<_> = (0..places)
+        .map(|value| set_on_a_thread(&gate, value))
+        .collect();
+    until("every place taken, a call waiting for one", || {
+        gate.calls_waiting_for_a_place() == 1
+    })?;
+    // Its client cancels it: it leaves at once with no answer, and the call that waited takes
+    // its place.
+    cancel_held(&gate, &cancelled);
+    let left = joined(held, "the wait cancelled")?;
+    assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    until("the place taken by the call that waited for one", || {
+        gate.calls_waiting_for_a_place() == 0
+    })?;
+    // The queued calls are answered at the boundary; nothing answered the wait gone.
+    boundary.apply(&registry, places)?;
+    for queued in queued {
+        let answer = json_of(&joined(queued, "the answer of a queued call")?)?;
+        assert_eq!(answer["status"], "done", "{answer}");
+    }
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_wait_cancelled_before_it_is_held_leaves_once_it_is() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let job = launched(&gate)?;
+    // Every place taken by a call queued for a boundary, one more waiting for a place.
+    let places = u32::try_from(McpSettings::default().call_threads())?;
+    let queued: Vec<_> = (0..=places)
+        .map(|value| set_on_a_thread(&gate, value))
+        .collect();
+    until("every place taken, a call waiting for one", || {
+        gate.calls_waiting_for_a_place() == 1
+    })?;
+    // A wait waits for a place too, and is cancelled there: no wait of the gate is found for it.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let waiting = cancellable_wait(&gate, &job, &cancelled);
+    until("the wait waiting for a place", || {
+        gate.calls_waiting_for_a_place() == 2
+    })?;
+    cancel_held(&gate, &cancelled);
+    // The places come back as the boundary answers the queued calls: once the wait takes one
+    // and is held, it reads its flag and leaves at once, with no answer.
+    boundary.apply(&registry, places + 1)?;
+    let left = joined(waiting, "the wait cancelled before it was held")?;
+    assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    for queued in queued {
+        let answer = json_of(&joined(queued, "the answer of a queued call")?)?;
+        assert_eq!(answer["status"], "done", "{answer}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_burst_of_cancelled_waits_leaves_nothing() -> Outcome {
+    // As many waits for the source as the table has places, and one: when every one is held,
+    // the last waits for a place, and the waits of the source are full.
+    let places = McpSettings::default().call_threads();
+    let mut settings = command_settings();
+    settings.max_waiting_calls = u32::try_from(places + 1)?;
+    let (registry, _boundary) = registry_with(&settings)?;
+    let gate = gate(&registry)?;
+    let hold_all = |gate: &GateHost| -> Result<_, Box<dyn std::error::Error>> {
+        let waits = (0..=places)
+            .map(|_| {
+                let cancelled = Arc::new(AtomicBool::new(false));
+                launched(gate).map(|job| (cancellable_wait(gate, &job, &cancelled), cancelled))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        until(
+            "every place held by a wait, one more waiting for one",
+            || gate.calls_waiting_for_a_place() == 1,
+        )?;
+        Ok(waits)
+    };
+    // Every wait cancelled at once: each leaves with no answer, the last once it took the place
+    // of another; no answer is left to no one.
+    let waits = hold_all(&gate)?;
+    for (_, cancelled) in &waits {
+        cancel_held(&gate, cancelled);
+    }
+    for (held, _) in waits {
+        let left = joined(held, "a wait cancelled")?;
+        assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+    }
+    assert_eq!(gate.calls_waiting_for_a_place(), 0);
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    // Nothing is left of them: as many waits again are each held, none refused `busy` for a
+    // place of the source a wait gone kept, and the close answers every one.
+    let waits = hold_all(&gate)?;
+    gate.close();
+    for (held, _) in waits {
+        let answer = joined(held, "a wait at the close")?;
+        assert!(
+            interrupted(&answer)?,
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
+    }
     Ok(())
 }
 
