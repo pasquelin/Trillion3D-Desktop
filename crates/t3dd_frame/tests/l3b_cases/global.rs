@@ -17,7 +17,7 @@ use t3dd_frame::step::StepTemplate;
 use super::boundary::tally_world;
 use super::service::serve_settings;
 use super::tally::{TALLY_READER, Tally, tally_commands};
-use super::trial::{add_track_in, service_graph};
+use super::trial::{THIRD, add_track_in, core, service_graph};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within};
 
@@ -41,7 +41,15 @@ pub(crate) fn served_tally_rig(
     let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), TALLY_READER);
     let service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
     let service = service_graph(&rig, service);
-    let (main, _) = add_track_in(&mut rig, "l3b.global", template, &[], false, service, world);
+    let (main, _) = add_track_in(
+        &mut rig,
+        "l3b.global",
+        template,
+        &[core(&THIRD)],
+        false,
+        service,
+        world,
+    );
     if let Err(error) = rig.conductor.open_boundary(main) {
         panic!("the boundary opens: {error}");
     }

@@ -24,7 +24,7 @@ use t3dd_settings::{
 use super::commands::{project_write, test_commands, test_settings_service};
 use super::journal::lines_with;
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_copies, main_settings, service_graph,
+    SECOND, THIRD, add_served_track, add_track, core, install_copies, main_settings, service_graph,
 };
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
@@ -449,7 +449,7 @@ fn service_does_not_stop_other_tracks() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_graph(main_service(&rig.scheduler, &script));
         let (served, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
-        let (other, _) = add_track(&mut rig, "l3b.playing", &[], false);
+        let (other, _) = add_track(&mut rig, "l3b.playing", &[core(&THIRD)], false);
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service of the first track that does not end while it is held.

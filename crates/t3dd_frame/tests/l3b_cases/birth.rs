@@ -22,7 +22,8 @@ use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
 };
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
+    SECOND, THIRD, add_served_track, add_track, core, install_copies, main_settings, ran,
+    service_graph,
 };
 use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
 use crate::l2_common::settings::key;
@@ -300,7 +301,8 @@ fn service_graph_installed_between_lots() {
     within(|| {
         let (mut rig, mut facade, _) = main_rig();
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (track, world) = add_served_track(&mut rig, "l3b.graphs", &[], false, service);
+        let (track, world) =
+            add_served_track(&mut rig, "l3b.graphs", &[core(&THIRD)], false, service);
         let slots = rig.conductor.track_slots(track).cloned();
         let start = rig.conductor.time();
         settle_with(&mut rig, &mut facade, start);
