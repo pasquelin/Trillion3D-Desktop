@@ -387,6 +387,10 @@ pub(crate) struct PrimingTable {
     /// birth or an attach reads.
     #[cfg(test)]
     pub(crate) looks: AtomicU64,
+    /// Tests only: the calls out of line the look of a worker made with a request of priming in
+    /// its word.
+    #[cfg(test)]
+    pub(crate) asked_calls: AtomicU64,
 }
 
 impl PrimingTable {
@@ -405,6 +409,8 @@ impl PrimingTable {
             untold: AtomicU32::new(0),
             #[cfg(test)]
             looks: AtomicU64::new(0),
+            #[cfg(test)]
+            asked_calls: AtomicU64::new(0),
         }
     }
 

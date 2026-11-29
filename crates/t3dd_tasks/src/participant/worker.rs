@@ -373,8 +373,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut searching = false;
     // It kept time in its last sleep and left the role when it woke.
     let mut left_keeper = false;
-    // A request of priming its look saw after a task of an image, or with no task in hand:
-    // played at its rest. Written only while a request waits, never per task.
+    // A request of priming its look saw with no task in hand, or beside a departure after a task
+    // of an image: played at its rest. Never written per task of an image.
     let mut play_at_rest = false;
     'turns: loop {
         // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
@@ -584,11 +584,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     leave(shared, place, start.thread_place);
 }
 
-/// The look of a worker at the top of a turn (§3.15, amendment 31 points 1 and 18): the stop,
-/// then its word of departure read once, whole. While it is zero — no departure, no request of
-/// priming — nothing more is read nor tested: the same reads as without priming. `after` is the
-/// band of the task it just ran, `None` with no task in hand; `slot` is the place `place`, held
-/// by the loop. Whether it leaves.
+/// The look of a worker at the top of a turn (§3.15, §3.11): the stop, then its word of
+/// departure read once, whole. While it is zero — no departure, no request of priming — nothing
+/// more is read nor tested: the same reads as without priming. A request of priming alone after
+/// a task of an image is left for its rest on the word in hand, without a call nor a write: the
+/// look of a turn with no task in hand marks it, the check before it sleeps sees the bit. `after`
+/// is the band of the task it just ran, `None` with no task in hand; `slot` is the place
+/// `place`, held by the loop. Whether it leaves.
 #[inline(always)]
 fn ends_turn(
     shared: &Shared,
@@ -601,7 +603,9 @@ fn ends_turn(
         return true;
     }
     let word = slot.state.departure.load(Ordering::Acquire);
-    word != 0 && asked_at_turn(shared, slot, place, word, after, play_at_rest)
+    word != 0
+        && (word != super::PRIMING_ASKED || !after.is_some_and(Band::is_frame))
+        && asked_at_turn(shared, slot, place, word, after, play_at_rest)
 }
 
 /// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
@@ -618,6 +622,10 @@ fn asked_at_turn(
     after: Option<Band>,
     play_at_rest: &mut bool,
 ) -> bool {
+    #[cfg(test)]
+    if super::priming_asked(word) {
+        shared.priming.asked_calls.fetch_add(1, Ordering::Relaxed);
+    }
     if super::departure_of(word) != super::STAYING && slot.state.decide_to_leave() {
         return true;
     }
@@ -1274,9 +1282,11 @@ pub(super) mod tests {
     static CHAIN_HOLDING: AtomicBool = AtomicBool::new(false);
     /// The tasks of the chain left to run.
     static CHAIN_LEFT: AtomicU64 = AtomicU64::new(0);
-    /// What the last task of the chain read: the reads made for priming, plus one, and whether
-    /// the request was still posed on its worker.
+    /// What the last task of the chain read: the reads made for priming, plus one, the calls
+    /// out of line of the looks with a request, and whether the request was still posed on its
+    /// worker.
     static CHAIN_LOOKS: AtomicU64 = AtomicU64::new(0);
+    static CHAIN_CALLS: AtomicU64 = AtomicU64::new(0);
     static CHAIN_ASKED: AtomicBool = AtomicBool::new(false);
 
     /// The tasks of an image the chain runs, each posting the next in its own queue.
@@ -1286,6 +1296,10 @@ pub(super) mod tests {
         if CHAIN_LEFT.fetch_sub(1, Ordering::AcqRel) > 1 {
             let _ = ctx.spawn_fixed(&CHAIN_KIND, payload, Band::Frame);
         } else {
+            CHAIN_CALLS.store(
+                ctx.shared.priming.asked_calls.load(Ordering::Relaxed),
+                Ordering::Release,
+            );
             CHAIN_LOOKS.store(
                 ctx.shared.priming.looks.load(Ordering::Relaxed) + 1,
                 Ordering::Release,
@@ -1336,12 +1350,18 @@ pub(super) mod tests {
         assert!(until(|| CHAIN_HOLDING.load(Ordering::Acquire)));
         let priming = scheduler.enlist_priming(primed_spec())?;
         let before = scheduler.shared.priming.looks.load(Ordering::Relaxed);
+        let calls_before = scheduler.shared.priming.asked_calls.load(Ordering::Relaxed);
         CHAIN_GO.store(true, Ordering::Release);
         assert!(until(|| CHAIN_LOOKS.load(Ordering::Acquire) != 0));
         assert_eq!(
             CHAIN_LOOKS.load(Ordering::Acquire) - 1,
             before,
             "a task of the chain read for priming"
+        );
+        assert_eq!(
+            CHAIN_CALLS.load(Ordering::Acquire),
+            calls_before,
+            "a task of the chain called out of line for priming"
         );
         assert!(
             CHAIN_ASKED.load(Ordering::Acquire),
