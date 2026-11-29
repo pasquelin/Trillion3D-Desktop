@@ -110,6 +110,7 @@ pub fn check_producer(
     let shared = Arc::new(InputShared::new(
         setup.shape,
         StampRules::new(true, u32::MAX),
+        true,
         sizes,
     ));
     let mut rings = InputRings::new(Arc::clone(&shared), sizes);

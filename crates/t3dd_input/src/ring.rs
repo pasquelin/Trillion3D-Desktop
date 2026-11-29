@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{NS_PER_MS, Nanos};
-use t3dd_collections::{BoundedQueue, NameId, SpscConsumer, SpscRing};
+use t3dd_collections::{BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing};
 
 use crate::board::{BoardShape, InputStateBoard};
 use crate::devices::{
@@ -71,6 +71,37 @@ pub enum Written {
     UnknownCode,
     /// A text from a producer opened without a text ring: nothing written.
     NoTextRing,
+}
+
+/// What a release of every held button wrote: at a loss of focus.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Released {
+    /// The synthetic releases pushed.
+    pub released: u32,
+    /// The synthetic releases that did not fit, counted as overflows: the next boundary
+    /// writes them by its resynchronisation.
+    pub overflowed: u32,
+}
+
+impl Released {
+    /// Adds how one write ended.
+    fn note(&mut self, written: Written) {
+        if written == Written::Pushed {
+            self.released += 1;
+        } else {
+            self.overflowed += 1;
+        }
+    }
+}
+
+/// The front a button of a device of `kind` writes: a key for a keyboard, a button
+/// otherwise.
+fn front_kind(kind: DeviceKind) -> InputKind {
+    if kind == DeviceKind::Keyboard {
+        InputKind::Key
+    } else {
+        InputKind::Button
+    }
 }
 
 /// The rules a producer dates its events by: `input.os_timestamp` and
@@ -154,25 +185,36 @@ pub struct RingSizes {
 }
 
 /// What the producers, the boundary and the commands share: the board, the table of the
-/// devices, the rules of the time, the counts of each producer and the injection queue.
-/// Infrastructure of the module, one per module, made off the frame.
+/// devices, the rules of the time, whether a loss of focus releases the held buttons, the
+/// counts of each producer and the injection queue. Infrastructure of the module, one per
+/// module, made off the frame.
 pub struct InputShared {
     pub(crate) board: InputStateBoard,
     pub(crate) devices: DeviceTable,
     pub(crate) stamps: StampRules,
+    /// `input.focus_loss.release`: read by `ProducerRing::focus_lost`, so that the module of
+    /// the window reads no setting of the input.
+    focus_loss_release: AtomicBool,
     producers: [CacheAligned<ProducerCounters>; ProducerKind::COUNT],
     pub(crate) injection: BoundedQueue<InputRecord>,
     pub(crate) injection_seq: CacheAligned<AtomicU64>,
 }
 
 impl InputShared {
-    /// The board and the table of `shape`, the rules of the time, and an injection queue of
+    /// The board and the table of `shape`, the rules of the time, whether a loss of focus
+    /// releases the held buttons (`input.focus_loss.release`), and an injection queue of
     /// `sizes.records` records.
-    pub fn new(shape: BoardShape, stamps: StampRules, sizes: RingSizes) -> Self {
+    pub fn new(
+        shape: BoardShape,
+        stamps: StampRules,
+        focus_loss_release: bool,
+        sizes: RingSizes,
+    ) -> Self {
         Self {
             board: InputStateBoard::new(shape),
             devices: DeviceTable::new(shape.slots),
             stamps,
+            focus_loss_release: AtomicBool::new(focus_loss_release),
             producers: core::array::from_fn(|_| CacheAligned(ProducerCounters::default())),
             injection: BoundedQueue::new(sizes.records),
             injection_seq: CacheAligned(AtomicU64::new(0)),
@@ -228,10 +270,12 @@ impl InputShared {
 
 /// The ring of one producer, and its one writer: made by `InputRings::open_producer`, handed
 /// to the producer's thread. Every write dates the event, advances the slot of the device,
-/// then pushes the record; none allocates, none waits, none takes a lock.
+/// then pushes the record; none allocates, none waits, none takes a lock. It keeps the slots
+/// of the devices it attached, read only at a loss of focus.
 pub struct ProducerRing {
     kind: ProducerKind,
     records: SpscRing<InputRecord>,
+    attached: BitSet,
     text: Option<SpscRing<u8>>,
     text_place: u64,
     pushed: u64,
@@ -244,6 +288,13 @@ impl ProducerRing {
     /// The producer this ring belongs to.
     pub fn kind(&self) -> ProducerKind {
         self.kind
+    }
+
+    /// Whether the events of `kind` are served natively now: the producer writes none of
+    /// them. One atomic load.
+    #[inline]
+    pub fn served_natively(&self, kind: InputKind) -> bool {
+        self.shared.board.native_kinds() & kind.bit() != 0
     }
 
     /// Takes a slot for a device seen arriving, readies its slot, and writes its attach
@@ -266,6 +317,8 @@ impl ProducerRing {
             producer: self.kind,
             name,
         })?;
+        // The set holds every slot of the table from the opening: this never allocates.
+        self.attached.insert(id.slot());
         let record = InputRecord::new(InputKind::Attach, id.compact(), window, 0, Nanos(0));
         self.push(record, time, RecordFlags::NONE);
         Ok(id)
@@ -430,6 +483,71 @@ impl ProducerRing {
         }
         let slot = device.slot();
         let (at, stamped) = self.stamp(time);
+        let synthetic = stamped.with(RecordFlags::SYNTHETIC);
+        self.release_slot(slot, device.compact(), button_kind, window, at, synthetic);
+        self.shared.board.rest_axes(slot, at);
+        if self.shared.devices.mark_detached(device).is_err() {
+            return self.refused(Written::StaleDevice);
+        }
+        self.attached.remove(slot);
+        let record = InputRecord::new(InputKind::Detach, device.compact(), window, 0, Nanos(0));
+        // A full ring stays full until this writer pushes: the mark is set before the overflow
+        // is counted, so the boundary that sees the count sees the mark.
+        if self.records.is_full() {
+            self.shared.devices.note_detach_lost(device);
+        }
+        self.push_at(record, at, stamped)
+    }
+
+    /// The window `window` lost the focus: a synthetic release, for `window`, of every button
+    /// a device of this ring holds, its bit cleared on the board. Nothing when
+    /// `input.focus_loss.release` is false. The system gives the keyboard to one window at a
+    /// time, so what the devices of this ring hold is what that window held. Called before
+    /// any other record of that window; costs nothing on the path of an event.
+    pub fn focus_lost(&mut self, window: u32, time: EventTime) -> Released {
+        if !self.shared.focus_loss_release.load(Ordering::Relaxed) {
+            return Released::default();
+        }
+        self.release_held(window, time)
+    }
+
+    /// A synthetic release of every button a device of this ring holds, for `window`: a scan
+    /// of the slots this ring attached, and, per held button, an atomic « and » and a write.
+    pub(crate) fn release_held(&mut self, window: u32, time: EventTime) -> Released {
+        let (at, stamped) = self.stamp(time);
+        let synthetic = stamped.with(RecordFlags::SYNTHETIC);
+        let mut released = Released::default();
+        // Taken out for the scan and put back: an empty set holds no memory, nothing moves.
+        let attached = core::mem::take(&mut self.attached);
+        for slot in attached.iter() {
+            let Some(view) = self.shared.devices.view_slot(slot) else {
+                continue;
+            };
+            if view.state == DeviceState::Attached && view.description.producer == self.kind {
+                let front = front_kind(view.description.kind);
+                let compact = view.id.compact();
+                let of_slot = self.release_slot(slot, compact, front, window, at, synthetic);
+                released.released += of_slot.released;
+                released.overflowed += of_slot.overflowed;
+            }
+        }
+        self.attached = attached;
+        released
+    }
+
+    /// A release of every button the device `compact` holds on `slot`, each a front of
+    /// `kind` for `window` at `at` with `flags`, its bit cleared on the board first: a full
+    /// ring counts the release, and the next boundary writes it by its resynchronisation.
+    fn release_slot(
+        &mut self,
+        slot: usize,
+        compact: u32,
+        kind: InputKind,
+        window: u32,
+        at: Nanos,
+        flags: RecordFlags,
+    ) -> Released {
+        let mut released = Released::default();
         for word in 0..self.shared.board.held_words_per_slot() {
             let mut bits = self.shared.board.held_bits(slot, word);
             while bits != 0 {
@@ -439,21 +557,11 @@ impl ProducerRing {
                     continue;
                 };
                 self.shared.board.set_held(slot, code, false);
-                let record = InputRecord::front(button_kind, device.compact(), window, code, false);
-                self.push_at(record, at, stamped.with(RecordFlags::SYNTHETIC));
+                let record = InputRecord::front(kind, compact, window, code, false);
+                released.note(self.push_at(record, at, flags));
             }
         }
-        self.shared.board.rest_axes(slot, at);
-        if self.shared.devices.mark_detached(device).is_err() {
-            return self.refused(Written::StaleDevice);
-        }
-        let record = InputRecord::new(InputKind::Detach, device.compact(), window, 0, Nanos(0));
-        // A full ring stays full until this writer pushes: the mark is set before the overflow
-        // is counted, so the boundary that sees the count sees the mark.
-        if self.records.is_full() {
-            self.shared.devices.note_detach_lost(device);
-        }
-        self.push_at(record, at, stamped)
+        released
     }
 
     /// Whether `device` is no longer the one of its slot: one load of its word.
@@ -627,6 +735,7 @@ impl InputRings {
         Some(ProducerRing {
             kind,
             records,
+            attached: BitSet::with_capacity(self.shared.devices.capacity()),
             text: text_ring,
             text_place: 0,
             pushed: counters.pushed.load(Ordering::Relaxed),
@@ -833,11 +942,7 @@ impl InputRings {
         report: &mut DrainReport,
         visit: &mut dyn FnMut(&InputRecord, &[u8]),
     ) {
-        let front = if kind == DeviceKind::Keyboard {
-            InputKind::Key
-        } else {
-            InputKind::Button
-        };
+        let front = front_kind(kind);
         let words = self.shared.board.held_words_per_slot();
         for word in 0..words {
             let first = word * BITS_PER_WORD;
@@ -892,7 +997,7 @@ mod tests {
             button_codes: NonZeroU16::new(256).ok_or("no codes")?,
             axes: NonZeroU16::new(8).ok_or("no axes")?,
         };
-        let shared = InputShared::new(shape, StampRules::new(true, max_skew_ms), sizes);
+        let shared = InputShared::new(shape, StampRules::new(true, max_skew_ms), true, sizes);
         Ok(InputRings::new(Arc::new(shared), sizes))
     }
 
@@ -1086,6 +1191,7 @@ mod tests {
             Arc::new(InputShared::new(
                 rings.shared().board().shape(),
                 StampRules::new(false, 5),
+                true,
                 rings.sizes,
             )),
             rings.sizes,

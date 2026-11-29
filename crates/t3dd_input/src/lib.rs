@@ -31,8 +31,8 @@ pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
 pub use producer::{InputProducer, ProducerKind};
 pub use record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase};
 pub use ring::{
-    DrainReport, EventTime, InputRings, InputShared, ProducerRing, ProducerStatus, RingSizes,
-    StampRules, Written,
+    DrainReport, EventTime, InputRings, InputShared, ProducerRing, ProducerStatus, Released,
+    RingSizes, StampRules, Written,
 };
 
 /// The error codes of the domain `input` raised by the rings, the table and the injection.

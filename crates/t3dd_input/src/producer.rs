@@ -65,6 +65,7 @@ impl ProducerKind {
 pub trait InputProducer: Send {
     /// Writes into `out` until `stop` says so (`DedicatedContext::should_stop`, the stop
     /// request of its dedicated thread); never waits on the engine, only on the system. It
-    /// writes the board only through `out`.
+    /// writes the board only through `out`, and asks it which kinds are served natively
+    /// (`ProducerRing::served_natively`).
     fn run(&mut self, out: &mut ProducerRing, stop: &DedicatedContext);
 }
