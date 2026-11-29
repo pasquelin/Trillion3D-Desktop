@@ -565,7 +565,10 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
             // grows past its first room and the tracks fill the new one: the lists of reloads
             // take theirs in exchange at its return.
             let room = rig.conductor.tracks().capacity();
-            while tracks.len() < rig.conductor.tracks().capacity() || tracks.len() <= room {
+            let limit = rig.conductor.tracks().limit();
+            while (tracks.len() < rig.conductor.tracks().capacity() || tracks.len() <= room)
+                && tracks.len() < limit
+            {
                 let name = format!("added{}", tracks.len());
                 let service = service_graph(&rig, ServiceTemplate::track());
                 let label = format!("l3b.{name}");
@@ -574,6 +577,10 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
                 tracks.push(track);
                 names.push(name);
             }
+            assert!(
+                rig.conductor.tracks().capacity() > room,
+                "the table of the tracks grew while the main lot was out"
+            );
         }
         // Home: the tracks added are born in the settings service.
         rig.settle(at);
