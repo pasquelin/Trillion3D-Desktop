@@ -39,236 +39,73 @@
 //! batch, which own it), on a wrapper of ours, as small as can be. The table of the
 //! native objects holds none (`arc-swap`).
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod autorelease;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod cut;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod device;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod encode;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod epoch;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod event;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod memory;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod pool;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod queue;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod readback;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod residency;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod surface;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod table;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod times;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-mod upload;
+/// Puts each item it is given behind the condition of the Apple systems that have Metal.
+macro_rules! on_metal_systems {
+    ($($item:item)*) => {
+        $(
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "tvos",
+                target_os = "visionos"
+            ))]
+            $item
+        )*
+    };
+}
 
-// The surface of the crate, the functions of F1 to F32 of the audit written so far, and the types
-// they take and
-// give; nothing else is public.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use cut::{Cut, PassStages};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use device::{
-    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
-    adapters, kept_at_close, open,
-};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use encode::{
-    BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
-};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use event::{WakeOutcome, Watcher};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use memory::{
-    BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
-    TextureFormat, TextureUsage, ViewDesc,
-};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use pool::{BackgroundPool, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use queue::{ApiPath, NativeQueue, NativeWait};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use residency::{ServiceError, ServicePoint};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use surface::{
-    APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
-    FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
-    MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
-};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
+on_metal_systems! {
+    mod autorelease;
+    mod cut;
+    mod device;
+    mod encode;
+    mod epoch;
+    mod event;
+    mod memory;
+    mod pool;
+    mod queue;
+    mod readback;
+    mod residency;
+    mod surface;
+    mod table;
+    mod times;
+    mod upload;
 
-/// Keeps a native object until the end of the process: a count of it is taken and never given
-/// back. For what the GPU may still read or write when its owner dies (P4).
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
-    let _ = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
+    // The surface of the crate: the functions of the audit it holds (F1 to F32) and the types
+    // they take and give; nothing else is public.
+    pub use cut::{Cut, PassStages};
+    pub use device::{
+        AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
+        adapters, kept_at_close, open,
+    };
+    pub use encode::{
+        BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
+    };
+    pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
+    pub use event::{WakeOutcome, Watcher};
+    pub use memory::{
+        BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
+        TextureFormat, TextureUsage, ViewDesc,
+    };
+    pub use pool::{BackgroundPool, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir};
+    pub use queue::{ApiPath, NativeQueue, NativeWait};
+    pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
+    pub use residency::{ServiceError, ServicePoint};
+    pub use surface::{
+        APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc,
+        DisplayLinkSink, FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc,
+        LayerExtent, LinkUpdate, MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes,
+        create_surface, main_thread,
+    };
+    pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
+    pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
+    pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
+
+    /// Keeps a native object until the end of the process: a count of it is taken and never
+    /// given back. For what the GPU may still read or write when its owner dies (P4).
+    pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
+        let _ = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
+    }
 }
 
 /// A refusal of the boundary: the call was not made, nothing native was touched.

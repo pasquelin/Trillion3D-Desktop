@@ -236,6 +236,14 @@ struct RingPlace {
     generation: AtomicU32,
 }
 
+impl RingPlace {
+    /// Its ring, read for one call.
+    #[inline]
+    fn read(&self) -> RingRead {
+        RingRead(self.ring.load())
+    }
+}
+
 /// The readback slots of one device, ring by ring (§3.13): the ring of the opening
 /// in the first place; the rings made after it in the place one past the rank of their buffer in
 /// the table, so that the rank of a ring fits a link. A ring is read through `arc-swap`, as the
@@ -430,6 +438,15 @@ impl ReadbackSlots {
         rank + OPENING_PLACES
     }
 
+    /// The ring of `place`, read for one call: refused past the places (`gpu.out_of_bounds`).
+    #[inline]
+    fn ring_at(&self, place: usize) -> Result<RingRead, BridgeError> {
+        self.places
+            .get(place)
+            .map(RingPlace::read)
+            .ok_or(BridgeError::OutOfBounds)
+    }
+
     /// Puts a ring of `count` slots, all free, of `memory`, in `place`, empty; resident from the
     /// service point after the creation of `resident_from` if given. Its new generation. The
     /// caller keeps `count` below `u32::MAX`, which a link names. Off the image: it allocates.
@@ -455,7 +472,7 @@ impl ReadbackSlots {
     /// ring of another generation is refused (`gpu.stale_handle`).
     pub(crate) fn remove_ring(&self, place: usize, generation: u32) -> Result<(), BridgeError> {
         let named = self.places.get(place).ok_or(BridgeError::OutOfBounds)?;
-        let read = RingRead(named.ring.load());
+        let read = named.read();
         let ring = read.ring().map_err(|_| BridgeError::StaleHandle)?.0;
         if ring.generation != generation {
             return Err(BridgeError::StaleHandle);
@@ -476,7 +493,7 @@ impl ReadbackSlots {
 
     /// The generation of the ring of `place`, if one is there.
     pub(crate) fn generation_of(&self, place: usize) -> Option<u32> {
-        let read = RingRead(self.places.get(place)?.ring.load());
+        let read = self.ring_at(place).ok()?;
         read.ring().ok().map(|ring| ring.0.generation)
     }
 
@@ -485,7 +502,7 @@ impl ReadbackSlots {
         self.places
             .iter()
             .filter_map(|place| {
-                let read = RingRead(place.ring.load());
+                let read = place.read();
                 let ring = read.ring().ok()?.0;
                 ring.memory
                     .as_ref()
@@ -535,13 +552,7 @@ impl ReadbackSlots {
     /// The slot of index `index` of the ring in `ring`, refused past the places or past the ring
     /// (`gpu.out_of_bounds`), or for an empty place (`gpu.readback_unavailable`).
     pub(crate) fn slot(&self, ring: usize, index: usize) -> Result<ReadSlot, BridgeError> {
-        let read = RingRead(
-            self.places
-                .get(ring)
-                .ok_or(BridgeError::OutOfBounds)?
-                .ring
-                .load(),
-        );
+        let read = self.ring_at(ring)?;
         let named = read.ring()?.0;
         match (
             index < named.slots.len(),
@@ -566,13 +577,7 @@ impl ReadbackSlots {
         if slot.device != self.device {
             return Err(BridgeError::WrongDevice);
         }
-        let read = RingRead(
-            self.places
-                .get(slot.ring as usize)
-                .ok_or(BridgeError::OutOfBounds)?
-                .ring
-                .load(),
-        );
+        let read = self.ring_at(slot.ring as usize)?;
         let ring = read.ring()?.0;
         if ring.generation != slot.generation {
             return Err(BridgeError::ReadbackUnavailable);
@@ -588,7 +593,7 @@ impl ReadbackSlots {
             return None;
         }
         let (ring, index) = halves_of(link);
-        let read = RingRead(self.places.get(ring as usize)?.ring.load());
+        let read = self.ring_at(ring as usize).ok()?;
         let slot = read.ring().ok()?.0.slot(index).ok()?;
         let next = slot.unlink();
         act(slot);
@@ -686,7 +691,7 @@ impl ReadbackSlots {
     /// read of `arc-swap` per place, one atomic read per slot, one swap per slot freed.
     pub(crate) fn reclaim(&self, values: &dyn TimelineValues) {
         for place in &self.places {
-            let read = RingRead(place.ring.load());
+            let read = place.read();
             let Ok(ring) = read.ring() else {
                 continue;
             };
