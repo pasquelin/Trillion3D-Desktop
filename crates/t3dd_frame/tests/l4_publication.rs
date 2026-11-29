@@ -11,7 +11,7 @@
 mod l2_common;
 
 use t3dd_alloc::{FrameBuffer, declare_account};
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{Rate, RateAnchor, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::{SimClock, SimInstant};
@@ -134,7 +134,12 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
         start: WorldVersion(base + 1),
         end: WorldVersion(base + 3),
     };
-    assert!(world.open_step(step).is_ok());
+    let time = t3dd_ecs::StepTime {
+        tick: TickIndex(1),
+        anchor: RateAnchor::at_birth(Rate::whole(120)),
+        variable_step: false,
+    };
+    assert!(world.open_step(step, time).is_ok());
     let Some(mut version) = registry.write("trial.track.weight@l4_world", 7) else {
         panic!("a version");
     };
