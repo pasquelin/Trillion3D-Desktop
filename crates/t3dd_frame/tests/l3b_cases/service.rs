@@ -1,8 +1,9 @@
-//! Nodes S1 and S2 of the main track's lots of service (`docs/design/frame.md` §3.8): the saves
-//! due started at S1, the lot of a deadline of
-//! the settings service launched at that deadline, the fan-out told at S2
-//! of each buffer of a track with the step it applies at, the notes of a series written once,
-//! the settings given while the main service state is out placed when it comes back.
+//! The lots of service (`docs/design/frame.md` §3.8): the saves due started at S1, the lot of a
+//! deadline of the settings service launched at that deadline, the fan-out told at S2 of each
+//! buffer of a track with the step it applies at; a lot without graphs that allocates nothing;
+//! the budget of a lot read again on a change only, and an overrun counted; a track that plays
+//! while another is served; the costs of the propagation given to each world once; the notes
+//! of a series written once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
