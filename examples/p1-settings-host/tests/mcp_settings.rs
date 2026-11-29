@@ -92,12 +92,10 @@ impl Project {
     }
 
     /// Writes `text` into the file `name` of the folder of the test.
-    fn write(&self, name: &str, text: &str) -> PathBuf {
-        let path = self.root.join(name);
-        if let Err(error) = std::fs::write(&path, text) {
+    fn write(&self, name: &str, text: &str) {
+        if let Err(error) = std::fs::write(self.root.join(name), text) {
             panic!("the file of the test is written: {error}");
         }
-        path
     }
 }
 
@@ -551,8 +549,8 @@ fn session_file(value: u32) -> String {
 #[test]
 fn a_session_file_of_the_working_folder_is_read() {
     let project = Project::new(None);
-    let _relative = project.write("relative.toml", &session_file(77));
-    let _absolute = project.write("absolute.toml", &session_file(78));
+    project.write("relative.toml", &session_file(77));
+    project.write("absolute.toml", &session_file(78));
     // The working folder as the program reads it: a link of the temporary folder followed.
     let working = match std::fs::canonicalize(&project.root) {
         Ok(working) => working,
@@ -644,7 +642,7 @@ fn a_host_without_a_folder_of_configuration_has_no_file_of_the_player() {
 #[test]
 fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
     let project = Project::new(None);
-    let _session = project.write(
+    project.write(
         "session.toml",
         "format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"elsewhere\"\n",
     );

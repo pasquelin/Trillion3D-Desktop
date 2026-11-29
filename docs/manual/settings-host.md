@@ -76,12 +76,12 @@ folder of the project, `user:` for the user's configuration folder, `local:` for
 folder of the program. A path outside these folders is refused.
 
 A file that cannot be read, or a value out of its bounds, is said on the standard error and in
-the journal, and left out; with `--set setting.strict_files=true`, the start stops instead, says the file, the
-line, the column and the admitted range, and the program returns a failure. A start refused
-writes nothing on the standard output. A player's file that is no file of settings at all (too
-big, or not UTF-8) is also set aside when the host starts, unless `setting.strict_files` stops
-the start first: renamed next to itself, its name
-followed by `setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`),
+the journal, and left out; with `--set setting.strict_files=true`, the start stops instead,
+says the file, the line, the column and the admitted range, and the program returns a failure.
+A start refused writes nothing on the standard output. A player's file that is no file of
+settings at all (too big, or not UTF-8) is also set aside when the host starts, unless
+`setting.strict_files` stops the start first: renamed next to itself, its name followed by
+`setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`),
 never read again and never removed; the new name is said on the standard error and in the
 journal.
 
@@ -143,9 +143,8 @@ a person, never from the engine itself.
 
 `engine.host.status` answers what the host's loop and its server did: the lots run, those that
 changed a set, the times the loop slept (each counted once it woke to work) and the times the
-registry called its wake, whether it serves, and the
-counters of the server's gate (envelopes no call waited for, rounds and sleeps of its router,
-calls waiting for a place).
+registry called its wake, whether it serves, and the counters of the server's gate (envelopes
+no call waited for, rounds and sleeps of its router, calls waiting for a place).
 
 ## What it costs
 
