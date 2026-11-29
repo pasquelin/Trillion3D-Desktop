@@ -205,7 +205,7 @@ pub struct GpuAdapterSettings {
 }
 
 /// Setting default (gpu.adapter.choice): the rule of the choice.
-pub(crate) const ADAPTER_CHOICE_AUTO: &str = "auto";
+pub const ADAPTER_CHOICE_AUTO: &str = "auto";
 
 /// The setting `gpu.metal.api`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -301,12 +301,12 @@ pub struct GpuRaysSettings {
 }
 
 /// Setting bound (gpu.indirect.max_level): level 1, carried everywhere.
-pub(crate) const INDIRECT_MAX_LEVEL_LOWEST: u8 = INDIRECT_LEVELS[0];
+pub const INDIRECT_MAX_LEVEL_LOWEST: u8 = INDIRECT_LEVELS[0];
 /// Setting bound (gpu.indirect.max_level): level 3, the work graphs.
-pub(crate) const INDIRECT_MAX_LEVEL_HIGHEST: u8 = INDIRECT_LEVELS[2];
+pub const INDIRECT_MAX_LEVEL_HIGHEST: u8 = INDIRECT_LEVELS[2];
 /// Setting default (gpu.indirect.max_level): the rule takes at most level 2; level 3 is the
 /// module `gpu_work_graphs`, off by default.
-pub(crate) const INDIRECT_MAX_LEVEL_RULE_CAP: u8 = INDIRECT_LEVELS[1];
+pub const INDIRECT_MAX_LEVEL_RULE_CAP: u8 = INDIRECT_LEVELS[1];
 
 /// The setting `gpu.indirect.max_level`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

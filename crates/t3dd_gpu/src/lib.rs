@@ -49,9 +49,10 @@ pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
 pub use settings::base::{
-    AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings, GpuIndirectSettings,
-    GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings, GpuRaysSettings,
-    GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice, MetalApi, OnOffChoice,
-    PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
+    ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
+    GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,
+    GpuRaysSettings, GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice,
+    INDIRECT_MAX_LEVEL_HIGHEST, INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi,
+    OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
 };
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};

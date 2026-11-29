@@ -292,7 +292,7 @@ pub struct PathRow {
     pub(crate) forced_by: &'static str,
     /// The chain of each column, in the order of `ApiFamily::COLUMNS`, most preferred first;
     /// empty where the family has no native path.
-    pub cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
+    pub(crate) cells: [&'static [Link]; ApiFamily::COLUMNS.len()],
     /// Its fallback, when no link is carried.
     pub(crate) fallback: Option<PathId>,
     /// What forces its native chain, if a setting may.

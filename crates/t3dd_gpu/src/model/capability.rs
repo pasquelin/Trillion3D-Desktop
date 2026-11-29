@@ -74,7 +74,7 @@ const fn binding_rank(family: ApiFamily, path: PathId) -> usize {
     link_rank(Technique::Binding, family, path)
 }
 
-/// The queues besides the main one, each native or folded into it.
+/// Fixed (structure): the queues besides the main one, each native or folded into it.
 const OTHER_QUEUES: [Technique; 3] = [
     Technique::AsyncCompute,
     Technique::CopyQueue,
