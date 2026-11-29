@@ -163,7 +163,7 @@ static CALLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// Asks once, at its first run, to be called back at `CALLED_BACK_AT`; then notes each run.
 #[system(module = "idle_test")]
 fn called_back(mut wake: WakeAt<'_>) {
-    if wake.now().0 <= 1 {
+    if wake.now() == TickIndex(0) {
         wake.at(TickIndex(CALLED_BACK_AT));
     } else {
         locked(&CALLED).push(wake.now().0);
