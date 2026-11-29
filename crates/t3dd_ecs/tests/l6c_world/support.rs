@@ -687,7 +687,7 @@ pub fn step_after(world: &World) -> VersionRange {
 pub fn next_boundary(world: &mut World) -> Result<WorldVersion, EcsError> {
     let before = world.version();
     let step = step_after(world);
-    world.open_step(step)?;
+    world.open_step(step, crate::track::next(world))?;
     world.written_in(step, &NodeSet::with_capacity(0));
     Ok(before)
 }
@@ -904,7 +904,7 @@ impl StructureObserver for Keeper {
             .extend(records.iter().map(|record| (record.kind(), record.key())));
     }
 
-    fn rekeyed(&mut self, map: &t3dd_ecs::stage::KeyMap) {
+    fn rekeyed(&mut self, map: &t3dd_ecs::KeyMap) {
         let mut anchor = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
         *anchor = anchor.and_then(|key| map.component(key));
     }

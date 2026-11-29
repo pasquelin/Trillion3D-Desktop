@@ -8,10 +8,9 @@ mod emptied;
 #[path = "common/machine.rs"]
 mod machine;
 
-use t3dd_ecs::stage::RekeyRefusal;
 use t3dd_ecs::{
     AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, ReflectedValues,
-    TypeRegistry, World, component_set, trim_nodes,
+    RekeyRefusal, TypeRegistry, World, component_set, trim_nodes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{FrameTask, NodeKind, PlanInput};
