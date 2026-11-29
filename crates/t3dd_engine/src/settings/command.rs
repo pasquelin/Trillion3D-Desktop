@@ -345,14 +345,19 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 #[reflect(name = "command.play_settings", version = 1, default)]
 #[settings(domain = "command.play", group = none)]
 pub struct CommandPlaySettings {
-    /// The actions a player gives per second.
+    /// The actions a player gives per second: read only by the rule of `max_per_tick` when it
+    /// is empty, which gives this count over the rate, brought under the highest bound of
+    /// `max_per_tick`. A `max_per_tick` given replaces that rule: this setting then applies to
+    /// nothing.
     #[reflect(range(b::PLAY_MAX_PER_SECOND_LEAST..=b::PLAY_MAX_PER_SECOND_MOST), unit = "count(actions)")]
     #[setting(default = d::PLAY_MAX_PER_SECOND, machine = none,
               origin = "to_measure: bench/session-solo; several devices and continuous commands without cutting an honest player",
               scope = track, sources = "project, platform, scene, session", writer = author)]
     pub max_per_second: u32,
 
-    /// The actions a player gives per step; empty: the rule, `max_per_second` over the rate.
+    /// The actions a player gives per step; empty: the rule, `max_per_second` over the rate,
+    /// brought under the highest bound of this setting. A value given replaces the rule:
+    /// `max_per_second` then does not apply.
     #[reflect(range(b::PLAY_MAX_PER_TICK_LEAST..=b::PLAY_MAX_PER_TICK_MOST), unit = "count(actions)")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule, the quota checked each step by a counter",
