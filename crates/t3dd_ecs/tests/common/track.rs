@@ -14,5 +14,6 @@ pub fn next(world: &World) -> StepTime {
     StepTime {
         tick: TickIndex(world.version().0 + 1),
         anchor: RateAnchor::at_birth(RATE),
+        variable_step: false,
     }
 }

@@ -317,8 +317,8 @@ pub use decl::{
     SystemSetup,
 };
 pub use graph::{GraphSlot, GraphSystems};
+pub(crate) use need::{Deadline, KeptReader, deadline_of};
 pub use need::{
     InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx, SystemNeed, WakeAt,
 };
-pub(crate) use need::{KeptReader, deadline_of};
 pub use node::{ExclusiveRun, SystemBody};

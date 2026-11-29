@@ -102,6 +102,7 @@ impl ExclusiveTask for BoundaryNode {
         let time = t3dd_ecs::StepTime {
             tick,
             anchor: lot.plan.anchor,
+            variable_step: lot.plan.variable_ns.is_some(),
         };
         lot.world.open_step(step, time).map_err(fault)?;
         // A step after another closed in the slot (of this lot, or of the lot before whose slot

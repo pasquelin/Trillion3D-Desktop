@@ -30,6 +30,7 @@ fn at(tick: u64) -> StepTime {
     StepTime {
         tick: TickIndex(tick),
         anchor: RateAnchor::at_birth(RATE),
+        variable_step: false,
     }
 }
 
@@ -257,6 +258,7 @@ fn open_step_allocates_nothing() -> Outcome {
         let time = StepTime {
             tick: TickIndex(tick),
             anchor,
+            variable_step: false,
         };
         let step = next_step(&world, 1);
         let mut opened = Ok(());

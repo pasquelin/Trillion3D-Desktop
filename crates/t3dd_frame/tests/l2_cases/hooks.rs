@@ -248,6 +248,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
             let time = t3dd_ecs::StepTime {
                 tick: lot.plan.first,
                 anchor: lot.plan.anchor,
+                variable_step: lot.plan.variable_ns.is_some(),
             };
             let world = &mut lot.world;
             let start = world.version().0 + 1;

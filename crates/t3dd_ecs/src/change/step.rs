@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 
 use atomic_refcell::AtomicRefCell;
 
-use t3dd_base::{Rate, RateAnchor, SimInstant, TickIndex};
+use t3dd_base::{Rate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
@@ -23,7 +23,7 @@ use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
-use crate::stage::deadline_of;
+use crate::stage::{Deadline, deadline_of};
 use crate::storage::Stores;
 
 /// The time of the step a world plays, given by its track when the step opens
@@ -36,6 +36,10 @@ pub struct StepTime {
     pub tick: TickIndex,
     /// The anchor the instants of the track's steps come from.
     pub anchor: RateAnchor,
+    /// Whether the step is of variable length, its duration known only as it comes: a
+    /// deadline in simulated time is then kept as an instant, compared with the instant of each
+    /// later step, never turned into a count of steps.
+    pub variable_step: bool,
 }
 
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
@@ -368,6 +372,11 @@ pub(crate) struct RunVersions {
     anchor_tick: AtomicU64,
     anchor_instant: AtomicU64,
     anchor_rate: AtomicU64,
+    /// The last step of variable length the track opened (`StepTime::variable_step`), and the
+    /// instant it starts at: written at such a step only, nothing at a fixed step.
+    /// `NO_VARIABLE_STEP` before the first.
+    variable_tick: AtomicU64,
+    variable_start: AtomicU64,
     /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
     /// Written when a node is bound, out of a frame; read by `abandon_step`.
     rewinds: AtomicRefCell<Vec<Weak<NodeRewind>>>,
@@ -383,6 +392,8 @@ impl RunVersions {
             anchor_tick: AtomicU64::new(0),
             anchor_instant: AtomicU64::new(0),
             anchor_rate: AtomicU64::new(0),
+            variable_tick: AtomicU64::new(NO_VARIABLE_STEP),
+            variable_start: AtomicU64::new(0),
             rewinds: AtomicRefCell::new(Vec::new()),
         }
     }
@@ -446,12 +457,34 @@ impl RunVersions {
         })
     }
 
+    /// The instant the step `tick` starts at, if it is the last step of variable length the
+    /// track opened: what a deadline in simulated time is kept from under a variable step.
+    /// Two reads.
+    pub(crate) fn variable_start(&self, tick: TickIndex) -> Option<SimInstant> {
+        (self.variable_tick.load(Ordering::Acquire) == tick.0)
+            .then(|| SimInstant(self.variable_start.load(Ordering::Acquire)))
+    }
+
+    /// The instant the step `tick` starts at: kept at a variable step, from the anchor
+    /// otherwise; `None` for a world no track ever stepped. Read only for a deadline kept as an
+    /// instant.
+    pub(crate) fn instant_of(&self, tick: TickIndex) -> Option<SimInstant> {
+        self.variable_start(tick)
+            .or_else(|| self.anchor().map(|anchor| tick_start(anchor, tick)))
+    }
+
     /// The time of the step that opens is `time`: its step stored, and its anchor when it
-    /// changed (a change of rate or of step mode), compared with three plain reads. Written
-    /// only by the world, as a step opens, when no task of it runs.
+    /// changed (a change of rate or of step mode; at each step under a variable step),
+    /// compared with three plain reads; at a variable step, the instant it starts at too.
+    /// Written only by the world, as a step opens, when no task of it runs.
     fn set_time(&self, time: StepTime) {
         self.tick.store(time.tick.0, Ordering::Release);
         let anchor = time.anchor;
+        if time.variable_step {
+            let start = tick_start(anchor, time.tick);
+            self.variable_start.store(start.0, Ordering::Release);
+            self.variable_tick.store(time.tick.0, Ordering::Release);
+        }
         let rate = packed_rate(anchor.rate);
         if self.anchor_rate.load(Ordering::Relaxed) != rate
             || self.anchor_tick.load(Ordering::Relaxed) != anchor.tick.0
@@ -483,6 +516,9 @@ impl RunVersions {
     }
 }
 
+/// Fixed (structure): no step of variable length opened yet: a step no track reaches.
+const NO_VARIABLE_STEP: u64 = u64::MAX;
+
 /// A rate in one word: its numerator in the high half, its denominator in the low; never 0,
 /// since neither term of a rate is.
 fn packed_rate(rate: Rate) -> u64 {
@@ -513,16 +549,22 @@ impl World {
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
     /// put its track to sleep. One read per system of the graph that asks to be called back,
     /// none for the others; nothing allocated. A deadline a system off its cadence holds is not
-    /// in it: it would wake the graph at each step (docs/design/ecs.md §3.6).
+    /// in it: it would wake the graph at each step (docs/design/ecs.md §3.6). A deadline kept
+    /// as an instant, under a variable step, gives the next step while it waits: the step it
+    /// falls on is known only when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
+        let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
         self.node_writes
             .graphs
             .get(graph)?
             .deadlines
             .iter()
             .filter_map(|(_, cell)| deadline_of(cell))
+            .map(|deadline| match deadline {
+                Deadline::Tick(tick) => tick,
+                Deadline::Instant(_) => next,
+            })
             .min()
-            .map(TickIndex)
     }
 
     /// The versions of the step open, if one is.
@@ -900,6 +942,7 @@ pub(crate) fn test_time(tick: u64) -> StepTime {
     StepTime {
         tick: TickIndex(tick),
         anchor: RateAnchor::at_birth(TEST_RATE),
+        variable_step: false,
     }
 }
 

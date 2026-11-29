@@ -39,7 +39,9 @@ use crate::stage::decl::{
     Activation, BuiltSystem, ReachRule, SharedUse, SystemClasses, SystemDecl, SystemSetup,
 };
 use crate::stage::graph::GraphSlot;
-use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
+use crate::stage::need::{
+    Deadline, KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of, reached,
+};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
@@ -112,7 +114,8 @@ pub(crate) trait StageTask: Send + Sync {
     fn run_blocks(&self, participant: u32, blocks: Range<u32>) -> Result<(), EcsError>;
     /// Takes the share of the binding.
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError>;
-    /// The step the system asked to be called back at.
+    /// The step the system asked to be called back at; none for an instant kept under a
+    /// variable step, whose step is known only when it comes.
     fn deadline(&self) -> Option<u64>;
     /// The cell of its deadline, for a system that asks to be called back.
     fn deadline_cell(&self) -> Option<Arc<AtomicU64>>;
@@ -230,7 +233,8 @@ pub(crate) struct SystemNode<B: SystemBody> {
 }
 
 impl<B: SystemBody> SystemNode<B> {
-    /// The step it asked to be called back at, `NO_DEADLINE` for none: one read.
+    /// The word of the deadline it asked (a step, or an instant under a variable step),
+    /// `NO_DEADLINE` for none: one read.
     fn deadline_now(&self) -> u64 {
         self.deadline
             .as_ref()
@@ -246,7 +250,7 @@ impl<B: SystemBody> SystemNode<B> {
         match self.activation {
             Activation::Always | Activation::EveryStep => return true,
             Activation::AtDeadline => {
-                if self.deadline_now().min(held) <= share.cells.run_versions.tick().0 {
+                if reached(self.deadline_now().min(held), &share.cells.run_versions) {
                     return true;
                 }
             }
@@ -345,7 +349,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             // the graph is not woken at each step while the gate is shut.
             if let Some(cell) = &self.deadline {
                 let asked = cell.load(Ordering::Acquire);
-                if asked <= share.cells.run_versions.tick().0 {
+                if reached(asked, &share.cells.run_versions) {
                     state.held = state.held.min(asked);
                     cell.store(NO_DEADLINE, Ordering::Release);
                 }
@@ -490,7 +494,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn deadline(&self) -> Option<u64> {
-        self.deadline.as_deref().and_then(deadline_of)
+        match self.deadline.as_deref().and_then(deadline_of)? {
+            Deadline::Tick(tick) => Some(tick.0),
+            Deadline::Instant(_) => None,
+        }
     }
 
     fn deadline_cell(&self) -> Option<Arc<AtomicU64>> {

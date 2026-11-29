@@ -1,7 +1,7 @@
 //! The step of a world is the step of its track (docs/design/ecs.md §3.6): a deadline counts
 //! the steps of the track, those it skipped while it slept included, and a duration of
 //! simulated time falls on the first step that starts at or after its instant, the same instant
-//! at every rate. The track is played by hand: each of its steps is opened with its time and
+//! at every rate and under a variable step. The track is played by hand: each of its steps is opened with its time and
 //! closed, then the systems run alone at that step, kept from one step to the next as a graph
 //! keeps them (`TestWorld`).
 
@@ -15,7 +15,7 @@ mod machine;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use t3dd_base::{NS_PER_SECOND, Rate, RateAnchor, TickIndex, tick_start};
+use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, World, system};
 
@@ -45,6 +45,7 @@ fn at(anchor: RateAnchor, tick: u64) -> StepTime {
     StepTime {
         tick: TickIndex(tick),
         anchor,
+        variable_step: false,
     }
 }
 
@@ -234,5 +235,63 @@ fn after_duration_is_the_same_instant_at_every_rate() -> Outcome {
     for ran in instants {
         assert_eq!(ran, expected);
     }
+    Ok(())
+}
+
+/// The nominal rate of the track of the test of the variable step.
+const NOMINAL_RATE: Rate = Rate::whole(60);
+
+/// The durations of the steps of a track of variable step, in milliseconds: shorter and longer
+/// than the nominal step (16.7 ms at 60 a second).
+const VARIABLE_STEPS_MS: [u64; 15] = [4, 30, 5, 40, 2, 3, 3, 3, 3, 3, 40, 50, 40, 40, 40];
+
+/// The duration `variable_wait` asks for at each run: 50 ms of simulated time.
+const VARIABLE_WAIT_NS: u64 = 50 * NS_PER_MS;
+
+/// The steps `variable_wait` is expected to run at: its first, then the first step whose start
+/// reaches the start of the step it asked at plus 50 ms (79 ms for 50, 136 ms for 129, 186 ms
+/// for 186 exactly, 266 ms for 236), neither the one before nor a later one.
+const VARIABLE_RUNS: [u64; 5] = [0, 4, 11, 12, 14];
+
+/// The steps `variable_wait` ran at, in the order of its runs.
+static VARIABLE_RUN_TICKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At each run, notes its step and asks to be called back 50 ms of simulated time on.
+#[system(module = "trackless")]
+fn variable_wait(mut wake: WakeAt<'_>) {
+    locked(&VARIABLE_RUN_TICKS).push(wake.now().0);
+    wake.after_duration(VARIABLE_WAIT_NS);
+}
+
+/// Under a variable step, a deadline in simulated time is kept as its instant: the system runs
+/// at the first step whose start reaches it, though the steps are shorter, then longer, than
+/// the nominal step, so that a count of nominal steps would call it back too early, then too
+/// late. While it waits, the next deadline of its graph is the next step.
+#[test]
+fn after_duration_is_exact_in_variable_step() -> Outcome {
+    let mut world = test_world()?;
+    let mut start = 0_u64;
+    for (tick, duration_ms) in (0_u64..).zip(VARIABLE_STEPS_MS) {
+        // The anchor of a variable step follows the end of each step.
+        let anchor = RateAnchor {
+            tick: TickIndex(tick),
+            instant: SimInstant(start),
+            rate: NOMINAL_RATE,
+        };
+        let time = StepTime {
+            tick: TickIndex(tick),
+            anchor,
+            variable_step: true,
+        };
+        track_step(&mut world, time)?;
+        world.run(&VARIABLE_WAIT)?;
+        assert_eq!(
+            world.next_deadline(GraphSlot::TESTS),
+            Some(TickIndex(tick + 1)),
+            "at {tick}"
+        );
+        start += duration_ms * NS_PER_MS;
+    }
+    assert_eq!(*locked(&VARIABLE_RUN_TICKS), VARIABLE_RUNS);
     Ok(())
 }

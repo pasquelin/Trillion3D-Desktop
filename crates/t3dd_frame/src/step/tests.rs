@@ -538,6 +538,7 @@ fn written_set_holds_only_system_ranks() -> Outcome {
             let time = t3dd_ecs::StepTime {
                 tick: TickIndex(0),
                 anchor: RateAnchor::at_birth(Rate::whole(120)),
+                variable_step: false,
             };
             world.open_step(step, time)?;
             if let Some(rank) = writer {
