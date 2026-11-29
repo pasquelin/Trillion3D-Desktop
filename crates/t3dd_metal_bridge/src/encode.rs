@@ -1671,10 +1671,12 @@ impl BridgeDevice {
     /// come home. No wait is given here: the waits of a submission are given to
     /// [`BridgeDevice::submit`] (P74).
     ///
-    /// Cost on the path of an image: one atomic read of the pool, one message to its event, the
-    /// guard's three atomic operations; under Metal 4, the allocator's reset and the command
-    /// buffer's begin, two messages; under Metal 3, the new command buffer, one message, and one
-    /// per wait. No allocation, no count touched, once the pool's parts are made.
+    /// Cost on the path of an image: one atomic read of the pool; for parts come home by its box
+    /// (a spent batch let go, not given back by [`CommandPool::recycle`]), the take from the box,
+    /// two atomic reads, a compare-and-swap and a store; one message to its event, the guard's
+    /// three atomic operations; under Metal 4, the allocator's reset and the command buffer's
+    /// begin, two messages; under Metal 3, the new command buffer, one message. No allocation, no
+    /// count touched, once the pool's parts are made.
     pub fn open_batch(
         &self,
         pool: &mut CommandPool,

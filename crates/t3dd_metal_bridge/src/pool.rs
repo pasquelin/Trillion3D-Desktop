@@ -441,9 +441,11 @@ impl BridgeDevice {
     /// (`gpu.pool_exhausted`, counted, the reservoir grown at the next service point): `pools` is
     /// as it was.
     ///
-    /// Cost per pool: one atomic read and, for a pool whose parts are home, one message to its
-    /// event; per exchange, a take and a push on queues without a lock, and no count of the
-    /// reservoirs taken. No allocation, no wait.
+    /// Cost per pool: one atomic read; for a pool whose parts came home by its box (a spent batch
+    /// let go, not given back by `recycle`), the take from the box, two atomic reads, a
+    /// compare-and-swap and a store; for a pool whose parts are home, one message to its event;
+    /// per exchange, a take and a push on queues without a lock, and no count of the reservoirs
+    /// taken. No allocation, no wait.
     pub fn reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(), PoolExhausted> {
         for index in 0..pools.len() {
             if let Err(refused) = Self::reserve_one(&mut pools[index]) {
