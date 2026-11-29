@@ -14,7 +14,7 @@ Décision du mainteneur : **la fenêtre d'abord**. Ce chemin passe avant tout au
 |---|---|---|---|---|
 | 1 | `frame-L3b` | P1 | — | **quatrième tour de relecture : propre** ; dernières retouches chez l'auteur ; puis conformité finale, contrôle complet, fusion |
 | 1 | `core-L7a` | P1 | — | **fusionné** le 2026-11-29 (`5e1afcf7`) |
-| 1 | `metal-pont-L1` | P2 | — | second tour de relecture rendu et corrigé en partie (`7bfcce50`) ; un auteur de relais code les trois règles du design et la règle du tableau d'envoi ; puis troisième tour |
+| 1 | `metal-pont-L1` | P2 | — | les trois règles du design, la règle du tableau d'envoi et l'essai des barrières sous Metal 3 sont codés (`0f202756`) ; un auteur de relais fait les défauts faibles restants du premier tour, d'abord l'échelle de la couche sur un écran à haute densité ; puis troisième tour, conformité finale, contrôle complet, fusion |
 | 1 | `tasks-amorcage` (la préparation de chaque fil avant son premier travail) | P1 | — | retouches de la conformité versées (`ordonnanceur.md` amendement 31) ; leur relecture courte, puis l'auteur |
 | 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | écrit ; premier tour de relecture rendu ; **le contrat repris par un architecte** (la conformité de ses neuf points : non conforme, quatre bloquants) ; un auteur code ce qui n'est pas contesté |
 | 2 | `frame-L4` | P1 | `frame-L3b` | écrit (`60b1971e`), auteur neuf après `frame-L3b` |
@@ -104,6 +104,8 @@ Deux jalons visibles avant la fenêtre : la mire écrite dans un fichier image p
 ## Retouches reportées (DEC-256)
 
 Le desktop d'abord : rien ici ne se fait avant qu'une interface existe pour essayer. À reprendre juste avant le premier lot d'un casque, d'Apple TV ou du casque d'Apple, par un architecte puis une conformité neuve.
+
+**`metal-pont-L1`**, relevé par son auteur le 2026-11-29 en relisant la liste des messages natifs : sous tvOS, le réglage d'une surface envoie à chaque fois un message de plage étendue qui n'existe pas sur ce système (la surface s'arrêterait au premier réglage). Correction proposée, non faite : ne rien envoyer sous tvOS et refuser une plage étendue ou ses métadonnées par `gpu.path_blocked` (une douzaine de lignes sous condition).
 
 **`presentation.md` amendement 2**, relecture de conformité du 2026-11-29 (« conforme après retouches » : aucun bloquant, six majeurs, huit mineurs) :
 
