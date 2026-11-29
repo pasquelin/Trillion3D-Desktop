@@ -15,9 +15,12 @@ use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
 /// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
 /// at `speed`.
 fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
+    let defaults = FrameSettings::default();
     ClockSettings {
         speed,
-        ..FrameSettings::default().clock_settings(rate, None)
+        ..defaults
+            .track_clock()
+            .clock_settings(defaults.clock_mode, rate, None)
     }
 }
 
@@ -263,7 +266,9 @@ fn segment_index_never_grows() {
     // The limits back to `auto`, and the rate from 120 to 240: the derived limits double
     // (8 to 16 steps per lot), but only from the reload of the clock and the ring.
     let doubled = Rate::whole(240);
-    let derived = FrameSettings::default().catchup_limits(doubled);
+    let derived = FrameSettings::default()
+        .track_clock()
+        .catchup_limits(doubled);
     assert_eq!(derived.max_ticks_per_job, 16);
     index.steps.clear();
     let largest = stalled(&mut clock, &mut index, 3_000, 150);

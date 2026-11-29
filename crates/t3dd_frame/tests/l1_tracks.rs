@@ -30,11 +30,11 @@ fn track(name: &str, now: Nanos) -> SimTrack {
         paused: false,
         role: TrackRole::Authority,
     };
-    SimTrack::new(
-        spec,
-        FrameSettings::default().clock_settings(rate, None),
-        now,
-    )
+    let defaults = FrameSettings::default();
+    let clock = defaults
+        .track_clock()
+        .clock_settings(defaults.clock_mode, rate, None);
+    SimTrack::new(spec, clock, now)
 }
 
 /// The world of a track, kept beside the table as the conductor keeps the real ones: a

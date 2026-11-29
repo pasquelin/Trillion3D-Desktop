@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_frame::clock::{CatchupLimits, SimSpeed};
+use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
@@ -31,7 +31,7 @@ use super::journal::lines_with;
 use super::service::{pause, play, served, service_lots, two_tracks_of, two_tracks_with};
 use super::trial::{SECOND, TestSettings, add_served_track, core, service_graph};
 use crate::l2_common::facts::session_write;
-use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     Excl, ImageProbe, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, lot, settle_but_held,
     wait_for, within,
@@ -276,6 +276,39 @@ fn clock_settings_take_effect_as_declared() {
             );
             assert_eq!(rig.conductor.status().clock_reloads_refused, 0, "{name}");
         }
+    });
+}
+
+#[test]
+fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
+    within(|| {
+        // The steps per image of the second track set to 3 for it, where every track reads
+        // `auto` (2 steps of 1/120 s per image of 1/60 s).
+        let name = "frame.lockstep.substeps";
+        let (mut rig, main, other) = written(name, SettingValue::Unsigned(3), true);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        served(&mut rig, &[main], start, 0..8);
+        let substeps = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(other)
+                .map(|sim| sim.clock.lockstep_substeps())
+        };
+        assert_eq!(substeps(&rig), Some(3));
+        let read = rig.home_lot(other).boundary.clock_settings();
+        assert_eq!(read.lockstep_substeps, Some(3), "read in its copies");
+        // In lockstep, a stage added: the steps per image follow the phase master, as the
+        // track reads them.
+        let now = rig.conductor.time();
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
+            sim.clock.set_mode(ClockMode::Lockstep, now);
+        }
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(key("side"), TestStage::new(graph, 30, start));
+        assert_eq!(substeps(&rig), Some(3));
     });
 }
 

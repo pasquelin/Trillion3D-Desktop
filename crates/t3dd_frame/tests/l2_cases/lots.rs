@@ -354,7 +354,10 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
             max_pending_ticks: Some(3),
             ..FrameSettings::default()
         };
-        assert_eq!(plain.lockstep_raise(Rate::whole(120), None), None);
+        let raise = plain
+            .track_clock()
+            .lockstep_raise(plain.clock_mode, Rate::whole(120), None);
+        assert_eq!(raise, None);
     });
 }
 

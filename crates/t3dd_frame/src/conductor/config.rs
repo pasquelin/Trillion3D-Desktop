@@ -493,34 +493,6 @@ impl FrameSettings {
             lockstep_substeps: self.lockstep_substeps,
         }
     }
-
-    /// The bounds of catching up of a track at `rate`: the values set, or their `auto`
-    /// rules (§3.6, §9).
-    pub fn catchup_limits(&self, rate: Rate) -> CatchupLimits {
-        self.track_clock().catchup_limits(rate)
-    }
-
-    /// In lockstep, `max_pending_ticks` of a track at `rate` raised to its steps per image:
-    /// the value asked and the value taken, when it is raised; what the journal says when the
-    /// track is added (`frame.md` amendment 8, point 9).
-    pub fn lockstep_raise(&self, rate: Rate, output: Option<Rate>) -> Option<(u32, u32)> {
-        self.track_clock()
-            .lockstep_raise(self.clock_mode, rate, output)
-    }
-
-    /// The steps per image in lockstep: the value set, or its `auto` rule from `output`;
-    /// without a master stage, one step per image.
-    pub(crate) fn substeps(&self, rate: Rate, output: Option<Rate>) -> u32 {
-        self.track_clock().substeps(rate, output)
-    }
-
-    /// What the clock of a track at `rate` reads, with `output`, the rate of the phase
-    /// master, for the `auto` rule of the steps per image in lockstep, from the values every
-    /// track reads when its copies say nothing (`TrackClockSettings::clock_settings`).
-    pub fn clock_settings(&self, rate: Rate, output: Option<Rate>) -> ClockSettings {
-        self.track_clock()
-            .clock_settings(self.clock_mode, rate, output)
-    }
 }
 
 /// The nine settings of the clock of one track, of scope `track` (amendment 12 point 64): read
@@ -668,7 +640,7 @@ mod tests {
             backlog_lots: 3,
             ..FrameSettings::default()
         };
-        let limits = settings.catchup_limits(Rate::whole(120));
+        let limits = settings.track_clock().catchup_limits(Rate::whole(120));
         let job =
             ticks_per_job_for_span(Rate::whole(120), FrameSimSettings::CATCHUP_SPAN_MS_DEFAULT);
         assert_eq!(limits.max_ticks_per_job, job);
@@ -676,6 +648,7 @@ mod tests {
         assert_eq!(limits.max_pending_ticks, 3 * job);
         assert_eq!(
             FrameSettings::default()
+                .track_clock()
                 .catchup_limits(Rate::whole(120))
                 .max_backlog_ticks,
             FrameSimSettings::BACKLOG_LOTS_DEFAULT * job

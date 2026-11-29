@@ -1341,32 +1341,63 @@ impl FrameConductor {
     }
 
     /// In lockstep, the steps per image of each track follow the phase master when a stage is
-    /// added (amendment 9, point 5): a track added before its stage does not run at a
-    /// fraction of its speed. `max_pending_ticks` is raised with them, once the ring of the
-    /// track is home (its slots are reserved again then), and the journal says so.
+    /// added (§3.5): a track added before its stage does not run at a fraction of its speed.
+    /// They are read from the settings of the clock of the track — its copies, the values that
+    /// wait over them — and an asleep track is woken first. `max_pending_ticks` is raised with
+    /// them, once the ring of the track is home (its slots are reserved again then), and the
+    /// journal says so; a ring put in place says reloaded the values that waited for it. A
+    /// track whose lot is out follows its settings when it is back (`follow_clock_waits`).
     fn follow_master_in_lockstep(&mut self) -> Result<(), FrameError> {
         let master = self.master_rate();
-        let order = self.ring_order;
+        let (order, now) = (self.ring_order, self.last_now);
         for (id, track) in self.tracks.iter_mut() {
             if track.clock.mode() != ClockMode::Lockstep {
                 continue;
             }
-            let substeps = self.settings.substeps(track.clock.rate(), master);
-            track.clock.set_lockstep_substeps(substeps);
-            let pending = track.clock.limits().max_pending_ticks;
-            if substeps > pending
-                && let Some(entry) = entry_in(&mut self.entries, id)
-            {
-                let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
-                // A ring that lives has its slots checked: the same count is never refused.
-                let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
-                entry.pending_raise = Some((substeps, ring));
-                take_raised_ring(track, entry);
-                // Replaced here, off the frame: the old ring goes at once.
-                entry.old_rings.clear();
-                journal_raise(pending, substeps, entry.pending_raise.is_none());
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            let Some(clock) =
+                track_lot(&mut entry.carrier).map(|lot| lot.boundary.clock_settings())
+            else {
+                if !entry.clock_fresh {
+                    entry.clock_fresh = true;
+                    self.clock_fresh = self.clock_fresh.saturating_add(1);
+                }
+                continue;
+            };
+            let substeps = entry
+                .clock_waits
+                .over(clock)
+                .substeps(track.clock.rate(), master);
+            if substeps != track.clock.lockstep_substeps() {
+                self.rest.wake(track, now);
+                track.clock.set_lockstep_substeps(substeps);
+            }
+            // The steps pending it will run: those of a ring that waits, when one does.
+            let running = track.clock.limits().max_pending_ticks;
+            let pending = entry
+                .pending_raise
+                .as_ref()
+                .map_or(running, |(raised, _)| *raised);
+            if substeps <= pending {
+                continue;
+            }
+            let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
+            // A ring that lives has its slots checked: the same count is never refused.
+            let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
+            if let Some((_, replaced)) = entry.pending_raise.replace((substeps, ring)) {
+                retire_ring(entry, replaced);
+            }
+            let placed = take_raised_ring(track, entry);
+            // Replaced here, off the frame: the old rings go at once.
+            entry.old_rings.clear();
+            journal_raise(running, substeps, placed);
+            if placed && entry.clock_reload.is_none() {
+                say_reloaded(id, entry, &mut self.reloaded);
             }
         }
+        reloaded_due(&self.reloaded, &mut self.service_due, now);
         Ok(())
     }
 
@@ -3768,7 +3799,9 @@ mod tests {
             paused: false,
             role: TrackRole::Authority,
         };
-        let clock = settings.clock_settings(spec.rate, None);
+        let clock = settings
+            .track_clock()
+            .clock_settings(settings.clock_mode, spec.rate, None);
         let mut track = SimTrack::new(spec, clock, conductor.last_now);
         track
             .clock
