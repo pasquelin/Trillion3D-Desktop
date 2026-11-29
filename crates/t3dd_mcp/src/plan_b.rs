@@ -470,6 +470,20 @@ pub(crate) fn ended(
     }
 }
 
+/// Ends `call`, which the host `answered`, for the loop of the minimal server or its drain: its
+/// lines go to `lines`, and the job it launched, when its client cancelled it, to `cancel`.
+fn end_call(
+    server: &mut McpServer,
+    call: &PreparedCall,
+    answered: Option<Vec<u8>>,
+    lines: &mut Vec<Line>,
+    cancel: impl FnOnce(String),
+) {
+    if let Some(job) = ended(server, call, answered, lines) {
+        cancel(job);
+    }
+}
+
 /// What the group of threads of the calls is given.
 enum Task {
     /// A call of a tool, with its place; none for a call whose waits were made waits of 0.
@@ -897,9 +911,9 @@ pub fn serve_lines_on(
             // of the calls in flight; the job of a call its client cancelled is cancelled here,
             // the group being gone.
             Ok(Event::Called(call, answered)) => {
-                if let Some(job) = ended(server, &call, answered, &mut unwritten) {
+                end_call(server, &call, answered, &mut unwritten, |job| {
                     cancel_job(host.as_ref(), &job);
-                }
+                });
                 unwritten.clear();
             }
             Ok(_) => {}
@@ -956,9 +970,9 @@ fn serve_loop(
                 None => {}
             },
             Event::Called(call, answered) => {
-                if let Some(job) = ended(server, &call, answered, &mut lines) {
+                end_call(server, &call, answered, &mut lines, |job| {
                     refused = threads.group.give(Task::Cancel(job)).err();
-                }
+                });
                 // Its answer goes before anything its subscriptions are told.
                 if let Some(number) = call.opened() {
                     server.answered(number);
