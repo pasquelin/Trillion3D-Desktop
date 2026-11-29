@@ -392,12 +392,29 @@ fn within(
     }
 }
 
-/// Whether the values of `memory.pressure.*` that the watcher reads are within their ranges,
-/// the bounds read from their constants `Setting bound`: the base interval (or 0, the
-/// reading off), the ceiling at rest from the base interval, the backoff factor, the two
-/// stall shares, and the critical threshold on available memory up to the warning one.
+/// Whether the values of `memory.pressure.*` in `values` are ones the watcher takes
+/// (`check_pressure_values`).
 fn check_pressure_settings(values: &MemorySettingsValues) -> Result<(), PressureSettingRefused> {
-    let poll_interval_ms = values.pressure_poll_interval_ms;
+    check_pressure_values(
+        values.pressure_poll_interval_ms,
+        values.pressure_idle_poll_max_ms,
+        values.pressure_idle_backoff_factor,
+        &PressureThresholds::from_values(values),
+    )
+}
+
+/// Whether values of `memory.pressure.*` are ones the watcher takes, the bounds read from
+/// their constants `Setting bound`: the base interval `poll_interval_ms` (or 0, the reading
+/// off), the ceiling at rest `idle_poll_max_ms` from the base interval, the backoff factor,
+/// the two stall shares of `thresholds`, and its critical threshold on available memory up
+/// to the warning one. The one judge of these values: the watcher calls it on the values it
+/// is given, a registry of settings on the values it would resolve, before it takes them.
+pub fn check_pressure_values(
+    poll_interval_ms: u32,
+    idle_poll_max_ms: u32,
+    idle_backoff_factor: f64,
+    thresholds: &PressureThresholds,
+) -> Result<(), PressureSettingRefused> {
     if poll_interval_ms != 0 {
         within(
             "memory.pressure.poll_interval_ms",
@@ -412,35 +429,35 @@ fn check_pressure_settings(values: &MemorySettingsValues) -> Result<(), Pressure
     }
     within(
         "memory.pressure.idle_poll_max_ms",
-        f64::from(values.pressure_idle_poll_max_ms),
+        f64::from(idle_poll_max_ms),
         f64::from(poll_interval_ms),
         f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
     )?;
     within(
         "memory.pressure.idle_backoff_factor",
-        values.pressure_idle_backoff_factor,
+        idle_backoff_factor,
         PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
         PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
     )?;
     within(
         "memory.pressure.psi_warning_percent",
-        values.pressure_psi_warning_percent,
+        thresholds.psi_warning_percent,
         PSI_WARNING_PERCENT_LOWEST,
         PSI_WARNING_PERCENT_HIGHEST,
     )?;
     within(
         "memory.pressure.psi_critical_percent",
-        values.pressure_psi_critical_percent,
+        thresholds.psi_critical_percent,
         PSI_CRITICAL_PERCENT_LOWEST,
         PSI_CRITICAL_PERCENT_HIGHEST,
     )?;
     // The bytes are compared as integers; only the refusal holds them as reals.
-    if values.pressure_available_critical_bytes > values.pressure_available_warning_bytes {
+    if thresholds.available_critical_bytes > thresholds.available_warning_bytes {
         return Err(PressureSettingRefused {
             setting: "memory.pressure.available_critical_bytes",
-            value: values.pressure_available_critical_bytes as f64,
+            value: thresholds.available_critical_bytes as f64,
             lowest: 0.0,
-            highest: values.pressure_available_warning_bytes as f64,
+            highest: thresholds.available_warning_bytes as f64,
             zero_turns_off: false,
         });
     }

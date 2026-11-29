@@ -16,11 +16,12 @@ use t3dd_alloc::rules::{
 use t3dd_alloc::settings as alloc;
 use t3dd_alloc::{
     AllocatorChoice, ArenaRetention, DeviceClass, DirectMinBytes, FALLBACK_PAGE_BYTES, HugePages,
-    MemoryRuleFacts, MemorySettingsValues, PoolLayout, PoolOverflow, Prefault, ReleaseOn,
-    TrimOnPressure, TrimScope,
+    MemoryRuleFacts, MemorySettingsValues, PoolLayout, PoolOverflow, Prefault,
+    PressureSettingRefused, PressureThresholds, ReleaseOn, TrimOnPressure, TrimScope,
+    check_pressure_values,
 };
 use t3dd_base::{GIB, KIB, MIB, NanoDuration};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{
     CombinationError, FactView, SettingChoice, SettingSetDecl, SettingSetValue, SettingType,
     SettingValue, Settings,
@@ -820,37 +821,27 @@ pub struct MemoryPressureSettings {
     pub available_critical_cap_bytes: u64,
 }
 
-/// The reading on is at least its shortest interval; the ceiling at rest is at least the
-/// interval; the critical share, ceiling and threshold are at most those of the warning.
+/// What the watcher of pressure takes (`check_pressure_values`, the one judge of these
+/// values), on the resolved values, a rule at its value: the registry refuses at the write
+/// what the watcher would refuse. Then the critical share and ceiling, which only the rules of
+/// the thresholds read, are at most those of the warning.
 fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let read = |field| set.read(field);
-    let interval = read(MemoryPressureSettings::POLL_INTERVAL_MS.field).as_unsigned();
-    let ceiling = read(MemoryPressureSettings::IDLE_POLL_MAX_MS.field).as_unsigned();
-    if interval.is_some_and(|ms| {
-        ms != u64::from(PRESSURE_READING_OFF)
-            && ms < u64::from(alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST)
-    }) {
-        return Err(CombinationError {
-            settings: &["memory.pressure.poll_interval_ms"],
-            reason: "the interval of the reading of the pressure is 0, which turns it off, or at least its least interval",
-        });
-    }
-    if let (Some(interval), Some(ceiling)) = (interval, ceiling)
-        && ceiling < interval
-    {
-        return Err(CombinationError {
-            settings: &[
-                "memory.pressure.idle_poll_max_ms",
-                "memory.pressure.poll_interval_ms",
-            ],
-            reason: "the longest interval at rest is at least the interval of the reading",
-        });
-    }
-    let warning = read(MemoryPressureSettings::AVAILABLE_WARNING_FRACTION.field).as_float();
-    let critical = read(MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION.field).as_float();
-    if let (Some(warning), Some(critical)) = (warning, critical)
-        && critical > warning
-    {
+    let Some(pressure) = value_as::<MemoryPressureSettings>(set) else {
+        return Ok(());
+    };
+    check_pressure_values(
+        pressure.poll_interval_ms,
+        pressure.idle_poll_max_ms,
+        pressure.idle_backoff_factor,
+        &PressureThresholds {
+            psi_warning_percent: pressure.psi_warning_percent,
+            psi_critical_percent: pressure.psi_critical_percent,
+            available_warning_bytes: pressure.available_warning_bytes,
+            available_critical_bytes: pressure.available_critical_bytes,
+        },
+    )
+    .map_err(|refused| pressure_refusal(&refused))?;
+    if pressure.available_critical_fraction > pressure.available_warning_fraction {
         return Err(CombinationError {
             settings: &[
                 "memory.pressure.available_critical_fraction",
@@ -859,11 +850,7 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             reason: "the critical share is at most the share of the warning",
         });
     }
-    let warning = read(MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES.field).as_unsigned();
-    let critical = read(MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES.field).as_unsigned();
-    if let (Some(warning), Some(critical)) = (warning, critical)
-        && critical > warning
-    {
+    if pressure.available_critical_cap_bytes > pressure.available_warning_cap_bytes {
         return Err(CombinationError {
             settings: &[
                 "memory.pressure.available_critical_cap_bytes",
@@ -872,22 +859,58 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             reason: "the critical ceiling is at most the ceiling of the warning",
         });
     }
-    // On the resolved values, a rule at its value: what the watcher refuses, refused here at
-    // the write (core.md §9: the critical threshold from 0 to the threshold of the warning).
-    let warning = read(MemoryPressureSettings::AVAILABLE_WARNING_BYTES.field).as_unsigned();
-    let critical = read(MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES.field).as_unsigned();
-    if let (Some(warning), Some(critical)) = (warning, critical)
-        && critical > warning
-    {
-        return Err(CombinationError {
-            settings: &[
+    Ok(())
+}
+
+/// The combination the registry refuses for a value the watcher of pressure refuses: the
+/// setting refused with the one its bound reads, and why.
+fn pressure_refusal(refused: &PressureSettingRefused) -> CombinationError {
+    let (settings, reason): (&'static [&'static str], &'static str) = match refused.setting {
+        "memory.pressure.poll_interval_ms" => (
+            &["memory.pressure.poll_interval_ms"],
+            "the interval of the reading of the pressure is 0, which turns it off, or at least its least interval",
+        ),
+        "memory.pressure.idle_poll_max_ms" => (
+            &[
+                "memory.pressure.idle_poll_max_ms",
+                "memory.pressure.poll_interval_ms",
+            ],
+            "the longest interval at rest is at least the interval of the reading",
+        ),
+        "memory.pressure.available_critical_bytes" => (
+            &[
                 "memory.pressure.available_critical_bytes",
                 "memory.pressure.available_warning_bytes",
             ],
-            reason: "the critical threshold is at most the threshold of the warning",
-        });
-    }
-    Ok(())
+            "the critical threshold is at most the threshold of the warning",
+        ),
+        "memory.pressure.idle_backoff_factor" => (
+            &["memory.pressure.idle_backoff_factor"],
+            "the backoff factor is within its range",
+        ),
+        "memory.pressure.psi_warning_percent" => (
+            &["memory.pressure.psi_warning_percent"],
+            "the share of stalled time that warns is within its range",
+        ),
+        "memory.pressure.psi_critical_percent" => (
+            &["memory.pressure.psi_critical_percent"],
+            "the critical share of stalled time is within its range",
+        ),
+        // A setting the watcher names that this list does not: every one it reads.
+        _ => (
+            &[
+                "memory.pressure.poll_interval_ms",
+                "memory.pressure.idle_poll_max_ms",
+                "memory.pressure.idle_backoff_factor",
+                "memory.pressure.psi_warning_percent",
+                "memory.pressure.psi_critical_percent",
+                "memory.pressure.available_warning_bytes",
+                "memory.pressure.available_critical_bytes",
+            ],
+            "a value the watcher of pressure refuses",
+        ),
+    };
+    CombinationError { settings, reason }
 }
 
 /// The settings `memory.block.*`: the buffers taken straight from the system.
@@ -1120,32 +1143,66 @@ mod tests {
         assert!(pool_valid(&pool).is_err());
     }
 
+    /// Each refusal names the setting in cause first: those the watcher refuses, by its own
+    /// judge, and the shares and ceilings only the rules read.
     #[test]
     fn pressure_thresholds_hold_together() {
-        let mut pressure = MemoryPressureSettings::default();
-        assert!(pressure_valid(&pressure).is_ok());
-        pressure.idle_poll_max_ms = pressure.poll_interval_ms - 1;
-        assert!(pressure_valid(&pressure).is_err());
-        pressure = MemoryPressureSettings {
-            available_critical_fraction: pressure.available_warning_fraction * 2.0,
-            ..MemoryPressureSettings::default()
+        let default = MemoryPressureSettings::default;
+        let first = |pressure: &MemoryPressureSettings| {
+            pressure_valid(pressure).map_err(|refused| refused.settings.first().copied())
         };
-        assert!(pressure_valid(&pressure).is_err());
-        pressure = MemoryPressureSettings {
-            available_critical_cap_bytes: pressure.available_warning_cap_bytes + 1,
-            ..MemoryPressureSettings::default()
+        assert_eq!(first(&default()), Ok(()));
+        let off = MemoryPressureSettings {
+            poll_interval_ms: PRESSURE_READING_OFF,
+            ..default()
         };
-        assert!(pressure_valid(&pressure).is_err());
-        pressure = MemoryPressureSettings {
-            poll_interval_ms: alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST - 1,
-            ..MemoryPressureSettings::default()
-        };
-        assert!(pressure_valid(&pressure).is_err());
-        let default = MemoryPressureSettings::default();
-        pressure = MemoryPressureSettings {
-            available_critical_bytes: default.available_warning_bytes + 1,
-            ..default
-        };
-        assert!(pressure_valid(&pressure).is_err());
+        assert_eq!(first(&off), Ok(()));
+        let cases = [
+            (
+                MemoryPressureSettings {
+                    idle_poll_max_ms: default().poll_interval_ms - 1,
+                    ..default()
+                },
+                "memory.pressure.idle_poll_max_ms",
+            ),
+            (
+                MemoryPressureSettings {
+                    poll_interval_ms: alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST - 1,
+                    ..default()
+                },
+                "memory.pressure.poll_interval_ms",
+            ),
+            (
+                MemoryPressureSettings {
+                    psi_critical_percent: alloc::PSI_CRITICAL_PERCENT_HIGHEST * 2.0,
+                    ..default()
+                },
+                "memory.pressure.psi_critical_percent",
+            ),
+            (
+                MemoryPressureSettings {
+                    available_critical_bytes: default().available_warning_bytes + 1,
+                    ..default()
+                },
+                "memory.pressure.available_critical_bytes",
+            ),
+            (
+                MemoryPressureSettings {
+                    available_critical_fraction: default().available_warning_fraction * 2.0,
+                    ..default()
+                },
+                "memory.pressure.available_critical_fraction",
+            ),
+            (
+                MemoryPressureSettings {
+                    available_critical_cap_bytes: default().available_warning_cap_bytes + 1,
+                    ..default()
+                },
+                "memory.pressure.available_critical_cap_bytes",
+            ),
+        ];
+        for (pressure, setting) in cases {
+            assert_eq!(first(&pressure), Err(Some(setting)), "{pressure:?}");
+        }
     }
 }
