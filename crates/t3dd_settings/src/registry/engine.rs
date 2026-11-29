@@ -3078,6 +3078,7 @@ impl SettingsRegistry {
     /// Resolves again what the facts changed: the platforms whose conditions follow, and the
     /// settings marked.
     fn facts_changed(&mut self, invocation: u64, subscribed: bool, out: &mut VersionOut) {
+        self.facts_generation = self.facts_generation.wrapping_add(1);
         self.apply_platforms(true);
         self.drain(Cause::Fact, invocation, subscribed, out);
     }

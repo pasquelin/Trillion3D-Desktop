@@ -271,6 +271,8 @@ pub struct SettingsRegistry {
     /// The former limits, kept to merge the next ones in without allocation.
     pub(crate) limits_spare: Vec<(SettingKey, Limit)>,
     pub(crate) facts: FactSet,
+    /// Moved each time an entry of facts, or a fact that matured, changes at least one value.
+    pub(crate) facts_generation: u64,
     pub(crate) waiting_facts: Vec<WaitingFact>,
     pub(crate) derived_facts: Vec<(&'static str, &'static [&'static str])>,
     pub(crate) fact_readers: Vec<(&'static str, SettingKey)>,
@@ -413,6 +415,13 @@ impl SettingsRegistry {
     /// The facts the registry holds.
     pub fn facts(&self) -> &FactSet {
         &self.facts
+    }
+
+    /// The generation of the facts: it moves each time an entry of facts, or a fact that
+    /// matured after `setting.fact_settle_ms`, changes at least one value, and only then. A
+    /// reader that keeps the last it saw knows by one comparison whether any fact changed.
+    pub fn facts_generation(&self) -> u64 {
+        self.facts_generation
     }
 
     /// When the next fact that gives means back matures: the conductor gives a batch then.
