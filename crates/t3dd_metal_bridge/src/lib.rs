@@ -248,55 +248,51 @@ impl core::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-/// The helpers the tests of the crate share with its test binary (`tests/common.rs`).
-#[cfg(all(
-    test,
-    any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos"
-    )
-))]
-#[path = "../tests/common.rs"]
-pub(crate) mod common;
+// The helpers of the tests, under the condition of the tests that use them: on any other system
+// the crate is empty, and so are its tests.
+on_metal_systems! {
+    /// The helpers the tests of the crate share with its test binary (`tests/common.rs`).
+    #[cfg(test)]
+    #[path = "../tests/common.rs"]
+    pub(crate) mod common;
 
-/// What the tests share: a result taken whole, or the test fails with what it held; a flag
-/// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
-/// too rather than spin.
-#[cfg(test)]
-pub(crate) mod test_support {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    /// What the tests share: a result taken whole, or the test fails with what it held; a flag
+    /// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
+    /// too rather than spin.
+    #[cfg(test)]
+    pub(crate) mod test_support {
+        use core::sync::atomic::{AtomicBool, Ordering};
 
-    /// Raises its flag when it dies, at the end of its thread or during a failure.
-    pub(crate) struct RaiseOnDrop<'f>(pub(crate) &'f AtomicBool);
+        /// Raises its flag when it dies, at the end of its thread or during a failure.
+        pub(crate) struct RaiseOnDrop<'f>(pub(crate) &'f AtomicBool);
 
-    impl Drop for RaiseOnDrop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-
-    /// A value the test needs, or the failure of the test.
-    pub(crate) trait Must<T> {
-        /// The value, or a panic that shows what came instead.
-        fn must(self) -> T;
-    }
-
-    impl<T, E: core::fmt::Debug> Must<T> for Result<T, E> {
-        fn must(self) -> T {
-            match self {
-                Ok(value) => value,
-                Err(error) => panic!("{error:?}"),
+        impl Drop for RaiseOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
             }
         }
-    }
 
-    impl<T> Must<T> for Option<T> {
-        fn must(self) -> T {
-            match self {
-                Some(value) => value,
-                None => panic!("nothing where a value was needed"),
+        /// A value the test needs, or the failure of the test.
+        pub(crate) trait Must<T> {
+            /// The value, or a panic that shows what came instead.
+            fn must(self) -> T;
+        }
+
+        impl<T, E: core::fmt::Debug> Must<T> for Result<T, E> {
+            fn must(self) -> T {
+                match self {
+                    Ok(value) => value,
+                    Err(error) => panic!("{error:?}"),
+                }
+            }
+        }
+
+        impl<T> Must<T> for Option<T> {
+            fn must(self) -> T {
+                match self {
+                    Some(value) => value,
+                    None => panic!("nothing where a value was needed"),
+                }
             }
         }
     }
