@@ -1199,10 +1199,12 @@ impl McpServer {
             _ => false,
         };
         if self.end(call) {
-            let launched = (!self.connection_lost)
-                .then(|| answered.as_deref().and_then(launched_job))
-                .flatten();
-            return Completion::Cancelled(launched);
+            return Completion::Cancelled(
+                answered
+                    .as_deref()
+                    .filter(|_| !self.connection_lost)
+                    .and_then(launched_job),
+            );
         }
         Completion::Answer(match answered {
             Some(answered) => self.finish(call, &answered, withdrawn),

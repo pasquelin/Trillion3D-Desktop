@@ -357,11 +357,7 @@ impl CallSource {
     /// that deadline is woken for a wait only then: a later wait finds it asleep until an
     /// earlier one, or awake already.
     pub fn take_nearest_advanced(&mut self) -> bool {
-        if self.nearest_advanced {
-            self.nearest_advanced = false;
-            return true;
-        }
-        false
+        core::mem::take(&mut self.nearest_advanced)
     }
 
     /// Whether a wait of this source answers the call `invocation` later: the call answered

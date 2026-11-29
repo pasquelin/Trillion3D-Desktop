@@ -571,7 +571,7 @@ pub struct SpawnRefused {
 }
 
 /// A wait of a caller, served by its endpoint without blocking a thread.
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Debug)]
 pub struct Waiting {
     /// The call that waits.
     pub invocation: InvocationId,
@@ -602,24 +602,6 @@ impl Waiting {
             invocation,
             deadline_ns,
             on,
-            counted,
-        }
-    }
-}
-
-impl Clone for Waiting {
-    /// A copy counts itself too, as long as it lives.
-    fn clone(&self) -> Self {
-        let counted = match (&self.counted, &self.on) {
-            (Some(counted), WaitOn::Events { topics, .. }) => {
-                Some(WaitCounts::enter(&counted.0, topics))
-            }
-            _ => None,
-        };
-        Self {
-            invocation: self.invocation,
-            deadline_ns: self.deadline_ns,
-            on: self.on.clone(),
             counted,
         }
     }
@@ -659,15 +641,6 @@ impl WaitCounts {
         }
     }
 }
-
-impl PartialEq for WaitCounts {
-    /// The counts of one registry are themselves only.
-    fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for WaitCounts {}
 
 /// What a call waits for.
 #[derive(Clone, PartialEq, Eq, Debug)]

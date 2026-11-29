@@ -2,13 +2,14 @@
 //! messages and lines of MCP they write and read (a request, the `_meta` of the revision
 //! `2026-07-28`, a cancellation, an output that hands each line written to the test), the
 //! catalogue of a host of the tests and its envelope of a command done, the least value a
-//! setting of `mcp.*` admits, and how long a test waits for a fact, and how it looks for one.
+//! setting of `mcp.*` admits, how long a test waits for a fact, and how it looks for one (the
+//! router of a gate asleep at rest among them).
 
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use t3dd_mcp::McpSettings;
+use t3dd_mcp::{GateHost, McpSettings};
 use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::SettingRef;
 
@@ -32,6 +33,14 @@ pub fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
         std::thread::park_timeout(LOOK_PAUSE);
     }
     Ok(())
+}
+
+/// The sleeps of the router of `gate` once it fell asleep at rest, after its first round.
+pub fn asleep_at_rest(gate: &GateHost) -> Result<u64, String> {
+    until("the router asleep after its first round", || {
+        gate.router_sleeps() > 0
+    })?;
+    Ok(gate.router_sleeps())
 }
 
 /// An envelope `done` with `result`, as a host of the tests answers a command.

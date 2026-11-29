@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use common::{
     ChannelOutput, FACT_WAIT, MODULES, Outcome, PLANT_NAME, PlanBThread, RegistryHost, Served,
-    Step, answer_of, answer_to, approve_every_waiting, bytes_then_closed, cancel, catalogue_of,
-    done, every_tool, input_of, least_unsigned, lines_of, list_page, meta_latest, plan_b_exchange,
-    registry, request, session, session_unwaited, steps, unsigned_bounds, until, written_bytes,
-    written_then_closed,
+    Step, answer_of, answer_to, approve_every_waiting, asleep_at_rest, bytes_then_closed, cancel,
+    catalogue_of, done, every_tool, input_of, least_unsigned, lines_of, list_page, meta_latest,
+    plan_b_exchange, registry, request, session, session_unwaited, steps, unsigned_bounds, until,
+    written_bytes, written_then_closed,
 };
 #[cfg(feature = "rmcp")]
 use common::{PIPE, line_of, on_rmcp};
@@ -4074,6 +4074,19 @@ struct BreakingLines {
     broken: Arc<AtomicBool>,
 }
 
+impl BreakingLines {
+    /// An output that hands each line to `lines`, until `broken` holds.
+    fn to(lines: std::sync::mpsc::Sender<Vec<u8>>, broken: &Arc<AtomicBool>) -> Self {
+        Self {
+            inner: ChannelOutput {
+                lines,
+                line: Vec::new(),
+            },
+            broken: Arc::clone(broken),
+        }
+    }
+}
+
 impl std::io::Write for BreakingLines {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.broken.load(Ordering::Acquire) {
@@ -4096,13 +4109,7 @@ fn the_plan_b_ends_with_an_output_that_fails() -> Outcome {
     let (server, _host) = EventHost::over(&[], &settings)?;
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
     let broken = Arc::new(AtomicBool::new(false));
-    let output = BreakingLines {
-        inner: ChannelOutput {
-            lines,
-            line: Vec::new(),
-        },
-        broken: Arc::clone(&broken),
-    };
+    let output = BreakingLines::to(lines, &broken);
     let serving = PlanBThread::start(server, output);
     serving.send(&listen(json!(1), &[uri(FINISHED)], json!({})))?;
     // Its acknowledgment: the stream is open, and watched.
@@ -4150,6 +4157,26 @@ impl tokio::io::AsyncWrite for Breaking {
     ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
     }
+}
+
+/// Writes `line` to `to_server` until the service `serving`, its output broken, ends: what it
+/// returned; fails past [`FACT_WAIT`].
+#[cfg(feature = "rmcp")]
+async fn ended_once_broken(
+    serving: &mut tokio::task::JoinHandle<std::io::Result<()>>,
+    to_server: &mut tokio::io::DuplexStream,
+    line: &[u8],
+) -> Result<std::io::Result<()>, Box<dyn std::error::Error>> {
+    use tokio::io::AsyncWriteExt;
+    Ok(tokio::time::timeout(FACT_WAIT, async {
+        loop {
+            if serving.is_finished() || to_server.write_all(line).await.is_err() {
+                return (&mut *serving).await;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??)
 }
 
 #[cfg(feature = "rmcp")]
@@ -4204,15 +4231,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
         // The output fails: the service of the connection ends on an error.
         broken.store(true, Ordering::Release);
         let list = line_of(&request(2, "tools/list", json!({})));
-        let served = tokio::time::timeout(FACT_WAIT, async {
-            loop {
-                if serving.is_finished() || to_server.write_all(&list).await.is_err() {
-                    return (&mut serving).await;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await??;
+        let served = ended_once_broken(&mut serving, &mut to_server, &list).await?;
         assert!(served.is_err(), "{served:?}");
         // The listing let go: the read that waited for its place is gone with its connection,
         // never served.
@@ -4510,14 +4529,6 @@ impl CountedGate {
         ))
     }
 
-    /// The sleeps of the router of the gate, once it fell asleep after its first round.
-    fn asleep_at_rest(&self) -> Result<u64, String> {
-        until("the router asleep after its first round", || {
-            self.gate.router_sleeps() > 0
-        })?;
-        Ok(self.gate.router_sleeps())
-    }
-
     /// Waits until a wait is held: the call in the gate, and the router, woken by it once it
     /// brought the nearest deadline from none to its own, asleep again after `asleep` sleeps.
     fn held(&self, asleep: u64) -> Result<(), String> {
@@ -4578,7 +4589,7 @@ fn a_cancelled_held_wait_gives_its_place_back_to_the_server() -> Outcome {
         McpSettings::default().with_concurrent_calls(least_u32(McpSettings::CONCURRENT_CALLS)?)?;
     for served in BOTH {
         let (server, host) = CountedGate::over(&settings)?;
-        let asleep = host.asleep_at_rest()?;
+        let asleep = asleep_at_rest(&host.gate)?;
         let lines = steps(
             served,
             server,
@@ -4610,18 +4621,12 @@ fn a_cancelled_held_wait_gives_its_place_back_to_the_server() -> Outcome {
 fn lost_with_a_held_wait(served: Served) -> Outcome {
     let settings = McpSettings::default();
     let (server, host) = CountedGate::over(&settings)?;
-    let asleep = host.asleep_at_rest()?;
+    let asleep = asleep_at_rest(&host.gate)?;
     let broken = Arc::new(AtomicBool::new(false));
     match served {
         Served::PlanB => {
             let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
-            let output = BreakingLines {
-                inner: ChannelOutput {
-                    lines,
-                    line: Vec::new(),
-                },
-                broken: Arc::clone(&broken),
-            };
+            let output = BreakingLines::to(lines, &broken);
             let serving = PlanBThread::start(server, output);
             serving.send(&held_read(1))?;
             host.held(asleep)?;
@@ -4654,15 +4659,7 @@ fn lost_with_a_held_wait(served: Served) -> Outcome {
                 // it answers itself is not written.
                 broken.store(true, Ordering::Release);
                 let list = line_of(&request(2, "tools/list", json!({})));
-                let returned = tokio::time::timeout(FACT_WAIT, async {
-                    loop {
-                        if serving.is_finished() || to_server.write_all(&list).await.is_err() {
-                            return (&mut serving).await;
-                        }
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await??;
+                let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
                 assert!(returned.is_err(), "{returned:?}");
                 // The call the gate held let go: no thread of blocking outlives the connection.
                 tokio::task::spawn_blocking(move || held.left()).await??;
@@ -4799,13 +4796,7 @@ fn answered_then_broken(
     match served {
         Served::PlanB => {
             let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
-            let output = BreakingLines {
-                inner: ChannelOutput {
-                    lines,
-                    line: Vec::new(),
-                },
-                broken: Arc::clone(&broken),
-            };
+            let output = BreakingLines::to(lines, &broken);
             let serving = PlanBThread::start(server, output);
             serving.send(&request(1, "tools/list", json!({})))?;
             let first = written.recv_timeout(FACT_WAIT)?;
@@ -4844,15 +4835,7 @@ fn answered_then_broken(
             broken.store(true, Ordering::Release);
             // The service ends on the failure of its output, its input still open.
             let list = line_of(&request(2, "tools/list", json!({})));
-            let returned = tokio::time::timeout(FACT_WAIT, async {
-                loop {
-                    if serving.is_finished() || to_server.write_all(&list).await.is_err() {
-                        return (&mut serving).await;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await??;
+            let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
             drop(to_server);
             let mut got = vec![serde_json::from_str(&first)?];
             while let Some(line) =

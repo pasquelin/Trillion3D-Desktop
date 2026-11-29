@@ -32,8 +32,8 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 mod lines;
 
 use lines::{
-    ChannelOutput, FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request,
-    until,
+    ChannelOutput, FACT_WAIT, asleep_at_rest, cancel, catalogue_of, done, least_unsigned,
+    meta_latest, request, until,
 };
 
 /// A value carried by a call and given back by it.
@@ -780,14 +780,6 @@ fn cancellable_wait(
 fn cancel_held(gate: &GateHost, cancelled: &AtomicBool) {
     cancelled.store(true, Ordering::Release);
     gate.call_cancelled(cancelled);
-}
-
-/// The sleeps of the router of `gate` once it fell asleep at rest, after its first round.
-fn asleep_at_rest(gate: &GateHost) -> Result<u64, String> {
-    until("the router asleep after its first round", || {
-        gate.router_sleeps() > 0
-    })?;
-    Ok(gate.router_sleeps())
 }
 
 /// A wait no test outlives.
