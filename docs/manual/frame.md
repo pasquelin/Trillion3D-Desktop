@@ -1,0 +1,116 @@
+# The frame loop: steps, images, and what you can see of them
+
+The engine plays a game in **fixed steps**. Each world — the game, a preview, the editor's
+world, a test — is a **track** with a clock of its own: it plays its steps at its rate, one
+after the other, and nothing in a step depends on the speed of the machine. Images are
+drawn apart from the steps, at the cadence of each display, from what the steps published.
+One thread, the **conductor**, only decides: it reads the time, takes back the work that
+finished, launches the next steps and images on the workers, and sleeps until the next one
+is due. When nothing moves, nothing runs.
+
+This page says how fast the simulation goes and why, how its time behaves when the machine
+falls behind, when it sleeps, which clocks may drive it, and how to look at it from a
+terminal or an agent.
+
+## The rate of the simulation
+
+A track plays **120 steps per second** by default. It is the rate the latency of the engine
+is measured at: an action of the player waits at most one step, 8.3 ms, before a step
+applies it. At 60 steps per second it would wait up to 16.7 ms. The cost is that each step
+of the game runs twice as often as at 60: a project whose steps are heavy, or that targets
+small machines, may choose a lower rate; a project of fast action may choose a higher one.
+
+A rate is a fraction, not a decimal number: `120`, `60`, but also `24000/1001` or
+`60000/1001`, the rates of television, are exact. The steps of such a rate never drift
+from real time, however long the game runs.
+
+**Write delays in durations, not in steps.** A delay counted in steps lasts half as long
+when the rate doubles; a delay kept in seconds of simulated time, turned into steps with
+the length of a step the clock of the step gives, lasts the same at any rate. The same holds for
+the blends the output plays: `frame.interpolation.blend_span_ms` (67 ms by default) and
+`frame.late.blend_span_ms` (33 ms) are durations, which their `blend_ticks`, left empty,
+turn into steps of the track — 8 and 4 steps at 120 steps per second, 4 and 2 at 60, 16
+and 8 at 240. Write a number of steps in `blend_ticks` only to fix it whatever the rate.
+
+## When the machine falls behind
+
+A step is due at the start of its interval. When steps take longer than real time gives
+them, the track **catches up**: the next lot plays several steps at once, up to
+`frame.sim.max_ticks_per_job`, so that the game keeps its time. When it falls further
+behind than `frame.sim.backlog_lots` lots of catching up (about 133 ms by default), the
+rest of the lag is **dropped**: those steps are never played, the game slows down for an
+instant instead of running in a burst, and `frame.status` counts the drops and the time
+dropped. Every step that was played was played whole: dropping time never changes what a
+step computes.
+
+## Clocks
+
+`frame.clock_mode` says how the steps of the tracks become due:
+
+| Mode | When a step is due |
+|------|--------------------|
+| `realtime` | at the start of its interval in real time, at the speed of the track (`frame.time_scale`) |
+| `as_fast_as_possible` | as soon as the step before it ended: for replays, tests and benches |
+| `lockstep` | image by image: a whole number of steps per image (`frame.lockstep.substeps`), the next image when the last one ended. Nothing is caught up nor dropped, and an image is a function of its number alone, whatever the machine: the mode for offline rendering and for captures. It needs an output stage. |
+| `external` | at the beats of an external clock: a sync card, a broadcast time code, a clock of the network, a headset, a sound device |
+
+An external source that stops beating for `frame.clock.external_timeout_periods` beats is
+**lost**: the tracks it drove go on in real time, and `frame.status` says so. When it beats
+again, they follow it again.
+
+## Sleep
+
+A simulation whose steps change nothing falls asleep and costs nothing. In real time it
+wakes at the step it would be playing awake: its game time never falls behind. As fast as
+possible, no step is due at a given time, so a sleep without a deadline stops the game
+clock: the simulation goes on at its next step when something wakes it. In lockstep,
+external and variable-step modes a simulation does not fall asleep.
+
+A track sleeps only when its last step wrote nothing and no system keeps it awake: a
+system that reads the clock, for instance, is called at every step and keeps its track
+awake, and so does a system that asks to be called back. A setting changed wakes it.
+`frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
+steps the sleep would skip and says in the journal each one that wrote — a system that
+should have kept its track awake.
+
+## Swapping the game code
+
+When the game code is swapped while the game runs, the steps stop for the time of the swap.
+Two settings cap that pause, each counted in steps of the track so that it follows its
+rate: `frame.reload.max_pause_steps` (30 steps, 250 ms at 120 steps per second) for the
+whole pause, and `frame.reload.snapshot_max_permille` (a whole step) for the photo of the
+state taken before the swap. Their sources are `user` and `session`: an author sets them
+for their own work, not for the project. A swap past a cap is said in the journal, with the part
+that overran, and counted in `frame.status`.
+
+## Looking at it
+
+Every reading is a command of the domain `frame`. They answer at once, on the caller's
+thread, from the state the conductor writes at each of its cycles, and never slow a step
+or an image down.
+
+| Command | What it tells |
+|---------|---------------|
+| `frame.status` | per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card. The conductor: its cycles and wakes, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, the precision of its wait and how it waits, the external source, and the swaps of the game code. `track` keeps one track. |
+| `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
+| `frame.track.describe` | one track, by its number or its name: what `frame.status` says of it, with the entries of its dated queue |
+
+From a terminal:
+
+```sh
+t3dd frame status
+t3dd frame track list
+t3dd call frame.track.describe --args '{"track":"0"}'
+```
+
+Before the first cycle of the loop, and in a host without a frame loop, the three answer
+`command.unavailable`; a track that no number nor name names gives `frame.unknown_track`.
+
+## Errors
+
+| Code | What it means |
+|------|---------------|
+| `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
+| `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |
+| `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |
+| `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |
