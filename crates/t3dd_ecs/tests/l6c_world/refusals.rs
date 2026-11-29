@@ -8,11 +8,11 @@ use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
-use t3dd_ecs::stage::{RekeyRefusal, RekeyReport};
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
     StorageBinding, StructureKind, SystemSetup, TestWorld, World, codes, system,
 };
+use t3dd_ecs::{RekeyRefusal, RekeyReport};
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
 use crate::support::{

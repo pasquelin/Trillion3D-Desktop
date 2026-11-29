@@ -95,11 +95,13 @@ pub use registry::decl::{
     RelationOrder, RelationTargets, Role, Storage, Tracking,
 };
 pub use registry::detached::DetachedColumn;
-pub use registry::error::{BoundValue, CellKeyPart, EcsError, codes};
+pub use registry::error::{BoundValue, CellKeyPart, EcsError, RekeyRefusal, codes};
 pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
 pub use registry::rules::{RuleField, RuleFields, RulesApplied};
-pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+pub use registry::{
+    ArchetypeId, ComponentKey, KeyMap, REPLICATION_BUILT, ROLLBACK_BUILT, RekeyReport,
+};
 pub use resource::{
     Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
     RollbackCopy,

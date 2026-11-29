@@ -3,9 +3,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use t3dd_ecs::RekeyRefusal;
 use t3dd_ecs::change::LogReaderId;
 use t3dd_ecs::deferred::{AuthorityCheck, SystemId};
-use t3dd_ecs::stage::RekeyRefusal;
 use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
@@ -42,14 +42,14 @@ fn reload_same_layout_loses_no_entity() -> Outcome {
         .map(|&entity| world.place(entity))
         .collect::<Result<Vec<_>, _>>()?;
     let reversed = types(&REVERSED)?;
-    let mut rekeyed = Ok(t3dd_ecs::stage::RekeyReport::default());
+    let mut rekeyed = Ok(t3dd_ecs::RekeyReport::default());
     let allocations = allocation_counter::measure(|| rekeyed = world.rekey(&reversed)).count_total;
     let report = rekeyed?;
     // Nothing paid by entity: the same allocations as for a world of the same archetypes and
     // few entities (the members repeat their types every sixty ranks).
     let (mut few, _) = peopled(64)?;
     let few_types = types(&REVERSED)?;
-    let mut few_rekeyed = Ok(t3dd_ecs::stage::RekeyReport::default());
+    let mut few_rekeyed = Ok(t3dd_ecs::RekeyReport::default());
     let few_allocations =
         allocation_counter::measure(|| few_rekeyed = few.rekey(&few_types)).count_total;
     assert_eq!(few_rekeyed?.archetypes, report.archetypes);
@@ -502,7 +502,7 @@ impl t3dd_ecs::StructureObserver for KeysKept {
     ) {
     }
 
-    fn rekeyed(&mut self, map: &t3dd_ecs::stage::KeyMap) {
+    fn rekeyed(&mut self, map: &t3dd_ecs::KeyMap) {
         let mut score = self.score.lock().unwrap_or_else(PoisonError::into_inner);
         *score = score.and_then(|key| map.resource(key));
         let mut ping = self.ping.lock().unwrap_or_else(PoisonError::into_inner);

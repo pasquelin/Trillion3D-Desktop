@@ -904,7 +904,7 @@ impl StructureObserver for Keeper {
             .extend(records.iter().map(|record| (record.kind(), record.key())));
     }
 
-    fn rekeyed(&mut self, map: &t3dd_ecs::stage::KeyMap) {
+    fn rekeyed(&mut self, map: &t3dd_ecs::KeyMap) {
         let mut anchor = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
         *anchor = anchor.and_then(|key| map.component(key));
     }
