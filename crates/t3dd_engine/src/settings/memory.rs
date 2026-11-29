@@ -975,7 +975,8 @@ pub struct MemorySettings {
               takes_effect = reload(resource("arenas"), reason = "an arena and a pool are written when they are made"))]
     pub prefault: PrefaultChoice,
 
-    /// Whether huge pages are asked for.
+    /// Whether huge pages are asked for. A change takes effect when the host starts again, on
+    /// every system.
     #[setting(default = HugePagesChoice::of(alloc::DEFAULT_HUGE_PAGES), machine = none,
               origin = "reasoning: off by decision of the maintainer (DEC-154)",
               sources = "project, platform", writer = author,
