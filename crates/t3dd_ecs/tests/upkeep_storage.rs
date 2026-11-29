@@ -178,3 +178,18 @@ fn a_trim_node_plans_nothing_without_the_request() -> Outcome {
     assert_eq!(planned(&tasks), 0);
     Ok(())
 }
+
+#[test]
+fn bound_trim_nodes_leave_the_authority_free() -> Outcome {
+    let mut world = world()?;
+    let tasks = bound_trim_tasks(&world)?;
+    assert!(!tasks.is_empty());
+    // Each node holds a share of upkeep: shown, the storage held, no graph bound.
+    assert_eq!(world.status()?.storage_shares, u32::try_from(tasks.len())?);
+    let mode = other(world.authority_check());
+    world.set_authority_check(mode)?;
+    assert_eq!(world.authority_check(), mode);
+    drop(tasks);
+    assert_eq!(world.status()?.storage_shares, 0);
+    Ok(())
+}

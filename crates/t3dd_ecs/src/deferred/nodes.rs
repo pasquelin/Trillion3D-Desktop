@@ -151,7 +151,8 @@ impl TrimNodes {
 }
 
 /// The nodes of the step `trim` of the world `world`, of the types `types`: compiled without
-/// the world, refused at their binding for other types (`ecs.types_changed`).
+/// the world, refused at their binding for other types (`ecs.types_changed`). Each takes a
+/// share of upkeep: bound, they leave the mode of authority of the world free to change.
 pub fn trim_nodes(world: WorldId, types: &FrozenTypes) -> TrimNodes {
     let stamp = types.stamp();
     let stores = store_nodes(types, "ecs.trim.store", |key| {
@@ -206,13 +207,16 @@ fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, Task
     Ok(found)
 }
 
-/// The share of a node of store, taken from the binding of its world: refused, before any
-/// share is taken, for another world (`ecs.bind_wrong_value`), then for the types of another
-/// freeze than `stamp` (`ecs.types_changed`), whose store would be another one.
+/// The share of a node of store or of trim, taken by `take` from the binding of its world:
+/// refused, before any share is taken, for another world (`ecs.bind_wrong_value`), then for
+/// the types of another freeze than `stamp` (`ecs.types_changed`), whose store would be
+/// another one. A node of store takes a share of its graph (`StorageBinding::share`), a node
+/// of trim a share of upkeep (`StorageBinding::upkeep_share`).
 fn bind_share(
     binding: &mut dyn Any,
     world: WorldId,
     stamp: u64,
+    take: fn(&mut StorageBinding) -> StorageShare,
 ) -> Result<StorageShare, BindError> {
     let wrong = BindError {
         code: codes::BIND_WRONG_VALUE,
@@ -224,7 +228,7 @@ fn bind_share(
     binding
         .refuse_other_types(stamp)
         .map_err(|error| BindError { code: error.code() })?;
-    Ok(binding.share())
+    Ok(take(binding))
 }
 
 /// The version an exclusive node of a step changes the world at: its own (the base of the
@@ -324,7 +328,12 @@ impl FrameTask for StoreNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        self.share = Some(bind_share(binding, self.world, self.stamp)?);
+        self.share = Some(bind_share(
+            binding,
+            self.world,
+            self.stamp,
+            StorageBinding::share,
+        )?);
         Ok(())
     }
 }
@@ -386,7 +395,12 @@ impl FrameTask for TrimNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        self.share = Some(bind_share(binding, self.world, self.stamp)?);
+        self.share = Some(bind_share(
+            binding,
+            self.world,
+            self.stamp,
+            StorageBinding::upkeep_share,
+        )?);
         Ok(())
     }
 }
