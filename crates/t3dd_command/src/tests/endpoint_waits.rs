@@ -285,6 +285,24 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
 }
 
 #[test]
+fn a_dropped_wait_takes_its_mark_of_an_earlier_deadline_with_it() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(16);
+    let _nearest = source.nearest_wait();
+    // A long wait held, its mark taken by its endpoint.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(source.take_nearest_advanced());
+    // A shorter one brings the deadline earlier, then leaves before its endpoint took the mark
+    // (refused at the gate, or its caller gone): the mark goes with it.
+    let short = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    source.drop_wait(short.invocation);
+    // The next wait, later than the one left, brings nothing earlier.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(!source.take_nearest_advanced());
+    Ok(())
+}
+
+#[test]
 fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
     let registry = registry()?;
     let finished = registry.topic("job.finished").ok_or("the topic")?;

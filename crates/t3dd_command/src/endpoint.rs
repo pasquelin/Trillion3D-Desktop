@@ -381,6 +381,9 @@ impl CallSource {
             && let Some(nearest) = &self.nearest
         {
             nearest.set(&self.waits);
+            // The mark goes with the deadline it said: a wait that brought it earlier is gone,
+            // and the deadline is set again from those left.
+            self.nearest_advanced = false;
         }
     }
 
