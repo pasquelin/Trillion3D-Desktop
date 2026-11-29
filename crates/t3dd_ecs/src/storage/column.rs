@@ -103,11 +103,19 @@ impl ChunkMeta {
         marked: &mut bool,
     ) -> bool {
         let changed = self.set_switch(offset, on);
-        if changed && !*marked {
-            *marked = true;
-            self.marks.mark(as_index(offset), version);
+        if changed {
+            self.mark_once(as_index(offset), version, marked);
         }
         changed
+    }
+
+    /// Marks the row `row` at `version`, once: `marked` says whether it is already.
+    #[inline]
+    pub(crate) fn mark_once(&mut self, row: usize, version: u64, marked: &mut bool) {
+        if !*marked {
+            *marked = true;
+            self.marks.mark(row, version);
+        }
     }
 }
 

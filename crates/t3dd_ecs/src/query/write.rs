@@ -26,15 +26,7 @@ pub struct TrackedMut<'r, T> {
 impl<T> TrackedMut<'_, T> {
     /// Marks the row, once.
     fn mark(&mut self) {
-        mark_once(self.marks, self.row, self.version, &mut self.marked);
-    }
-}
-
-/// Marks the row `row` of the chunk at `version`, once: `marked` says whether it is already.
-fn mark_once(meta: &mut ChunkMeta, row: usize, version: u64, marked: &mut bool) {
-    if !*marked {
-        *marked = true;
-        meta.marks_mut().mark(row, version);
+        self.marks.mark_once(self.row, self.version, &mut self.marked);
     }
 }
 
