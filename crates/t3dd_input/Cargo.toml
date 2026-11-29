@@ -35,9 +35,11 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
 # For the tests only: counts the allocations of one thread, for the test that proves the path
-# of an input allocates nothing.
+# of an input allocates nothing; a machine given rather than read, for the scheduler the
+# conformance suite starts its producer on.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]
 workspace = true

@@ -3,19 +3,21 @@
 //! `conformance`, turned on by the tests of a realisation only: never in a shipped game.
 //!
 //! The realisation gives a fresh producer and a way to make its device act
-//! (`ProducerHarness`); the suite runs the producer on its own thread and checks, from the
+//! (`ProducerHarness`); the suite runs the producer on a dedicated thread of the scheduler,
+//! as the module does, and checks, from the
 //! ring and the board only: a device attached is in the table, on this producer; each press
 //! and release comes in its order, and the slot holds what the records say; a ring that
 //! fills never makes the producer wait, its overflow is counted, and the next boundary
 //! leaves no key down; a device detached releases what it held, then frees its slot; the
 //! producer returns when its stop token says so. No check depends on a delay: the suite
-//! waits for counts, never for a time.
+//! waits for counts, never for a time, and gives up after the patience of the trial, a
+//! number of looks, with a failure that names what it waited for.
 
-use core::num::NonZeroUsize;
-use core::sync::atomic::AtomicBool;
+use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
+use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, Scheduler};
 
 use crate::board::BoardShape;
 use crate::devices::DeviceState;
@@ -58,6 +60,9 @@ pub struct ConformanceSetup {
     pub text_bytes: NonZeroUsize,
     /// The board of the trial.
     pub shape: BoardShape,
+    /// The looks the suite gives the producer to take the steps played, or to return at its
+    /// stop, before it fails: a number, never a time.
+    pub patience: NonZeroU32,
 }
 
 /// The first check a realisation failed, and what was seen.
@@ -96,6 +101,7 @@ fn failed(check: &'static str, seen: impl core::fmt::Debug) -> ConformanceFailur
 pub fn check_producer(
     harness: &mut dyn ProducerHarness,
     setup: ConformanceSetup,
+    scheduler: &Scheduler,
 ) -> Result<ConformanceReport, ConformanceFailure> {
     let sizes = RingSizes {
         records: setup.ring_records,
@@ -111,24 +117,51 @@ pub fn check_producer(
         .open_producer(setup.producer, true)
         .ok_or_else(|| failed("the ring of the producer opens", setup.producer))?;
     let mut producer = harness.producer();
-    let stop = AtomicBool::new(false);
-    let mut report = ConformanceReport::default();
-    std::thread::scope(|scope| {
-        let runner = scope.spawn(|| {
-            producer.run(&mut ring, &shared.board, &StopToken::of_flag(&stop));
-        });
-        let outcome = trial(harness, &shared, &mut rings, setup, &mut report);
-        stop.store(true, core::sync::atomic::Ordering::Release);
-        let joined = runner.join();
-        outcome?;
-        joined.map_err(|_| {
+    let board = Arc::clone(&shared);
+    let spec = DedicatedSpec {
+        name: "t3dd-input-trial",
+        role: DedicatedRole::Peripheral { clock: false },
+        class: None,
+        stack_bytes: None,
+        occupancy: CoreOccupancy::Sleeping,
+    };
+    let thread = scheduler
+        .spawn_dedicated(
+            spec,
+            Box::new(move |context: &DedicatedContext| {
+                producer.run(&mut ring, board.board(), &StopToken::of_thread(context));
+            }),
+        )
+        .map_err(|error| {
             failed(
-                "the producer returns at its stop, without a panic",
-                "a panic",
+                "the producer starts on a dedicated thread of the scheduler",
+                error,
             )
-        })
-    })?;
+        })?;
+    let mut report = ConformanceReport::default();
+    let outcome = trial(harness, &shared, &mut rings, setup, &mut report);
+    thread.request_stop();
+    let returned = look(setup.patience, || thread.is_finished());
+    outcome?;
+    if !returned {
+        return Err(failed(
+            "the producer returns at its stop",
+            "still running past the patience",
+        ));
+    }
     Ok(report)
+}
+
+/// Looks at `done` up to `patience` times, giving the processor away between two looks;
+/// whether it came.
+fn look(patience: NonZeroU32, mut done: impl FnMut() -> bool) -> bool {
+    for _ in 0..patience.get() {
+        if done() {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    done()
 }
 
 /// Fixed (structure): the keys pressed past the capacity of the ring, and still held when the
@@ -154,7 +187,7 @@ fn trial(
     // Attach.
     play(harness, &mut played, HarnessStep::Attach);
     let mut written = 1;
-    settle(harness, shared, setup.producer, played, written)?;
+    settle(harness, shared, setup, played, written)?;
     drain_into(rings, &mut seen, report);
     let attach = seen
         .iter()
@@ -175,7 +208,7 @@ fn trial(
     written += 1;
     play(harness, &mut played, HarnessStep::Release(codes[0]));
     written += 1;
-    settle(harness, shared, setup.producer, played, written)?;
+    settle(harness, shared, setup, played, written)?;
     seen.clear();
     drain_into(rings, &mut seen, report);
     let fronts: Vec<(u16, Option<bool>)> = seen
@@ -193,7 +226,7 @@ fn trial(
         play(harness, &mut played, HarnessStep::Press(code));
     }
     written += count(presses);
-    settle(harness, shared, setup.producer, played, written)?;
+    settle(harness, shared, setup, played, written)?;
     let status = shared.producer_status(setup.producer);
     if status.overflowed == 0 {
         return Err(failed("a full ring counts what did not fit", status));
@@ -215,12 +248,12 @@ fn trial(
             play(harness, &mut played, HarnessStep::Release(*code));
         }
         written += count(chunk.len());
-        settle(harness, shared, setup.producer, played, written)?;
+        settle(harness, shared, setup, played, written)?;
         drain_into(rings, &mut seen, report);
     }
     play(harness, &mut played, HarnessStep::Detach);
     written += count(kept.len()) + 1;
-    settle(harness, shared, setup.producer, played, written)?;
+    settle(harness, shared, setup, played, written)?;
     seen.clear();
     drain_into(rings, &mut seen, report);
     let held_after = codes
@@ -269,19 +302,22 @@ fn play(harness: &mut dyn ProducerHarness, played: &mut u64, step: HarnessStep) 
 }
 
 /// Waits until the producer has taken the `played` steps in, then checks that it wrote or
-/// counted `written` records: a producer that loses a record without counting it fails here,
-/// it never makes the suite wait.
+/// counted `written` records: a producer that loses a record without counting it, or never
+/// takes a step, fails here; it never makes the suite wait without end.
 fn settle(
     harness: &dyn ProducerHarness,
     shared: &InputShared,
-    producer: ProducerKind,
+    setup: ConformanceSetup,
     played: u64,
     written: u64,
 ) -> Result<(), ConformanceFailure> {
-    while harness.taken() < played {
-        std::thread::yield_now();
+    if !look(setup.patience, || harness.taken() >= played) {
+        return Err(failed(
+            "the producer takes every step played",
+            (played, harness.taken()),
+        ));
     }
-    let status = shared.producer_status(producer);
+    let status = shared.producer_status(setup.producer);
     if status.pushed + status.overflowed == written {
         Ok(())
     } else {
@@ -294,12 +330,14 @@ fn settle(
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZeroU16, NonZeroUsize};
+    use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
     use t3dd_base::Nanos;
     use t3dd_collections::{BoundedQueue, intern};
+    use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
     use super::{ConformanceSetup, HarnessStep, ProducerHarness, check_producer};
     use crate::board::BoardShape;
@@ -394,7 +432,25 @@ mod tests {
                 button_codes: NonZeroU16::new(64).ok_or("codes")?,
                 axes: NonZeroU16::new(4).ok_or("axes")?,
             },
+            patience: NonZeroU32::new(10_000_000).ok_or("patience")?,
         })
+    }
+
+    /// A scheduler that starts no worker: the trial needs only its dedicated threads.
+    fn scheduler() -> Result<Scheduler, Box<dyn std::error::Error>> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        config.max_participants =
+            Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 2)],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)?;
+        Ok(Scheduler::start(&config, &topology)?)
     }
 
     fn harness(swap_release: bool) -> Result<StepHarness, Box<dyn std::error::Error>> {
@@ -407,12 +463,13 @@ mod tests {
 
     #[test]
     fn input_conformance() -> Result<(), Box<dyn std::error::Error>> {
-        let report = check_producer(&mut harness(false)?, setup()?)
+        let scheduler = scheduler()?;
+        let report = check_producer(&mut harness(false)?, setup()?, &scheduler)
             .map_err(|failure| format!("{failure:?}"))?;
         assert!(report.overflowed > 0);
         assert!(report.records > 0);
         // A realisation at fault is told which check it failed.
-        let failure = check_producer(&mut harness(true)?, setup()?)
+        let failure = check_producer(&mut harness(true)?, setup()?, &scheduler)
             .err()
             .ok_or("a release written as a press passes")?;
         assert_eq!(failure.check, "a press then a release, in their order");
