@@ -252,10 +252,36 @@ mod tests {
 
     use t3dd_base::{Rate, TickIndex, TrackId};
 
+    use t3dd_ecs::SystemId;
+    use t3dd_tasks::NodeRank;
+
     use super::{AwakeSystems, SLEEP, SleepRule, VERIFY};
     use crate::clock::{RateAnchor, SimStep};
-    use crate::conductor::TrackLot;
-    use crate::step::tests::{Outcome, world};
+    use crate::conductor::{SleepRequest, TrackLot};
+    use crate::step::tests::{Outcome, step_lot, tally, world};
+
+    /// What the rule of the closing node, sleep on, decides at the last step of `lot`, a step
+    /// that wrote nothing.
+    fn decided(lot: &TrackLot) -> Option<SleepRequest> {
+        let rule = SleepRule::new(true, AwakeSystems::default());
+        rule.switches.store(SLEEP, Ordering::Relaxed);
+        rule.after_step(lot, false, true)
+    }
+
+    #[test]
+    fn sent_command_keeps_awake() -> Outcome {
+        let mut lot = step_lot(world(0)?);
+        assert_eq!(decided(&lot), Some(SleepRequest::Indefinitely));
+        // A system of the step sends a command: the boundary of the next step plays it.
+        lot.world.set_lanes(1)?;
+        let writer = lot.world.add_writer(SystemId(NodeRank(1)))?;
+        lot.world.begin_writes(writer, 1)?;
+        lot.world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.send::<tally::calls::AddDigitCommand>(tally::DigitArgs { digit: 1 });
+        })?;
+        assert_eq!(decided(&lot), Some(SleepRequest::Awake));
+        Ok(())
+    }
 
     /// The steps the rule decides in the window counted.
     const ROUNDS: u64 = 1_000;

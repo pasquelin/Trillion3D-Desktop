@@ -170,7 +170,7 @@ pub(crate) fn play(
 /// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
 /// and the dated queue the conductor gives a lot of steps: the queue of the track, reserved at
 /// its birth to the room of its list of returns.
-fn step_lot(world: World) -> TrackLot {
+pub(crate) fn step_lot(world: World) -> TrackLot {
     let rate = Rate::whole(120);
     let track = TrackId::from_raw(0);
     let mut lot = TrackLot::new(
