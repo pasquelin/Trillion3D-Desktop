@@ -36,6 +36,10 @@ pub(crate) const FRAME_SLOTS: ReloadTarget = ReloadTarget::Resource("frame_slots
 /// (`frame.lockstep.substeps`), with a new anchor of its clock, as its declaration names it.
 pub(crate) const TRACK_CLOCK: ReloadTarget = ReloadTarget::Resource("track_clock");
 
+/// Fixed (structure): the two reloads the settings of the clock of a track wait for, each said
+/// reloaded at most once per track at a time.
+pub(crate) const CLOCK_RELOADS: [ReloadTarget; 2] = [FRAME_SLOTS, TRACK_CLOCK];
+
 /// What is known of the wait of one setting of the clock: nothing waits (or, in what a lot of
 /// service tells, nothing changed), the value that waits, or, in what a lot of service tells
 /// only, the end of the wait.
@@ -47,7 +51,13 @@ enum Waiting<T> {
     Ended,
 }
 
-impl<T: Copy> Waiting<T> {
+impl<T: Copy + PartialEq> Waiting<T> {
+    /// Whether this wait, told by a lot of service, is a value other than the one `kept`.
+    fn replaces(self, kept: Self) -> bool {
+        self.value()
+            .is_some_and(|value| kept.value() != Some(value))
+    }
+
     /// What a lot of service tells of the setting: the value that waits, read by `read`, when
     /// one is told (a value no setting of the build gives changes nothing), or the end of the
     /// wait.
@@ -157,6 +167,21 @@ impl ClockWaits {
         self.lockstep_substeps.value().is_some()
     }
 
+    /// Whether `told`, what a lot of service told, gives a setting of `target`, the ring
+    /// (`FRAME_SLOTS`) or the clock (`TRACK_CLOCK`), a value other than the one kept here: a
+    /// value told again unchanged, or a wait that only ended, gives none.
+    pub(crate) fn told_anew(&self, told: &Self, target: ReloadTarget) -> bool {
+        if target == FRAME_SLOTS {
+            told.catchup_span_ms.replaces(self.catchup_span_ms)
+                || told.max_ticks_per_job.replaces(self.max_ticks_per_job)
+                || told.max_backlog_ticks.replaces(self.max_backlog_ticks)
+                || told.backlog_lots.replaces(self.backlog_lots)
+                || told.max_pending_ticks.replaces(self.max_pending_ticks)
+        } else {
+            target == TRACK_CLOCK && told.lockstep_substeps.replaces(self.lockstep_substeps)
+        }
+    }
+
     /// The values of `target`, the ring (`FRAME_SLOTS`) or the clock (`TRACK_CLOCK`), said
     /// reloaded: none waits for it any more.
     pub(crate) fn clear(&mut self, target: ReloadTarget) {
@@ -251,4 +276,44 @@ pub(crate) fn read_clock(world: &World, base: TrackClockSettings) -> TrackClockS
     });
     put(&mut read.lockstep_substeps, substeps);
     read
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_settings::{SettingRef, SettingValue};
+
+    use super::{ClockWaits, FRAME_SLOTS, TRACK_CLOCK};
+    use crate::settings::{FrameLockstepSettings, FrameSimSettings};
+
+    /// What a lot of service tells of the settings of a clock: a value that waits for each
+    /// setting given one, the end of its wait for each given none.
+    fn told(values: &[(SettingRef, Option<u64>)]) -> ClockWaits {
+        let mut waits = ClockWaits::default();
+        for &(setting, value) in values {
+            let value = value.map(SettingValue::Unsigned);
+            waits.tell((setting.set, setting.field), value.as_ref());
+        }
+        waits
+    }
+
+    #[test]
+    fn only_a_new_value_takes_back_what_was_said_reloaded() {
+        let lots = FrameSimSettings::BACKLOG_LOTS;
+        let span = FrameSimSettings::CATCHUP_SPAN_MS;
+        // Kept when the ring was said reloaded: 4 lots and a span of 200 ms waited for it.
+        let kept = told(&[(lots, Some(4)), (span, Some(200))]);
+        // 4 told again unchanged, the wait of the span ended: no new value.
+        let again = told(&[(lots, Some(4)), (span, None)]);
+        assert!(!kept.told_anew(&again, FRAME_SLOTS));
+        // 6: a new value for the ring, none for the clock.
+        let six = told(&[(lots, Some(6))]);
+        assert!(kept.told_anew(&six, FRAME_SLOTS));
+        assert!(!kept.told_anew(&six, TRACK_CLOCK));
+        // Steps per image: a new value for the clock alone.
+        let substeps = told(&[(FrameLockstepSettings::SUBSTEPS, Some(3))]);
+        assert!(kept.told_anew(&substeps, TRACK_CLOCK));
+        assert!(!kept.told_anew(&substeps, FRAME_SLOTS));
+        // A value where none was kept is new.
+        assert!(ClockWaits::default().told_anew(&again, FRAME_SLOTS));
+    }
 }

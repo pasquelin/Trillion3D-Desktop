@@ -119,7 +119,7 @@ impl World {
                 let bound = task.bind_to(&mut binding);
                 drop(binding);
                 bound?;
-                self.open_step_counted(step, false)?;
+                self.open_step_untimed(step)?;
                 let plan = task.plan_at(version);
                 if let Err(error) = task.run_blocks(0, 0..plan.blocks) {
                     let dropped = task.abandon_writes();
@@ -132,7 +132,7 @@ impl World {
                 plan.blocks
             }
             StageNode::Exclusive(exclusive) => {
-                self.open_step_counted(step, false)?;
+                self.open_step_untimed(step)?;
                 if let Err(error) = exclusive.run_on(self, version) {
                     // It records no deferred change of its own: nothing to drop.
                     self.close_dropped_step();

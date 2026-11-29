@@ -33,12 +33,12 @@ const ROOT_MANIFEST: &str = "Cargo.toml";
 const RUST_EXTENSION: &str = "rs";
 /// The folder of the configuration of Cargo, and the names of its file.
 const CARGO_FOLDER: &str = ".cargo";
-const CARGO_CONFIGURATIONS: [&str; 2] = ["config", "config.toml"];
+const CARGO_CONFIGURATIONS: &[&str] = &["config", "config.toml"];
 /// The options of the compiler that lower a lint level; `--cap-lints` and `--force-warn` lower
 /// even a `forbid`. `-W` and `--warn` stay allowed: they also raise a lint.
-const LOWERING_OPTIONS: [&str; 4] = ["-A", "--allow", "--cap-lints", "--force-warn"];
+const LOWERING_OPTIONS: &[&str] = &["-A", "--allow", "--cap-lints", "--force-warn"];
 /// The levels of `unsafe_code` a project outside the workspace may keep.
-const KEPT_LEVELS: [&str; 2] = ["forbid", "deny"];
+const KEPT_LEVELS: &[&str] = &["forbid", "deny"];
 
 /// The handles of a module that no step may hold (docs/design/core.md §3.7).
 const MODULE_HANDLES: [&str; 2] = ["ModuleOpener", "FactOutbox"];
@@ -363,7 +363,8 @@ fn lints_fault(document: &Document) -> Option<(&'static str, &'static str)> {
     let lints_table = document.holds(&["lints"]);
     let inherits = document.value(&["lints", "workspace"]) == Some(&Value::Boolean(true));
     let own_keys = document.entries_under(&["lints"]).any(|entry| {
-        entry.path.len() != 2 || entry.path.get(1).is_none_or(|key| key != "workspace")
+        // Any key but `lints.workspace` itself.
+        !matches!(entry.path.as_slice(), [_, key] if key == "workspace")
     }) || document
         .tables
         .iter()

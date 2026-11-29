@@ -20,7 +20,7 @@ use crate::conductor::{
 };
 use crate::ring::FrameRing;
 use crate::settings::{FrameServiceSettings, read_copy};
-use crate::step::{ClockWaits, FRAME_SLOTS, StepBindRefused, TRACK_CLOCK, lot_of};
+use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
 /// entries the facade gave (new facts) are pushed, the buffers the tracks and the stages
@@ -57,6 +57,7 @@ impl ExclusiveTask for SettingsIntake {
             route,
             returned,
             saves,
+            reloaded,
             entries,
             entries_spare,
             budget,
@@ -84,11 +85,12 @@ impl ExclusiveTask for SettingsIntake {
             duration,
         };
         service.begin_lot(now, &self.commands);
-        // The entries the facade gave, before the entries waiting are applied: one the full queue
-        // refuses waits for the next lot, in its order, in the spare list, which then changes
-        // places with the list of the entries. While nothing is refused, the facade fills the
-        // same list, which keeps its room: the spare list takes room only on a refusal.
-        for entry in entries.drain(..) {
+        // The rings and clocks the conductor said reloaded first, then the entries the facade
+        // gave, before the entries waiting are applied: one the full queue refuses waits for the
+        // next lot, in its order, in the spare list, which then changes places with the list of
+        // the entries. While nothing is refused, the facade fills the same list, which keeps its
+        // room: the spare list takes room only on a refusal.
+        for entry in reloaded.drain(..).chain(entries.drain(..)) {
             if let Err(entry) = service.push(entry) {
                 entries_spare.push(entry);
             }
@@ -182,7 +184,8 @@ impl ExclusiveTask for SettingsPublication {
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
             // The pass receives what remains of the budget of the lot: what it does not begin by
-            // its end waits for the next pass.
+            // its end waits for the next pass. Remains after what node S1 took: only a read of
+            // the clock knows it, the pass taking a duration, not an instant.
             let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
             t3dd_command::apply_global_writes(
                 &self.commands,
@@ -214,6 +217,8 @@ impl ExclusiveTask for SettingsPublication {
         // brought back within its bounds. None, and nothing is written.
         say_notes(service);
         take_clock_waits(service, clock_waits);
+        // A read of its own: the pass, the births and the closing of the pass took a time the
+        // read of the budget cannot see.
         let ended = self.clock.now();
         *s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
@@ -268,7 +273,7 @@ fn say_notes(service: &SettingsService) {
 /// two reads of empty lists when none moved.
 fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWaits)>) {
     let index = service.registry().decl_index();
-    for target in [FRAME_SLOTS, TRACK_CLOCK] {
+    for target in CLOCK_RELOADS {
         for PendingReload { track, key, value } in service.pending_reloads(target) {
             let Some(location) = index.location(*key) else {
                 continue;

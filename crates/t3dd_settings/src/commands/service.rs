@@ -702,8 +702,8 @@ impl SettingsService {
     /// calls, says why.
     ///
     /// Said once in the life of the service, with its true cause, and only when a write did
-    /// stop: a shipped game on a system
-    /// without a folder of configuration keeps no setting of the player, whatever changes.
+    /// stop: a shipped game on a system without a folder of configuration keeps no setting of
+    /// the player, whatever changes.
     pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
         let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) else {
             return;

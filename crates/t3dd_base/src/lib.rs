@@ -15,6 +15,7 @@
 //! their values, texts included, and hold no reference: they turn into words and back
 //! without `unsafe`.
 
+mod anchor;
 mod args;
 mod build_setting;
 mod error;
@@ -35,13 +36,14 @@ mod timecode;
 mod units;
 mod wall;
 
+pub use anchor::{RateAnchor, SimInstant, first_tick_from, tick_at, tick_start};
 pub use args::{
     ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS,
     EncodeArg, EncodedArgs, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,
 };
 pub use build_setting::{
-    BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault, BuildSettingMessage,
-    BuildSettingRefusal,
+    BUILD_VALUE_LEAST, BUILD_VALUE_MOST, BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault,
+    BuildSettingMessage, BuildSettingRefusal,
 };
 pub use error::{BaseError, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
@@ -61,7 +63,7 @@ pub use label::{
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
+pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, read_signed_decimal, read_unsigned_decimal,
     write_signed_decimal, write_unsigned_decimal,
@@ -70,7 +72,9 @@ pub use time::{
     FrameIndex, MonotonicClock, NanoDuration, Nanos, ThreadStopwatch, TickIndex, TrackId,
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
-pub use units::{GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE};
+pub use units::{
+    GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE, US_PER_SECOND,
+};
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,
 };

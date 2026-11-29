@@ -9,8 +9,10 @@
 //! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
 //! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
 //! pointers, `#[allow]` in any of its forms (an `allow` a macro takes first too, whatever its
-//! delimiters), `#[expect]` without a reason, and an `include!` or a `#[path]` aimed at a file
-//! that is not Rust.
+//! delimiters), `#[expect]` without a reason, an `#[expect]` of a lint of the lists of the web, or
+//! of a group that holds one, that does not carry a condition false on the web target (it would
+//! silence the refusal on the web itself), and an `include!` or a `#[path]` aimed at a file that
+//! is not Rust.
 //!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
 //! `span-locations` (docs/design/workspace.md, amendment 15). A finding of an attribute says the
@@ -19,9 +21,9 @@
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
-use syn::Meta;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
+use syn::{Expr, ExprLit, Lit, Meta, MetaNameValue};
 
 /// What a file holds that gets around the compiler: its kind (a stable identifier) and what
 /// it is, for a person.
@@ -67,27 +69,52 @@ const RUST_EXTENSION: &str = ".rs";
 // compared to an identifier without a text of its own. A keyword written raw (`r#unsafe`) is
 // an identifier, not the keyword.
 /// The attribute that lowers a lint level.
-const ALLOW: [&str; 2] = ["allow", "r#allow"];
+const ALLOW: &[&str] = &["allow", "r#allow"];
 /// The attribute that expects a lint, with its reason.
-const EXPECT: [&str; 2] = ["expect", "r#expect"];
+const EXPECT: &[&str] = &["expect", "r#expect"];
 /// The attribute that gives the file of a module.
-const PATH: [&str; 2] = ["path", "r#path"];
+const PATH: &[&str] = &["path", "r#path"];
 /// The condition that holds attributes.
-const CFG_ATTR: [&str; 2] = ["cfg_attr", "r#cfg_attr"];
+const CFG_ATTR: &[&str] = &["cfg_attr", "r#cfg_attr"];
 /// The attributes that set a lint level, or hold one: read in the content of a call of a
 /// macro.
-const LINT_ATTRIBUTES: [[&str; 2]; 3] = [ALLOW, EXPECT, CFG_ATTR];
+const LINT_ATTRIBUTES: &[&[&str]] = &[ALLOW, EXPECT, CFG_ATTR];
 /// The attributes read by `syn`: every other one (`doc`, `derive`, `cfg`…) finds nothing, and
 /// is left to the reading of its tokens.
-const READ_ATTRIBUTES: [[&str; 2]; 4] = [ALLOW, EXPECT, PATH, CFG_ATTR];
+const READ_ATTRIBUTES: &[&[&str]] = &[ALLOW, EXPECT, PATH, CFG_ATTR];
 /// The module of `forget`.
-const MEM: [&str; 2] = ["mem", "r#mem"];
+const MEM: &[&str] = &["mem", "r#mem"];
 /// The function that skips the drop of a value.
-const FORGET: [&str; 2] = ["forget", "r#forget"];
+const FORGET: &[&str] = &["forget", "r#forget"];
 /// The macro that brings in the text of a file.
-const INCLUDE: [&str; 2] = ["include", "r#include"];
+const INCLUDE: &[&str] = &["include", "r#include"];
 /// The keywords that may stand before `!` in an expression (`if !(…)`): no name of a macro.
-const EXPRESSION_KEYWORDS: [&str; 7] = ["if", "while", "match", "return", "break", "in", "yield"];
+const EXPRESSION_KEYWORDS: &[&str] = &["if", "while", "match", "return", "break", "in", "yield"];
+/// The lints the lists of the analysis for the web feed (`tools/clippy-web/clippy.toml`):
+/// written once here, where the check refuses an expectation of one of them that does not carry
+/// a condition false on the web target; the tool reads them here to refuse them in its analysis.
+pub const WEB_LIST_LINTS: &[&str] = &["clippy::disallowed_methods", "clippy::disallowed_types"];
+/// Fixed (standard): the groups of lints of Clippy that hold a lint of [`WEB_LIST_LINTS`] (both
+/// are lints of `clippy::style`, which `clippy::all` holds): an expectation of one of them
+/// silences the refusal of the analysis as an expectation of the lint itself does, and is refused
+/// the same way. Apart from [`WEB_LIST_LINTS`], which the tool refuses in its analysis lint by
+/// lint.
+const WEB_LIST_GROUPS: &[&str] = &["clippy::all", "clippy::style"];
+/// What joins the words of the path of a lint in [`WEB_LIST_LINTS`] and [`WEB_LIST_GROUPS`].
+const LINT_PATH_SEPARATOR: &str = "::";
+/// The facts of the web target, `wasm32-unknown-unknown`, as a condition of compilation names
+/// them: each holds there, and the same fact of another value does not.
+const WEB_TARGET_FACTS: &[(&str, &str)] = &[
+    ("target_arch", "wasm32"),
+    ("target_os", "unknown"),
+    ("target_family", "wasm"),
+];
+/// The families a condition names by a word alone, neither of which the web target is of.
+const OTHER_FAMILIES: &[&str] = &["unix", "windows"];
+/// The conditions that join others: all of them, any of them, the opposite of one.
+const ALL: &str = "all";
+const ANY: &str = "any";
+const NOT: &str = "not";
 /// What opens an identifier written raw (`r#mem`).
 const RAW_PREFIX: &str = "r#";
 /// The ending of the name of a function that skips a check of its caller's.
@@ -95,7 +122,7 @@ const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// The parts of an identifier refused wherever they stand in it, each with the kind of its
 /// finding: a change of type that skips the checks, a cell that skips the borrow rules, a value
 /// whose drop is skipped.
-const REFUSED_PARTS: [(&str, &str); 3] = [
+const REFUSED_PARTS: &[(&str, &str)] = &[
     ("transmute", "transmute"),
     ("UnsafeCell", "unsafe-cell"),
     ("ManuallyDrop", "manually-drop"),
@@ -182,21 +209,24 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
 /// `name !`, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`). An attribute (`#![…]`), an
 /// array or an index (`[…]`, `t[…]`), a negation after a keyword (`if !(…)`) is none.
 fn is_macro_call(tokens: &[TokenTree], at: usize) -> bool {
-    let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
-    is_punct(before(1), '!')
-        && matches!(before(2), Some(TokenTree::Ident(name)) if !is_one_of(name, &EXPRESSION_KEYWORDS))
+    matches!(
+        tokens.get(..at).unwrap_or_default(),
+        [.., TokenTree::Ident(name), TokenTree::Punct(bang)]
+            if bang.as_char() == '!' && !is_one_of(name, EXPRESSION_KEYWORDS)
+    )
 }
 
 /// When the token at `at` of `tokens` follows `#` or `#!`, as the brackets of an attribute do:
 /// the line of its `#`.
 fn hash_line(tokens: &[TokenTree], at: usize) -> Option<u32> {
-    let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
-    let hash = if is_punct(before(1), '#') {
-        before(1)
-    } else if is_punct(before(1), '!') && is_punct(before(2), '#') {
-        before(2)
-    } else {
-        None
+    let hash = match tokens.get(..at).unwrap_or_default() {
+        [.., TokenTree::Punct(hash)] if hash.as_char() == '#' => Some(hash),
+        [.., TokenTree::Punct(hash), TokenTree::Punct(bang)]
+            if hash.as_char() == '#' && bang.as_char() == '!' =>
+        {
+            Some(hash)
+        }
+        _ => None,
     };
     hash.map(|hash| line_of(hash.span()))
 }
@@ -233,7 +263,7 @@ fn read_macro_content(tokens: &[TokenTree], reading: &mut Reading) {
     if arguments(&meta).is_some() {
         // The line of the element, where its word stands.
         reading.line = line_of(ident.span());
-        meta_item(&meta, reading);
+        meta_item(&meta, false, reading);
     }
 }
 
@@ -242,8 +272,8 @@ fn read_macro_content(tokens: &[TokenTree], reading: &mut Reading) {
 /// out only when the file holds what is searched inside a word.
 fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut Reading) {
     let before = at.checked_sub(1).and_then(|before| tokens.get(before));
-    let next = tokens.get(at + 1);
-    let after_next = tokens.get(at + 2);
+    let following = tokens.get(at + 1..).unwrap_or_default();
+    let (next, after_next) = (following.first(), following.get(1));
     let next_ident =
         |wanted: &str| matches!(next, Some(TokenTree::Ident(ident)) if *ident == wanted);
     if ident == "unsafe" {
@@ -265,13 +295,13 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
                 );
             }
         }
-    } else if is_one_of(ident, &MEM) {
+    } else if is_one_of(ident, MEM) {
         if is_path_separator(next, after_next)
-            && matches!(tokens.get(at + 3), Some(TokenTree::Ident(word)) if is_one_of(word, &FORGET))
+            && matches!(following, [_, _, TokenTree::Ident(word), ..] if is_one_of(word, FORGET))
         {
             reading.hatch("mem-forget", "`mem::forget`".to_owned());
         }
-    } else if is_one_of(ident, &INCLUDE)
+    } else if is_one_of(ident, INCLUDE)
         && let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) = (next, after_next)
         && bang.as_char() == '!'
     {
@@ -296,7 +326,7 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
     }
     if reading.parts_in_text {
         let name = written(ident);
-        for (part, kind) in REFUSED_PARTS {
+        for &(part, kind) in REFUSED_PARTS {
             if name.contains(part) {
                 reading.hatch(kind, format!("`{name}`"));
             }
@@ -341,13 +371,13 @@ fn attribute(tokens: &[TokenTree], reading: &mut Reading) {
         return;
     }
     match syn::parse2::<Meta>(tokens.iter().cloned().collect()) {
-        Ok(meta) => meta_item(&meta, reading),
+        Ok(meta) => meta_item(&meta, false, reading),
         // An attribute `syn` cannot read as a meta item: its first word still says what it
         // is, and a lint level without a reason it can see is refused.
         Err(_) => {
-            if is_one_of(ident, &ALLOW) {
+            if is_one_of(ident, ALLOW) {
                 reading.hatch("allow-attribute", "`#[allow]`".to_owned());
-            } else if is_one_of(ident, &EXPECT) {
+            } else if is_one_of(ident, EXPECT) {
                 reading.hatch(
                     "expect-without-reason",
                     "`#[expect]` the check cannot read".to_owned(),
@@ -359,15 +389,18 @@ fn attribute(tokens: &[TokenTree], reading: &mut Reading) {
 
 /// Reads one meta item of an attribute, or of what a macro takes first and may make one: its
 /// name is compared without a text of its own. Any name looked for here is in
-/// [`READ_ATTRIBUTES`] too, or an attribute of that name never reaches this function.
-fn meta_item(meta: &Meta, reading: &mut Reading) {
+/// [`READ_ATTRIBUTES`] too, or an attribute of that name never reaches this function. `off_web`
+/// says whether a condition it lies under is false on the web target.
+fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
     let Some(name) = meta.path().get_ident() else {
         return;
     };
-    if is_one_of(name, &ALLOW) {
+    if is_one_of(name, ALLOW) {
         reading.hatch("allow-attribute", "`#[allow]`".to_owned());
-    } else if is_one_of(name, &EXPECT) {
-        let has_reason = arguments(meta).is_some_and(|items| {
+    } else if is_one_of(name, EXPECT) {
+        // Read once, for the reason and for the lints.
+        let items = arguments(meta);
+        let has_reason = items.as_ref().is_some_and(|items| {
             items
                 .iter()
                 .any(|item| matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason")))
@@ -378,10 +411,19 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
                 "`#[expect]` without `reason = \"…\"`".to_owned(),
             );
         }
-    } else if is_one_of(name, &PATH) {
+        if !off_web && items.as_ref().is_some_and(names_a_web_list) {
+            reading.hatch(
+                "web-expectation-unguarded",
+                "`#[expect]` of a lint of the lists of the web, or of a group that holds one, \
+                 without a condition false on the web target (`not(all(target_arch = \"wasm32\", \
+                 target_os = \"unknown\"))`): it would silence the refusal on the web itself"
+                    .to_owned(),
+            );
+        }
+    } else if is_one_of(name, PATH) {
         if let Meta::NameValue(pair) = meta
-            && let syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Str(target),
+            && let Expr::Lit(ExprLit {
+                lit: Lit::Str(target),
                 ..
             }) = &pair.value
             && !target.value().ends_with(RUST_EXTENSION)
@@ -391,13 +433,101 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
                 format!("`#[path]` of `{}`, a file that is not Rust", target.value()),
             );
         }
-    } else if is_one_of(name, &CFG_ATTR)
+    } else if is_one_of(name, CFG_ATTR)
         && let Some(items) = arguments(meta)
     {
-        // The first item is the condition; the others are attributes.
-        for item in items.iter().skip(1) {
-            meta_item(item, reading);
+        // The first item is the condition; the others are attributes, under it.
+        let mut items = items.iter();
+        let off_web = off_web || items.next().is_some_and(false_on_web);
+        for item in items {
+            meta_item(item, off_web, reading);
         }
+    }
+}
+
+/// Whether `items`, the arguments of an expectation, name a lint of the lists of the web
+/// ([`WEB_LIST_LINTS`]) or a group that holds one ([`WEB_LIST_GROUPS`]): each word of its path
+/// that word of the lint, read as written and raw (`clippy::r#all` is `clippy::all` to the
+/// compiler).
+fn names_a_web_list(items: &Punctuated<Meta, Comma>) -> bool {
+    items.iter().any(|item| match item {
+        Meta::Path(path) => WEB_LIST_LINTS.iter().chain(WEB_LIST_GROUPS).any(|lint| {
+            let mut words = lint.split(LINT_PATH_SEPARATOR);
+            path.segments.iter().all(|segment| {
+                words
+                    .next()
+                    .is_some_and(|word| written(&segment.ident) == word)
+            }) && words.next().is_none()
+        }),
+        Meta::List(_) | Meta::NameValue(_) => false,
+    })
+}
+
+/// Whether the condition of compilation `condition` is false on the web target: a fact of the
+/// target of another value than the web's ([`WEB_TARGET_FACTS`]), a family it is not of, the
+/// opposite of a condition that holds there, all of conditions one of which is false there, or
+/// any of conditions each false there. What the reading cannot tell is not false there.
+fn false_on_web(condition: &Meta) -> bool {
+    match condition {
+        Meta::NameValue(pair) => web_fact(pair) == Some(false),
+        Meta::Path(path) => OTHER_FAMILIES.iter().any(|family| path.is_ident(family)),
+        Meta::List(list) => arguments(condition).is_some_and(|items| {
+            if list.path.is_ident(NOT) {
+                only(&items).is_some_and(true_on_web)
+            } else if list.path.is_ident(ALL) {
+                items.iter().any(false_on_web)
+            } else if list.path.is_ident(ANY) {
+                !items.is_empty() && items.iter().all(false_on_web)
+            } else {
+                false
+            }
+        }),
+    }
+}
+
+/// Whether the condition of compilation `condition` holds on the web target: a fact of it
+/// ([`WEB_TARGET_FACTS`]), the opposite of a condition false there, all of conditions each true
+/// there, or any of conditions one of which is true there.
+fn true_on_web(condition: &Meta) -> bool {
+    match condition {
+        Meta::NameValue(pair) => web_fact(pair) == Some(true),
+        Meta::Path(_) => false,
+        Meta::List(list) => arguments(condition).is_some_and(|items| {
+            if list.path.is_ident(NOT) {
+                only(&items).is_some_and(false_on_web)
+            } else if list.path.is_ident(ALL) {
+                items.iter().all(true_on_web)
+            } else if list.path.is_ident(ANY) {
+                items.iter().any(true_on_web)
+            } else {
+                false
+            }
+        }),
+    }
+}
+
+/// What the fact of the target `pair` says of the web target: whether it holds there, when it
+/// names a fact of [`WEB_TARGET_FACTS`]; nothing when it names another.
+fn web_fact(pair: &MetaNameValue) -> Option<bool> {
+    let Expr::Lit(ExprLit {
+        lit: Lit::Str(text),
+        ..
+    }) = &pair.value
+    else {
+        return None;
+    };
+    WEB_TARGET_FACTS
+        .iter()
+        .find(|(name, _)| pair.path.is_ident(name))
+        .map(|(_, value)| text.value() == *value)
+}
+
+/// The one item of `items`, when it holds exactly one.
+fn only(items: &Punctuated<Meta, Comma>) -> Option<&Meta> {
+    let mut items = items.iter();
+    match (items.next(), items.next()) {
+        (Some(item), None) => Some(item),
+        _ => None,
     }
 }
 

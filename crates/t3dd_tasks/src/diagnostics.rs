@@ -1,5 +1,5 @@
 //! What the commands `task.*` read of the scheduler (`docs/design/ordonnanceur.md` §9, §3.17,
-//! §3.23, §3.24, §3.25; lot L5), and the form they give it.
+//! §3.23, §3.24, §3.25), and the form they give it.
 //!
 //! The commands reach the scheduler through the state the facade publishes with the registry
 //! of the commands (`RegistryBuilder::publish`): a `SchedulerHandle`, which holds the scheduler
@@ -968,9 +968,9 @@ fn tri(value: Option<bool>, absent: &str) -> String {
     }
 }
 
-/// The limits of the probe on this system (§3.25, table by platform): what it cannot see. The class
-/// of the main thread is a sign only on the Apple systems, and only where the main thread is
-/// attached, with a service point of ours.
+/// The limits of the probe on this system (§3.25, table by platform): what it cannot see. The
+/// class of the main thread is a sign only on the Apple systems, and only where the main thread
+/// is attached, with a service point of ours.
 fn probe_limits(main_attached: bool) -> Vec<String> {
     let apple = cfg!(target_vendor = "apple");
     let mut limits = Vec::new();

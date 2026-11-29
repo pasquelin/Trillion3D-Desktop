@@ -535,16 +535,9 @@ fn lot_without_step_plays_the_surfaces() {
     within(|| {
         let mut bench = Bench::new(2);
         let track = bench.track("l3b.paused", &[], true, Some(TALLY_READER));
-        let mut settings = TestSettings::new(&SETS);
-        settings.born(&mut bench.rig, track, "paused");
+        // A call alone, no version: the lot of no step of the paused track plays it, and plays
+        // no step.
         bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
-        // A version for the paused track: a lot of no step takes it, and plays the call.
-        settings.write(
-            &mut bench.rig,
-            track,
-            "tally.boundary.budget_permille",
-            SettingValue::Unsigned(40),
-        );
         bench.step();
         assert_eq!(bench.tally(track), 6);
         assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
@@ -568,14 +561,12 @@ fn a_paused_track_with_a_call_gets_its_lot() {
         let before = lots(&bench);
         bench.step();
         assert_eq!(lots(&bench), before);
-        // A call, and nothing else: no version, no setting. The call alone gives the track its
-        // lot of no step, which plays it.
+        // A call, and nothing else: no version, no setting. The call alone gives the track one
+        // lot of no step (what it plays: `lot_without_step_plays_the_surfaces`).
         bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
         assert!(bench.registry.calls_waiting(track));
         bench.step();
         assert_eq!(lots(&bench), before + 1);
-        assert_eq!(bench.tally(track), 6);
-        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
     });
 }
 
@@ -821,9 +812,7 @@ fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
         assert_eq!(bench.tally(track), 6);
         assert!(bench.answer_if_any(action).is_none());
         // Running again: the lot that opens step 0 plays it there.
-        if let Some(sim) = bench.rig.conductor.tracks_mut().get_mut(track) {
-            sim.resume(Nanos(bench.now));
-        }
+        bench.rig.sim_mut(track).resume(Nanos(bench.now));
         bench.step();
         assert_eq!(bench.tally(track), 67);
         let answer = bench.answer(action);

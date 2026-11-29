@@ -321,8 +321,8 @@ impl TrackClock {
     /// played, the drop is counted and given back, and the track restarts on time from the
     /// same step. The lot's steps are begun by `complete_lot`; no allocation.
     ///
-    /// `lockstep` is at a fixed step: a variable step is refused with it when the settings are
-    /// loaded. Until then, a variable step is ignored in `lockstep`, and a debug build says so.
+    /// `lockstep` is at a fixed step: a variable step is ignored in `lockstep`, and a debug build
+    /// says so.
     pub fn plan_lot(&mut self, now: Nanos, pending: u32) -> LotPlan {
         let room = self.limits.max_pending_ticks.saturating_sub(pending);
         let mut plan = LotPlan::none(self.next, self.anchor, self.step);
@@ -543,8 +543,8 @@ impl TrackClock {
 
 /// The `auto` rule of `frame.lockstep.substeps`: the whole number nearest to the ratio of
 /// the project's rate to the output's (a half rounded up), within the bounds the setting
-/// declares (`FrameLockstepSettings::SUBSTEPS_RANGE`). 120 per
-/// second over an output at 24000/1001 gives 5.
+/// declares (`FrameLockstepSettings::SUBSTEPS_RANGE`). 120 per second over an output at
+/// 24000/1001 gives 5.
 pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
     let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());

@@ -508,7 +508,7 @@ pub fn open_step(world: &mut World) -> Result<VersionRange, EcsError> {
         start: WorldVersion(start),
         end: WorldVersion(start + 1),
     };
-    world.open_step(step)?;
+    world.open_step(step, crate::track::next(world))?;
     Ok(step)
 }
 

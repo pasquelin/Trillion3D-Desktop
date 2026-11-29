@@ -311,73 +311,191 @@ pub const DEVICE_CLASSES: &[&str] = &[
     "desktop", "laptop", "console", "handheld", "tablet", "phone", "browser",
 ];
 
+/// The names of the facts of [`KNOWN_FACTS`], one constant each: the one source of a name, which
+/// the table and the readers of the facade take.
+pub mod fact_names {
+    /// `os`: the system.
+    pub const OS: &str = "os";
+    /// `os.version`: the version of the system.
+    pub const OS_VERSION: &str = "os.version";
+    /// `arch`: the architecture of the processor.
+    pub const ARCH: &str = "arch";
+    /// `os.user_config_dir`: the folder of configuration of the user.
+    pub const USER_CONFIG_DIR: &str = "os.user_config_dir";
+    /// `os.user_data_dir`: the folder of data of the user.
+    pub const USER_DATA_DIR: &str = "os.user_data_dir";
+    /// `os.user_cache_dir`: the folder of cache of the user.
+    pub const USER_CACHE_DIR: &str = "os.user_cache_dir";
+    /// `os.user_runtime_dir`: the folder of run of the user.
+    pub const USER_RUNTIME_DIR: &str = "os.user_runtime_dir";
+    /// `cpu.model`: the model of the processor.
+    pub const CPU_MODEL: &str = "cpu.model";
+    /// `cpu.levels`: the levels of cores.
+    pub const CPU_LEVELS: &str = "cpu.levels";
+    /// `cpu.allowed_units`: the units the process may run on.
+    pub const CPU_ALLOWED_UNITS: &str = "cpu.allowed_units";
+    /// `cpu.quota`: the share of the processors a container gives.
+    pub const CPU_QUOTA: &str = "cpu.quota";
+    /// `cpu.occupied_units`: the units other hosts of the machine occupy.
+    pub const CPU_OCCUPIED_UNITS: &str = "cpu.occupied_units";
+    /// `cpu.available_total`: the units the process may use.
+    pub const CPU_AVAILABLE_TOTAL: &str = "cpu.available_total";
+    /// `cpu.throttled`: whether the processor runs slowed.
+    pub const CPU_THROTTLED: &str = "cpu.throttled";
+    /// `cpu.level_ratio`: the ratio between levels of cores.
+    pub const CPU_LEVEL_RATIO: &str = "cpu.level_ratio";
+    /// `clock.resolution_ns`: the resolution of the monotonic clock.
+    pub const CLOCK_RESOLUTION_NS: &str = "clock.resolution_ns";
+    /// `cpu.cache_line_bytes`: the line of the cache.
+    pub const CPU_CACHE_LINE_BYTES: &str = "cpu.cache_line_bytes";
+    /// `memory.page_bytes`: the page of the memory.
+    pub const MEMORY_PAGE_BYTES: &str = "memory.page_bytes";
+    /// `memory.total_bytes`: the physical memory.
+    pub const MEMORY_TOTAL_BYTES: &str = "memory.total_bytes";
+    /// `memory.allowed_bytes`: the memory the process may use.
+    pub const MEMORY_ALLOWED_BYTES: &str = "memory.allowed_bytes";
+    /// `memory.pressure`: the pressure on the memory of the machine.
+    pub const MEMORY_PRESSURE: &str = "memory.pressure";
+    /// `memory.returns_to_system`: whether memory freed returns to the system.
+    pub const MEMORY_RETURNS_TO_SYSTEM: &str = "memory.returns_to_system";
+    /// `memory.copy_saturation_threads`: the threads past which a copy of memory saturates.
+    pub const MEMORY_COPY_SATURATION_THREADS: &str = "memory.copy_saturation_threads";
+    /// `power.low_power_mode`: the low power mode.
+    pub const POWER_LOW_POWER_MODE: &str = "power.low_power_mode";
+    /// `power.thermal_state`: the thermal state.
+    pub const POWER_THERMAL_STATE: &str = "power.thermal_state";
+    /// `host.kind`: the kind of the host.
+    pub const HOST_KIND: &str = "host.kind";
+    /// `host.profile`: the profile of launch of the host.
+    pub const HOST_PROFILE: &str = "host.profile";
+    /// `host.caller_may_wait`: whether the calling thread of the host may wait.
+    pub const HOST_CALLER_MAY_WAIT: &str = "host.caller_may_wait";
+    /// `device.class`: the class of the device.
+    pub const DEVICE_CLASS: &str = "device.class";
+}
+
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
 /// completes when it adds a fact (the GPU and the display in P2).
 pub const KNOWN_FACTS: &[KnownFact] = &[
-    known("os", "facade", false, Means::Neutral),
-    naming("os.version", "facade"),
-    known("arch", "facade", false, Means::Neutral),
-    known("os.user_config_dir", "facade", false, Means::Neutral),
-    known("os.user_data_dir", "facade", false, Means::Neutral),
-    known("os.user_cache_dir", "facade", false, Means::Neutral),
-    known("os.user_runtime_dir", "facade", false, Means::Neutral),
-    naming("cpu.model", "t3dd_topology"),
-    known("cpu.levels", "t3dd_topology", true, Means::MoreIsMore),
+    known(fact_names::OS, "facade", false, Means::Neutral),
+    naming(fact_names::OS_VERSION, "facade"),
+    known(fact_names::ARCH, "facade", false, Means::Neutral),
+    known(fact_names::USER_CONFIG_DIR, "facade", false, Means::Neutral),
+    known(fact_names::USER_DATA_DIR, "facade", false, Means::Neutral),
+    known(fact_names::USER_CACHE_DIR, "facade", false, Means::Neutral),
     known(
-        "cpu.allowed_units",
+        fact_names::USER_RUNTIME_DIR,
+        "facade",
+        false,
+        Means::Neutral,
+    ),
+    naming(fact_names::CPU_MODEL, "t3dd_topology"),
+    known(
+        fact_names::CPU_LEVELS,
         "t3dd_topology",
         true,
         Means::MoreIsMore,
     ),
-    known("cpu.quota", "t3dd_topology", true, Means::MoreIsMore),
-    known("cpu.occupied_units", "t3dd_tasks", true, Means::MoreIsFewer),
-    known("cpu.available_total", "t3dd_tasks", true, Means::MoreIsMore),
-    known("cpu.throttled", "facade", true, Means::TrueIsFewer),
-    known("cpu.level_ratio", "facade", true, Means::Neutral),
-    known("clock.resolution_ns", "facade", false, Means::Neutral),
-    known("cpu.cache_line_bytes", "t3dd_alloc", false, Means::Neutral),
-    known("memory.page_bytes", "t3dd_alloc", false, Means::Neutral),
-    known("memory.total_bytes", "t3dd_alloc", false, Means::Neutral),
     known(
-        "memory.allowed_bytes",
-        "t3dd_alloc",
+        fact_names::CPU_ALLOWED_UNITS,
+        "t3dd_topology",
         true,
         Means::MoreIsMore,
     ),
     known(
-        "memory.pressure",
-        "t3dd_alloc",
+        fact_names::CPU_QUOTA,
+        "t3dd_topology",
         true,
-        Means::Ordered(PRESSURE_LEVELS),
+        Means::MoreIsMore,
     ),
     known(
-        "memory.returns_to_system",
+        fact_names::CPU_OCCUPIED_UNITS,
+        "t3dd_tasks",
+        true,
+        Means::MoreIsFewer,
+    ),
+    known(
+        fact_names::CPU_AVAILABLE_TOTAL,
+        "t3dd_tasks",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(
+        fact_names::CPU_THROTTLED,
+        "facade",
+        true,
+        Means::TrueIsFewer,
+    ),
+    known(fact_names::CPU_LEVEL_RATIO, "facade", true, Means::Neutral),
+    known(
+        fact_names::CLOCK_RESOLUTION_NS,
+        "facade",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::CPU_CACHE_LINE_BYTES,
         "t3dd_alloc",
         false,
         Means::Neutral,
     ),
     known(
-        "memory.copy_saturation_threads",
+        fact_names::MEMORY_PAGE_BYTES,
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::MEMORY_TOTAL_BYTES,
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::MEMORY_ALLOWED_BYTES,
+        "t3dd_alloc",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(
+        fact_names::MEMORY_PRESSURE,
+        "t3dd_alloc",
+        true,
+        Means::Ordered(PRESSURE_LEVELS),
+    ),
+    known(
+        fact_names::MEMORY_RETURNS_TO_SYSTEM,
+        "t3dd_alloc",
+        false,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::MEMORY_COPY_SATURATION_THREADS,
         "facade",
         true,
         Means::Neutral,
     ),
     known(
-        "power.low_power_mode",
+        fact_names::POWER_LOW_POWER_MODE,
         "t3dd_topology",
         true,
         Means::TrueIsFewer,
     ),
     known(
-        "power.thermal_state",
+        fact_names::POWER_THERMAL_STATE,
         "t3dd_topology",
         true,
         Means::Ordered(THERMAL_STATES),
     ),
-    known("host.kind", "facade", false, Means::Neutral),
-    known("host.profile", "facade", false, Means::Neutral),
-    known("host.caller_may_wait", "facade", false, Means::Neutral),
-    known("device.class", "facade", false, Means::Neutral),
+    known(fact_names::HOST_KIND, "facade", false, Means::Neutral),
+    known(fact_names::HOST_PROFILE, "facade", false, Means::Neutral),
+    known(
+        fact_names::HOST_CALLER_MAY_WAIT,
+        "facade",
+        false,
+        Means::Neutral,
+    ),
+    known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known("platform.a11y.*", "facade", true, Means::Neutral),
     known("audio.device.*", "audio", true, Means::Neutral),
 ];

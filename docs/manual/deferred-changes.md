@@ -100,16 +100,27 @@ version of the type does not rise for it.
 The step `trim` of the service batch (S5) gives back the memory a world no longer needs.
 `trim_nodes(world.id(), world.types())` makes its nodes: one per store of columns, run in
 parallel with the others, each giving back the emptied chunks of its store past the reserve
-it keeps (`ecs.chunk.spare_per_column`). Where memory never returns to the system, they give
-back nothing. Once they ran, `world.take_trimmed_by_nodes()` gives the total they gave back,
-in bytes, and sets it back to zero:
+it keeps (`ecs.chunk.spare_per_column`). They give back nothing until a trim is asked:
+call `world.set_trim_requested(true)` before the batch that runs them, and
+`world.set_trim_requested(false)` after it. Without the request, each node reads one flag
+and plans no work; a request left up makes every later run look for chunks to give back.
+Where memory never returns to the system, they give back nothing, asked or not. Once they
+ran, `world.take_trimmed_by_nodes()` gives the total they gave back, in bytes, and sets it
+back to zero; without the request, it gives 0:
 
 ```rust
 let mut trim = trim_nodes(world.id(), world.types());
 graph.nodes.extend(trim.take_nodes());
+// before the batch that runs them
+world.set_trim_requested(true);
 // after the run
+world.set_trim_requested(false);
 let given_back = world.take_trimmed_by_nodes();
 ```
+
+Bound, these nodes leave the mode of authority free to change
+(`world.set_authority_check`), but the world takes no new keys for its types
+(`world.rekey`) until they are released.
 
 ## Operations on many entities
 

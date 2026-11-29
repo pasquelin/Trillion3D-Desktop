@@ -13,10 +13,10 @@
 //! that comes before each one (a row written, the same for both forms, so that every row is
 //! computed): the plan of the tree is made once per round, before the clock starts. The cost of
 //! a form is the fastest of `ecs.spatial.calibration_rounds` rounds, none of them a warm-up.
-//! In all it lasts at least 2 forms × rounds × ticks. A task of the frame workers runs it,
-//! before the first batch and again when the topology of the machine changes, and the world
-//! receives the costs (`World::set_propagation_costs`, at the lots of service of its track),
-//! which refuses a cost that is not finite and strictly positive.
+//! In all it lasts at least 2 forms × rounds × ticks. It runs off the frame, and its caller gives
+//! the costs to the frame conductor (`FrameConductor::set_propagation_costs`), which hands them
+//! to each world at the lots of service of its track (`World::set_propagation_costs`); the world
+//! refuses a cost that is not finite and strictly positive.
 
 use t3dd_base::MonotonicClock;
 use t3dd_base::noise::real;
@@ -272,7 +272,7 @@ fn time(
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
         let step = one_version(world.version().0.saturating_add(1));
-        world.open_step(step)?;
+        world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;
             let mut work = table.step.try_borrow_mut().map_err(|_| EcsError::Busy)?;

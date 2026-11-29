@@ -78,8 +78,7 @@ pub(crate) fn two_tracks_with(
     systems: &[StepSystem],
     other: impl FnOnce(&Rig) -> ServiceGraph,
 ) -> (Rig, TrackId, TrackId) {
-    let main = |rig: &Rig, template| service_graph(rig, template);
-    two_tracks_served(sets, (prepare, fanout), systems, main, other)
+    two_tracks_served(sets, (prepare, fanout), systems, service_graph, other)
 }
 
 /// `two_tracks_with`, the main graph of service the one `main` makes of the main template of the
@@ -149,10 +148,7 @@ pub(crate) fn served(
 /// Pauses `track` at the time of the conductor.
 pub(crate) fn pause(rig: &mut Rig, track: TrackId) {
     let now = rig.conductor.time();
-    let Some(sim) = rig.conductor.tracks_mut().get_mut(track) else {
-        panic!("the track {} to pause", track.to_raw());
-    };
-    let _ = sim.pause(now);
+    let _ = rig.sim_mut(track).pause(now);
 }
 
 #[test]

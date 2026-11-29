@@ -1,6 +1,6 @@
 //! The host of the commands of the tests of the crate and their registry, the settings service
 //! of a registry, and the entry of a file of the project, written once: read by the tests of
-//! L3 and by the tests of the crate itself, which take this file by its path.
+//! the step and by the tests of the crate itself, which take this file by its path.
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, SessionSeed};
 use t3dd_collections::ContentHash;

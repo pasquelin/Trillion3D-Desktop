@@ -101,7 +101,7 @@ pub struct CalibrationReport {
     pub level: LevelMeasureReport,
 }
 
-/// The state of the scheduler, for `task.status` (lot L5); read off the frame.
+/// The state of the scheduler, for `task.status`; read off the frame.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SchedulerStatus {
     /// The numbers applied.
@@ -139,9 +139,9 @@ pub struct SchedulerStatus {
     pub graph_tail_handoffs: u64,
     /// The tasks waiting in the inboxes of the attached threads, every band.
     pub inbox_waiting: usize,
-    /// The background jobs (lot L4).
+    /// The background jobs.
     pub jobs: JobStatus,
-    /// The timers (lot L4).
+    /// The timers.
     pub timers: TimerStatus,
 }
 
@@ -288,8 +288,12 @@ fn resolve_all(
             blocking_allowed: blocking,
         },
         service_class: config.service_class.unwrap_or_else(|| {
-            // One rule, written once with the settings.
-            crate::commands::service_class_rule(SystemKind::current(), topology.levels_in_use())
+            // No class resolved: the rule the setting derives, on the kind of this host.
+            crate::commands::service_class_of_host(
+                SystemKind::current(),
+                topology.levels_in_use(),
+                crate::commands::host_plays_images(config.host_kind),
+            )
         }),
         spin_ratio_service: config
             .spin_ratio_service
@@ -1359,8 +1363,8 @@ impl Scheduler {
         }
     }
 
-    /// Opens a run of a frame band: the probe waits while one is open (lot L3 opens and
-    /// closes the runs of its graphs; a conductor may open one around its own work).
+    /// Opens a run of a frame band: the probe waits while one is open (the graphs open and
+    /// close their runs; a conductor may open one around its own work).
     pub fn open_frame_run(&self) {
         self.shared.runs_open.fetch_add(1, Ordering::AcqRel);
     }
@@ -2387,5 +2391,51 @@ mod tests {
             0,
             "a timer due at the stop fired after it"
         );
+    }
+
+    /// A configuration no registry resolved (a test, a bench) has no class of service: the
+    /// scheduler takes the rule the setting derives, on the kind of its host — `standard` on
+    /// one level; with slower levels, `economy` for a host that plays no image, and for a
+    /// host that plays images (or of a kind unknown) `idle` under macOS, `economy` elsewhere.
+    #[test]
+    fn the_default_config_takes_the_rule_of_its_host() {
+        use t3dd_base::HostKind;
+        use t3dd_topology::SystemKind;
+
+        let images_on_slower_levels = if SystemKind::current() == SystemKind::MacOs {
+            ThreadClass::Idle
+        } else {
+            ThreadClass::Economy
+        };
+        let kinds = [
+            (None, images_on_slower_levels),
+            (Some(HostKind::Game), images_on_slower_levels),
+            (Some(HostKind::Editor), images_on_slower_levels),
+            (Some(HostKind::Tool), ThreadClass::Economy),
+            (Some(HostKind::Server), ThreadClass::Economy),
+        ];
+        let Ok(one) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let Ok(two) = given_machine(&[("Performance", 4), ("Efficiency", 4)]) else {
+            panic!("no topology");
+        };
+        assert_eq!(SchedulerConfig::default().service_class, None);
+        for (host_kind, slower) in kinds {
+            let config = SchedulerConfig {
+                host_kind,
+                ..SchedulerConfig::default()
+            };
+            for (topology, expected) in [(&one, ThreadClass::Standard), (&two, slower)] {
+                let resolved =
+                    super::resolve_all(&config, &config.worker_rules, topology, 0, u32::MAX);
+                assert_eq!(
+                    resolved.service_class,
+                    expected,
+                    "{host_kind:?}, {} levels",
+                    topology.levels_in_use()
+                );
+            }
+        }
     }
 }

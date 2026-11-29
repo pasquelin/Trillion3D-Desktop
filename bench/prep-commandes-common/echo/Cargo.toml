@@ -44,6 +44,7 @@ tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net"
 unsafe_code = "forbid"
 missing_docs = "warn"
 unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

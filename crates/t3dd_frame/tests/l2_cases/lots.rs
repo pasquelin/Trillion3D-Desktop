@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
 use t3dd_frame::track::TrackState;
@@ -818,9 +818,9 @@ fn a_slow_skipping_stage_never_starves_the_master() {
     });
 }
 
-/// In lockstep, the master's image leaves no slot behind: a
-/// recording that must show every step holds its slots with long images, and still each image
-/// of the master shows the steps of its own turn, never two turns at once.
+/// In lockstep, the master's image leaves no slot behind: a recording that must show every step
+/// holds its slots with long images, and still each image of the master shows the steps of its
+/// own turn, never two turns at once.
 #[test]
 fn in_lockstep_each_image_shows_its_own_turn() {
     within(|| {
@@ -876,10 +876,9 @@ fn in_lockstep_each_image_shows_its_own_turn() {
     });
 }
 
-/// In lockstep, a track that wakes plays only in its turn:
-/// two tracks in lockstep; B falls asleep, and wakes at the cycle where A has done its turn and
-/// the image leaves. B's step waits for the next turn: each image shows one step of each
-/// track, never two of B.
+/// In lockstep, a track that wakes plays only in its turn: two tracks in lockstep; B falls asleep,
+/// and wakes at the cycle where A has done its turn and the image leaves. B's step waits for the
+/// next turn: each image shows one step of each track, never two of B.
 #[test]
 fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     within(|| {
@@ -943,6 +942,128 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
         let (played_a, played_b) = (probe.steps_of(a).len(), probe.steps_of(b).len());
         assert_eq!(played_a, played_b, "{seen:?}");
         assert!(slept >= 1, "B never fell asleep: {seen:?}");
+    });
+}
+
+/// In lockstep, a track in pause paces nothing. While another track in lockstep plays, the images
+/// follow its turns. Once none plays, the phase master follows its own cadence: an image only with
+/// something new to show, and its next image bounds the sleep of the conductor. A track woken
+/// while such an image is out plays its next turn, shown once by the image after it: no image lost,
+/// none twice.
+#[test]
+fn a_paused_lockstep_track_does_not_pace_its_master() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(1),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let a = rig.add_track("l2.paced_a", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let b = rig.add_track("l2.paced_b", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let Ok(period) = u64::try_from(Rate::whole(60).instant_ns(1)) else {
+            panic!("a period of 1/60 s out of range");
+        };
+        let cycle = |rig: &mut Rig, at: Nanos| {
+            let report = rig.cycle(at);
+            wait_for("the lots back", || {
+                rig.conductor.lots_back() >= rig.conductor.in_flight()
+            });
+            report
+        };
+        // Cycles until a lot of steps left and came back, not yet taken: the turn it played
+        // has not been shown.
+        let turn_played = |rig: &mut Rig, at: Nanos| loop {
+            cycle(rig, at);
+            if rig.conductor.lockstep_phase() == LockstepPhase::Steps
+                && rig.conductor.in_flight() > 0
+            {
+                break;
+            }
+        };
+        let set_paused = |rig: &mut Rig, track: TrackId, at: Nanos, paused: bool| {
+            let sim = rig.sim_mut(track);
+            if paused {
+                sim.pause(at);
+            } else {
+                sim.resume(at);
+            }
+        };
+        for _ in 0..6 {
+            cycle(&mut rig, start);
+        }
+        // B paused: A alone paces the images, each showing its one step.
+        turn_played(&mut rig, start);
+        set_paused(&mut rig, b, start, true);
+        let mixed = images.images_count();
+        while images.images_count() < mixed + 6 {
+            cycle(&mut rig, start);
+        }
+        // A paused too, its turn shown: nothing new, so no image, however often the conductor
+        // cycles, and it sleeps until the next image of the master is due.
+        let resting = images.images_count();
+        set_paused(&mut rig, a, start, true);
+        let mut report = cycle(&mut rig, start);
+        for _ in 0..8 {
+            report = cycle(&mut rig, start);
+        }
+        assert_eq!(images.images_count(), resting, "an image without news");
+        assert_eq!(rig.conductor.in_flight(), 0);
+        let due = Nanos(start.0 + period);
+        assert_eq!(report.deadline, Some(due), "{report:?}");
+        // Due, still nothing new: no image, and the next one bounds the sleep.
+        let report = cycle(&mut rig, due);
+        assert_eq!(images.images_count(), resting, "an image without news");
+        let next = Nanos(due.0 + period);
+        assert_eq!(report.deadline, Some(next), "{report:?}");
+        // A plays a turn, then pauses before its image: the master's next image shows it, held
+        // out while A wakes and plays its next turn.
+        set_paused(&mut rig, a, due, false);
+        turn_played(&mut rig, due);
+        set_paused(&mut rig, a, due, true);
+        {
+            let _held = Lift::holding(&images.hold);
+            rig.cycle(next);
+            assert_eq!(rig.conductor.in_flight(), 1, "the image of the turn out");
+            set_paused(&mut rig, a, next, false);
+            rig.cycle(next);
+            assert_eq!(rig.conductor.in_flight(), 2, "A plays its next turn");
+            wait_for("the step of A back, its image held", || {
+                rig.conductor.lots_back() == 1
+            });
+            // Its turn played, A waits for the image out: the next one leaves once it is back.
+            rig.cycle(next);
+            assert_eq!(rig.conductor.lockstep_phase(), LockstepPhase::Steps);
+        }
+        let woken = images.images_count();
+        while images.images_count() < woken + 6 {
+            cycle(&mut rig, next);
+        }
+        let seen: Vec<u32> = locked(&images.images)
+            .iter()
+            .map(crate::l2_common::ImageSeen::ticks)
+            .collect();
+        // Both tracks, one step each per image, up to the image that showed B's last turn; then
+        // A alone.
+        assert!(
+            seen.iter().take(mixed + 1).all(|&ticks| ticks == 2),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().skip(mixed + 1).all(|&ticks| ticks == 1),
+            "{seen:?}"
+        );
+        // Every step shown once, the last image back.
+        let shown: u64 = seen.iter().map(|&ticks| u64::from(ticks)).sum();
+        let played = (probe.steps_of(a).len() + probe.steps_of(b).len()) as u64;
+        assert_eq!(played, shown, "{seen:?}");
     });
 }
 
@@ -1041,9 +1162,8 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     });
 }
 
-/// After a lot of service, the steps due go first; refused by
-/// a full queue, the track is done for the cycle: no lot of service is tried behind them, which
-/// the same queue would refuse (DEC-080).
+/// After a lot of service, the steps due go first; refused by a full queue, the track is done for
+/// the cycle: no lot of service is tried behind them, which the same queue would refuse (DEC-080).
 #[test]
 fn a_refused_lot_of_steps_tries_no_service_behind_it() {
     within(|| {

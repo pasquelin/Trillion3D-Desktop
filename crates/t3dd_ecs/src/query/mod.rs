@@ -63,6 +63,7 @@ mod switch;
 mod walk;
 mod write;
 
+pub(crate) use access::absent_as_none;
 pub use access::{AccessMode, RowAccess};
 pub use filter::{AnyRowsChanged, Enabled, RowFilter, RowsChanged, With, Without};
 pub use same_bits::SameBits;

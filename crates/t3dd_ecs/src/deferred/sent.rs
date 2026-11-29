@@ -123,14 +123,16 @@ impl World {
     /// sent at the step k, system by system in the order of their ranks, then block by block
     /// in the order of the blocks, then in the order the task sent them, on this world; then
     /// empties the queues of the writers whose changes are applied, their capacity kept.
-    /// Whether it ran one. When no system sent any, one read of the mark of each writer and
-    /// nothing written: the point of application already put those writers at rest. Allocates
-    /// nothing of its own.
+    /// Whether it ran one. When no system sent any, the borrow of the table and one read of the
+    /// mark of each writer: the point of application already put those writers at rest.
+    /// Allocates nothing of its own.
     pub fn drain_sent_commands(
         &mut self,
         sink: &mut dyn SentCommandSink,
     ) -> Result<bool, EcsError> {
-        // One borrow of the table: read, and taken out only when a system sent a command.
+        // One borrow of the table, an atomic exchange no one contends: the table is shared with
+        // the nodes bound to the world, so `&mut self` does not reach it without one. Read, and
+        // taken out only when a system sent a command.
         let mut table: WriterTable = {
             let mut held = self
                 .cells

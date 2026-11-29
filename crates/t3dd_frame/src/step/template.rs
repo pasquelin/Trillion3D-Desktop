@@ -175,10 +175,10 @@ impl StepTemplate {
     /// declared in passes once per pass, its count read in the settings of the target), the
     /// points of application after `simulate` and after `react`, the
     /// systems of `publish` and the nodes of the variant beside them, the systems of `send`,
-    /// node 10. The publication of the template (node 9, its block outputs) and the exchange of
-    /// its cases against the lanes of the slot at node 10 take their place after the systems of
-    /// `publish` and at node 10. The rules of the classes are checked over the
-    /// graph here (`GraphSystems::check`).
+    /// node 10. It places neither the publication of the template (node 9, its block outputs)
+    /// nor the exchange of its cases against the lanes of the slot at node 10: their places are
+    /// after the systems of `publish` and at node 10. The rules of the classes are checked over
+    /// the graph here (`GraphSystems::check`).
     ///
     /// # Errors
     ///
@@ -301,8 +301,8 @@ impl StepTemplate {
             match phase {
                 PhaseName::Simulate => append_point(&mut spec, target, ApplyPoint::AfterSimulate),
                 PhaseName::React => append_point(&mut spec, target, ApplyPoint::AfterReact),
-                // The systems of `publish` are placed; the publication of the template goes
-                // after them, then the nodes of the variant.
+                // The systems of `publish` are placed, then the nodes of the variant; the place
+                // of the publication of the template is between them.
                 PhaseName::Publish => spec.nodes.append(&mut side_nodes),
                 PhaseName::Boundary | PhaseName::Send => {}
             }

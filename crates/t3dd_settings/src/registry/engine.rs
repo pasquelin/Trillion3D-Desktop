@@ -1071,7 +1071,7 @@ impl SettingsRegistry {
             (Some((selector, at_ctx, line)), _) => (selector, at_ctx, line, true),
             (None, Some((key, at_ctx, line, rank))) => (key, at_ctx, line, !rank.foreign),
             // No line can leave: the values imposed on the settings in cause or on the members of
-            // the set leave; with none, no line mends the set (51 (a)).
+            // the set leave; with none, no line mends the set.
             (None, None) => {
                 for &member in self
                     .sets
@@ -2484,8 +2484,7 @@ impl SettingsRegistry {
         let read_errors = errors.len();
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
         // A selector it poses or changes arrives: refused, its line leaves first and its former
-        // entry comes back. An entry of a
-        // selector holds a scalar: kept without a heap.
+        // entry comes back. An entry of a selector holds a scalar: kept without a heap.
         if self.judging.on && layer_arrives_by_its_changes(layer) {
             for &key in &prepared.changed {
                 if self

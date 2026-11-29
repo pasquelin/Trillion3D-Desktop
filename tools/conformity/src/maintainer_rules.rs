@@ -8,18 +8,18 @@
 
 /// Crates no member may depend on, whatever the kind of the dependency: the maths library
 /// of the web engine is read by a preparatory bench and never enters the engine (DEC-122).
-pub const REFUSED_DEPENDENCIES: [&str; 1] = ["trillion3d-math"];
+pub const REFUSED_DEPENDENCIES: &[&str] = &["trillion3d-math"];
 
 /// Maths crates only the maths crate of the engine may depend on (DEC-072): every other
 /// crate reaches them through it, so that what lies underneath changes in one place.
-pub const RESERVED_DEPENDENCIES: [&str; 3] = ["glam", "wide", "ultraviolet"];
+pub const RESERVED_DEPENDENCIES: &[&str] = &["glam", "wide", "ultraviolet"];
 
 /// The only crate that may depend on the crates of [`RESERVED_DEPENDENCIES`].
 pub const RESERVED_DEPENDENCIES_OWNER: &str = "t3dd_math";
 
 /// The crates of the game mechanics the engine provides (DEC-205): each is a module, and
 /// carries the module table of its manifest.
-pub const MECHANIC_CRATES: [&str; 6] = [
+pub const MECHANIC_CRATES: &[&str] = &[
     "t3dd_camera",
     "t3dd_save",
     "t3dd_inventory",
@@ -30,30 +30,30 @@ pub const MECHANIC_CRATES: [&str; 6] = [
 
 /// The crates of the visual effects (DEC-202): never in a program built for the dedicated
 /// server.
-pub const EFFECT_CRATES: [&str; 3] = ["t3dd_effects", "t3dd_effects_render", "t3dd_effects_tools"];
+pub const EFFECT_CRATES: &[&str] = &["t3dd_effects", "t3dd_effects_render", "t3dd_effects_tools"];
 
 /// The files that pin a compiler, relative to the root of the repository: the one of the
 /// root only (DEC-118). The web export tool, which may pin a nightly compiler of its own
 /// (DEC-212), adds its file here when its work package (P8b) places it.
-pub const TOOLCHAIN_FILES: [&str; 1] = ["rust-toolchain.toml"];
+pub const TOOLCHAIN_FILES: &[&str] = &["rust-toolchain.toml"];
 
 /// The dependencies the check of the licences of the projects of `bench/` leaves out: the maths
 /// library of the web engine, read by a preparatory bench under its own licence and never part
 /// of the engine (`bench/prep-maths/README.md`, DEC-061).
-pub const BENCH_LICENCE_EXCLUSIONS: [&str; 1] = ["trillion3d-math"];
+pub const BENCH_LICENCE_EXCLUSIONS: &[&str] = &["trillion3d-math"];
 
 /// The crates exempt from the validation gate: those of work package P0, which has no design
 /// to validate (DEC-013). Moving a crate to `P0` in its manifest or in `tools/crates.tsv` does
 /// not add it here.
-pub const GATE_EXEMPT: [&str; 1] = ["t3dd_profiling"];
+pub const GATE_EXEMPT: &[&str] = &["t3dd_profiling"];
 
 /// The scripts allowed outside Rust, relative to the root of the repository: the list of the
 /// steps of the checks, which holds no logic of its own (DEC-100, DEC-224 answer A1).
-pub const ADMITTED_SCRIPTS: [&str; 1] = ["tools/check.sh"];
+pub const ADMITTED_SCRIPTS: &[&str] = &["tools/check.sh"];
 
 /// The extensions of the C and C++ files, refused anywhere in the repository, in any case
 /// (docs/regles/04-stack-imposee.md, "Langage").
-pub const C_EXTENSIONS: [&str; 9] = ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl"];
+pub const C_EXTENSIONS: &[&str] = &["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl"];
 
 /// The extensions of the source files in a language other than Rust or Slang, refused in any
 /// case (docs/regles/04-stack-imposee.md, "Langage"): Objective-C, Swift, Metal, WGSL, HLSL,
@@ -64,7 +64,7 @@ pub const C_EXTENSIONS: [&str; 9] = ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", 
 // One group of languages a line, each after its comment: the formatter would glue the comments
 // to the ends of the lines before them.
 #[rustfmt::skip]
-pub const OTHER_LANGUAGE_EXTENSIONS: [&str; 46] = [
+pub const OTHER_LANGUAGE_EXTENSIONS: &[&str] = &[
     // Objective-C, Swift, Metal, WGSL, HLSL, effects.
     "m", "mm", "swift", "metal", "wgsl", "hlsl", "hlsli", "fx",
     // GLSL and its stages, ray tracing included.
@@ -85,10 +85,10 @@ pub const OTHER_LANGUAGE_EXTENSIONS: [&str; 46] = [
 /// The extensions of the mesh and task stages of a shader: also the extensions of data files,
 /// so such a file is refused only when its first useful line is a version directive of a
 /// shading language.
-pub const SHADER_STAGE_EXTENSIONS: [&str; 2] = ["mesh", "task"];
+pub const SHADER_STAGE_EXTENSIONS: &[&str] = &["mesh", "task"];
 
 /// Words the vocabulary check lets through although they hold a refused root, written in lower
 /// case, the words of an identifier joined (`ab_cd` is `abcd`): a word equal to one, or words
 /// that, joined from where the root is found, start with one. Empty: the maintainer extends it
 /// when a word is refused wrongly (DEC-018).
-pub const ADMITTED_WORDS: [&str; 0] = [];
+pub const ADMITTED_WORDS: &[&str] = &[];

@@ -21,7 +21,7 @@ use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
 use super::lot::{
-    ClockReload, ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot,
+    ClockReload, ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot, reloads_for,
 };
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
@@ -34,7 +34,7 @@ use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
-use crate::step::{ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
+use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -211,7 +211,7 @@ pub struct ImageOutcome {
     pub returned: u32,
 }
 
-/// The counts the conductor keeps, read by `frame.status`.
+/// The counts the conductor keeps (`FrameConductor::status`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ConductorStatus {
     /// Its cycles.
@@ -251,6 +251,9 @@ pub struct ConductorStatus {
     /// The reloads of the clock of a track its world refused, waiting for its next lot of
     /// service.
     pub clock_reloads_refused: u64,
+    /// The reloads of the clock of a track the conductor put in place: its bounds, its steps
+    /// per image and the ring they ask, back with its lot of service.
+    pub clock_reloads: u64,
     /// The tracks born at node S2 and added.
     pub births: u64,
     /// The births refused: by the table, by node S2, or when added.
@@ -272,8 +275,8 @@ enum StepsRule {
     Hold,
 }
 
-/// What paces the phase master's images in a cycle, read once per cycle: the steps in
-/// lockstep, the beats in `external`; otherwise its own schedule.
+/// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
+/// in lockstep that plays, the beats in `external`; otherwise its own schedule.
 #[derive(Clone, Copy)]
 struct Paced {
     lockstep: bool,
@@ -385,7 +388,9 @@ pub struct FrameConductor {
     /// none, and no track is looked at for them.
     clock_fresh: u32,
     /// The ring or the clock of a track reloaded with the values that waited (`Reloaded`), for
-    /// node S1 of the next lot of service of the main track to push.
+    /// node S1 of the next lot of service of the main track to push: it changes places with
+    /// `MainServiceLoad::reloaded` when that lot leaves. Room for every reload of every track,
+    /// reserved when a track is added.
     reloaded: Vec<SettingsEntry>,
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
@@ -585,7 +590,10 @@ impl FrameConductor {
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
-            main_load: Some(Box::new(MainServiceLoad::new(owners))),
+            main_load: Some(Box::new(MainServiceLoad::new(
+                owners,
+                settings.tracks_initial,
+            ))),
             kept_service_hook: None,
             kept_settings: None,
             service_due: None,
@@ -611,7 +619,7 @@ impl FrameConductor {
             costs_measure: 0,
             costs_owed: 0,
             clock_fresh: 0,
-            reloaded: Vec::new(),
+            reloaded: Vec::with_capacity(reloads_for(settings.tracks_initial)),
             rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
@@ -776,14 +784,14 @@ impl FrameConductor {
         Some(self.entry(track)?.steps)
     }
 
-    /// The steps `track` skipped asleep, as if they were played (`frame.status`).
+    /// The steps `track` skipped asleep, as if they were played.
     pub fn steps_slept(&self, track: TrackId) -> Option<u64> {
         self.tracks.get(track).map(SimTrack::steps_slept)
     }
 
     /// The sleeps `track` asked in a mode of its clock without the jump over the steps slept
-    /// (`lockstep`, `external`, a variable step), held awake: what `frame.status` says keeps it
-    /// awake, with the mode (`idle::jumps_slept_steps`).
+    /// (`lockstep`, `external`, a variable step), held awake by that mode
+    /// (`idle::jumps_slept_steps`).
     pub fn sleeps_held(&self, track: TrackId) -> Option<u64> {
         Some(self.entry(track)?.sleeps_held)
     }
@@ -838,7 +846,7 @@ impl FrameConductor {
         Some((stage.images, stage.refused))
     }
 
-    /// The steps `output` skipped (`frame.output.steps_skipped`; `frame.status` shows it).
+    /// The steps `output` skipped (`frame.output.steps_skipped`).
     pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
         Some(self.stages.get(usize::from(output.0))?.skipped)
     }
@@ -961,9 +969,10 @@ impl FrameConductor {
         self.master_stage().map(|stage| stage.next_image)
     }
 
-    /// Whether a track is in lockstep, and whether one follows the external source while a
-    /// source is posed and not lost: one pass over the tracks, once
-    /// per cycle, after the beats are read.
+    /// Whether a track in lockstep plays, and whether one follows the external source while a
+    /// source is posed and not lost: one pass over the tracks, once per cycle, after the beats
+    /// are read. A track in lockstep that does not play (paused) paces nothing: with none
+    /// playing, the phase master follows its own cadence, and its next image bounds the sleep.
     fn paced(&self) -> Paced {
         let mut paced = Paced {
             lockstep: false,
@@ -971,7 +980,7 @@ impl FrameConductor {
         };
         for (_, track) in self.tracks.iter() {
             match track.clock.mode() {
-                ClockMode::Lockstep => paced.lockstep = true,
+                ClockMode::Lockstep => paced.lockstep |= track.state == TrackState::Awake,
                 ClockMode::External => paced.beats = true,
                 ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
             }
@@ -1249,14 +1258,17 @@ impl FrameConductor {
         // lot of service brings its lists back.
         reserve_total(&mut self.spare_returns, self.owners_target);
         reserve_total(&mut self.gathered_returns, self.owners_target);
+        let tracks = self.tracks.capacity();
+        reserve_total(&mut self.reloaded, reloads_for(tracks));
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
-            load.reserve_for(self.owners_target);
+            load.reserve_for(self.owners_target, tracks);
             // Home: the lists left from an exchange are dropped now, off the frame.
             self.spare_owner_lists = SpareOwnerLists::default();
         } else {
             // Out in a lot of service: the lists it takes in exchange when it comes back.
-            self.spare_owner_lists.reserve_for(self.owners_target);
+            self.spare_owner_lists
+                .reserve_for(self.owners_target, tracks);
         }
         let slots = self.slots_target;
         for stage in &mut self.stages {
@@ -1517,7 +1529,7 @@ impl FrameConductor {
     }
 
     /// The slots of the ring of `track`: the value of `frame.pipeline.slots` asked, and the
-    /// value in effect. `frame.status` shows both.
+    /// value in effect.
     pub fn pipeline_slots(&self, track: TrackId) -> Option<(usize, usize)> {
         let entry = self.entry(track)?;
         Some((self.settings.pipeline_slots, entry.ring.slots()))
@@ -1544,8 +1556,8 @@ impl FrameConductor {
     }
 
     /// Grows the ring of every track to the slots its cadence needs under the phase master,
-    /// off the frame: when a stage is added. A change of cadence in a reload grows them at the
-    /// reload.
+    /// off the frame: when a stage is added. The ring a raise holds and the ring a reload that
+    /// waits asks for grow with it; a ring a reload out brings back grows as it is put in place.
     fn grow_rings(&mut self) {
         let wanted: Vec<(TrackId, usize)> = self
             .tracks
@@ -2334,6 +2346,7 @@ impl FrameConductor {
             return;
         }
         entry.clock_reload = None;
+        status.clock_reloads += 1;
         let mut limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
         let wanted = reload.limits.max_pending_ticks;
@@ -2375,22 +2388,26 @@ impl FrameConductor {
     /// by track: each track keeps the values that wait in place of those it kept, forgets those
     /// whose wait ended, and, when that changed what it keeps, follows them at its next cycle
     /// at home (`follow_clock_waits`). The end of a wait already said reloaded changes nothing:
-    /// the copies of its world, which may not hold the value yet, are not read for it. A value
-    /// told for a target said reloaded and not yet pushed takes back what was said: the
-    /// registry would put that value in force, which the clock did not reload. The list is
+    /// the copies of its world, which may not hold the value yet, are not read for it. A new
+    /// value told for a target said reloaded and not yet pushed takes back what was said: the
+    /// registry would put that value in force, which the clock did not reload; the clock,
+    /// read again, reloads it and says it again. A value told again unchanged keeps what was
+    /// said, beside a wait of the same target that ended: the clock runs it. The list is
     /// emptied, its room kept.
     fn follow_told_waits(&mut self, told: &mut Vec<(TrackId, ClockWaits)>) {
         for (waiting, waits) in told.drain(..) {
-            for (target, told) in [(TRACK_CLOCK, waits.clock()), (FRAME_SLOTS, waits.slots())] {
-                if told {
-                    self.reloaded.retain(|said| !is_said(said, waiting, target));
-                }
+            let Some(entry) = entry_in(&mut self.entries, waiting) else {
+                continue;
+            };
+            let kept = entry.clock_waits;
+            entry.clock_waits.follow(&waits);
+            if entry.clock_waits == kept {
+                continue;
             }
-            if let Some(entry) = entry_in(&mut self.entries, waiting) {
-                let kept = entry.clock_waits;
-                entry.clock_waits.follow(&waits);
-                if entry.clock_waits != kept {
-                    mark_clock_fresh(entry, &mut self.clock_fresh);
+            mark_clock_fresh(entry, &mut self.clock_fresh);
+            for target in CLOCK_RELOADS {
+                if kept.told_anew(&waits, target) {
+                    self.reloaded.retain(|said| !is_said(said, waiting, target));
                 }
             }
         }
@@ -2877,7 +2894,9 @@ impl FrameConductor {
                     entry.clock_waits.clear(target);
                 }
             }
-            load.entries.splice(0..0, self.reloaded.drain(..));
+            // The two lists change places, each with the room reserved when a track was added:
+            // the one that comes back was emptied by node S1.
+            core::mem::swap(&mut self.reloaded, &mut load.reloaded);
         }
         // The places of the tracks to be born, reserved now: S2 knows the identity it makes.
         if is_main {
@@ -2985,7 +3004,10 @@ impl FrameConductor {
                         }
                         services.give_back(bundle);
                     }
-                    if let Some(load) = lot.service.main.take() {
+                    if let Some(mut load) = lot.service.main.take() {
+                        // What was said reloaded goes back to the conductor, which leaves it
+                        // with the next launch, first: the two lists take back their places.
+                        core::mem::swap(&mut self.reloaded, &mut load.reloaded);
                         home_main_load(
                             &mut self.main_load,
                             &mut self.kept_service_hook,
@@ -3308,10 +3330,10 @@ impl FrameConductor {
         }
     }
 
-    /// For each stage at home, its image if one is due with something new to show; in
-    /// lockstep, the phase master's image once the steps of the image are all back. `pass`
-    /// says which stages: the master alone, before the lots of the cycle, or every stage
-    /// still at home, after them.
+    /// For each stage at home, its image if one is due with something new to show; while a
+    /// track in lockstep plays, the phase master's image once the steps of the image are all
+    /// back. `pass` says which stages: the master alone, before the lots of the cycle, or every
+    /// stage still at home, after them.
     fn launch_images(
         &mut self,
         now: Nanos,
@@ -3348,7 +3370,14 @@ impl FrameConductor {
                             entry.flight.is_none() && (entry.lockstep_done || held == Some(id))
                         })
                 });
-            if all_done {
+            // An image the master launched at its own cadence while no track in lockstep played
+            // shows what it took then: a turn played since waits for it to come back. Read once
+            // per turn; while a track in lockstep plays, the master is always home here.
+            if all_done
+                && master
+                    .and_then(|master| self.stages.get(usize::from(master.0)))
+                    .is_none_or(|stage| stage.launched.is_none())
+            {
                 self.lockstep = LockstepPhase::Image;
             }
         }
@@ -3455,6 +3484,8 @@ impl FrameConductor {
         // A stage that may skip takes only its newest slots: the steps of the older ones are
         // skipped.
         let mut skipped = 0_u64;
+        // Whether it takes the slots of a track in lockstep.
+        let mut turns_taken = false;
         if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
             input.prepare(lockstep || blocked);
             over_half = input.returns.over_half();
@@ -3474,6 +3505,7 @@ impl FrameConductor {
                 };
                 // A track in lockstep waits for the image: the master leaves it nothing.
                 let older = if track.clock.mode() == ClockMode::Lockstep {
+                    turns_taken = true;
                     entry.ring.take_for_lockstep_image(in_ring, &mut take)
                 } else {
                     entry.ring.take_for_image(in_ring, &mut take)
@@ -3500,6 +3532,14 @@ impl FrameConductor {
                 report.launched += 1;
                 report.images += 1;
                 let master = self.phase_master().map(|(master, _)| master);
+                if turns_taken && !lockstep && master == Some(output) {
+                    // The master's image at its own cadence, no track in lockstep playing: it
+                    // shows the turns they played before, which are over; a track woken plays
+                    // its next turn, never the same image twice.
+                    for entry in self.entries.iter_mut().flatten() {
+                        entry.lockstep_done = false;
+                    }
+                }
                 if self.settings.pacing_markers && master == Some(output) {
                     self.mark(PacingMarker::RenderPrepStart, image);
                 }
@@ -3589,9 +3629,9 @@ impl FrameConductor {
                 TrackState::Asleep { until: None, .. } | TrackState::Paused { .. } => {}
             }
         }
-        // In lockstep, the phase master's images follow the steps, not its schedule; in
-        // `external`, the beats, which wake the conductor themselves. Refused, it is still tried
-        // again by its deadline, or nothing would wake the conductor.
+        // While a track in lockstep plays, the phase master's images follow its steps, not its
+        // schedule; in `external`, the beats, which wake the conductor themselves. Refused, it is
+        // still tried again by its deadline, or nothing would wake the conductor.
         let master = self.phase_master().map(|(master, _)| usize::from(master.0));
         for (rank, stage) in self.stages.iter().enumerate() {
             if stage.launched.is_some() {

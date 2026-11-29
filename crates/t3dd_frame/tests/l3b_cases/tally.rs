@@ -2,10 +2,11 @@
 //! and by the tests of the crate itself, which take this file by its path. A tally of digits in the
 //! world, a command that appends one (played at node 1, sent by a system or called by a
 //! surface), the same as a game action and as a global command (played at node S2 of the main
-//! track), a read of the tally (played at node 2), the systems that send digits at each step,
-//! the two sets of the settings of the boundary and their reader. The module that takes
-//! this file names, for it, the reader of the crate (`BoundarySettingsReader`), its nominal
-//! step (`SimStep`) and the commands of the tests (`commands`), each by its own path.
+//! track), a command that folds the value of a block of rows in its order, a read of the tally
+//! (played at node 2), the systems that send at each step, the two sets of the settings of the
+//! boundary and their reader. The module that takes this file names, for it, the reader of the
+//! crate (`BoundarySettingsReader`), its nominal step (`SimStep`) and the commands of the tests
+//! (`commands`), each by its own path.
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_command::{
@@ -40,10 +41,15 @@ impl Tally {
     /// Appends `digit`, wrapping around past the digits a tally holds, and folds it.
     pub fn append(&mut self, digit: u32) {
         self.digits = self.digits.wrapping_mul(10).wrapping_add(u64::from(digit));
+        self.fold(digit);
+    }
+
+    /// Folds `value` in the order of the tally, without a digit.
+    pub fn fold(&mut self, value: u32) {
         self.order = self
             .order
             .wrapping_mul(ORDER_FACTOR)
-            .wrapping_add(u64::from(digit));
+            .wrapping_add(u64::from(value));
     }
 }
 
@@ -71,6 +77,15 @@ pub struct DigitArgs {
     pub digit: u32,
 }
 
+/// The value of a block of rows a call folds: any whole number of 32 bits.
+#[command_args]
+#[reflect(name = "tally.block_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlockArgs {
+    /// The value of the block.
+    pub block: u32,
+}
+
 /// The tally a read gives back.
 #[command_result]
 #[reflect(name = "tally.total", default)]
@@ -88,7 +103,25 @@ pub mod calls {
         PlayCtx, with_resource, with_resource_mut,
     };
 
-    use super::{DigitArgs, Tally, Total};
+    use super::{BlockArgs, DigitArgs, Tally, Total};
+
+    /// Fold the value of a block in the order of the tally of the world.
+    #[command(name = "tally.block.add", effect = control, alloc_free,
+              example(args = r#"{"block": 12}"#))]
+    pub fn add_block(
+        args: BlockArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        with_resource_mut::<Tally, _>(ctx.world()?, |tally| tally.fold(args.block))?;
+        Ok(Applied::Done)
+    }
+
+    /// What `tally.block.add` would change.
+    #[plan]
+    pub fn add_block_plan(_args: &BlockArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
 
     /// Append a digit to the tally of the world.
     #[command(name = "tally.digit.add", effect = control, alloc_free,
@@ -208,7 +241,7 @@ pub fn send_by_blocks(
     rows.for_each_chunk(|view| {
         let len = u32::try_from(view.len()).unwrap_or(u32::MAX).max(1);
         let first = view.split().first().map_or(0, |row| row.value);
-        deferred.send::<calls::AddDigitCommand>(DigitArgs { digit: first / len });
+        deferred.send::<calls::AddBlockCommand>(BlockArgs { block: first / len });
     })
 }
 

@@ -1,8 +1,9 @@
-//! `dev.hardcoded.check`: no value of behaviour written in the code of the engine
-//! (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
+//! `dev.hardcoded.check`: no value of behaviour written in the code of the engine, of the
+//! tooling or of the benches (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
 //!
 //! Reads, with `syn`, every file of Rust under the paths of the setting `dev.hardcoded.paths`
-//! (by default the code of the engine), the code of tests left out, and refuses
+//! (by default the code of the engine, of the tooling and of the machine side of the benches),
+//! the code of tests left out, and refuses
 //! every numeric literal in the position of an expression that the rule does not admit
 //! ([`reader`]). Each refusal carries its file, its line, its column, the literal and its
 //! reason, a stable identifier. A file that does not read as Rust fails the check: it is never

@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 /// Variables of Rust and Cargo that change what a build compiles or how: a bench refuses
 /// them rather than build something else than it says; the tool records them. `CARGO_INCREMENTAL`
 /// is among them because it changes what a rebuild reuses.
-pub const BUILD_CHANGING_VARIABLES: [&str; 7] = [
+pub const BUILD_CHANGING_VARIABLES: &[&str] = &[
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUSTC",
@@ -26,7 +26,7 @@ pub const BUILD_CHANGING_VARIABLES: [&str; 7] = [
 /// `build` table (its compiler, its wrappers, its jobs, its directories), the overrides of a
 /// profile, the settings of one target (its linker, its compiler flags), and the features of
 /// Cargo that are not stable yet.
-pub const BUILD_VARIABLE_PREFIXES: [&str; 4] = [
+pub const BUILD_VARIABLE_PREFIXES: &[&str] = &[
     "CARGO_BUILD_",
     "CARGO_PROFILE_",
     "CARGO_TARGET_",
@@ -36,7 +36,7 @@ pub const BUILD_VARIABLE_PREFIXES: [&str; 4] = [
 /// Variables that situate a build without changing what it compiles: the home of Cargo, the
 /// tools and the software development kit of the system, the toolchain chosen, and `CI`,
 /// with which Cargo turns incremental compilation off by default. Recorded when set.
-pub const BUILD_SITUATING_VARIABLES: [&str; 6] = [
+pub const BUILD_SITUATING_VARIABLES: &[&str] = &[
     "CARGO_HOME",
     "DEVELOPER_DIR",
     "MACOSX_DEPLOYMENT_TARGET",
@@ -46,31 +46,31 @@ pub const BUILD_SITUATING_VARIABLES: [&str; 6] = [
 ];
 
 /// Variables that choose the C tools of a build script and their flags.
-pub const C_BUILD_VARIABLES: [&str; 5] = ["AR", "CC", "CFLAGS", "CXX", "CXXFLAGS"];
+pub const C_BUILD_VARIABLES: &[&str] = &["AR", "CC", "CFLAGS", "CXX", "CXXFLAGS"];
 
 /// Variables through which a build shares its jobs with another build tool.
-pub const JOB_SHARING_VARIABLES: [&str; 2] = ["MAKEFLAGS", "CARGO_MAKEFLAGS"];
+pub const JOB_SHARING_VARIABLES: &[&str] = &["MAKEFLAGS", "CARGO_MAKEFLAGS"];
 
 /// The variable of Cargo's own log: it writes more, and compiles nothing else.
-pub const BUILD_LOG_VARIABLES: [&str; 1] = ["CARGO_LOG"];
+pub const BUILD_LOG_VARIABLES: &[&str] = &["CARGO_LOG"];
 
 /// Every group of variables of a build, each name in one group only.
-pub const BUILD_VARIABLE_GROUPS: [&[&str]; 5] = [
-    &BUILD_CHANGING_VARIABLES,
-    &BUILD_SITUATING_VARIABLES,
-    &C_BUILD_VARIABLES,
-    &JOB_SHARING_VARIABLES,
-    &BUILD_LOG_VARIABLES,
+pub const BUILD_VARIABLE_GROUPS: &[&[&str]] = &[
+    BUILD_CHANGING_VARIABLES,
+    BUILD_SITUATING_VARIABLES,
+    C_BUILD_VARIABLES,
+    JOB_SHARING_VARIABLES,
+    BUILD_LOG_VARIABLES,
 ];
 
 /// What a bench that builds Rust alone neither refuses nor records, and why: it has no C to
 /// build (no build script that compiles C), runs no build tool beside Cargo, and Cargo's own
 /// log compiles nothing else. A bench that builds C (the allocators of `prep-memoire`)
 /// decides for these groups itself.
-pub const LEFT_OUT_BY_RUST_ONLY_BENCHES: [&[&str]; 3] = [
-    &C_BUILD_VARIABLES,
-    &JOB_SHARING_VARIABLES,
-    &BUILD_LOG_VARIABLES,
+pub const LEFT_OUT_BY_RUST_ONLY_BENCHES: &[&[&str]] = &[
+    C_BUILD_VARIABLES,
+    JOB_SHARING_VARIABLES,
+    BUILD_LOG_VARIABLES,
 ];
 
 /// Whether `name` changes what a Rust build compiles or how: one of
@@ -151,7 +151,7 @@ pub fn build_environment(
 /// from every git command. The list is the one `git rev-parse --local-env-vars` prints
 /// (git 2.54), the variables local to a repository, which git itself clears when it moves to
 /// another one.
-pub const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
+pub const GIT_REDIRECTING_VARIABLES: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
     "GIT_CONFIG_PARAMETERS",
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn the_git_and_shell_lists_hold_no_twice() {
-        let unique: HashSet<&str> = GIT_REDIRECTING_VARIABLES.into_iter().collect();
+        let unique: HashSet<&str> = GIT_REDIRECTING_VARIABLES.iter().copied().collect();
         assert_eq!(unique.len(), GIT_REDIRECTING_VARIABLES.len());
         let plain: HashSet<char> = SHELL_PLAIN_PUNCTUATION.chars().collect();
         assert_eq!(plain.len(), SHELL_PLAIN_PUNCTUATION.len());
