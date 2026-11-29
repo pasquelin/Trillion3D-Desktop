@@ -1773,7 +1773,9 @@ mod tests {
         let Some(mut opened) = metal3() else {
             return;
         };
-        eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
+        if metal4_adapter().is_some() {
+            eprintln!("skipped: Metal4: its command buffers retain nothing, by the API");
+        }
         let device = &opened.device;
         let (first, second) = (device.queue(0).must(), device.queue(1).must());
         let mut pool_a = device.create_pool(first).must();
@@ -3788,7 +3790,8 @@ mod tests {
 
     /// A clock the test drives, for the wait of the destruction: each sleep moves its time by
     /// the duration asked, and nothing else does; it counts the reads of its time, one per read of
-    /// a count not zero, and fails past `most_reads`; at the sleep `lower_at`, it ends the
+    /// a count not zero, and its sleeps, and fails when either passes `most_reads`, so that a wait
+    /// that sleeps without reading it fails rather than runs on; at the sleep `lower_at`, it ends the
     /// notification in flight, as a block would.
     struct DrivenClock<'a> {
         now: Instant,
@@ -3823,6 +3826,10 @@ mod tests {
         fn sleep(&mut self, duration: Duration) {
             self.now += duration;
             self.sleeps += 1;
+            assert!(
+                self.sleeps <= self.most_reads,
+                "more sleeps than steps: it never reads the clock"
+            );
             if let Some((sleep, hold)) = self.lower_at
                 && sleep == self.sleeps
             {
@@ -3886,7 +3893,7 @@ mod tests {
         assert_eq!(
             (clock.reads, clock.sleeps),
             (0, 0),
-            "nothing in flight: one read"
+            "nothing in flight: no read of the clock, no sleep"
         );
         hold.set_in_flight(1);
         let mut clock = DrivenClock::new(start, most_reads);
