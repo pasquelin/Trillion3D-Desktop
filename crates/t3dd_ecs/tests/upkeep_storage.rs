@@ -3,13 +3,15 @@
 //! the world takes no new keys while one lives; each share, at its end, gives back the count
 //! it was taken from. The nodes of the step `trim` plan nothing while no trim is asked.
 
+#[path = "common/emptied.rs"]
+mod emptied;
 #[path = "common/machine.rs"]
 mod machine;
 
 use t3dd_ecs::stage::RekeyRefusal;
 use t3dd_ecs::{
-    AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, FrozenTypes,
-    ReflectedValues, TypeRegistry, World, component_set, trim_nodes,
+    AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, ReflectedValues,
+    TypeRegistry, World, component_set, trim_nodes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{FrameTask, NodeKind, PlanInput};
@@ -37,23 +39,14 @@ fn world() -> Result<World, EcsError> {
     World::new(&types()?, &rules)
 }
 
-/// The rows made, then destroyed, in a world: their chunks, emptied, pass the reserve of the
-/// column by many.
-const EMPTIED_ROWS: u32 = 10_000;
-
-/// A world of the types of the trial whose `EMPTIED_ROWS` rows were made, then destroyed.
+/// A world of the types of the trial whose rows of sand were made, then destroyed.
 fn emptied_world() -> Result<World, EcsError> {
     let mut world = world()?;
-    let made = (0..EMPTIED_ROWS)
-        .map(|at| {
-            let sand = Sand(at);
-            let values: [(&ComponentDecl, &dyn Reflect); 1] = [(Sand::DECL, &sand)];
-            world.create_now(&mut ReflectedValues(&values))
-        })
-        .collect::<Result<Vec<EntityHandle>, EcsError>>()?;
-    for entity in made {
-        world.destroy_now(entity)?;
-    }
+    emptied::empty_after_rows(&mut world, &mut |world, at| {
+        let sand = Sand(u32::from(at));
+        let values: [(&ComponentDecl, &dyn Reflect); 1] = [(Sand::DECL, &sand)];
+        world.create_now(&mut ReflectedValues(&values))
+    })?;
     Ok(world)
 }
 
