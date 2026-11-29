@@ -365,7 +365,7 @@ pub(crate) struct RunVersions {
     /// first step; a system run alone reads the one of the last step opened.
     tick: AtomicU64,
     /// The anchor of the rate of the track (`StepTime::anchor`), in three words: its step, its
-    /// instant, and its rate (`packed_rate`; 0 before the first step, which no rate is).
+    /// instant, and its rate (`Rate::to_bits`; 0 before the first step, which no rate is).
     /// Written only when it changes; read by `WakeAt::after_duration` alone.
     anchor_tick: AtomicU64,
     anchor_instant: AtomicU64,
@@ -443,11 +443,8 @@ impl RunVersions {
 
     /// The anchor of the rate of the track; `None` before the first step opened by a track.
     pub(crate) fn anchor(&self) -> Option<RateAnchor> {
-        let packed = self.anchor_rate.load(Ordering::Acquire);
-        let num = u32::try_from(packed >> u32::BITS).ok()?;
-        let den = u32::try_from(packed & u64::from(u32::MAX)).ok()?;
-        // A rate kept is a rate already reduced: taken again as it is; 0 is refused.
-        let rate = Rate::new(num, den).ok()?;
+        // The rate kept, already reduced and checked, read back as it is; 0 before any.
+        let rate = Rate::from_bits(self.anchor_rate.load(Ordering::Acquire))?;
         Some(RateAnchor {
             tick: TickIndex(self.anchor_tick.load(Ordering::Acquire)),
             instant: SimInstant(self.anchor_instant.load(Ordering::Acquire)),
@@ -484,7 +481,7 @@ impl RunVersions {
             self.variable_start.store(start.0, Ordering::Release);
             self.variable_tick.store(time.tick.0, Ordering::Release);
         }
-        let rate = packed_rate(anchor.rate);
+        let rate = anchor.rate.to_bits();
         if self.anchor_rate.load(Ordering::Relaxed) != rate
             || self.anchor_tick.load(Ordering::Relaxed) != anchor.tick.0
             || self.anchor_instant.load(Ordering::Relaxed) != anchor.instant.0
@@ -524,12 +521,6 @@ impl RunVersions {
 
 /// Fixed (structure): no step of variable length opened yet: a step no track reaches.
 const NO_VARIABLE_STEP: u64 = u64::MAX;
-
-/// A rate in one word: its numerator in the high half, its denominator in the low; never 0,
-/// since neither term of a rate is.
-fn packed_rate(rate: Rate) -> u64 {
-    (u64::from(rate.num()) << u32::BITS) | u64::from(rate.den())
-}
 
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {

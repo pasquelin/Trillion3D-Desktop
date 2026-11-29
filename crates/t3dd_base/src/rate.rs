@@ -153,6 +153,22 @@ impl Rate {
         self.den.get()
     }
 
+    /// The rate in one word: its numerator in the high half, its denominator in the low; never
+    /// 0, since neither term is. What an atomic word keeps of a rate.
+    #[inline]
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.num) << u32::BITS) | u64::from(self.den.get())
+    }
+
+    /// The rate of a word `to_bits` gave, read back as it is: neither reduced nor checked again,
+    /// since the rate that gave it was. `None` for a word with a zero term, which no rate gives.
+    #[inline]
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        let num = u32::try_from(bits >> u32::BITS).ok()?;
+        let den = NonZeroU32::new(u32::try_from(bits & u64::from(u32::MAX)).ok()?)?;
+        (num != 0).then_some(Self { num, den })
+    }
+
     /// Whether the rate is a whole number per second.
     #[inline]
     pub const fn is_whole(self) -> bool {
@@ -474,6 +490,25 @@ mod tests {
             "last nanosecond of image {k} at {rate}"
         );
         Ok(())
+    }
+
+    /// A rate read back from its word is the same rate, its terms not reduced again; a word
+    /// with a zero term is none.
+    #[test]
+    fn a_rate_read_back_from_its_word_is_the_same() {
+        for rate in [
+            Rate::whole(1),
+            Rate::whole(120),
+            Rate::new_const(24_000, 1_001),
+            Rate::whole(Rate::WHOLE_MAX),
+        ] {
+            assert_eq!(Rate::from_bits(rate.to_bits()), Some(rate));
+        }
+        assert_eq!(Rate::from_bits(0), None);
+        assert_eq!(
+            Rate::from_bits(Rate::whole(120).to_bits() << u32::BITS),
+            None
+        );
     }
 
     #[test]
