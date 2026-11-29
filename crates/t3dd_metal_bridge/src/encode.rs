@@ -1607,9 +1607,9 @@ impl NativeBatch {
             self.parts
                 .native
                 .copy_into_drawable(&source.native.0, &drawn)?;
-            // Counted once the copy is written: a refused copy presents nothing.
+            // Counted at the submission: a refused copy, or a batch thrown away, presents nothing.
             if past {
-                image.count_past_time();
+                image.mark_past_time();
             }
             surface.estimate_presented(&mut image, at);
             self.parts.presenting = Some((image, at));

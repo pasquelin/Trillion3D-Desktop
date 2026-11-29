@@ -1584,6 +1584,7 @@ impl BridgeSurface {
             home: self.home.clone(),
             shared: Arc::clone(&self.shared),
             timed: false,
+            past_time: false,
             estimate: None,
         }
     }
@@ -1663,6 +1664,9 @@ pub struct SurfaceImage {
     shared: Arc<SurfaceShared>,
     /// Whether it is accepted for a presentation at a time.
     timed: bool,
+    /// Whether it is presented at a time already past: counted once it is taken for its
+    /// presentation, never if its batch is thrown away (P158).
+    past_time: bool,
     /// The identity of its drawable and the time estimated of its presentation, under
     /// [`PresentedTimesMode::Estimate`]: sent back to its surface at its submission (P149).
     estimate: Option<(usize, f64)>,
@@ -1691,9 +1695,10 @@ impl SurfaceImage {
         self.shared.linked.load(Ordering::SeqCst)
     }
 
-    /// A presentation aimed at a time already past, presented at once: counted (P158).
-    pub(crate) fn count_past_time(&self) {
-        self.shared.past_times.fetch_add(1, Ordering::Relaxed);
+    /// A presentation aimed at a time already past, presented at once (P158): counted once the
+    /// image is taken for its presentation.
+    pub(crate) fn mark_past_time(&mut self) {
+        self.past_time = true;
     }
 
     /// Marks the image as presented at a time (P158): refused if its surface has a link, or gets
@@ -1721,9 +1726,13 @@ impl SurfaceImage {
     /// Takes the drawable out for its presentation, at its submission, aimed at `aimed` if at a
     /// time: once taken, nothing gives it back to its surface as an image to present (P153); once
     /// its batch is done, it goes back to be kept until its time (P149). Its time estimated, if
-    /// any, goes back now, one push without a lock. One count of what its surface shares.
+    /// any, goes back now, one push without a lock; a time already past is counted, one atomic
+    /// addition (P158). One count of what its surface shares.
     pub(crate) fn take_presented(&mut self, aimed: Option<f64>) -> Option<PresentedImage> {
         let image = self.image.take()?;
+        if self.past_time {
+            self.shared.past_times.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some((drawable_id, seconds)) = self.estimate.take() {
             self.shared.send_back(Returned::Estimated {
                 drawable_id,

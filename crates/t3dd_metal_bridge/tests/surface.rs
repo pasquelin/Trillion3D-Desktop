@@ -1646,38 +1646,47 @@ mod apple {
     }
 
     /// `past_target_time_presents_at_once_and_is_counted` (P158): a
-    /// presentation aimed at a time already past is presented at once and counted; no time is
-    /// kept, so a link is taken at once after it.
+    /// presentation aimed at a time already past is presented at once, and counted at its
+    /// submission; its batch thrown away, it is not; no time is kept, so a link is taken at once
+    /// after it.
     fn past_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
-        let image = some(
-            made.surface.as_mut().and_then(BridgeSurface::acquire),
-            "an image",
-        )?;
         let device = &made.opened.device;
-        let mut batch = presenter.open(device)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
+        let image = some(surface.acquire(), "an image")?;
+        let mut thrown = presenter.open(device)?;
+        must(
+            thrown.present(device, surface, presenter.texture, image, Some(PAST)),
+            "a presentation at a time already past, then thrown away",
+        )?;
+        must(presenter.pool.discard(thrown), "the batch thrown away")?;
+        check(
+            surface.counters().past_times == 0,
+            "a batch thrown away presents nothing",
+        )?;
+        let image = some(surface.acquire(), "the image held again")?;
+        let mut batch = presenter.open(device)?;
         must(
             batch.present(device, surface, presenter.texture, image, Some(PAST)),
             "a presentation at a time already past",
         )?;
-        check(
-            surface.counters().past_times == 1,
-            "the time already past is counted",
-        )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
         };
-        let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(
             surface.display_link(&LINK, sink, main),
             "a link while the presentation waits: it keeps no time",
         )?;
         must(control.set_paused(true, main), "the link pauses")?;
         presenter.submit(device, batch)?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        check(
+            surface.counters().past_times == 1,
+            "the time already past is counted at the submission",
+        )?;
         Ok(Outcome::Passed)
     }
 
