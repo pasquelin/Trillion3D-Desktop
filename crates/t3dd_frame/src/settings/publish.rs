@@ -1,7 +1,9 @@
 //! The settings the publication of the steps, the interpolation and the cadence of the images
-//! read (`docs/design/frame.md` §9): those of an output stage are read from the copies of its
-//! scope at the start of each of its images, the boundary of a stage; `frame.publish.threads`
-//! by the publication, at its next step.
+//! read (`docs/design/frame.md` §9): those of an output stage have a value per stage (scope
+//! `output`: a write without an address holds for every stage, `name@output:<stage>` for one),
+//! read from the copies of the stage at the start of each of its images, the boundary of a
+//! stage; the distance of a cut is the track's; `frame.publish.threads` is read by the
+//! publication, at its next step.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FactView, SettingValue, Settings};
@@ -18,14 +20,14 @@ pub struct FrameInterpolationSettings {
     /// and of the steps.
     #[setting(default = InterpolationMode::Auto, machine = none,
               origin = "reasoning: follows any display; the rule reads the cadence of the display while it runs",
-              sources = "project, user, session", writer = player)]
+              scope = output, sources = "project, user, session", writer = player)]
     pub mode: InterpolationMode,
 
     /// The steps the delay of display is measured over.
     #[reflect(range(16..=65536), unit = "ticks")]
     #[setting(default = 256, machine = none,
               origin = "to_measure: bench/frame-pipeline; 2.1 s at 120 steps a second",
-              sources = "project", writer = author,
+              scope = output, sources = "project", writer = author,
               takes_effect = reload(resource("delay_window"), reason = "the ring of the delays is reserved for it at the next image of the stage"))]
     pub delay_window_ticks: u32,
 
@@ -33,21 +35,21 @@ pub struct FrameInterpolationSettings {
     #[reflect(range(500..=1000), unit = "count(thousandths)")]
     #[setting(default = 990, machine = none,
               origin = "to_measure: bench/frame-pipeline; the 99th centile leaves at most one publication in a hundred after the delay, and the margin brings the images starved under one in a thousand",
-              sources = "project", writer = author)]
+              scope = output, sources = "project", writer = author)]
     pub delay_quantile_permille: u32,
 
     /// The most the delay moves per image: a step divided by this.
     #[reflect(range(1..=4096), unit = "none")]
     #[setting(default = 64, machine = none,
               origin = "to_measure: bench/frame-pipeline (no jump of the instant shown); a whole step in 64 images, half a second at 120 images a second, too slow to be seen",
-              sources = "project", writer = author)]
+              scope = output, sources = "project", writer = author)]
     pub delay_slew_fraction: u32,
 
     /// What an image starved adds to the delay: a step divided by this.
     #[reflect(range(1..=1024), unit = "none")]
     #[setting(default = 16, machine = none,
               origin = "to_measure: bench/frame-pipeline; an image starved raises the delay by a whole margin, the fraction of delay_margin_fraction",
-              sources = "project", writer = author)]
+              scope = output, sources = "project", writer = author)]
     pub starved_raise_fraction: u32,
 
     /// The most steps an extrapolation goes past the last state published; past them the
@@ -55,14 +57,14 @@ pub struct FrameInterpolationSettings {
     #[reflect(range(0..=16), unit = "ticks")]
     #[setting(default = 1, machine = none,
               origin = "reasoning: the error of a straight extrapolation grows with its horizon; past one step the image keeps the state extrapolated rather than inventing further",
-              sources = "project", writer = author)]
+              scope = output, sources = "project", writer = author)]
     pub extrapolate_max_ticks: u32,
 
     /// The margin added to the centile of the delays: a step divided by this.
     #[reflect(range(1..=1024), unit = "none")]
     #[setting(default = 16, machine = none,
               origin = "to_measure: bench/frame-pipeline; 0.52 ms at 120 steps a second, the delay itself being measured while it runs",
-              sources = "project, platform", writer = author)]
+              scope = output, sources = "project, platform", writer = author)]
     pub delay_margin_fraction: u32,
 
     /// The distance past which a move is taken for a jump and not slid: 0 cuts only on a jump
@@ -82,14 +84,14 @@ pub struct FrameCadenceSettings {
     /// Whether the phase of the steps locks on the images when the cadences agree.
     #[setting(default = CadenceLock::Auto, machine = none,
               origin = "reasoning: locked when the cadences agree",
-              sources = "project, user", writer = player)]
+              scope = output, sources = "project, user", writer = player)]
     pub lock: CadenceLock,
 
     /// How far two cadences may be apart and still agree, in millionths.
     #[reflect(range(0..=50_000), unit = "count(millionths)")]
     #[setting(default = 2000, machine = none,
               origin = "reasoning: covers a display at 119.88 Hz against 120 steps a second, and one at 59.94 Hz against two steps an image (1 000 millionths)",
-              sources = "project", writer = author)]
+              scope = output, sources = "project", writer = author)]
     pub lock_tolerance_ppm: u32,
 }
 

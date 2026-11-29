@@ -2,7 +2,21 @@
 //! each display, `follow_sim` where the display allows it, the measure of D (its centile in
 //! classes, the raw value past the last class, its slew, the raise of a starved image) without
 //! allocation, the instant an image shows, and the default of the threads of the publication
-//! read from the facts at start.
+//! read from the facts at start; and the rules of a stage, read from its own copies when a
+//! version changed them.
+
+/// The entry of a file of the project, shared with the tests of the graph of a step.
+#[expect(
+    dead_code,
+    reason = "the host and the commands of the tests of the graph of a step, shared whole: this program writes a file of the project only"
+)]
+#[path = "l3_cases/commands.rs"]
+mod commands;
+#[expect(
+    dead_code,
+    reason = "the helpers of the conductor's tests, shared whole: this program uses their registry of settings only"
+)]
+mod l2_common;
 
 use core::num::NonZeroU32;
 
@@ -17,9 +31,18 @@ use t3dd_frame::interp::{InterpolationMode, codes};
 use t3dd_frame::pacing::DisplayCadence;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_frame::ring::FrameSlot;
-use t3dd_frame::settings::{COPY_SATURATION_FACT, FramePublishSettings, publish_threads};
+use t3dd_frame::settings::{
+    COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings, FramePublishSettings,
+    publish_threads,
+};
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_settings::{CpuLevel, DefaultRule, FactSet, FactValue, FactView, SettingValue};
+use t3dd_settings::{
+    CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, PublishedCopies,
+    SettingValue, SettingsPublisher, SettingsVersion,
+};
+
+use l2_common::facts::session_write;
+use l2_common::settings::{TrialSettings, key};
 
 /// The period of a display at `hz` images per second, in nanoseconds, rounded.
 fn period(hz: f64) -> u64 {
@@ -423,4 +446,71 @@ fn publish_threads_default_read_at_start() {
     assert_eq!(publish_threads(Some(6), None, Some(4)), 4);
     assert_eq!(publish_threads(Some(12), Some(5), Some(8)), 5);
     assert_eq!(publish_threads(None, None, None), 1);
+}
+
+/// The copies of the stage `name` at the start of an image, once the buffer `version` holds for
+/// it, if any, is applied: whether it held one.
+fn image_start(copies: &mut PublishedCopies, version: &mut SettingsVersion, name: &str) -> bool {
+    copies.clear_changed();
+    let Some(mut delta) = version.take_delta(PublishTarget::Output(key(name))) else {
+        return false;
+    };
+    copies.apply_delta(&mut delta);
+    true
+}
+
+/// The version the file of the project holding `values` makes: a file swapped in whole.
+fn project(registry: &mut TrialSettings, values: &[(&str, SettingValue)]) -> SettingsVersion {
+    let written = registry.apply_with(|index, made| {
+        let values = values.iter().map(|(name, value)| (*name, value.clone()));
+        commands::project_writes(index, values, made)
+    });
+    match written {
+        Ok(version) => version,
+        Err(replies) => panic!("a version of the project: {replies}"),
+    }
+}
+
+#[test]
+fn stage_rules_read_their_output_copies() {
+    let mut registry = TrialSettings::of(&[
+        ("frame", FrameInterpolationSettings::DECL),
+        ("frame", FrameCadenceSettings::DECL),
+    ]);
+    let mut wall = registry.output_born("wall");
+    let mut hall = registry.output_born("hall");
+    let rules = StageRules::default();
+    // An image where nothing changed reads nothing.
+    wall.clear_changed();
+    assert!(rules.read_changed(&wall).is_none());
+    // A write without an address, in the file of the project: a version for each stage, read
+    // at its next image.
+    let quantile = (
+        "frame.interpolation.delay_quantile_permille",
+        SettingValue::Unsigned(900),
+    );
+    let mut every = project(&mut registry, &[quantile]);
+    for (name, copies) in [("wall", &mut wall), ("hall", &mut hall)] {
+        assert!(image_start(copies, &mut every, name), "{name}");
+        let read = rules
+            .read_changed(copies)
+            .map(|rules| rules.delay.quantile_permille);
+        assert_eq!(read, Some(900), "{name}");
+    }
+    // A write to one stage, in the session: only its rules change.
+    let latest = SettingValue::Choice(InterpolationMode::Latest as u16);
+    let written =
+        registry.apply_with(|_, _| session_write("frame.interpolation.mode@output:wall", latest));
+    let mut one = match written {
+        Ok(version) => version,
+        Err(replies) => panic!("a version for the wall: {replies}"),
+    };
+    assert!(image_start(&mut wall, &mut one, "wall"));
+    assert!(!image_start(&mut hall, &mut one, "hall"));
+    let read = rules.read_changed(&wall).map(|rules| rules.mode);
+    assert_eq!(read, Some(InterpolationMode::Latest));
+    assert!(rules.read_changed(&hall).is_none());
+    // The image after: nothing read again.
+    wall.clear_changed();
+    assert!(rules.read_changed(&wall).is_none());
 }
