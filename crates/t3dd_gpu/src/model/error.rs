@@ -167,6 +167,7 @@ mod tests {
             },
             GpuError::NativeRefused { object: "device" },
         ];
+        assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
             assert_eq!(refusal.code(), **code);
             assert!(refusal.to_string().starts_with(code.as_str()));

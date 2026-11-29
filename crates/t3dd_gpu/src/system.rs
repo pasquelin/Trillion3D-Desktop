@@ -14,7 +14,7 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::{ASKED_ID, ASKED_RANK, AdapterAsked, AdapterId};
 use crate::model::identity::{
-    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion,
+    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion, canonical_digits,
 };
 use crate::settings::base::ADAPTER_CHOICE_AUTO;
 
@@ -76,19 +76,15 @@ impl AdapterChoice {
         if text == ADAPTER_CHOICE_AUTO {
             return Some(Self::Auto);
         }
-        let canonical = |digits: &str, is_digit: fn(&u8) -> bool| {
-            !digits.is_empty()
-                && digits.as_bytes().iter().all(is_digit)
-                && (digits.len() == 1 || !digits.starts_with('0'))
-        };
         if let Some(digits) = text.strip_prefix(ASKED_RANK) {
-            return (canonical(digits, u8::is_ascii_digit) && digits.len() <= RANK_DIGITS)
-                .then(|| digits.parse().ok().map(Self::Rank))
-                .flatten();
+            if !canonical_digits(digits, u8::is_ascii_digit) || digits.len() > RANK_DIGITS {
+                return None;
+            }
+            return digits.parse().ok().map(Self::Rank);
         }
         let digits = text.strip_prefix(ASKED_ID)?;
         let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
-        if !canonical(digits, lower_hex) {
+        if !canonical_digits(digits, lower_hex) {
             return None;
         }
         u64::from_str_radix(digits, ID_RADIX)

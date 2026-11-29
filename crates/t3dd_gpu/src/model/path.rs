@@ -1019,6 +1019,20 @@ impl Technique {
     }
 }
 
+/// The rank of `path` in the chain of `technique` under `family`: a path outside that chain
+/// fails the build where the rank is a constant.
+pub(crate) const fn link_rank(technique: Technique, family: ApiFamily, path: PathId) -> usize {
+    let cell = PATH_TABLE[technique.rank()].cells[family.column()];
+    let mut rank = 0;
+    while rank < cell.len() {
+        if cell[rank].path.0 == path.0 {
+            return rank;
+        }
+        rank += 1;
+    }
+    panic!("the path is a link of the cell")
+}
+
 // Each capability stands at its own rank: its state and its row are never another's.
 const _: () = {
     let mut rank = 0;

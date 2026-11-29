@@ -6,7 +6,9 @@
 use crate::backend::DeviceOptions;
 use crate::model::error::GpuError;
 use crate::model::identity::{ApiFamily, GpuAdapterInfo, GpuApiLevel};
-use crate::model::path::{BlockReason, LinkSet, PathForce, PathId, PathState, RowInput, Technique};
+use crate::model::path::{
+    BlockReason, LinkSet, PathForce, PathId, PathState, RowInput, Technique, link_rank,
+};
 use crate::settings::base::{MetalApi, VulkanBinding};
 
 /// The limits an adapter gives, read and never written: imposed by the hardware.
@@ -56,16 +58,21 @@ pub struct CapabilityProfile {
     pub limits: GpuLimits,
 }
 
-/// Fixed (structure): the rank of `argument_table` in the binding cell of Metal.
-const METAL4_BINDING: usize = 0;
-/// Fixed (structure): the rank of `argument_buffer` in the binding cell of Metal.
-const METAL3_BINDING: usize = 1;
-/// Fixed (structure): the rank of `descriptor_heap` in the binding cell of Vulkan.
-const VULKAN_HEAP: usize = 0;
-/// Fixed (structure): the rank of `descriptor_buffer` in the binding cell of Vulkan.
-const VULKAN_BUFFER: usize = 1;
-/// Fixed (structure): the rank of `descriptor_indexing` in the binding cell of Vulkan.
-const VULKAN_INDEXING: usize = 2;
+/// The rank of `argument_table` in the binding cell of Metal, read from the table.
+const METAL4_BINDING: usize = binding_rank(ApiFamily::Metal, PathId::ARGUMENT_TABLE);
+/// The rank of `argument_buffer` in the binding cell of Metal, read from the table.
+const METAL3_BINDING: usize = binding_rank(ApiFamily::Metal, PathId::ARGUMENT_BUFFER);
+/// The rank of `descriptor_heap` in the binding cell of Vulkan, read from the table.
+const VULKAN_HEAP: usize = binding_rank(ApiFamily::Vulkan, PathId::DESCRIPTOR_HEAP);
+/// The rank of `descriptor_buffer` in the binding cell of Vulkan, read from the table.
+const VULKAN_BUFFER: usize = binding_rank(ApiFamily::Vulkan, PathId::DESCRIPTOR_BUFFER);
+/// The rank of `descriptor_indexing` in the binding cell of Vulkan, read from the table.
+const VULKAN_INDEXING: usize = binding_rank(ApiFamily::Vulkan, PathId::DESCRIPTOR_INDEXING);
+
+/// The rank of `path` in the binding cell of `family`.
+const fn binding_rank(family: ApiFamily, path: PathId) -> usize {
+    link_rank(Technique::Binding, family, path)
+}
 
 /// The queues besides the main one, each native or folded into it.
 const OTHER_QUEUES: [Technique; 3] = [

@@ -96,6 +96,24 @@ impl ApiFamily {
     }
 }
 
+// Each family stands at its own column: a device never reads the chains of another.
+const _: () = {
+    let mut column = 0;
+    while column < ApiFamily::COLUMNS.len() {
+        assert!(ApiFamily::COLUMNS[column].column() == column);
+        column += 1;
+    }
+};
+
+/// Whether `digits` is a number in its one written form: digits alone, at least one, and no
+/// leading zero (`0` itself excepted). The rule of every number the engine reads from a text
+/// here: a version of the system, a rank or an identifier of an adapter.
+pub(crate) fn canonical_digits(digits: &str, is_digit: fn(&u8) -> bool) -> bool {
+    !digits.is_empty()
+        && digits.as_bytes().iter().all(is_digit)
+        && (digits.len() == 1 || !digits.starts_with('0'))
+}
+
 /// Fixed (format): the bits of each part of a packed system version, major, minor and patch,
 /// 16 bits each, in the order of comparison.
 const OS_VERSION_PART_BITS: u32 = u16::BITS;
@@ -113,13 +131,20 @@ pub struct OsVersion {
 }
 
 impl OsVersion {
-    /// Reads `major[.minor[.patch]]`: decimal numbers that fit 16 bits, a missing part read
-    /// as zero. `None` for any other text.
+    /// Reads `major[.minor[.patch]]`: decimal numbers that fit 16 bits, written with digits
+    /// alone and without a leading zero, a missing part read as zero. `None` for any other
+    /// text.
     pub fn parse(text: &str) -> Option<Self> {
+        let number = |part: &str| {
+            if !canonical_digits(part, u8::is_ascii_digit) {
+                return None;
+            }
+            part.parse().ok()
+        };
         let mut parts = text.split('.');
-        let major = parts.next()?.parse().ok()?;
-        let minor = parts.next().map_or(Some(0), |part| part.parse().ok())?;
-        let patch = parts.next().map_or(Some(0), |part| part.parse().ok())?;
+        let major = number(parts.next()?)?;
+        let minor = parts.next().map_or(Some(0), number)?;
+        let patch = parts.next().map_or(Some(0), number)?;
         if parts.next().is_some() {
             return None;
         }
@@ -214,7 +239,9 @@ mod tests {
 
     #[test]
     fn a_version_outside_its_form_is_not_read() {
-        for text in ["", "15.", "15.x", "1.2.3.4", "70000", "-1"] {
+        for text in [
+            "", "15.", "15.x", "1.2.3.4", "70000", "-1", "+1", "15.+2", "01", "15.02",
+        ] {
             assert_eq!(OsVersion::parse(text), None, "{text}");
         }
     }
