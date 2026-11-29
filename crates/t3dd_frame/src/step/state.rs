@@ -349,7 +349,8 @@ impl TrackBoundary {
 
     /// Step (a) of node 1: the commands the systems of the track sent during the step before,
     /// all of them, in the order of their key, which take the first ranks of the boundary of
-    /// `tick` (`World::drain_sent_commands`). Nothing for a table not opened.
+    /// `tick` (`World::drain_sent_commands`); whether it played one. Nothing for a table not
+    /// opened.
     #[inline]
     pub(super) fn play_sent(
         &mut self,
@@ -357,10 +358,10 @@ impl TrackBoundary {
         world: &mut World,
         tick: TickIndex,
         track: TrackId,
-    ) -> Result<(), EcsError> {
+    ) -> Result<bool, EcsError> {
         let Self { open, steps, .. } = self;
         let Some(open) = open.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         world.drain_sent_commands(&mut open.commands.sent_calls(
             registry,

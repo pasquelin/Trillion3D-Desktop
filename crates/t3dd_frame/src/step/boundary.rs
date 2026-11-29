@@ -86,10 +86,10 @@ impl ExclusiveTask for BoundaryNode {
         // step: those the systems sent, then those of the surfaces.
         let mut played = false;
         if let Some(on) = &self.commands {
-            played = lot.world.sent_commands_pending();
             lot.boundary
                 .follow_settings(&lot.world, &on.reader, lot.plan.anchor.rate, opens_step);
-            lot.boundary
+            played = lot
+                .boundary
                 .play_sent(&on.registry, &mut lot.world, tick, track)
                 .map_err(fault)?;
         }

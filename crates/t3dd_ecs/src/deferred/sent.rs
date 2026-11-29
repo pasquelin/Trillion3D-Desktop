@@ -112,20 +112,34 @@ impl World {
     /// (`docs/design/frame.md` §3.10). One read of the mark of each writer; false while the
     /// table of the writers is lent.
     pub fn sent_commands_pending(&self) -> bool {
-        self.cells.deferred.writers.try_borrow().is_ok_and(|table| {
-            table
-                .writers
-                .iter()
-                .any(|writer| writer.sent.load(Ordering::Acquire))
-        })
+        self.cells
+            .deferred
+            .writers
+            .try_borrow()
+            .is_ok_and(|table| any_sent(&table))
     }
 
     /// Node 1 of the step k + 1 (the boundary, exclusive): runs every command the systems
     /// sent at the step k, system by system in the order of their ranks, then block by block
     /// in the order of the blocks, then in the order the task sent them, on this world; then
     /// empties the queues of the writers whose changes are applied, their capacity kept.
-    /// Allocates nothing of its own.
-    pub fn drain_sent_commands(&mut self, sink: &mut dyn SentCommandSink) -> Result<(), EcsError> {
+    /// Whether it ran one. When no system sent any, one read of the mark of each writer and
+    /// nothing written: the point of application already put those writers at rest. Allocates
+    /// nothing of its own.
+    pub fn drain_sent_commands(
+        &mut self,
+        sink: &mut dyn SentCommandSink,
+    ) -> Result<bool, EcsError> {
+        let sent = self
+            .cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map(|table| any_sent(&table))
+            .map_err(|_| EcsError::Busy)?;
+        if !sent {
+            return Ok(false);
+        }
         // The table leaves the world while its commands run on it: a command reaches the whole
         // world, and the lanes are read meanwhile.
         let mut table: WriterTable = core::mem::take(
@@ -150,7 +164,7 @@ impl World {
             Ok(mut cell) => *cell = table,
             Err(_) => return Err(EcsError::Busy),
         }
-        outcome
+        outcome.map(|()| true)
     }
 
     /// Runs the commands of `table` in the order of the key.
@@ -198,4 +212,13 @@ impl World {
         }
         Ok(())
     }
+}
+
+/// Whether a writer of `table` sent a command the boundary has not run yet: one read of the
+/// mark of each writer.
+fn any_sent(table: &WriterTable) -> bool {
+    table
+        .writers
+        .iter()
+        .any(|writer| writer.sent.load(Ordering::Acquire))
 }
