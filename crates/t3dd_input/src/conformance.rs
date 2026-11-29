@@ -42,6 +42,9 @@ pub trait ProducerHarness {
     fn producer(&mut self) -> Box<dyn InputProducer>;
     /// Makes the device of the trial do `step`; the running producer sees it on its thread.
     fn play(&mut self, step: HarnessStep);
+    /// The steps the running producer has taken in and written, from the first played: the
+    /// suite reads it to know the producer is done with them, never a delay.
+    fn taken(&self) -> u64;
 }
 
 /// How the suite runs a realisation.
@@ -147,10 +150,11 @@ fn trial(
     report: &mut ConformanceReport,
 ) -> Result<(), ConformanceFailure> {
     let mut seen: Vec<InputRecord> = Vec::new();
+    let mut played = 0;
     // Attach.
-    harness.play(HarnessStep::Attach);
+    play(harness, &mut played, HarnessStep::Attach);
     let mut written = 1;
-    wait_for(shared, setup.producer, written);
+    settle(harness, shared, setup.producer, played, written)?;
     drain_into(rings, &mut seen, report);
     let attach = seen
         .iter()
@@ -167,11 +171,11 @@ fn trial(
     }
     // A press and a release, in their order.
     let codes = button_codes(setup.shape);
-    harness.play(HarnessStep::Press(codes[0]));
+    play(harness, &mut played, HarnessStep::Press(codes[0]));
     written += 1;
-    harness.play(HarnessStep::Release(codes[0]));
+    play(harness, &mut played, HarnessStep::Release(codes[0]));
     written += 1;
-    wait_for(shared, setup.producer, written);
+    settle(harness, shared, setup.producer, played, written)?;
     seen.clear();
     drain_into(rings, &mut seen, report);
     let fronts: Vec<(u16, Option<bool>)> = seen
@@ -186,10 +190,10 @@ fn trial(
     let capacity = setup.ring_records.get();
     let presses = capacity + KEPT_AT_DETACH;
     for code in codes.iter().copied().cycle().take(presses) {
-        harness.play(HarnessStep::Press(code));
+        play(harness, &mut played, HarnessStep::Press(code));
     }
     written += count(presses);
-    wait_for(shared, setup.producer, written);
+    settle(harness, shared, setup.producer, played, written)?;
     let status = shared.producer_status(setup.producer);
     if status.overflowed == 0 {
         return Err(failed("a full ring counts what did not fit", status));
@@ -208,15 +212,15 @@ fn trial(
 
     for chunk in to_release.chunks(capacity) {
         for code in chunk {
-            harness.play(HarnessStep::Release(*code));
+            play(harness, &mut played, HarnessStep::Release(*code));
         }
         written += count(chunk.len());
-        wait_for(shared, setup.producer, written);
+        settle(harness, shared, setup.producer, played, written)?;
         drain_into(rings, &mut seen, report);
     }
-    harness.play(HarnessStep::Detach);
+    play(harness, &mut played, HarnessStep::Detach);
     written += count(kept.len()) + 1;
-    wait_for(shared, setup.producer, written);
+    settle(harness, shared, setup.producer, played, written)?;
     seen.clear();
     drain_into(rings, &mut seen, report);
     let held_after = codes
@@ -258,24 +262,40 @@ fn drain_into(rings: &mut InputRings, seen: &mut Vec<InputRecord>, report: &mut 
     report.resynchronised += drained.resynchronised;
 }
 
-/// Waits until the producer has written or counted `count` records.
-fn wait_for(shared: &InputShared, producer: ProducerKind, count: u64) {
-    wait_until(|| {
-        let status = shared.producer_status(producer);
-        status.pushed + status.overflowed >= count
-    });
+/// Plays `step` and counts it.
+fn play(harness: &mut dyn ProducerHarness, played: &mut u64, step: HarnessStep) {
+    harness.play(step);
+    *played += 1;
 }
 
-/// Gives the processor away until `done`.
-fn wait_until(mut done: impl FnMut() -> bool) {
-    while !done() {
+/// Waits until the producer has taken the `played` steps in, then checks that it wrote or
+/// counted `written` records: a producer that loses a record without counting it fails here,
+/// it never makes the suite wait.
+fn settle(
+    harness: &dyn ProducerHarness,
+    shared: &InputShared,
+    producer: ProducerKind,
+    played: u64,
+    written: u64,
+) -> Result<(), ConformanceFailure> {
+    while harness.taken() < played {
         std::thread::yield_now();
+    }
+    let status = shared.producer_status(producer);
+    if status.pushed + status.overflowed == written {
+        Ok(())
+    } else {
+        Err(failed(
+            "every record of a step taken is pushed or counted",
+            (written, status),
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
+    use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
     use t3dd_base::Nanos;
@@ -292,6 +312,7 @@ mod tests {
     /// A producer of trial: it plays the steps of its queue, as a device would.
     struct StepProducer {
         steps: Arc<BoundedQueue<HarnessStep>>,
+        taken: Arc<AtomicU64>,
         device: Option<InputDeviceId>,
         clock: u64,
         /// A fault of trial: the release is written as a press.
@@ -328,12 +349,14 @@ mod tests {
                     }
                     _ => {}
                 }
+                self.taken.fetch_add(1, Ordering::Release);
             }
         }
     }
 
     struct StepHarness {
         steps: Arc<BoundedQueue<HarnessStep>>,
+        taken: Arc<AtomicU64>,
         swap_release: bool,
     }
 
@@ -341,6 +364,7 @@ mod tests {
         fn producer(&mut self) -> Box<dyn InputProducer> {
             Box::new(StepProducer {
                 steps: Arc::clone(&self.steps),
+                taken: Arc::clone(&self.taken),
                 device: None,
                 clock: 0,
                 swap_release: self.swap_release,
@@ -353,6 +377,10 @@ mod tests {
                 step = back;
                 std::thread::yield_now();
             }
+        }
+
+        fn taken(&self) -> u64 {
+            self.taken.load(Ordering::Acquire)
         }
     }
 
@@ -372,6 +400,7 @@ mod tests {
     fn harness(swap_release: bool) -> Result<StepHarness, Box<dyn std::error::Error>> {
         Ok(StepHarness {
             steps: Arc::new(BoundedQueue::new(NonZeroUsize::new(64).ok_or("steps")?)),
+            taken: Arc::new(AtomicU64::new(0)),
             swap_release,
         })
     }
