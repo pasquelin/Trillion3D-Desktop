@@ -690,10 +690,7 @@ fn freeze(
             working,
             index: registry.decl_index(),
             own: &own,
-            limits: FileLimits {
-                max_depth: usize::try_from(file_settings.file_max_depth).unwrap_or(usize::MAX),
-                max_bytes: usize::try_from(file_settings.file_max_bytes).unwrap_or(usize::MAX),
-            },
+            limits: file_settings.file_limits(),
         };
         let text = reader
             .text(&path)?

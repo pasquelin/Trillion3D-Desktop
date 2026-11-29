@@ -64,8 +64,7 @@ pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
 pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
 
 /// Setting default (engine.stop.user_files_budget_ms): five seconds, the order of the time a
-/// system leaves a program to end before it says it is stuck (docs/design/core.md amendment 25
-/// point 21 (a)).
+/// system leaves a program to end before it says it is stuck.
 pub const DEFAULT_STOP_USER_FILES_BUDGET_MS: u32 = 5_000;
 /// Setting bound (engine.stop.user_files_budget_ms): no wait, the files not written at once
 /// counted and named.
