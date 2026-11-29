@@ -438,6 +438,11 @@ impl ProducerRing {
             return self.refused(Written::StaleDevice);
         }
         let record = InputRecord::new(InputKind::Detach, device.compact(), 0, 0, Nanos(0));
+        // A full ring stays full until this writer pushes: the mark is set before the overflow
+        // is counted, so the boundary that sees the count sees the mark.
+        if self.records.is_full() {
+            self.shared.devices.note_detach_lost(device);
+        }
         self.push_at(record, at, stamped)
     }
 
@@ -788,6 +793,7 @@ impl InputRings {
                 }
                 self.resynchronise_slot(slot, view.id, view.description.kind, now, report, visit);
                 if view.state == DeviceState::Detached
+                    && self.shared.devices.detach_lost(slot)
                     && self
                         .shared
                         .devices
@@ -851,7 +857,7 @@ mod tests {
 
     use super::{EventTime, InputRings, InputShared, ProducerRing, RingSizes, StampRules, Written};
     use crate::board::BoardShape;
-    use crate::devices::{DeviceKind, InputDeviceId, InputPath};
+    use crate::devices::{DeviceKind, DeviceState, InputDeviceId, InputPath};
     use crate::inject::{InjectedEvent, InjectionPort};
     use crate::producer::ProducerKind;
     use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags};
@@ -892,6 +898,54 @@ mod tests {
         ns: u64,
     ) -> Written {
         ring.front(device, 1, InputKind::Key, code, down, at(ns))
+    }
+
+    #[test]
+    fn detach_is_confirmed_by_its_record_or_when_its_record_was_lost() -> Outcome {
+        let mut rings = rings(4, 50)?;
+        let mut ring = rings
+            .open_producer(ProducerKind::Pads, false)
+            .ok_or("open")?;
+        let name = intern("pad")?;
+        let attach = |ring: &mut ProducerRing| {
+            ring.attach(
+                DeviceKind::Gamepad,
+                InputPath::Gilrs,
+                name,
+                NO_WINDOW,
+                at(1),
+            )
+            .map_err(|refusal| format!("{refusal:?}"))
+        };
+        let first = attach(&mut ring)?;
+        let second = attach(&mut ring)?;
+        drained(&mut rings, 1);
+        // The detach record of the first waits in the ring, dated after the boundary; the ring
+        // then overflows: the boundary does not confirm the detach before reading its record.
+        assert_eq!(
+            ring.detach(first, InputKind::Button, at(10)),
+            Written::Pushed
+        );
+        for code in 0..4 {
+            ring.front(second, NO_WINDOW, InputKind::Button, code, true, at(11));
+        }
+        drained(&mut rings, 5);
+        let state = rings.shared().devices().view(first).map(|view| view.state);
+        assert_eq!(state, Ok(DeviceState::Detached));
+        drained(&mut rings, 20);
+        assert!(rings.shared().devices().view(first).is_err());
+        // The detach record of the second does not fit: the boundary confirms it in its place.
+        for code in 4..8 {
+            ring.front(second, NO_WINDOW, InputKind::Button, code, true, at(21));
+        }
+        assert_eq!(
+            ring.detach(second, InputKind::Button, at(22)),
+            Written::Overflowed
+        );
+        drained(&mut rings, 30);
+        assert!(rings.shared().devices().view(second).is_err());
+        assert_eq!(rings.shared().devices().present(), 0);
+        Ok(())
     }
 
     #[test]

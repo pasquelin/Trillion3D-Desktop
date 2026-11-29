@@ -10,7 +10,7 @@
 //! several producers attach from their own threads without a lock.
 
 use core::num::{NonZeroU16, NonZeroU32};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use t3dd_base::{RawHandle, define_handle};
 use t3dd_collections::NameId;
@@ -222,6 +222,9 @@ pub enum DeviceRefusal {
 struct DeviceSlot {
     word: AtomicU64,
     description: AtomicU64,
+    /// Whether the detach record of the device did not fit its ring: the boundary that
+    /// resynchronises its producer then confirms the detach in its place.
+    detach_lost: AtomicBool,
 }
 
 /// The table of the devices: `input.devices.max` slots, reserved when the module starts.
@@ -240,6 +243,7 @@ impl DeviceTable {
                 .map(|_| DeviceSlot {
                     word: AtomicU64::new(first),
                     description: AtomicU64::new(0),
+                    detach_lost: AtomicBool::new(false),
                 })
                 .collect(),
             present: AtomicU32::new(0),
@@ -345,8 +349,23 @@ impl DeviceTable {
                 Ordering::Relaxed,
             )
             .ok()?;
+        slot.detach_lost.store(false, Ordering::Release);
         let index = u32::try_from(at).unwrap_or(u32::MAX);
         Some(InputDeviceId::from_raw(RawHandle::new(index, generation)))
+    }
+
+    /// Notes that the detach record of `id`, detached, did not fit its ring.
+    pub(crate) fn note_detach_lost(&self, id: InputDeviceId) {
+        if let Some(slot) = self.slots.get(id.slot()) {
+            slot.detach_lost.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether the detach record of the device of slot `at` did not fit its ring.
+    pub(crate) fn detach_lost(&self, at: usize) -> bool {
+        self.slots
+            .get(at)
+            .is_some_and(|slot| slot.detach_lost.load(Ordering::Acquire))
     }
 
     /// The device of slot `at` now, attached or detached; `None` when free.
