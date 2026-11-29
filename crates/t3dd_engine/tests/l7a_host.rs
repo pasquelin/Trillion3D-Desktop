@@ -25,8 +25,8 @@ use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RAT
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
 use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, start};
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::commands::DEV_USER_FOLDER;
-use t3dd_settings::file::PLAYER_FILE_NAME;
+use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
+use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
 use self::common::{Project, text, wait_for};
@@ -1033,6 +1033,47 @@ fn pending_user_files_written_at_stop() {
         text.contains("setting.list_page_size"),
         "{}: {text}",
         file.display()
+    );
+}
+
+/// A file of the player that is no file of settings (not UTF-8) does not stop the start: it is
+/// set aside next to itself, under its name, the suffix of `setting.unreadable_user_file_suffix`
+/// and the date of today, its bytes kept; nothing is written out of the folder of the test.
+#[test]
+fn an_unreadable_file_of_the_player_is_set_aside_at_the_start() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let folder = project.user().join(DEV_USER_FOLDER).join("project");
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        panic!("the folder of the player is made: {error}");
+    }
+    let unreadable: &[u8] = &[0xff, 0xfe, 0xfd];
+    if let Err(error) = std::fs::write(folder.join(PLAYER_FILE_NAME), unreadable) {
+        panic!("the file of the player is written: {error}");
+    }
+    // The date of the start, read on both sides of it.
+    let before = stamp_of_today();
+    let host = project.launch(&[], &[]);
+    let after = stamp_of_today();
+    drop(host);
+    let suffix = FileSettings::default().unreadable_user_file_suffix;
+    let names: Vec<String> = std::fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let aside = [before, after].map(|stamp| format!("{PLAYER_FILE_NAME}{suffix}.{stamp}"));
+    assert!(
+        names.len() == 1 && aside.contains(&names[0]),
+        "{}: {names:?}",
+        folder.display()
+    );
+    assert_eq!(
+        std::fs::read(folder.join(&names[0])).ok().as_deref(),
+        Some(unreadable)
     );
 }
 

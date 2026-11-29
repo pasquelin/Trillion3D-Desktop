@@ -49,7 +49,10 @@ use self::error::EngineError;
 use self::facts::{
     HostFacts, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts, topology_facts,
 };
-use self::files::{FilesRead, Reader, absolute_in, host_storage, out_of_the_session, session_path};
+use self::files::{
+    FilesRead, Reader, absolute_in, host_storage, out_of_the_session, session_path,
+    set_aside_player_file,
+};
 use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::service_only::{
@@ -651,6 +654,13 @@ fn freeze(
                 why.clone()
             );
         }
+    }
+    // Past the refusals of a strict start, which stops before: a file of the player that is no
+    // file of settings is set aside, and the host starts on the other sources.
+    if files.player_unreadable
+        && let Some(place) = &place
+    {
+        set_aside_player_file(&*storage, place, &file_settings.unreadable_user_file_suffix);
     }
     // Facts given by a file, the memory read again, the topology read again: once each, at
     // most, after the freeze.

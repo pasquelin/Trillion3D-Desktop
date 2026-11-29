@@ -10,8 +10,9 @@ use std::path::{Component, Path, PathBuf};
 
 use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
-    FileLimits, SettingsFileArgument, SettingsFileFormat, UserFilePlace, origin_of,
-    parse_player_file, parse_settings_file, read_settings_text,
+    FileLimits, SettingsFileArgument, SettingsFileError, SettingsFileFormat, UserFilePlace,
+    origin_of, parse_player_file, parse_settings_file, read_settings_text, set_aside_unreadable,
+    stamp_of_today,
 };
 use t3dd_settings::{DeclIndex, FileLayer, ParsedSettingsFile, RegistrySettings};
 
@@ -82,6 +83,36 @@ pub fn out_of_the_session(working: &Path) -> String {
     )
 }
 
+/// Sets the file of the player at `place` aside, through `storage`, under its name followed by
+/// `suffix` (`setting.unreadable_user_file_suffix`) and the date of today: never read again,
+/// never removed. Says the new name, or why the file stays, on the standard error and in the
+/// journal.
+pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace, suffix: &str) {
+    let mut calls = StorageCalls::immediate(storage);
+    let file = place.file();
+    match set_aside_unreadable(&mut calls, file, suffix, &stamp_of_today()) {
+        Ok(aside) => {
+            eprintln!("warning: {file}: set aside as {aside}, never read again");
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the file of the player cannot be read: set aside as {}, never read again",
+                aside.to_text()
+            );
+        }
+        Err(refused) => {
+            eprintln!("warning: {file}: cannot be set aside: {refused}");
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the file of the player cannot be read, nor set aside: {}: {}",
+                file.to_text(),
+                refused.to_string()
+            );
+        }
+    }
+}
+
 /// What the start read: the files parsed, and those it could not read, with why.
 #[derive(Default)]
 pub struct FilesRead {
@@ -89,6 +120,9 @@ pub struct FilesRead {
     pub parsed: Vec<ParsedSettingsFile>,
     /// The files not read: their path and why.
     pub unreadable: Vec<(String, String)>,
+    /// Whether the file of the player is no file of settings (too big, not UTF-8): it is set
+    /// aside once the registry is frozen, which knows the suffix of its new name.
+    pub player_unreadable: bool,
 }
 
 /// What a reading of the files takes: the storage, the index of the names, the settings of the
@@ -131,7 +165,11 @@ impl Reader<'_> {
                 };
                 out.parsed.push(parsed);
             }
-            Err(refused) => out.unreadable.push((path.to_text(), refused.to_string())),
+            Err(refused) => {
+                out.player_unreadable |=
+                    layer == FileLayer::User && matches!(refused, SettingsFileError::Invalid(_));
+                out.unreadable.push((path.to_text(), refused.to_string()));
+            }
         }
     }
 

@@ -66,7 +66,7 @@ pub use player::{
 };
 pub use storage::{
     PLAYER_FILE_NAME, SettingsText, USER_PROFILES_FOLDER, UserFilePlace, check_unchanged,
-    origin_of, read_settings_text, set_aside_unreadable,
+    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today,
 };
 
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
