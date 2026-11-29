@@ -77,7 +77,7 @@ use crate::device::{BridgeDevice, DeviceId};
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, QueueObject};
 use crate::residency::ServiceHome;
-use crate::times::{PresentedTime, PresentedTimesMode, TimeKeeper};
+use crate::times::{HISTORY_PARTS, PresentedTime, PresentedTimesMode, TimeKeeper};
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
 /// `APPLE_LINK_LATENCY_FRAMES`; fiche `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
@@ -1137,7 +1137,7 @@ impl BridgeSurface {
     /// image kept has it, read at `acquire`, `link_update` and `present`; with
     /// [`PresentedTimesMode::Estimate`], every time is `Estimated`. In seconds of the clock of Core
     /// Animation.
-    pub fn presented_times(&self) -> [&[PresentedTime]; 2] {
+    pub fn presented_times(&self) -> [&[PresentedTime]; HISTORY_PARTS] {
         self.times.history()
     }
 

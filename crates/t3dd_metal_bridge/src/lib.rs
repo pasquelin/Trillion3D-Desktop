@@ -250,7 +250,7 @@ pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub use times::{PresentedKind, PresentedTime, PresentedTimesMode};
+pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",

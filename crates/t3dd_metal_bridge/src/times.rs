@@ -7,6 +7,10 @@
 //! The bookkeeping lives here, apart from Metal: the images kept are of any type, and their time is
 //! read by the caller's function, one call per image kept and per reading.
 
+/// Fixed (structure): the parts the history of the times is given in: a ring, read from its oldest
+/// place to its end, then from its start.
+pub const HISTORY_PARTS: usize = 2;
+
 /// What a time of presentation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentedKind {
@@ -181,7 +185,7 @@ impl<T> TimeKeeper<T> {
     }
 
     /// The history, oldest first, in two parts.
-    pub(crate) fn history(&self) -> [&[PresentedTime]; 2] {
+    pub(crate) fn history(&self) -> [&[PresentedTime]; HISTORY_PARTS] {
         let (newer, older) = self.history.split_at(self.oldest);
         [older, newer]
     }
