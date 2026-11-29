@@ -251,6 +251,9 @@ pub struct ConductorStatus {
     /// The reloads of the clock of a track its world refused, waiting for its next lot of
     /// service.
     pub clock_reloads_refused: u64,
+    /// The reloads of the clock of a track the conductor put in place: its bounds, its steps
+    /// per image and the ring they ask, back with its lot of service.
+    pub clock_reloads: u64,
     /// The tracks born at node S2 and added.
     pub births: u64,
     /// The births refused: by the table, by node S2, or when added.
@@ -2335,6 +2338,7 @@ impl FrameConductor {
             return;
         }
         entry.clock_reload = None;
+        status.clock_reloads += 1;
         let mut limits = reload.limits;
         let running = sim.clock.limits().max_pending_ticks;
         let wanted = reload.limits.max_pending_ticks;

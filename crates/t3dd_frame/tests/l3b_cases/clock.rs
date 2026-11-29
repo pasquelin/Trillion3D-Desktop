@@ -758,13 +758,15 @@ const LOTS: &str = "frame.sim.backlog_lots@other";
 
 /// The bounds of catching up of a track: before the writes, once its first lot of service
 /// after them came back, and once it played and was served after that; the lots of service the
-/// track asked for itself once home, to reload what waits; and the value of the setting the
-/// settings service says runs then.
+/// track asked for itself once home, to reload what waits; the reloads of its clock the
+/// conductor put in place from the writes to the end, the ring among them; and the value of the
+/// setting the settings service says runs then.
 struct Written {
     before: Option<CatchupLimits>,
     first: Option<CatchupLimits>,
     last: Option<CatchupLimits>,
     reloads: u64,
+    clock_reloads: u64,
     running: u64,
 }
 
@@ -783,6 +785,8 @@ fn written_while_out(values: [u32; 2]) -> Written {
     let start = rig.conductor.time();
     play(&mut rig, start, 0..2);
     let before = limits(&rig, other);
+    let clock_reloads = |rig: &Rig| rig.conductor.status().clock_reloads;
+    let reloaded_before = clock_reloads(&rig);
     let at = Nanos(start.0 + 2 * STEP_120);
     {
         let _held = Lift::holding(&hold);
@@ -812,6 +816,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
         first,
         last: limits(&rig, other),
         reloads,
+        clock_reloads: clock_reloads(&rig) - reloaded_before,
         running,
     }
 }
@@ -822,8 +827,10 @@ fn a_pending_clock_value_put_back_reloads_nothing() {
         let declared = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
         let written = written_while_out([4, declared]);
         // The wait began, then ended when the value came back: the ring and the bounds stay,
-        // never reloaded, with the value that waited nor with the same one.
+        // never reloaded, with the value that waited nor with the same one: the ring in place
+        // stays the same.
         assert_eq!(written.reloads, 0);
+        assert_eq!(written.clock_reloads, 0);
         assert_eq!(written.first, written.before);
         assert_eq!(written.last, written.before);
         assert_eq!(written.running, u64::from(declared));
@@ -838,6 +845,7 @@ fn a_pending_clock_value_changed_reloads_the_last() {
         let wanted = with_lots(6);
         assert_ne!(written.before, Some(wanted));
         assert_eq!(written.reloads, 1);
+        assert_eq!(written.clock_reloads, 1);
         assert_eq!(written.first, Some(wanted));
         assert_eq!(written.last, Some(wanted));
         assert_eq!(written.running, 6);
