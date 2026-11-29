@@ -106,9 +106,9 @@ pub struct InputTouchSettings {
     /// The fingers followed at once on a touch surface.
     #[reflect(range(1..=256), unit = "count(points)")]
     #[setting(default = 16, machine = none,
-              origin = "reasoning: ten fingers, and the margin of the tablets",
+              origin = "reasoning: ten fingers, and the margin of the tablets; the places are reserved when each ring opens; a finger more is refused and counted",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the bound of the fingers is read when the module starts"))]
+              takes_effect = reload(module, reason = "the places of the fingers are reserved when each ring opens"))]
     pub max_points: u16,
 }
 

@@ -7,7 +7,7 @@
 //! overflow and resynchronises the fronts on the held buttons: no key stays down, no release
 //! is lost; what may be lost, and is counted, is a press shorter than the overflow.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU16, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -71,6 +71,9 @@ pub enum Written {
     StaleDevice,
     /// The element is past what a slot holds: nothing written.
     UnknownCode,
+    /// A finger more than the places of the ring (`input.touch.max_points`): nothing
+    /// written.
+    TouchPointsFull,
 }
 
 /// What a release of every held button wrote: at a loss of focus.
@@ -147,6 +150,8 @@ pub(crate) struct ProducerCounters {
     stamp_rejected: AtomicU64,
     unknown_code: AtomicU64,
     stale_device: AtomicU64,
+    touch_points_full: AtomicU64,
+    time_raised: AtomicU64,
     capacity: AtomicU64,
     consumed: AtomicU64,
 }
@@ -166,18 +171,24 @@ pub struct ProducerStatus {
     pub unknown_code: u64,
     /// The events refused for a device no longer in its slot: written nowhere.
     pub stale_device: u64,
-
+    /// The events of a finger refused for want of a place: written nowhere.
+    pub touch_points_full: u64,
+    /// The records dated earlier than the record before them in the ring, given its time.
+    pub time_raised: u64,
     /// The free slots of its ring: its capacity less what was pushed and not yet read by the
     /// last boundary.
     pub free_slots: u64,
 }
 
-/// The sizes of the rings, from the settings: `input.ring_records` records per ring; a text
-/// travels in the records, in pieces.
+/// The sizes of the rings, from the settings: `input.ring_records` records per ring, and
+/// `input.touch.max_points` places of fingers per ring; a text travels in the records, in
+/// pieces.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RingSizes {
     /// The records of each ring, and of the injection queue.
     pub records: NonZeroUsize,
+    /// The fingers a ring follows at once: the places of its table, reserved when it opens.
+    pub touch_points: NonZeroU16,
 }
 
 /// What the producers, the boundary and the commands share: the board, the table of the
@@ -238,6 +249,8 @@ impl InputShared {
             stamp_rejected: counters.stamp_rejected.load(Ordering::Relaxed),
             unknown_code: counters.unknown_code.load(Ordering::Relaxed),
             stale_device: counters.stale_device.load(Ordering::Relaxed),
+            touch_points_full: counters.touch_points_full.load(Ordering::Relaxed),
+            time_raised: counters.time_raised.load(Ordering::Relaxed),
 
             free_slots: {
                 let pushed = counters.pushed.load(Ordering::Relaxed);
@@ -264,14 +277,24 @@ impl InputShared {
     }
 }
 
+/// A finger given a place: its device, in compact form, and the system's id of the finger.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FingerPlace {
+    device: u32,
+    finger: u64,
+}
+
 /// The ring of one producer, and its one writer: made by `InputRings::open_producer`, handed
 /// to the producer's thread. Every write dates the event, advances the slot of the device,
 /// then pushes the record; none allocates, none waits, none takes a lock. It keeps the slots
-/// of the devices it attached, read only at a loss of focus.
+/// of the devices it attached, read only at a loss of focus; the places of the fingers; and
+/// the time of its last record, which the next one never goes before.
 pub struct ProducerRing {
     kind: ProducerKind,
     records: SpscRing<InputRecord>,
     attached: BitSet,
+    fingers: Box<[Option<FingerPlace>]>,
+    last_at: Nanos,
     pushed: u64,
     overflowed: u64,
     seq: u32,
@@ -403,7 +426,11 @@ impl ProducerRing {
         self.push(record, time, RecordFlags::NONE)
     }
 
-    /// A finger of a touch surface.
+    /// A finger of a touch surface: `finger` is the system's id, which a new finger may take
+    /// again once the one before it ended. The ring gives it a place, from 0 to
+    /// `input.touch.max_points` − 1, at its start, and takes it back at its end or its
+    /// cancel: the place is the code of the record. A finger more than the places is refused
+    /// and counted. At most `input.touch.max_points` comparisons, in lines of this ring.
     #[inline]
     #[expect(
         clippy::too_many_arguments,
@@ -413,7 +440,7 @@ impl ProducerRing {
         &mut self,
         device: InputDeviceId,
         window: u32,
-        finger: u16,
+        finger: u64,
         phase: TouchPhase,
         position: [f64; PAIR],
         pressure: Option<f32>,
@@ -422,8 +449,40 @@ impl ProducerRing {
         if let Some(refused) = self.refuse(device) {
             return refused;
         }
-        let record =
-            InputRecord::touch(device.compact(), window, finger, phase, position, pressure);
+        let compact = device.compact();
+        let wanted = Some(FingerPlace {
+            device: compact,
+            finger,
+        });
+        let mut held = None;
+        let mut free = None;
+        for (at, place) in self.fingers.iter().enumerate() {
+            if *place == wanted {
+                held = Some(at);
+                break;
+            }
+            if free.is_none() && place.is_none() {
+                free = Some(at);
+            }
+        }
+        let place = match (held, phase) {
+            (Some(at), _) => at,
+            (None, TouchPhase::Start) => match free {
+                Some(at) => at,
+                None => return self.refused(Written::TouchPointsFull),
+            },
+            // A finger that has no place was refused at its start: so is the rest of it.
+            (None, _) => return self.refused(Written::TouchPointsFull),
+        };
+        let (Ok(code), Some(kept)) = (u16::try_from(place), self.fingers.get_mut(place)) else {
+            return self.refused(Written::TouchPointsFull);
+        };
+        *kept = if matches!(phase, TouchPhase::End | TouchPhase::Cancel) {
+            None
+        } else {
+            wanted
+        };
+        let record = InputRecord::touch(compact, window, code, phase, position, pressure);
         self.push(record, time, RecordFlags::NONE)
     }
 
@@ -566,6 +625,7 @@ impl ProducerRing {
         let counters = self.shared.counters(self.kind);
         let count = match refusal {
             Written::StaleDevice => &counters.stale_device,
+            Written::TouchPointsFull => &counters.touch_points_full,
             _ => &counters.unknown_code,
         };
         count.fetch_add(1, Ordering::Relaxed);
@@ -573,8 +633,11 @@ impl ProducerRing {
     }
 
     /// The instant of an event and the flag of its time; counts a time of the system refused.
+    /// The time of a ring never goes back: an instant earlier than the last record's takes
+    /// that one, without the flag of the system's time, and is counted. One comparison and
+    /// one local write.
     #[inline]
-    fn stamp(&self, time: EventTime) -> (Nanos, RecordFlags) {
+    fn stamp(&mut self, time: EventTime) -> (Nanos, RecordFlags) {
         let (at, stamped, rejected) = self.shared.stamps.stamp(time);
         if rejected {
             self.shared
@@ -582,7 +645,21 @@ impl ProducerRing {
                 .stamp_rejected
                 .fetch_add(1, Ordering::Relaxed);
         }
+        if at < self.last_at {
+            return self.raised();
+        }
+        self.last_at = at;
         (at, stamped)
+    }
+
+    /// An instant raised to the last record's, counted.
+    #[cold]
+    fn raised(&self) -> (Nanos, RecordFlags) {
+        self.shared
+            .counters(self.kind)
+            .time_raised
+            .fetch_add(1, Ordering::Relaxed);
+        (self.last_at, RecordFlags::NONE)
     }
 
     /// Dates `record` by `time` and pushes it.
@@ -712,6 +789,8 @@ impl InputRings {
             kind,
             records,
             attached: BitSet::with_capacity(self.shared.devices.capacity()),
+            fingers: vec![None; usize::from(self.sizes.touch_points.get())].into_boxed_slice(),
+            last_at: Nanos(0),
             pushed: counters.pushed.load(Ordering::Relaxed),
             overflowed: counters.overflowed.load(Ordering::Relaxed),
             seq: 0,
@@ -939,6 +1018,7 @@ mod tests {
     fn rings(records: usize, max_skew_ms: u32) -> Result<InputRings, Box<dyn std::error::Error>> {
         let sizes = RingSizes {
             records: NonZeroUsize::new(records).ok_or("no records")?,
+            touch_points: NonZeroU16::new(2).ok_or("no places")?,
         };
         let shape = BoardShape {
             slots: NonZeroU16::new(4).ok_or("no slots")?,

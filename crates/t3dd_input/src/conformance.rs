@@ -13,7 +13,7 @@
 //! waits for counts, never for a time, and gives up after the patience of the trial, a
 //! number of looks, with a failure that names what it waited for.
 
-use core::num::{NonZeroU32, NonZeroUsize};
+use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
@@ -56,6 +56,8 @@ pub struct ConformanceSetup {
     pub producer: ProducerKind,
     /// The records of its ring: the overflow check presses more keys than it holds.
     pub ring_records: NonZeroUsize,
+    /// The places of the fingers of its ring.
+    pub touch_points: NonZeroU16,
 
     /// The board of the trial.
     pub shape: BoardShape,
@@ -104,6 +106,7 @@ pub fn check_producer(
 ) -> Result<ConformanceReport, ConformanceFailure> {
     let sizes = RingSizes {
         records: setup.ring_records,
+        touch_points: setup.touch_points,
     };
     let shared = Arc::new(InputShared::new(
         setup.shape,
@@ -423,6 +426,7 @@ mod tests {
         Ok(ConformanceSetup {
             producer: ProducerKind::Pads,
             ring_records: NonZeroUsize::new(8).ok_or("records")?,
+            touch_points: NonZeroU16::new(2).ok_or("places")?,
 
             shape: BoardShape {
                 slots: NonZeroU16::new(2).ok_or("slots")?,
