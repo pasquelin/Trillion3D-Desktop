@@ -34,7 +34,7 @@ use objc2_metal::{
     MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
 };
 
-use crate::cut::Cut;
+use crate::cut::{Cut, PassStages};
 use crate::device::{BridgeDevice, DeviceId};
 use crate::epoch::{BatchKind, EpochGuard, Epochs, KeptObjects, KeptVerifyError};
 use crate::event::QueueEvents;
@@ -161,9 +161,9 @@ struct BatchNative {
     copy: Option<CopyEncoder>,
     /// The render pass open, if any; never open with a pass of copy.
     render: Option<RenderEncoder>,
-    /// The cut given and not yet written: under Metal 3, at the start of the next pass; under
-    /// Metal 4, at the start of the next pass, or before the next command of the open pass of
-    /// copy.
+    /// The cut given and not yet written, for the next command of the work it holds back: under
+    /// Metal 3, at the start of its pass; under Metal 4, at the start of its pass, or before it in
+    /// the open pass of copy.
     cut: Option<Cut>,
     /// Whether a pass of the batch was opened: a cut given before is at the start of the batch.
     opened_a_pass: bool,
@@ -795,9 +795,9 @@ impl BatchNative {
 
     /// A cut between the commands written so far and the next ones (F16j, P139), joined with one
     /// not yet written. Under Metal 3, the open pass ends, updating the fence of the queue, and the
-    /// next pass waits for it. Under Metal 4, the open pass stays open: the cut is written before
-    /// the next command, inside the open pass of copy if that command goes in it, else at the
-    /// start of the next pass.
+    /// next pass of the work it holds back waits for it. Under Metal 4, the open pass stays open:
+    /// the cut is written before the next command of the work it holds back, inside the open pass
+    /// of copy if that command goes in it, else at the start of its pass.
     fn cut(&mut self, cut: Cut) {
         if !self.opened_a_pass {
             self.began_with_cut = true;
@@ -808,13 +808,34 @@ impl BatchNative {
         self.cut = Some(cut.joined(self.cut));
     }
 
+    /// The cut a command of `kind` waits for, taken from the one not yet written if it holds back
+    /// the work of `kind`; else none, and the cut keeps waiting for such a command. Under Metal 4,
+    /// the barrier of the queue holds back the stages it names in the passes after it too, so the
+    /// command takes the whole cut. Under Metal 3, the wait for the fence holds back only the pass
+    /// that makes it, so the cut keeps waiting for the other work it holds back.
+    fn take_cut(&mut self, kind: PassStages) -> Option<Cut> {
+        let cut = self.cut.filter(|cut| cut.after.contains(kind))?;
+        self.cut = match self.parts {
+            Parts::Metal4 { .. } => None,
+            Parts::Metal3 { .. } => cut.left_after(kind),
+        };
+        Some(cut)
+    }
+
+    /// Puts back the cut a command took, its pass not made: joined with what was left waiting.
+    fn put_back_cut(&mut self, taken: Option<Cut>) {
+        if let Some(cut) = taken {
+            self.cut = Some(cut.joined(self.cut));
+        }
+    }
+
     /// The open pass of copy, opened unless one is: copies follow each other in it; an open
-    /// render pass ends first. A cut not yet written is written before the next command: under
-    /// Metal 4 in the open pass of copy, the barrier of the queue then the barrier of the encoder;
-    /// in a new pass, the barrier of the queue (Metal 4) or the wait for the fence of the queue
-    /// (Metal 3) before its first command. A pass that cannot be made keeps the cut for the next
-    /// command. Metal gives the encoder to be released later: a pool made around its making alone
-    /// takes it (P181).
+    /// render pass ends first. A cut not yet written that holds back the copies is written before
+    /// the next copy: under Metal 4 in the open pass of copy, the barrier of the queue then the
+    /// barrier of the encoder; in a new pass, the barrier of the queue (Metal 4) or the wait for
+    /// the fence of the queue (Metal 3) before its first command. A pass that cannot be made keeps
+    /// the cut for the next command. Metal gives the encoder to be released later: a pool made
+    /// around its making alone takes it (P181).
     fn copy_encoder(&mut self) -> Result<&CopyEncoder, BridgeError> {
         if self.render.is_some() {
             self.end_pass();
@@ -822,7 +843,7 @@ impl BatchNative {
         if let Some(open) = self.copy.take() {
             // Under Metal 3 a cut ended the pass: a cut waits here only under Metal 4.
             if let CopyEncoder::Metal4(encoder) = &open
-                && let Some(cut) = self.cut.take()
+                && let Some(cut) = self.take_cut(PassStages::COPY)
             {
                 let written = crate::cut::metal4_barriers_in_copy_pass(
                     ProtocolObject::from_ref(&**encoder),
@@ -832,7 +853,7 @@ impl BatchNative {
             }
             return Ok(self.copy.insert(open));
         }
-        let cut = self.cut.take();
+        let cut = self.take_cut(PassStages::COPY);
         let refused = self.refusal_injected();
         // Given to be released later: a pool where a command makes an encoder, at most one per
         // pass, nothing per command (P181).
@@ -856,7 +877,7 @@ impl BatchNative {
             Parts::Metal3 { buffer: None, .. } => None,
         });
         let Some((made, written)) = made else {
-            self.cut = cut;
+            self.put_back_cut(cut);
             return Err(BridgeError::NativeRefused);
         };
         self.count_cut_messages(written);
@@ -1027,6 +1048,7 @@ impl BatchNative {
     fn clear(&mut self, texture: &TextureObject, color: ClearColor) -> Result<(), BridgeError> {
         self.end_pass();
         let refused = self.refusal_injected();
+        let cut = self.take_cut(PassStages::RENDER);
         let [red, green, blue, alpha] = color;
         let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
         let attachment = match &self.parts {
@@ -1039,7 +1061,6 @@ impl BatchNative {
             blue,
             alpha,
         });
-        let cut = self.cut.take();
         // Given to be released later: a pool where a command makes an encoder (P181).
         let made = crate::autorelease::per_call(|| match &self.parts {
             _ if refused => None,
@@ -1069,7 +1090,7 @@ impl BatchNative {
         // The descriptor keeps no texture past the making of the pass, which copied it.
         attachment.setTexture(None);
         let Some((made, written)) = made else {
-            self.cut = cut;
+            self.put_back_cut(cut);
             return Err(BridgeError::NativeRefused);
         };
         self.count_cut_messages(written);
@@ -1172,16 +1193,18 @@ impl NativeBatch {
     /// Cuts the batch between the commands written so far and the next ones (F16j, P139): the
     /// work of `cut.before` encoded before it on the queue (in this batch and in the batches
     /// submitted before on the same queue) finishes, and its writes are visible, before the work
-    /// of `cut.after` written after it begins. The boundary writes both sides: under Metal 4, the
-    /// barrier of the queue at the start of the next pass, or, before the next command of the open
-    /// pass of copy, the barrier of the queue then the barrier of the encoder, the pass kept open;
-    /// under Metal 3, the open pass ends and updates the fence of the queue, as every pass does as
-    /// it ends, and the next pass waits for it. A cut before the first pass of a batch orders the
-    /// batches before it on the queue. Refused with an empty side (`gpu.invalid_description`).
+    /// of `cut.after` written after it begins. The boundary writes both sides, at the next command
+    /// of the work of `cut.after`; a command of other work passes it, and it keeps waiting: under
+    /// Metal 4, the barrier of the queue at the start of the pass of that command, or, before it in
+    /// the open pass of copy, the barrier of the queue then the barrier of the encoder, the pass
+    /// kept open; under Metal 3, the open pass ends and updates the fence of the queue, as every
+    /// pass does as it ends, and the pass of that command waits for it, as does the first pass of
+    /// each other work of `cut.after`. A cut before the first pass of a batch orders the batches
+    /// before it on the queue. Refused with an empty side (`gpu.invalid_description`).
     ///
     /// Cost: under Metal 3, the end of the open pass (its update of the fence is the one every pass
-    /// pays) and one message at the start of the next pass; under Metal 4, one message at the start
-    /// of the next pass, or two inside the open pass of copy. No allocation.
+    /// pays) and one message at the start of a pass for each work of `cut.after`; under Metal 4,
+    /// one message at the start of a pass, or two inside the open pass of copy. No allocation.
     pub fn cut(&mut self, device: &BridgeDevice, cut: &Cut) -> Result<(), BridgeError> {
         self.check(device)?;
         cut.check()?;

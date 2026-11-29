@@ -16,12 +16,15 @@
 //!   alone (the validation of Metal refuses any other stage in the barrier of an encoder).
 //! - **Metal 3**: one fence per native queue, owned by the device; every pass updates it as it
 //!   ends, at its widest stage; a cut ends the open pass (a pass of copy of Metal 3 has no
-//!   barrier inside) and makes the next pass wait for it, whether in the same batch or at the
-//!   start of the next batch of the queue. A pass that waits and updates waits first, then
-//!   updates. Apple: a wait waits for "all update commands you encode for the same fence in the
-//!   other relevant, producing passes", the passes of other command buffers of the same queue
-//!   included (*Synchronizing passes with a fence*, read and interpreted: every pass is relevant
-//!   because it updates the fence).
+//!   barrier inside) and makes the next pass of each work it holds back wait for it, whether in
+//!   the same batch or at the start of the next batch of the queue. A pass that waits and updates
+//!   waits first, then updates. Apple: a wait waits for "all update commands you encode for the
+//!   same fence in the other relevant, producing passes", the passes of other command buffers of
+//!   the same queue included (*Synchronizing passes with a fence*, read and interpreted: every
+//!   pass is relevant because it updates the fence).
+//!
+//! A cut is written at the next command of the work it holds back; a command of other work
+//! passes it, and it keeps waiting.
 //!
 //! Two cuts in a row are joined into one, their stages put together (a wider wait, never a
 //! missing one).
@@ -64,6 +67,12 @@ impl PassStages {
     #[inline]
     const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// The stages of this set that are not in `other`.
+    #[inline]
+    const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 
     /// The stages of Metal 4 of this set.
@@ -125,6 +134,16 @@ impl Cut {
             },
             None => self,
         }
+    }
+
+    /// The cut that still holds back the work of `after` other than `taken`, once a pass of
+    /// `taken` waited for it: none if `taken` was all of it.
+    pub(crate) fn left_after(self, taken: PassStages) -> Option<Self> {
+        let after = self.after.without(taken);
+        (!after.is_empty()).then_some(Self {
+            before: self.before,
+            after,
+        })
     }
 }
 

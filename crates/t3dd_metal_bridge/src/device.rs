@@ -1821,6 +1821,69 @@ mod tests {
         }
     }
 
+    /// A cut is written at the next command of the work it holds back, never at a command of
+    /// other work: copy, cut from the copies to the render passes, copy, clear: the second copy
+    /// passes the cut, the clear waits for it. A cut that holds back both: under Metal 4 the
+    /// barrier of the queue in the clear holds back the copy after it too; under Metal 3 the copy
+    /// after the clear waits for the fence as well. On each path.
+    #[test]
+    fn cut_waits_for_the_work_it_holds_back() {
+        for (_, api) in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let x = target(device, TextureUsage::RENDER_TARGET);
+            let y = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+            let z = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let copy_to_render = Cut {
+                before: PassStages::COPY,
+                after: PassStages::RENDER,
+            };
+            batch.copy_buffer(device, &whole_copy(y, z)).must();
+            batch.cut(device, &copy_to_render).must();
+            batch.copy_buffer(device, &whole_copy(y, z)).must();
+            // Metal 3: the update of the fence by the pass the cut ended, no wait.
+            let passed = match api {
+                ApiPath::Metal4 => 0,
+                ApiPath::Metal3 => 1,
+            };
+            assert_eq!(batch.cut_messages(), passed, "{api:?}: the copy took the cut");
+            batch.clear(device, x, [0.0, 1.0, 1.0, 1.0]).must();
+            // Metal 3: the update by the pass of the second copy, the wait of the clear.
+            let waited = match api {
+                ApiPath::Metal4 => 1,
+                ApiPath::Metal3 => 3,
+            };
+            assert_eq!(batch.cut_messages(), waited, "{api:?}: the clear waits");
+            batch
+                .cut(
+                    device,
+                    &Cut {
+                        before: PassStages::RENDER,
+                        after: PassStages::RENDER.with(PassStages::COPY),
+                    },
+                )
+                .must();
+            batch.clear(device, x, [0.0, 1.0, 1.0, 1.0]).must();
+            batch.copy_buffer(device, &whole_copy(y, z)).must();
+            // Metal 4: one barrier; Metal 3: the update by the first clear, the wait of the
+            // second, its update, the wait of the copy.
+            let both = match api {
+                ApiPath::Metal4 => waited + 1,
+                ApiPath::Metal3 => waited + 4,
+            };
+            assert_eq!(batch.cut_messages(), both, "{api:?}: both works wait");
+            let sent = send(device, batch, &[]);
+            wait_done(&opened, queue, sent.value);
+            pool.recycle(sent.spent).must();
+            give_back(&mut opened, &[x, y, z]);
+        }
+    }
+
     /// `copy_cut_keeps_the_pass_open` (F16j, P139): under Metal 4, a cut
     /// between two copies of one pass of copy writes the barrier of the queue then the barrier of
     /// the encoder, and the pass stays open: one encoder, two messages; two cuts in a row are one.
