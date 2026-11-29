@@ -69,6 +69,8 @@ pub enum Written {
     StaleDevice,
     /// The element is past what a slot holds: nothing written.
     UnknownCode,
+    /// A text from a producer opened without a text ring: nothing written.
+    NoTextRing,
 }
 
 /// The rules a producer dates its events by: `input.os_timestamp` and
@@ -114,6 +116,7 @@ pub(crate) struct ProducerCounters {
     stamp_rejected: AtomicU64,
     unknown_code: AtomicU64,
     stale_device: AtomicU64,
+    text_without_ring: AtomicU64,
     capacity: AtomicU64,
     consumed: AtomicU64,
 }
@@ -133,6 +136,8 @@ pub struct ProducerStatus {
     pub unknown_code: u64,
     /// The events refused for a device no longer in its slot: written nowhere.
     pub stale_device: u64,
+    /// The texts refused because the producer was opened without a text ring.
+    pub text_without_ring: u64,
     /// The free slots of its ring: its capacity less what was pushed and not yet read by the
     /// last boundary.
     pub free_slots: u64,
@@ -195,6 +200,7 @@ impl InputShared {
             stamp_rejected: counters.stamp_rejected.load(Ordering::Relaxed),
             unknown_code: counters.unknown_code.load(Ordering::Relaxed),
             stale_device: counters.stale_device.load(Ordering::Relaxed),
+            text_without_ring: counters.text_without_ring.load(Ordering::Relaxed),
             free_slots: {
                 let pushed = counters.pushed.load(Ordering::Relaxed);
                 let consumed = counters.consumed.load(Ordering::Relaxed);
@@ -376,7 +382,7 @@ impl ProducerRing {
 
     /// A text: its bytes go to the text ring, its record carries their place and length. A
     /// text that does not fit whole is counted as an overflow; a producer opened without a
-    /// text ring counts every text so.
+    /// text ring refuses every text, and counts it apart.
     pub fn text(
         &mut self,
         device: InputDeviceId,
@@ -388,6 +394,9 @@ impl ProducerRing {
             return refused;
         }
         let bytes = text.as_bytes();
+        if self.text.is_none() {
+            return self.refused(Written::NoTextRing);
+        }
         let (Some(ring), Ok(length)) = (self.text.as_mut(), u32::try_from(bytes.len())) else {
             return self.overflow();
         };
@@ -461,6 +470,7 @@ impl ProducerRing {
         let counters = self.shared.counters(self.kind);
         let count = match refusal {
             Written::StaleDevice => &counters.stale_device,
+            Written::NoTextRing => &counters.text_without_ring,
             _ => &counters.unknown_code,
         };
         count.fetch_add(1, Ordering::Relaxed);
@@ -1236,8 +1246,10 @@ mod tests {
             ring.front(again, NO_WINDOW, InputKind::Button, 256, true, at(8)),
             Written::UnknownCode
         );
+        assert_eq!(ring.text(again, NO_WINDOW, "a", at(8)), Written::NoTextRing);
         let status = rings.shared().producer_status(ProducerKind::Pads);
         assert_eq!((status.stale_device, status.unknown_code), (1, 2));
+        assert_eq!((status.text_without_ring, status.overflowed), (1, 0));
         Ok(())
     }
 
