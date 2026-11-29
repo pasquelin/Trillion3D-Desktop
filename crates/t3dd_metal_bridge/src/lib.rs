@@ -54,23 +54,115 @@ macro_rules! on_metal_systems {
     };
 }
 
-on_metal_systems! {
-    mod autorelease;
-    mod cut;
-    mod device;
-    mod encode;
-    mod epoch;
-    mod event;
-    mod memory;
-    mod pool;
-    mod queue;
-    mod readback;
-    mod residency;
-    mod surface;
-    mod table;
-    mod times;
-    mod upload;
+// The modules, each behind the condition of the Apple systems that have Metal, declared outside
+// the macro so that `cargo fmt` follows them.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod autorelease;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod cut;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod device;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod encode;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod epoch;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod event;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod memory;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod pool;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod queue;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod readback;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod residency;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod surface;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod table;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod times;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod upload;
 
+on_metal_systems! {
     // The surface of the crate: the functions of the audit it holds (F1 to F32) and the types
     // they take and give; nothing else is public.
     pub use cut::{Cut, PassStages};
@@ -251,49 +343,63 @@ impl std::error::Error for BridgeError {}
 
 // The helpers of the tests, under the condition of the tests that use them: on any other system
 // the crate is empty, and so are its tests.
-on_metal_systems! {
-    /// The helpers the tests of the crate share with its test binary (`tests/common.rs`).
-    #[cfg(test)]
-    #[path = "../tests/common.rs"]
-    pub(crate) mod common;
+/// The helpers the tests of the crate share with its test binary (`tests/common.rs`).
+#[cfg(all(
+    test,
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )
+))]
+#[path = "../tests/common.rs"]
+pub(crate) mod common;
 
-    /// What the tests share: a result taken whole, or the test fails with what it held; a flag
-    /// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
-    /// too rather than spin.
-    #[cfg(test)]
-    pub(crate) mod test_support {
-        use core::sync::atomic::{AtomicBool, Ordering};
+/// What the tests share: a result taken whole, or the test fails with what it held; a flag
+/// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
+/// too rather than spin.
+#[cfg(all(
+    test,
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )
+))]
+pub(crate) mod test_support {
+    use core::sync::atomic::{AtomicBool, Ordering};
 
-        /// Raises its flag when it dies, at the end of its thread or during a failure.
-        pub(crate) struct RaiseOnDrop<'f>(pub(crate) &'f AtomicBool);
+    /// Raises its flag when it dies, at the end of its thread or during a failure.
+    pub(crate) struct RaiseOnDrop<'f>(pub(crate) &'f AtomicBool);
 
-        impl Drop for RaiseOnDrop<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
+    impl Drop for RaiseOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    /// A value the test needs, or the failure of the test.
+    pub(crate) trait Must<T> {
+        /// The value, or a panic that shows what came instead.
+        fn must(self) -> T;
+    }
+
+    impl<T, E: core::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("{error:?}"),
             }
         }
+    }
 
-        /// A value the test needs, or the failure of the test.
-        pub(crate) trait Must<T> {
-            /// The value, or a panic that shows what came instead.
-            fn must(self) -> T;
-        }
-
-        impl<T, E: core::fmt::Debug> Must<T> for Result<T, E> {
-            fn must(self) -> T {
-                match self {
-                    Ok(value) => value,
-                    Err(error) => panic!("{error:?}"),
-                }
-            }
-        }
-
-        impl<T> Must<T> for Option<T> {
-            fn must(self) -> T {
-                match self {
-                    Some(value) => value,
-                    None => panic!("nothing where a value was needed"),
-                }
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("nothing where a value was needed"),
             }
         }
     }
