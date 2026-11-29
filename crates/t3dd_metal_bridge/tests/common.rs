@@ -24,12 +24,18 @@ const SNAPSHOTS: NonZeroUsize = match NonZeroUsize::new(8) {
 };
 
 /// The reservoirs of command pools of a device of the tests: one spare pool and one background
-/// pool per queue at the start, each reservoir growing to twice that.
+/// pool per queue at the start, each reservoir growing to twice that; at most 64 pools alive per
+/// queue, a value of the tests above what any of them makes, not the default of
+/// `gpu.pools.max_per_queue`, which the engine declares and this crate does not see.
 pub(crate) const POOLS: PoolSizes = PoolSizes {
     spare: NonZeroUsize::MIN,
     background: NonZeroUsize::MIN,
     max_growth_factor: match NonZeroUsize::new(2) {
         Some(factor) => factor,
+        None => NonZeroUsize::MIN,
+    },
+    max_per_queue: match NonZeroUsize::new(64) {
+        Some(bound) => bound,
         None => NonZeroUsize::MIN,
     },
 };

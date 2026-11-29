@@ -1028,7 +1028,7 @@ mod tests {
     fn setup(count: usize) -> (Arc<ReadbackSlots>, ReadSlot, SharedValues, QueueTimelines) {
         let slots = ReadbackSlots::new(DeviceId::new().must(), &[count]);
         let slot = slots.slot(0, None, 0).must();
-        (slots, slot, SharedValues::new(2), QueueTimelines::new(2))
+        (slots, slot, SharedValues::new(2), QueueTimelines::new(2, 0))
     }
 
     fn is_ready(outcome: &Result<ReadOutcome<'_>, BridgeError>) -> bool {
@@ -1198,7 +1198,7 @@ mod tests {
     fn readback_chain_across_two_rings_and_a_discarded_batch() {
         let slots = ReadbackSlots::new(DeviceId::new().must(), &[3, 3]);
         let values = SharedValues::new(2);
-        let timelines = QueueTimelines::new(2);
+        let timelines = QueueTimelines::new(2, 0);
         let queue = timelines.queue(0).must();
         let at = |ring, index| slots.slot(ring, None, index).must();
         let mut submitted = ReadChain::new(Arc::clone(&slots));

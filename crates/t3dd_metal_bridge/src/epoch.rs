@@ -686,7 +686,7 @@ pub(crate) mod tests {
     #[test]
     fn an_epoch_closes_only_once_its_batches_are_closed() {
         let epochs = epochs(1, 4);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let guard = epochs.open(BatchKind::Frame);
         assert_eq!(guard.epoch(), FIRST_EPOCH);
@@ -709,7 +709,7 @@ pub(crate) mod tests {
     #[test]
     fn k_follows_the_gpu_not_the_closure() {
         let epochs = epochs(2, 4);
-        let timelines = QueueTimelines::new(2);
+        let timelines = QueueTimelines::new(2, 0);
         let values = TestValues::new(&timelines);
         // E = 1: a batch of epoch 1 submits on queue 1.
         let guard = epochs.open(BatchKind::Frame);
@@ -733,7 +733,7 @@ pub(crate) mod tests {
     #[test]
     fn snapshot_ring_full_delays_but_never_frees_early() {
         let epochs = epochs(1, 2);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         for _ in 0..6 {
             let guard = epochs.open(BatchKind::Frame);
@@ -754,7 +754,7 @@ pub(crate) mod tests {
     #[test]
     fn one_caller_services_at_a_time() {
         let epochs = epochs(1, 2);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let held = epochs.begin_service().must();
         assert_eq!(epochs.service(&values), Err(ServiceBusy));
@@ -765,7 +765,7 @@ pub(crate) mod tests {
     #[test]
     fn background_batches_are_told_apart() {
         let epochs = epochs(1, 2);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         epochs.service(&values).must();
         let guard = epochs.open(BatchKind::Background);
@@ -783,7 +783,7 @@ pub(crate) mod tests {
         // saw E move). Actor 1: four service points, each one step (the whole closure).
         interleavings::each(&[6, 4], &mut |schedule| {
             let epochs = epochs(1, 8);
-            let timelines = QueueTimelines::new(1);
+            let timelines = QueueTimelines::new(1, 0);
             let values = TestValues::new(&timelines);
             values.finish_all();
             let mut step = 0;

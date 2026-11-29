@@ -310,7 +310,8 @@ pub struct OpenOptions {
     /// The bytes of each readback slot.
     pub readback_slot_bytes: u64,
     /// The sizes of the reservoirs of command pools (`gpu.pools.spare`, `gpu.pools.background`,
-    /// `gpu.pools.max_growth_factor`), for each family of queues.
+    /// `gpu.pools.max_growth_factor`), for each family of queues, and the bound of the pools of a
+    /// queue alive (`gpu.pools.max_per_queue`).
     pub pools: PoolSizes,
 }
 
@@ -406,6 +407,12 @@ fn open_on_system(
     let (heap_home, heaps_back) = std::sync::mpsc::sync_channel(options.max_heaps);
     let service_home = ServiceHome::new(Arc::clone(&epochs));
     let pools = PoolHome::new(options.queues.get(), options.pools)?;
+    // Under Metal 4, the array of each submission token, reserved once, at the bound of the pools
+    // of its queue (§3.11); Metal 3 has none.
+    let array_places = match options.api {
+        ApiPath::Metal4 => options.pools.max_per_queue.get(),
+        ApiPath::Metal3 => 0,
+    };
     let opened = OpenedDevice {
         device: BridgeDevice {
             id,
@@ -413,7 +420,7 @@ fn open_on_system(
             api: options.api,
             epochs,
             table,
-            timelines: QueueTimelines::new(options.queues.get()),
+            timelines: QueueTimelines::new(options.queues.get(), array_places),
             queues,
             events,
             readback,
@@ -1067,7 +1074,6 @@ mod tests {
     };
     use crate::epoch::{BatchKind, KeptVerifyError};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
-    use crate::pool::{BackgroundPool, FramePool};
     use crate::queue::NativeWait;
     use crate::readback::ReadOutcome;
     use crate::table::{NotYet, ReleaseRefusal};
@@ -4063,62 +4069,67 @@ mod tests {
         }
     }
 
-    /// The batches of every pool of `queue` the test reaches: the two frame pools of `frames`, the
-    /// background pool, and the spare one, taken by a reservation that sends the first frame pool,
-    /// its batch open, to the way back. A place each in the array of the token.
-    fn a_batch_per_pool(
-        device: &BridgeDevice,
-        frames: &mut [FramePool],
-        background: &mut BackgroundPool,
-    ) -> Vec<NativeBatch> {
-        let displaced = device.open_batch(&mut frames[0], BatchKind::Frame).must();
-        device.reserve_frame_pools(&mut frames[..1]).must();
-        let mut batches = vec![displaced];
-        for frame in frames.iter_mut() {
-            batches.push(device.open_batch(frame, BatchKind::Frame).must());
-        }
-        batches.push(device.open_batch(background, BatchKind::Background).must());
-        batches
-    }
-
-    /// `submission_array_never_grows_in_an_image` (F18, §3.11): under Metal 4, a submission of as
-    /// many batches as the array of the token has places leaves its capacity as it was (its
-    /// allocations, none, are counted by `the_path_of_an_image_never_allocates`); a pool made
-    /// while the token is held owes its place, and a submission of one batch more than the places
-    /// is refused before any native call, its batches as they were, until the service point after
-    /// takes the place owed.
+    /// `submission_array_never_grows_in_an_image` (F18, §3.11): under Metal 4, the array of the
+    /// token is reserved at the opening, at the bound of the pools of its queue, and its capacity
+    /// changes neither through a thousand images nor through creations of pools, the token home or
+    /// held. More open batches than places, which only a fault of the caller makes (pools let go
+    /// under their open batches, and replaced), are refused before any native call, the batches as
+    /// they were.
     #[test]
     fn submission_array_never_grows_in_an_image() {
-        let Some(mut opened) = metal4() else {
+        /// The images of the test.
+        const IMAGES: usize = 1000;
+        let Some((adapter, api)) = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal4)
+        else {
+            eprintln!("skipped: no adapter of this machine takes Metal 4");
             return;
         };
+        // Three pools per queue: the two the reservoirs start with, and one more.
+        let bound = NonZeroUsize::new(3).must();
+        let three = OpenOptions {
+            pools: PoolSizes {
+                max_per_queue: bound,
+                ..options(api).pools
+            },
+            ..options(api)
+        };
+        let opened = open(adapter, &three).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
-        let mut frames = [
-            device.create_frame_pool(queue).must(),
-            device.create_frame_pool(queue).must(),
-        ];
-        let mut background = device.take_background_pool(queue).must();
-        let mut batches = a_batch_per_pool(device, &mut frames, &mut background);
         let places = device.timelines().array_capacity(queue);
-        assert_eq!(places, batches.len(), "a place per pool");
-        let mut spent = Vec::with_capacity(places + 1);
-        let value = device.submit(&mut batches, &[], &mut spent).must();
+        assert!(places >= bound.get(), "reserved at the opening");
+        let mut pool = device.create_pool(queue).must();
+        let mut batches = Vec::with_capacity(1);
+        let mut spent = Vec::with_capacity(1);
+        for _ in 0..IMAGES {
+            batches.push(device.open_batch(&mut pool, BatchKind::Frame).must());
+            let value = device.submit(&mut batches, &[], &mut spent).must();
+            wait_done(&opened, queue, value);
+            pool.recycle(spent.pop().must()).must();
+        }
         assert_eq!(
             device.timelines().array_capacity(queue),
             places,
-            "the array did not grow"
+            "through the images"
         );
-        wait_done(&opened, queue, value);
-        spent.clear();
-        // The pools free again; the one sent to the way back goes back with the spares.
-        opened.service.service(&opened.device).must();
-        let device = &opened.device;
+        drop(pool);
         let held = device.timelines().take_token(queue).must();
-        let mut owing = device.create_pool(queue).must();
+        let created = device.create_pool(queue).must();
         drop(held);
-        let mut batches = a_batch_per_pool(device, &mut frames, &mut background);
-        batches.push(device.open_batch(&mut owing, BatchKind::Frame).must());
+        drop(created);
+        let created = device.create_pool(queue).must();
+        assert_eq!(
+            device.timelines().array_capacity(queue),
+            places,
+            "through the creations"
+        );
+        drop(created);
+        let mut batches: Vec<NativeBatch> = (0..=places)
+            .map(|_| {
+                let mut pool = device.create_pool(queue).must();
+                device.open_batch(&mut pool, BatchKind::Frame).must()
+            })
+            .collect();
         let submitted = device.submitted(queue);
         assert_eq!(
             device.submit(&mut batches, &[], &mut spent),
@@ -4130,11 +4141,6 @@ mod tests {
             (places + 1, submitted),
             "refused before any native call"
         );
-        opened.service.service(&opened.device).must();
-        let device = &opened.device;
-        assert_eq!(device.timelines().array_capacity(queue), places + 1);
-        let value = device.submit(&mut batches, &[], &mut spent).must();
-        wait_done(&opened, queue, value);
     }
 
     /// A kept form is checked in the guard of the batch that executes it again: one that names

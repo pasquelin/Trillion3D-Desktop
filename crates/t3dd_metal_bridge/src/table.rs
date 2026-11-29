@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn slots_are_taken_until_the_table_is_full_and_come_back_once_released() {
         let (epochs, table) = table(2);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let first = create(&table);
         let second = create(&table);
@@ -995,7 +995,7 @@ mod tests {
     #[test]
     fn double_retire_is_refused() {
         let (epochs, table) = table(1);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let slot = create(&table);
         table.retire(slot).must();
@@ -1046,7 +1046,7 @@ mod tests {
     #[test]
     fn release_refused_while_batch_open() {
         let (epochs, table) = table(1);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let slot = create(&table);
         let guard = epochs.open(BatchKind::Frame);
@@ -1080,7 +1080,7 @@ mod tests {
     #[test]
     fn a_heap_anchor_is_held_by_what_is_placed_in_it() {
         let (epochs, table) = table(3);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let heap = create(&table);
         let placed = table
@@ -1108,7 +1108,7 @@ mod tests {
     #[test]
     fn view_keeps_its_resource() {
         let (epochs, table) = table(2);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let resource = create(&table);
         let view = table
@@ -1156,7 +1156,7 @@ mod tests {
     #[test]
     fn null_descriptor_before_destroy() {
         let (epochs, table) = table(1);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let view = table.reserve(None).must().publish(probe(1), true, false);
         table.retire(view).must();
@@ -1196,7 +1196,7 @@ mod tests {
     #[test]
     fn spent_generations_retire_the_slot_for_good() {
         let (epochs, table) = table(1);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let mut slot = create(&table);
         // Moves the slot to its last generation.
@@ -1223,7 +1223,7 @@ mod tests {
         // it was given at each service.
         interleavings::each(&[6, 3, 3], &mut |schedule| {
             let (epochs, table) = table(1);
-            let timelines = QueueTimelines::new(1);
+            let timelines = QueueTimelines::new(1, 0);
             let values = TestValues::new(&timelines);
             let slot = create(&table);
             let mut encoder = 0;
@@ -1296,7 +1296,7 @@ mod tests {
     fn resubmit_crossing_release_never_frees_early() {
         interleavings::each(&[4, 3, 3], &mut |schedule| {
             let (epochs, table) = table(1);
-            let timelines = QueueTimelines::new(1);
+            let timelines = QueueTimelines::new(1, 0);
             let values = TestValues::new(&timelines);
             let slot = create(&table);
             let kept = {
@@ -1357,7 +1357,7 @@ mod tests {
     #[test]
     fn a_kept_form_naming_a_released_object_is_stale() {
         let (epochs, table) = table(2);
-        let timelines = QueueTimelines::new(1);
+        let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let slot = create(&table);
         let kept = {
@@ -1384,7 +1384,7 @@ mod tests {
         // publish or give up. Actor 1: retire the heap, then release it twice.
         interleavings::each(&[1, 3], &mut |schedule| {
             let (epochs, table) = table(2);
-            let timelines = QueueTimelines::new(1);
+            let timelines = QueueTimelines::new(1, 0);
             let values = TestValues::new(&timelines);
             let heap = create(&table);
             let mut placed = None;
@@ -1452,7 +1452,7 @@ mod tests {
                 });
             }
             // The creator, retirer and service point.
-            let timelines = QueueTimelines::new(1);
+            let timelines = QueueTimelines::new(1, 0);
             let values = TestValues::new(&timelines);
             let mut held: Vec<NativeSlot> = Vec::new();
             let mut retired: Vec<NativeSlot> = Vec::new();

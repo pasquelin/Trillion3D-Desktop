@@ -7,9 +7,10 @@
 //! native queue is submitted to only by the holder of its token (P75, invariant 6): a box of one
 //! place, taken by a pop and given back by a push, which holds the array of the addresses of the
 //! command buffers one call of Metal 4 commits (P72). A submission that finds the box empty is
-//! refused, never made. The array has a place per command pool of the queue: it grows at each
-//! creation of a pool, off the image; a creation that finds the box held by a submission owes its
-//! place, taken back at the next service point, and never waits.
+//! refused, never made. The array is reserved at the opening, at `gpu.pools.max_per_queue` places
+//! under Metal 4, and never grows: only a submission takes the token out. Each queue counts its
+//! command pools alive, at most that bound ([`PoolPlace`]): a pool has a place in the array for its
+//! one batch open at a time, so a submission never has more batches than places.
 //!
 //! The native queues themselves ([`QueueObject`]): Metal 4 command queues, or Metal 3 command
 //! queues, chosen at the opening; `objc2-metal` marks both `Send` and `Sync`, and Metal says
@@ -24,6 +25,7 @@
 //! (Apple declares it `Sendable`).
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use crossbeam_queue::ArrayQueue;
 use objc2::rc::Retained;
@@ -160,11 +162,11 @@ struct QueueTimeline {
     /// native call.
     submitted: AtomicU64,
     /// The box of the token: empty while a submitter holds it. What it holds is the array of the
-    /// addresses of one commit of Metal 4, its capacity a place per command pool of the queue.
+    /// addresses of one commit of Metal 4, reserved at the opening at the bound of the pools of
+    /// the queue, never grown.
     token: ArrayQueue<Vec<usize>>,
-    /// The places the array owes: pools made while the box was held, taken back at the next
-    /// service point.
-    owed: AtomicUsize,
+    /// The command pools of the queue alive, each holding its place (Metal 4).
+    pools: Arc<AtomicUsize>,
     /// The commits of Metal 4 made on the queue, for the tests.
     #[cfg(test)]
     commits: AtomicU64,
@@ -174,27 +176,41 @@ struct QueueTimeline {
 #[derive(Debug)]
 pub(crate) struct QueueTimelines {
     queues: Box<[QueueTimeline]>,
+    /// The command pools a queue may have alive at once, and the places of the array of its token
+    /// (`gpu.pools.max_per_queue`; zero under Metal 3, which has no array).
+    max_pools: usize,
+}
+
+/// The place of a command pool among the pools of its queue alive (Metal 4): given back once, when
+/// the pool, and what it shares with its parts, dies. One subtraction.
+#[derive(Debug)]
+pub(crate) struct PoolPlace(Arc<AtomicUsize>);
+
+impl Drop for PoolPlace {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl QueueTimelines {
-    /// The timelines of `count` native queues, none submitted yet. Allocates once, at the
-    /// opening of the device.
-    pub(crate) fn new(count: usize) -> Self {
+    /// The timelines of `count` native queues, none submitted yet, the array of each token
+    /// reserved at `max_pools` places. Allocates once, at the opening of the device.
+    pub(crate) fn new(count: usize, max_pools: usize) -> Self {
         let queues = (0..count)
             .map(|_| {
                 let token = ArrayQueue::new(TOKEN_PLACES);
                 // The box is empty and of one place: the push holds.
-                let _ = token.push(Vec::new());
+                let _ = token.push(Vec::with_capacity(max_pools));
                 QueueTimeline {
                     submitted: AtomicU64::new(NOTHING_SUBMITTED),
                     token,
-                    owed: AtomicUsize::new(0),
+                    pools: Arc::new(AtomicUsize::new(0)),
                     #[cfg(test)]
                     commits: AtomicU64::new(0),
                 }
             })
             .collect();
-        Self { queues }
+        Self { queues, max_pools }
     }
 
     /// The number of native queues.
@@ -255,44 +271,19 @@ impl QueueTimelines {
         Ok(SubmitToken { timeline, array })
     }
 
-    /// One more place in the array of the token of `queue`, for a command pool made (§3.11): taken
-    /// now, with the places owed, when the box is home; owed otherwise, never waiting. Off the
-    /// image: it may allocate.
-    pub(crate) fn grow_array(&self, queue: NativeQueue) {
-        if let Some(timeline) = self.queues.get(queue.0) {
-            timeline.owed.fetch_add(1, Ordering::Relaxed);
-            Self::take_owed(timeline);
-        }
-    }
-
-    /// At a service point: the places each array owes, taken where its box is home; one atomic
-    /// read per queue when none is owed. Off the image: it may allocate.
-    pub(crate) fn take_owed_places(&self) {
-        for timeline in &self.queues {
-            Self::take_owed(timeline);
-        }
-    }
-
-    /// Whether `queue` owes no place of its array: one atomic read.
-    pub(crate) fn owes_nothing(&self, queue: NativeQueue) -> bool {
-        self.queues
-            .get(queue.0)
-            .is_none_or(|timeline| timeline.owed.load(Ordering::Relaxed) == 0)
-    }
-
-    /// The places `timeline` owes, taken if its box is home: one pop, one growth, one push.
-    fn take_owed(timeline: &QueueTimeline) {
-        if timeline.owed.load(Ordering::Relaxed) == 0 {
-            return;
-        }
-        let Some(mut array) = timeline.token.pop() else {
-            return;
-        };
-        let owed = timeline.owed.swap(0, Ordering::Relaxed);
-        // The array in its box is empty: its capacity grows by what is owed.
-        array.reserve_exact(array.capacity() + owed);
-        // The box was emptied by this pop, and has one place: the push holds.
-        let _ = timeline.token.push(array);
+    /// The place of one more command pool of `queue` (§3.11): refused past `max_pools` pools alive
+    /// (`gpu.table_full`), or past this device's queues (`gpu.unknown_queue`). One
+    /// compare-and-swap, bounded, so that two creations at the bound never both fail while a
+    /// place is left; the token is never touched. Off the image.
+    pub(crate) fn take_pool_place(&self, queue: NativeQueue) -> Result<PoolPlace, BridgeError> {
+        let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
+        timeline
+            .pools
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
+                (alive < self.max_pools).then_some(alive + 1)
+            })
+            .map_err(|_| BridgeError::TableFull)?;
+        Ok(PoolPlace(Arc::clone(&timeline.pools)))
     }
 
     /// The commits of Metal 4 made on `queue`, for the tests.
@@ -323,7 +314,7 @@ impl QueueTimelines {
 pub(crate) struct SubmitToken<'q> {
     timeline: &'q QueueTimeline,
     /// The array of the addresses of the command buffers of one commit of Metal 4, empty between
-    /// two commits; its capacity a place per command pool of the queue.
+    /// two commits; its capacity reserved at the opening, at the bound of the pools of the queue.
     array: Vec<usize>,
 }
 
@@ -360,7 +351,8 @@ impl SubmitToken<'_> {
 }
 
 impl SubmitToken<'_> {
-    /// The array of the addresses of one commit, empty, of a place per command pool of the queue.
+    /// The array of the addresses of one commit, empty, of a place per command pool the queue may
+    /// have alive.
     #[inline]
     pub(crate) fn array(&mut self) -> &mut Vec<usize> {
         &mut self.array
@@ -395,7 +387,7 @@ mod tests {
     use std::sync::Barrier;
 
     fn timelines() -> QueueTimelines {
-        QueueTimelines::new(2)
+        QueueTimelines::new(2, 0)
     }
 
     #[test]
@@ -443,7 +435,7 @@ mod tests {
         assert_eq!(timelines.check_wait(NativeWait { queue, value: 1 }), Ok(()));
         assert_eq!(timelines.check_wait(NativeWait { queue, value: 0 }), Ok(()));
         assert_eq!(timelines.queue(2), Err(BridgeError::UnknownQueue));
-        let foreign = QueueTimelines::new(4).queue(3).must();
+        let foreign = QueueTimelines::new(4, 0).queue(3).must();
         assert_eq!(
             timelines.check_wait(NativeWait {
                 queue: foreign,

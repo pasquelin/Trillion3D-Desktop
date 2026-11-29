@@ -45,7 +45,9 @@ use crate::event::QueueEvents;
 use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
-use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject, SubmitToken};
+use crate::queue::{
+    NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace, QueueObject, SubmitToken,
+};
 use crate::readback::{ReadChain, ReadSlot};
 use crate::surface::{BridgeSurface, FinalCopy, PresentedImage, SurfaceImage};
 use crate::table::NativeSlot;
@@ -214,6 +216,9 @@ struct PoolShared {
     /// pool, with no parts at home, takes them. Reserved at the pool's creation; never full, since
     /// the pool has one set of parts.
     returned: ArrayQueue<Box<BatchParts>>,
+    /// Under Metal 4, the pool's place among the pools of its queue alive, given back when this
+    /// dies: once per pool, whatever splits its owner or outlives it.
+    _place: Option<PoolPlace>,
     /// The sets of parts made for the pool, for the tests.
     #[cfg(test)]
     sets_made: core::sync::atomic::AtomicUsize,
@@ -1616,18 +1621,22 @@ impl BridgeDevice {
     /// A command pool for batches of `queue` (F15); their parts are made at the first opening.
     /// Off the image.
     ///
-    /// Under Metal 4, the array of the submission token of `queue` gains a place for the batches of
-    /// the pool (§3.11): taken now when the token is home, else owed and taken at the next service
-    /// point, never waiting.
+    /// Under Metal 4, the pool takes a place among the pools of its queue alive, refused past
+    /// `gpu.pools.max_per_queue` (`gpu.table_full`), after every other check: the array of the
+    /// submission token, reserved at the opening at that bound, is never touched (§3.11). One
+    /// compare-and-swap; given back when the pool dies.
     pub fn create_pool(&self, queue: NativeQueue) -> Result<CommandPool, BridgeError> {
         self.timelines().queue(queue.index())?;
-        if let QueueObject::Metal4(_) = self.queue_object(queue)? {
-            self.timelines().grow_array(queue);
-        }
+        let metal4 = matches!(self.queue_object(queue)?, QueueObject::Metal4(_));
         let event = self
             .events()
             .retained(queue)
             .ok_or(BridgeError::UnknownQueue)?;
+        let place = if metal4 {
+            Some(self.timelines().take_pool_place(queue)?)
+        } else {
+            None
+        };
         Ok(CommandPool {
             device: self.id(),
             queue,
@@ -1635,6 +1644,7 @@ impl BridgeDevice {
                 parts_out: AtomicBool::new(false),
                 event,
                 returned: ArrayQueue::new(PARTS_PER_POOL),
+                _place: place,
                 #[cfg(test)]
                 sets_made: core::sync::atomic::AtomicUsize::new(0),
             }),
@@ -1788,8 +1798,9 @@ impl BridgeDevice {
     /// P72 to P75): every batch of this device and of one queue, every wait towards a value
     /// already submitted on its queue (P74, `gpu.wait_not_submitted`); takes the queue's token,
     /// refused while another holds it (`gpu.queue_busy`); under Metal 4, no more batches than the
-    /// array of the token has places, a place per command pool of the queue
-    /// (`gpu.invalid_description`). Then: the waits (Metal 4: the queue's; Metal 3: a command
+    /// array of the token has places (`gpu.invalid_description`), which every submission of
+    /// batches of pools alive meets: a queue has at most as many pools alive as places, and a pool
+    /// one batch open at a time, so only a fault of the caller reaches this refusal. Then: the waits (Metal 4: the queue's; Metal 3: a command
     /// buffer of them, committed first and kept by the first batch); each batch ended; Metal 4:
     /// the batches committed by one call per run, a batch that presents cutting the runs (the
     /// batches before it; the wait for its drawable, its own call, the signal of the drawable and
@@ -1896,7 +1907,8 @@ const _: () = assert!(
 /// Commits the batches of a submission of Metal 4, ended, on `queue`, by one call per run (§3.11):
 /// a batch that presents cuts the runs, the queue waiting for its drawable before its own call,
 /// then signaling and presenting the drawable; after the last call, the queue signals `signal`.
-/// The array of the token, of a place per command pool of the queue, holds the run: no
+/// The array of the token, reserved at the opening at the bound of the pools of the queue, holds
+/// the run: no
 /// allocation. The caller holds the queue's token and checked that the batches fit in its array.
 fn commit_metal4(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
