@@ -15,7 +15,7 @@
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_ecs::AuthorityCheck;
-use t3dd_frame::conductor::{ServiceDemand, TrackLot};
+use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, TrackLot};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::{StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
@@ -40,13 +40,8 @@ fn lot_of(input: &mut dyn RunInput) -> Result<&mut TrackLot, TaskFault> {
 }
 
 /// The host of the modules the facade lends the lot, if it lends it.
-fn host_of(lot: &mut TrackLot) -> Option<&mut ModuleHost> {
-    lot.service
-        .bundle
-        .as_mut()?
-        .load
-        .as_mut()?
-        .downcast_mut::<ModuleHost>()
+fn host_of(bundle: &mut Option<ServiceBundle>) -> Option<&mut ModuleHost> {
+    bundle.as_mut()?.load.as_mut()?.downcast_mut::<ModuleHost>()
 }
 
 /// Node S3 of the service lot: the modules.
@@ -62,12 +57,7 @@ impl ExclusiveTask for ModuleServiceNode {
         let lot = lot_of(input)?;
         let track = lot.track();
         let TrackLot { world, service, .. } = lot;
-        let Some(host) = service
-            .bundle
-            .as_mut()
-            .and_then(|bundle| bundle.load.as_mut())
-            .and_then(|load| load.downcast_mut::<ModuleHost>())
-        else {
+        let Some(host) = host_of(&mut service.bundle) else {
             return Ok(ExclusiveOutcome::Continue);
         };
         let main = service.main.as_deref_mut();
@@ -122,7 +112,7 @@ impl ExclusiveTask for ModuleTrimNode {
         if !asked {
             return Ok(ExclusiveOutcome::Continue);
         }
-        let Some(host) = host_of(lot) else {
+        let Some(host) = host_of(&mut lot.service.bundle) else {
             return Ok(ExclusiveOutcome::Continue);
         };
         // Off the steady state: the report allocates.

@@ -454,3 +454,75 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static BRITTLE_LOG: Log = Log::new();
+static BRITTLE: Witness = Witness {
+    name: "brittle",
+    log: &BRITTLE_LOG,
+    fault: Fault::Prepare,
+    remove: remove_nothing,
+};
+static CHILD: Witness = Witness {
+    name: "child",
+    log: &BRITTLE_LOG,
+    fault: Fault::None,
+    remove: remove_nothing,
+};
+static P_BRITTLE: PresentModule = present("brittle", &[], &BRITTLE);
+static P_CHILD: PresentModule = present("child", &["brittle"], &CHILD);
+
+/// Fixed (structure): the service points the test of a failed requirement serves at most, far
+/// more than two preparations take; a host that waits for a requirement that failed never ends.
+const MOST_SERVICE_POINTS: u32 = 10_000_000;
+
+/// A module switched on whose requirement fails its preparation does not wait for it: both end
+/// off, nothing is installed.
+#[test]
+fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    BRITTLE_LOG.restart(6);
+    let mut host = ModuleHost::declare(
+        &[&P_BRITTLE, &P_CHILD],
+        super::common::DIRECTORY,
+        super::common::values(),
+        MonotonicClock::start(),
+    )?;
+    host.prepare_all(&scheduler.job_spawner(), &|_| false, &mut |_| {
+        t3dd_module::PrepareInputs::new(Arc::clone(&commands), t3dd_settings::FactSet::default())
+    })?;
+    host.attach_commands(Arc::clone(&commands));
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.board().request(
+        "child",
+        Switch {
+            on: true,
+            cascade: false,
+            dry_run: false,
+            invocation: 11,
+        },
+    )?;
+    let off = |host: &ModuleHost, name| host.state_of(name) == Some(ModuleState::Off);
+    let mut served = 0_u32;
+    while !(off(&host, "brittle") && off(&host, "child")) {
+        served += 1;
+        if served > MOST_SERVICE_POINTS {
+            return Err("the dependent waits for a requirement that failed".into());
+        }
+        host.serve(
+            &mut ctx,
+            ServeLent {
+                settings: None,
+                deadline: None,
+            },
+        );
+        std::thread::yield_now();
+    }
+    assert!(BRITTLE_LOG.of(Step::Install).is_empty());
+    scheduler.stop();
+    Ok(())
+}

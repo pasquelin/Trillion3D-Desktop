@@ -216,6 +216,7 @@ impl ModuleHost {
                             error.code.as_str()
                         );
                         self.ask(place, false, invocation);
+                        self.abandon_dependents(place);
                         self.record_change(place, RecordedState::Off, ChangeCause::Failure);
                         report.failed += 1;
                     }
@@ -423,8 +424,33 @@ impl ModuleHost {
                     error.code.as_str()
                 );
                 self.ask(place, false, 0);
+                self.abandon_dependents(place);
                 self.record_change(place, RecordedState::Off, ChangeCause::Failure);
                 Err(failed)
+            }
+        }
+    }
+
+    /// The modules that require the module at `place`, at any depth, and wait for it to start,
+    /// are asked off: a module never waits for a requirement that failed. One already running is
+    /// left to the command that stops it.
+    fn abandon_dependents(&self, place: usize) {
+        let mut stack = vec![place];
+        while let Some(at) = stack.pop() {
+            let Some(entry) = self.board.entries.get(at) else {
+                continue;
+            };
+            for &dependent in &entry.required_by {
+                let waiting = self.asked(dependent).0
+                    && !matches!(
+                        self.modules.get(dependent).map(|module| &module.phase),
+                        Some(Phase::On(_))
+                    );
+                if waiting {
+                    self.ask(dependent, false, 0);
+                    self.board.wake();
+                    stack.push(dependent);
+                }
             }
         }
     }
@@ -481,6 +507,7 @@ impl ModuleHost {
                     error.code.as_str()
                 );
                 self.ask(place, false, 0);
+                self.abandon_dependents(place);
                 self.record_change(place, RecordedState::Off, ChangeCause::Failure);
                 Err(failed)
             }
