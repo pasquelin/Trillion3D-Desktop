@@ -4862,3 +4862,144 @@ fn the_lines_queued_when_the_output_fails_are_dropped() -> Outcome {
     }
     Ok(())
 }
+
+// A call its client cancelled, then a connection that breaks before the host answers it.
+
+/// What [`HeldLaunch`] has seen: whether its call is inside, let go, how many times the server
+/// told it a call was cancelled, and the jobs it was asked to cancel.
+#[derive(Default)]
+struct LaunchSeen {
+    inside: bool,
+    let_go: bool,
+    told_cancelled: usize,
+    jobs_cancelled: usize,
+}
+
+/// A host whose one tool launches a job and answers only once the test lets it go.
+#[derive(Clone, Default)]
+struct HeldLaunch(Arc<(Mutex<LaunchSeen>, Condvar)>);
+
+impl HeldLaunch {
+    /// What it has seen, under its lock.
+    fn seen(&self) -> MutexGuard<'_, LaunchSeen> {
+        lock(&self.0.0)
+    }
+
+    /// Changes what it has seen by `change`, and tells who waits.
+    fn change(&self, change: impl FnOnce(&mut LaunchSeen)) {
+        change(&mut self.seen());
+        self.0.1.notify_all();
+    }
+
+    /// Waits until `fact` holds of what it has seen; fails, saying `what`, past [`FACT_WAIT`].
+    fn wait(&self, what: &str, fact: impl Fn(&LaunchSeen) -> bool) -> Result<(), String> {
+        let (seen, _timeout) = self
+            .0
+            .1
+            .wait_timeout_while(self.seen(), FACT_WAIT, |seen| !fact(seen))
+            .unwrap_or_else(PoisonError::into_inner);
+        if fact(&seen) {
+            Ok(())
+        } else {
+            Err(format!("{what}: not seen within {FACT_WAIT:?}"))
+        }
+    }
+}
+
+impl McpHost for HeldLaunch {
+    fn generation(&self) -> u64 {
+        1
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        catalogue_of(&["garden.water.run"])
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        if call.name == "job.cancel" {
+            self.change(|seen| seen.jobs_cancelled += 1);
+            return done(json!({}));
+        }
+        self.change(|seen| seen.inside = true);
+        let _let_go = self.wait("the call let go", |seen| seen.let_go);
+        br#"{"format": "t3dd.result.v1", "status": "pending", "job": "1v1", "result": null}"#
+            .to_vec()
+    }
+
+    fn call_cancelled(&self, _cancelled: &AtomicBool) {
+        self.change(|seen| seen.told_cancelled += 1);
+    }
+}
+
+/// On `served`, a call that launches a job, cancelled by its client, then the output broken
+/// before the host answers: the jobs the host was asked to cancel, once the server returned on
+/// its error.
+fn cancelled_then_broken(served: Served) -> Result<usize, Box<dyn std::error::Error>> {
+    let host = HeldLaunch::default();
+    let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+    let broken = Arc::new(AtomicBool::new(false));
+    let launch = call_latest(1, "garden.water.run", json!({}));
+    match served {
+        Served::PlanB => {
+            let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
+            let serving = PlanBThread::start(server, BreakingLines::to(lines, &broken));
+            serving.send(&launch)?;
+            host.wait("the call in the host", |seen| seen.inside)?;
+            serving.send(&cancel(1))?;
+            host.wait("the cancellation told", |seen| seen.told_cancelled == 1)?;
+            // The output fails on the answer of a request: the loop ends on its error, and the
+            // calls in flight are cancelled, the one the client cancelled told once more.
+            broken.store(true, Ordering::Release);
+            serving.send(&request(2, "ping", json!({})))?;
+            host.wait("the connection lost", |seen| seen.told_cancelled == 2)?;
+            host.change(|seen| seen.let_go = true);
+            let returned = serving.end()?;
+            assert!(returned.is_err(), "{returned:?}");
+        }
+        #[cfg(feature = "rmcp")]
+        Served::Rmcp => {
+            let held = host.clone();
+            on_rmcp(McpSettings::default().blocking_threads(), async move {
+                use tokio::io::AsyncWriteExt;
+                let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+                let (server_out, _from_server) = tokio::io::duplex(PIPE);
+                let output = Breaking {
+                    inner: server_out,
+                    broken: Arc::clone(&broken),
+                };
+                let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                    server,
+                    Box::new(server_in),
+                    Box::new(output),
+                ));
+                let waited = |what: &'static str, fact: fn(&LaunchSeen) -> bool| {
+                    let held = held.clone();
+                    tokio::task::spawn_blocking(move || held.wait(what, fact))
+                };
+                to_server.write_all(&line_of(&launch)).await?;
+                waited("the call in the host", |seen| seen.inside).await??;
+                to_server.write_all(&line_of(&cancel(1))).await?;
+                waited("the cancellation told", |seen| seen.told_cancelled == 1).await??;
+                broken.store(true, Ordering::Release);
+                let list = line_of(&request(2, "tools/list", json!({})));
+                let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+                assert!(returned.is_err(), "{returned:?}");
+                held.change(|seen| seen.let_go = true);
+                // The request of the call outlives its connection: it ends, and cancels the
+                // job.
+                waited("the job cancelled", |seen| seen.jobs_cancelled > 0).await??;
+                Ok(())
+            })?;
+        }
+    }
+    Ok(host.seen().jobs_cancelled)
+}
+
+#[test]
+fn a_call_cancelled_then_its_connection_broken_has_its_job_cancelled_once() -> Outcome {
+    for served in BOTH {
+        let cancelled = cancelled_then_broken(served)?;
+        assert_eq!(cancelled, 1, "{served:?}");
+    }
+    Ok(())
+}

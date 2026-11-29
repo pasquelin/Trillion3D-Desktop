@@ -862,11 +862,25 @@ pub fn serve_lines_on(
         watcher: &mut watcher,
         gone: &mut gone,
     };
-    let looped = serve_loop(server, &received, output, &places, &mut running);
+    let mut waiting = VecDeque::new();
+    let looped = serve_loop(
+        server,
+        &received,
+        output,
+        &places,
+        &mut running,
+        &mut waiting,
+    );
+    // No line is written any more: what the calls that end now answer goes nowhere.
+    let mut unwritten = Vec::new();
     // Stopped by a failure of its input or its output: the calls in flight are cancelled, so
-    // that a call the host holds gives its thread back now rather than at the end of its wait.
+    // that a call the host holds gives its thread back now rather than at the end of its wait;
+    // the calls still waiting for a place end as at a stop.
     if looped.is_err() {
         server.cancel_every_call();
+        for call in waiting.drain(..) {
+            stopped_call(server, &call, &mut unwritten);
+        }
     }
     // The group stops when its queue closes, the watcher when its reads do; then every thread
     // started, the reader, the group and the watcher, is waited for, each by the last event it
@@ -874,9 +888,19 @@ pub fn serve_lines_on(
     let started = group.started + 1 + usize::from(watcher.started());
     drop(group);
     drop(watcher);
+    let host = server.host();
     while gone < started {
         match received.recv() {
             Ok(Event::Gone) => gone += 1,
+            // A call that ends meanwhile is ended as in a turn of the loop, and leaves the table
+            // of the calls in flight; the job of a call its client cancelled is cancelled here,
+            // the group being gone.
+            Ok(Event::Called(call, answered)) => {
+                if let Some(job) = ended(server, &call, answered, &mut unwritten) {
+                    cancel_job(host.as_ref(), &job);
+                }
+                unwritten.clear();
+            }
             Ok(_) => {}
             // Each thread holds a sender until it is gone: none is left.
             Err(_) => break,
@@ -904,8 +928,8 @@ fn serve_loop(
     output: &mut dyn Write,
     places: &Arc<Places>,
     threads: &mut Threads<'_, '_>,
+    waiting: &mut VecDeque<Box<PreparedCall>>,
 ) -> io::Result<()> {
-    let mut waiting = VecDeque::new();
     let mut lines = Vec::new();
     let mut notices = Vec::new();
     let mut ended_input = false;
@@ -951,7 +975,7 @@ fn serve_loop(
             Event::Gone => *threads.gone += 1,
         }
         if stopped.is_none() && refused.is_none() {
-            refused = dispatch(server, places, &mut waiting, threads.group).err();
+            refused = dispatch(server, places, waiting, threads.group).err();
         }
         if let Some(Refused { error, task }) = refused {
             // No call more is taken: the call that needed the thread, and those waiting for a
