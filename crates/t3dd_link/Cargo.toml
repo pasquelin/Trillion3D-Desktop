@@ -1,0 +1,54 @@
+[package]
+name = "t3dd_link"
+description = "External entry point of a host: the module through which a tool drives it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 5
+design = "docs/design/commandes.md"
+# A module, not the foundation (docs/design/commandes.md §3.2, DEC-101, DEC-113): taken by
+# default with the mark `test`, removed from a game shipped as « production ».
+kind = "module"
+# t3dd_command is public: the scopes of a connection are its `Grants`, a connection calls its
+# `Registry`. t3dd_settings and t3dd_reflect are public: `LinkSettings` is a reflected set of
+# settings.
+public-deps = ["t3dd_command", "t3dd_settings", "t3dd_reflect"]
+
+# The module "link" (docs/design/commandes.md §3.2, §9.1, §14): it owns the domain `link`;
+# switching it on or off asks the scope `admin`; a new project takes it, marked `test`: on
+# when a host of development starts, off in a game shipped as « test ».
+[package.metadata.t3dd.module]
+name = "link"
+hosts = ["game", "editor", "server"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "off" }
+default-only-in = "test"
+switch-scope = "admin"
+
+# The form B of the entry point (docs/design/commandes.md §3.1.1, §10): one thread and its
+# loop of `mio`, the peer read through `nix` on the systems of Unix, the token drawn by
+# `getrandom`; the wire `t3dd.link.v1` read and written with `serde_json`. The settings
+# `link.*` are declared here, by the derivation of `t3dd_settings`, without the files of the
+# author, which the host that inscribes the set chooses.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings", default-features = false }
+getrandom = { workspace = true }
+mio = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
+
+[lints]
+workspace = true

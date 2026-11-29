@@ -1,0 +1,557 @@
+//! The tests of the endpoint, over a real registry in the process: each serves on a thread of
+//! its own, in a folder of its own under the temporary folder of the system, and leaves
+//! nothing behind (the endpoint removes its files, the folder goes with the test).
+
+use std::error::Error;
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use t3dd_base::{HostKind, HostProfile, SessionSeed};
+use t3dd_command::{
+    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+};
+
+use crate::private::Scratch;
+use crate::wire::{self, CallHeader, Hello, ToClient, WIRE};
+use crate::{
+    AnnouncedTransport, ClientCall, ClientIdentity, Endpoint, EndpointHandle, HostAnnouncement,
+    HostDescription, LinkClient, LinkError, LinkSettings, SessionToken,
+};
+
+mod wire_fuzz;
+
+type Outcome = Result<(), Box<dyn Error>>;
+
+/// A read that never waits for ever: a test that fails fails, it does not hang. Not a measure:
+/// every test waits for a fact, this bounds a fact that never comes.
+const READ_GUARD: Duration = Duration::from_secs(30);
+
+/// The number of the next folder of a test.
+static FOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// The facts of the host of the tests.
+fn host() -> HostFacts {
+    HostFacts {
+        kind: HostKind::Game,
+        profile: HostProfile::Development,
+        output: ShippedOutput::Development,
+        capabilities: Capabilities::NONE,
+        caller_may_wait: true,
+        session_seed: SessionSeed(0x4),
+        steps_per_second: 120,
+        project_fingerprint: 0x0c4,
+    }
+}
+
+/// A registry of the foundation alone, its waker of the endpoint to install.
+fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(&[], &settings, host());
+    builder.add_set(&t3dd_command::CORE_SET)?;
+    Ok(Arc::new(builder.freeze()?))
+}
+
+/// An endpoint serving on a thread of its own; stopped, waited for and its folder removed
+/// when it goes.
+struct Served {
+    handle: EndpointHandle,
+    thread: Option<JoinHandle<Result<(), LinkError>>>,
+    announcement: HostAnnouncement,
+    token: SessionToken,
+    // Declared last: the folder goes once the endpoint stopped.
+    _scratch: Scratch,
+}
+
+impl Served {
+    /// Stops the endpoint and gives what its loop gave back.
+    fn stop(&mut self) -> Result<(), Box<dyn Error>> {
+        self.handle.stop();
+        match self.thread.take() {
+            Some(thread) => thread
+                .join()
+                .map_err(|_| "the loop panicked")?
+                .map_err(Into::into),
+            None => Ok(()),
+        }
+    }
+
+    /// A client greeted as `identity`, its reads bounded.
+    fn client_as(&self, identity: &ClientIdentity) -> Result<LinkClient, LinkError> {
+        let client = LinkClient::attach_as(&self.announcement, &self.token, identity)?;
+        client.set_read_timeout(Some(READ_GUARD))?;
+        Ok(client)
+    }
+
+    /// A client, nameless.
+    fn client(&self) -> Result<LinkClient, LinkError> {
+        self.client_as(&ClientIdentity::default())
+    }
+
+    /// A raw socket to the host, its reads bounded.
+    fn raw(&self) -> Result<std::os::unix::net::UnixStream, Box<dyn Error>> {
+        let AnnouncedTransport::Unix(path) = &self.announcement.transport else {
+            return Err("the host of the tests listens on a socket of the Unix domain".into());
+        };
+        let stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(READ_GUARD))?;
+        Ok(stream)
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _stopped = self.stop();
+    }
+}
+
+/// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
+/// had its say on the endpoint opened.
+fn serve_with(
+    registry: Arc<Registry>,
+    mut settings: LinkSettings,
+    adjust: impl FnOnce(&mut Endpoint),
+) -> Result<Served, Box<dyn Error>> {
+    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
+    settings.socket_dir = scratch
+        .0
+        .join(crate::ENGINE_SUBDIR)
+        .to_str()
+        .ok_or("the temporary folder is not text")?
+        .to_owned();
+    let description = HostDescription {
+        kind: "game".to_owned(),
+        project: "demo".to_owned(),
+    };
+    let mut endpoint = Endpoint::open_in(
+        Arc::clone(&registry),
+        &settings,
+        &description,
+        1,
+        &scratch.0,
+    )?;
+    adjust(&mut endpoint);
+    let handle = endpoint.handle();
+    if !registry.set_waker(handle.outbound_waker()) {
+        return Err("the registry of the test woke another endpoint".into());
+    }
+    let announcement = endpoint.announcement().clone();
+    let token = announcement.read_token()?;
+    let thread = std::thread::Builder::new()
+        .name("t3dd-link-test".to_owned())
+        .spawn(move || endpoint.serve())?;
+    Ok(Served {
+        handle,
+        thread: Some(thread),
+        announcement,
+        token,
+        _scratch: scratch,
+    })
+}
+
+/// Serves a registry of the foundation with `settings`.
+fn serve(settings: LinkSettings) -> Result<Served, Box<dyn Error>> {
+    serve_with(registry()?, settings, |_| {})
+}
+
+/// The text of an envelope.
+fn text(envelope: &[u8]) -> Result<&str, Box<dyn Error>> {
+    Ok(std::str::from_utf8(envelope)?)
+}
+
+/// Writes one message to a raw socket.
+fn send_raw(stream: &mut impl std::io::Write, message: &[u8]) -> std::io::Result<()> {
+    stream.write_all(message)
+}
+
+/// Reads one message from a raw socket, its prefix removed.
+fn read_raw(stream: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    let mut prefix = [0_u8; wire::LENGTH_PREFIX_BYTES];
+    stream.read_exact(&mut prefix)?;
+    let mut message = vec![0_u8; u32::from_be_bytes(prefix) as usize];
+    stream.read_exact(&mut message)?;
+    Ok(message)
+}
+
+/// A greeting with `token`.
+fn hello(token: &SessionToken) -> Vec<u8> {
+    let mut out = Vec::new();
+    let greeting = Hello {
+        wire: WIRE.to_owned(),
+        token: token.to_text(),
+        client: "test".to_owned(),
+        terminal: false,
+        resume: None,
+    };
+    assert!(wire::write_hello(&mut out, &greeting, u64::MAX));
+    out
+}
+
+#[test]
+fn a_greeted_client_calls_and_its_files_are_private_then_removed() -> Outcome {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut served = serve(LinkSettings::default())?;
+    let AnnouncedTransport::Unix(socket) = served.announcement.transport.clone() else {
+        return Err("a socket of the Unix domain by default".into());
+    };
+    let dir = socket
+        .parent()
+        .ok_or("the socket is in a folder")?
+        .to_path_buf();
+    let mode = |path: &PathBuf| -> std::io::Result<u32> {
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+    };
+    assert_eq!(mode(&dir)?, 0o700);
+    let announcement_file = dir.join(format!("h{}.json", std::process::id()));
+    for file in [&socket, &served.announcement.token_file, &announcement_file] {
+        assert_eq!(mode(file)?, 0o600, "{}", file.display());
+    }
+    // The announcement read from its file is the one written, and holds no token.
+    let read = HostAnnouncement::read(&announcement_file)?;
+    assert_eq!(read, served.announcement);
+    assert!(!std::fs::read_to_string(&announcement_file)?.contains(&served.token.to_text()));
+    let mut client = served.client()?;
+    let envelope = client.call(&ClientCall::new("session.info", "{}"))?;
+    assert!(
+        text(&envelope)?.contains("\"status\":\"done\""),
+        "{}",
+        text(&envelope)?
+    );
+    assert_eq!(served.handle.status().open, 1);
+    drop(client);
+    served.stop()?;
+    for file in [&socket, &served.announcement.token_file, &announcement_file] {
+        assert!(!file.exists(), "{} left behind", file.display());
+    }
+    Ok(())
+}
+
+#[test]
+fn link_rejects_bad_token() -> Outcome {
+    let served = serve(LinkSettings::default())?;
+    let wrong = SessionToken::draw()?;
+    let refused = LinkClient::attach(&served.announcement, &wrong);
+    match &refused {
+        Err(LinkError::Refused { code, message }) => {
+            assert_eq!(code, "command.permission_denied");
+            assert!(
+                !message.contains(&wrong.to_text()) && !message.contains(&served.token.to_text())
+            );
+        }
+        other => return Err(format!("{other:?}").into()),
+    }
+    assert!(!format!("{refused:?}").contains(&served.token.to_text()));
+    assert_eq!(served.handle.status().tokens_refused, 1);
+    // Another wire is refused too, and the right token still opens.
+    let mut raw = served.raw()?;
+    let mut other = Vec::new();
+    let greeting = Hello {
+        wire: "t3dd.link.v0".to_owned(),
+        token: served.token.to_text(),
+        client: String::new(),
+        terminal: false,
+        resume: None,
+    };
+    assert!(wire::write_hello(&mut other, &greeting, u64::MAX));
+    send_raw(&mut raw, &other)?;
+    let answer = read_raw(&mut raw)?;
+    assert!(matches!(
+        wire::read_to_client(&answer)?,
+        ToClient::Refused { code, .. } if code == "command.invalid_arguments"
+    ));
+    served
+        .client()?
+        .call(&ClientCall::new("command.status", "{}"))?;
+    Ok(())
+}
+
+#[test]
+fn link_rejects_foreign_peer() -> Outcome {
+    let ours = crate::system::our_user();
+    let served = serve_with(registry()?, LinkSettings::default(), |endpoint| {
+        endpoint.expect_peer(Some(ours.wrapping_add(1)));
+    })?;
+    // Closed before any exchange: not a byte comes back, not even a refusal.
+    let mut raw = served.raw()?;
+    let mut got = Vec::new();
+    raw.read_to_end(&mut got)?;
+    assert!(got.is_empty());
+    assert!(matches!(served.client(), Err(LinkError::Interrupted)));
+    assert_eq!(served.handle.status().peers_refused, 2);
+    assert_eq!(served.handle.status().accepted, 0);
+    Ok(())
+}
+
+#[test]
+fn retry_with_same_key_does_not_reapply() -> Outcome {
+    let served = serve(LinkSettings::default())?;
+    let mut client = served.client()?;
+    let keyed = ClientCall {
+        request_key: Some("k-1"),
+        ..ClientCall::new("command.status", "{}")
+    };
+    let first = client.call(&keyed)?;
+    let again = client.call(&keyed)?;
+    // The result kept: the same call, its invocation included, not a second one.
+    assert_eq!(first, again);
+    let unkeyed = client.call(&ClientCall::new("command.status", "{}"))?;
+    assert_ne!(unkeyed, first);
+    // The link cut, a new connection takes its source back, and its keys with it.
+    let source = client.source();
+    drop(client);
+    let identity = ClientIdentity {
+        resume: Some(source),
+        ..ClientIdentity::default()
+    };
+    let mut back = served.client_as(&identity)?;
+    assert!(back.resumed() && back.source() == source);
+    assert_eq!(back.call(&keyed)?, first);
+    // A source nobody held is a new one.
+    let identity = ClientIdentity {
+        resume: Some(source + 100),
+        ..ClientIdentity::default()
+    };
+    let fresh = served.client_as(&identity)?;
+    assert!(!fresh.resumed() && fresh.source() != source);
+    Ok(())
+}
+
+#[test]
+fn connections_past_the_bound_are_busy() -> Outcome {
+    let settings = LinkSettings {
+        max_connections: 1,
+        ..LinkSettings::default()
+    };
+    let served = serve(settings)?;
+    let mut first = served.client()?;
+    match served.client() {
+        Err(LinkError::Refused { code, .. }) => assert_eq!(code, "command.busy"),
+        other => return Err(format!("{other:?}").into()),
+    }
+    assert_eq!(served.handle.status().busy_refused, 1);
+    first.call(&ClientCall::new("command.status", "{}"))?;
+    // Its place given back, the next connection is taken.
+    drop(first);
+    let mut next = loop {
+        match served.client() {
+            Ok(client) => break client,
+            Err(LinkError::Refused { .. }) => std::thread::yield_now(),
+            Err(other) => return Err(other.into()),
+        }
+    };
+    next.call(&ClientCall::new("command.status", "{}"))?;
+    Ok(())
+}
+
+#[test]
+fn a_long_wait_holds_no_call_behind_it() -> Outcome {
+    let served = serve(LinkSettings::default())?;
+    let mut client = served.client()?;
+    let waiting = client.send(&ClientCall::new(
+        "event.read",
+        r#"{"topics":["job.finished"],"wait_ms":20}"#,
+    ))?;
+    let quick = client.send(&ClientCall::new("command.status", "{}"))?;
+    let first = client.receive()?;
+    assert_eq!(first.id, Some(quick));
+    let second = client.receive()?;
+    assert_eq!(second.id, Some(waiting));
+    let envelope = second.outcome?;
+    assert!(
+        text(&envelope)?.contains("\"status\":\"done\""),
+        "{}",
+        text(&envelope)?
+    );
+    Ok(())
+}
+
+#[test]
+fn a_client_that_reads_nothing_is_cut() -> Outcome {
+    let settings = LinkSettings {
+        write_timeout_ms: 10,
+        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
+        ..LinkSettings::default()
+    };
+    let served = serve(settings)?;
+    let mut client = served.client()?;
+    // Answers far larger than the buffers, never read.
+    for _ in 0..8 {
+        client.send(&ClientCall::new(
+            "command.get_catalog",
+            r#"{"format":"full"}"#,
+        ))?;
+    }
+    // The fact: the host cut the connection. Asleep a millisecond between two looks; a cut
+    // that never comes fails the test instead of holding it.
+    let give_up = std::time::Instant::now() + READ_GUARD;
+    while served.handle.status().cut_slow == 0 {
+        if std::time::Instant::now() > give_up {
+            return Err("the host never cut a client that reads nothing".into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(served.handle.status().open, 0);
+    // The client reads what was written, then the end.
+    let mut ended = false;
+    for _ in 0..8 {
+        match client.receive() {
+            Ok(_) => {}
+            Err(LinkError::Interrupted) => {
+                ended = true;
+                break;
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+    assert!(ended);
+    Ok(())
+}
+
+#[test]
+fn malformed_messages_are_refused_and_the_host_goes_on() -> Outcome {
+    let served = serve(LinkSettings::default())?;
+    let mut raw = served.raw()?;
+    // A call before any greeting: refused, and the connection ends.
+    let mut call = Vec::new();
+    let header = CallHeader {
+        id: 3,
+        name: "command.status".to_owned(),
+        track: None,
+        dry_run: false,
+        wait_ms: 0,
+        request_key: None,
+    };
+    assert!(wire::write_call(&mut call, &header, "{}", u64::MAX));
+    send_raw(&mut raw, &call)?;
+    let answer = read_raw(&mut raw)?;
+    assert!(matches!(
+        wire::read_to_client(&answer)?,
+        ToClient::Refused { id: Some(3), code, .. } if code == "command.invalid_arguments"
+    ));
+    let mut rest = Vec::new();
+    raw.read_to_end(&mut rest)?;
+    assert!(rest.is_empty());
+    // Greeted, each malformed message is refused by its code, and the connection goes on.
+    let mut raw = served.raw()?;
+    send_raw(&mut raw, &hello(&served.token))?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Welcome { .. }
+    ));
+    let mut bad = Vec::new();
+    for body in [
+        &b"not json"[..],
+        b"[1,2]",
+        br#"{"kind":"dance"}"#,
+        br#"{"kind":"call","name":"x"}"#,
+    ] {
+        wire::prefix(&mut bad, u32::try_from(body.len())?);
+        bad.extend_from_slice(body);
+    }
+    let mut not_text = br#"{"kind":"call","id":9,"name":"command.status"}"#.to_vec();
+    not_text.extend_from_slice(b"\n\xff\xfe");
+    wire::prefix(&mut bad, u32::try_from(not_text.len())?);
+    bad.extend_from_slice(&not_text);
+    send_raw(&mut raw, &bad)?;
+    for _ in 0..5 {
+        assert!(matches!(
+            wire::read_to_client(&read_raw(&mut raw)?)?,
+            ToClient::Refused { code, .. } if code == "command.invalid_arguments"
+        ));
+    }
+    send_raw(&mut raw, &call)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Answer { id: 3, .. }
+    ));
+    // A message longer than the bound: refused before it is read, and the connection ends.
+    let mut long = Vec::new();
+    wire::prefix(&mut long, u32::MAX);
+    send_raw(&mut raw, &long)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Refused { code, .. } if code == "command.limit_exceeded"
+    ));
+    let mut rest = Vec::new();
+    raw.read_to_end(&mut rest)?;
+    assert!(rest.is_empty());
+    // Six messages that could not be read; the call before the greeting was read, and refused.
+    assert_eq!(served.handle.status().malformed, 6);
+    // The host still serves.
+    served
+        .client()?
+        .call(&ClientCall::new("command.status", "{}"))?;
+    Ok(())
+}
+
+#[test]
+fn the_scopes_of_a_connection_follow_the_settings() {
+    use t3dd_command::Effect;
+
+    let settings = LinkSettings::default();
+    let agent = settings.grants_of(false);
+    assert!(agent.grants(Effect::Edit) && agent.confirms(Effect::Destroy));
+    assert!(!agent.admin() && !agent.approve());
+    let terminal = settings.grants_of(true);
+    assert!(terminal.admin() && terminal.approve() && terminal.confirms(Effect::External));
+    // `approve` never comes with a connection out of a terminal: its list cannot name it.
+    let all = LinkSettings {
+        grants: t3dd_settings::SettingList::of(&[
+            crate::LinkScope::Admin,
+            crate::LinkScope::Destroy,
+        ]),
+        ..LinkSettings::default()
+    };
+    let agent = all.grants_of(false);
+    assert!(agent.admin() && agent.grants(Effect::Destroy) && !agent.approve());
+}
+
+#[test]
+fn a_size_of_buffer_below_the_least_is_refused() {
+    let refused = |bytes| {
+        let settings = LinkSettings {
+            socket_buffer_bytes: bytes,
+            ..LinkSettings::default()
+        };
+        crate::settings::buffers_valid(&settings).is_err()
+    };
+    assert!(!refused(0));
+    assert!(refused(1));
+    assert!(refused(crate::SOCKET_BUFFER_LEAST - 1));
+    assert!(!refused(crate::SOCKET_BUFFER_LEAST));
+}
+
+#[test]
+fn a_client_that_ends_its_input_still_gets_its_answers() -> Outcome {
+    let served = serve(LinkSettings::default())?;
+    let mut raw = served.raw()?;
+    let mut messages = hello(&served.token);
+    let header = CallHeader {
+        id: 5,
+        name: "command.status".to_owned(),
+        track: None,
+        dry_run: false,
+        wait_ms: 0,
+        request_key: None,
+    };
+    assert!(wire::write_call(&mut messages, &header, "{}", u64::MAX));
+    send_raw(&mut raw, &messages)?;
+    raw.shutdown(std::net::Shutdown::Write)?;
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Welcome { .. }
+    ));
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Answer { id: 5, .. }
+    ));
+    // Answered, the connection ends.
+    let mut rest = Vec::new();
+    raw.read_to_end(&mut rest)?;
+    assert!(rest.is_empty());
+    Ok(())
+}

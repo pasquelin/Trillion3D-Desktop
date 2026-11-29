@@ -1,0 +1,46 @@
+//! The external entry point of a host: how another process of the machine — a terminal, an
+//! agent through the tool `t3dd`, the editor — sends commands to the engine running.
+//!
+//! Work package P1, lot `commandes-L3`. Design: `docs/design/commandes.md` (§3.1, §3.1.1,
+//! §3.9, §4, §5, §9.4, §12).
+//!
+//! - **The endpoint** ([`Endpoint`]), in the form B: one thread and its loop of `mio` serve
+//!   every connection; a socket of the Unix domain in the private folder of the user, the
+//!   loopback of TCP in fallback (`link.local_transport`); the peer checked before any
+//!   exchange, the token of the session always asked; the announcement that tells a tool how
+//!   to reach the host. At rest the thread sleeps in the wait of the system: a host nobody
+//!   talks to pays nothing per image. The frame wakes it by one call to the system
+//!   ([`EndpointHandle::outbound_waker`]) when envelopes wait.
+//! - **The wire** `t3dd.link.v1` ([`wire`]): a prefix of length, a header of JSON, a body.
+//! - **The client** ([`LinkClient`]): blocking, for the tool and the tests.
+//! - **The settings** `link.*` ([`LinkSettings`]).
+//!
+//! Nothing here makes a thread: the module runs [`Endpoint::serve`] on the dedicated thread it
+//! asks of the scheduler, and nothing is open while the module is off. No `unsafe` here: the
+//! system is reached through `mio` and `nix`, safe interfaces.
+
+mod announce;
+mod client;
+mod endpoint;
+mod error;
+mod private;
+mod settings;
+mod system;
+mod token;
+pub mod wire;
+
+#[cfg(all(test, unix))]
+mod tests;
+
+pub use announce::{AnnouncedTransport, HostAnnouncement};
+pub use client::{ClientAnswer, ClientCall, ClientIdentity, LinkClient};
+pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
+pub use error::{LinkError, codes};
+pub use settings::{
+    ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport, PATH_BYTES_MOST,
+    SOCKET_BUFFER_LEAST, TerminalScope,
+};
+pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
+
+/// Fixed (format): the channel of the journal of the module `link`.
+pub const CHANNEL: &str = "link";
