@@ -656,8 +656,9 @@ impl Host {
     /// (§3.20). The scale is the boundary's to set on both paths: AppKit keeps it only for a
     /// layer its view backs, not for the layer a view hosts, and UIKit never for a sublayer; it
     /// follows the window to a screen of another density, whose new size in pixels comes through
-    /// `resize_layer`. AppKit: refused, nothing changed, once the view received is gone
-    /// (`gpu.surface.window_unavailable`, its weak reference no longer loads).
+    /// `resize_layer`. Refused, nothing changed, once the view received is gone
+    /// (`gpu.surface.window_unavailable`): under AppKit its weak reference no longer loads, under
+    /// UIKit the layer has no parent layer any more.
     fn fit(&self, layer: &CAMetalLayer, width: u32) -> Result<(), BridgeError> {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -678,9 +679,7 @@ impl Host {
             }
             #[cfg(not(target_os = "macos"))]
             Self::Sublayer(_) => {
-                let Some(parent) = layer.superlayer() else {
-                    return Ok(());
-                };
+                let parent = layer.superlayer().ok_or(BridgeError::WindowUnavailable)?;
                 let bounds = parent.bounds();
                 layer.setFrame(bounds);
                 bounds
