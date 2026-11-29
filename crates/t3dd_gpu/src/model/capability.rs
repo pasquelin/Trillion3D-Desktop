@@ -187,7 +187,7 @@ impl GpuCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::{KeyedSetting, choice_value};
+    use t3dd_settings::KeyedSetting;
 
     use super::*;
     use crate::model::handles::AdapterId;
@@ -195,7 +195,7 @@ mod tests {
     use crate::reference::{ALL_LINKS, simulated_adapter, simulated_profile};
     use crate::settings::base::{
         GpuPathSettings, GpuQueueSettings, OnOffChoice, PathForceChoice, PathSettingValues,
-        QueueChoice, path_force_keys,
+        QueueChoice, force_key,
     };
 
     /// An adapter of `column` carrying `links`, of the generation `api`.
@@ -510,24 +510,6 @@ mod tests {
         DeviceOptions {
             paths,
             ..DeviceOptions::default()
-        }
-    }
-
-    /// Writes `value` for the key of `technique` in `force`.
-    fn force_key(
-        force: &mut KeyedSetting<PathForceChoice>,
-        technique: Technique,
-        value: PathForceChoice,
-    ) {
-        let key = path_force_keys().position(|key| key == technique);
-        let rank = PathForceChoice::ALL
-            .iter()
-            .position(|&choice| choice == value);
-        let (Some(key), Some(rank)) = (key, rank) else {
-            panic!("{technique:?} is a key and {value:?} a value");
-        };
-        if let Err(error) = force.write(key, &choice_value(rank)) {
-            panic!("a choice is written: {error:?}");
         }
     }
 

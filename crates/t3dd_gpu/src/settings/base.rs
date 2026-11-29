@@ -140,16 +140,6 @@ pub enum PathForceChoice {
 }
 
 impl PathForceChoice {
-    /// Fixed (structure): every value, in the order of its ranks.
-    pub const ALL: [Self; 6] = [
-        Self::Auto,
-        Self::Native,
-        Self::Off,
-        Self::Placed,
-        Self::CommandBuffer,
-        Self::CpuCopy,
-    ];
-
     /// The text form: the name the reflection publishes for the value, the one a row of the
     /// table of paths names its forces by.
     pub fn as_str(self) -> &'static str {
