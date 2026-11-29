@@ -179,7 +179,11 @@ pub(crate) struct WorldCells {
     /// The versions of the step open, or of the boundary out of a step: what a run of a share
     /// is checked against.
     pub(crate) run_versions: RunVersions,
+    /// The shares of the nodes of a graph: while one lives, a graph is bound to the world.
     shares: AtomicU32,
+    /// The shares taken for the upkeep of the storage alone (`StorageBinding::upkeep_share`):
+    /// they hold the storage, never a graph bound to the world (docs/design/ecs.md §3.9).
+    upkeep_shares: AtomicU32,
     pub(crate) bindings: AtomicU32,
     /// The lanes of the deferred writers, the steps the plan leaves each store, the sinks of
     /// the removed rows (lot L5).
@@ -200,6 +204,14 @@ pub(crate) struct WorldCells {
 }
 
 impl WorldCells {
+    /// The shares of the storage alive: those of the nodes of a graph and those of upkeep,
+    /// every holder of the storage but the world and the binding.
+    fn shares_alive(&self) -> u32 {
+        self.shares
+            .load(Ordering::Acquire)
+            .saturating_add(self.upkeep_shares.load(Ordering::Acquire))
+    }
+
     /// The table of the entities, exclusive.
     pub(crate) fn entities_mut(&self) -> Result<AtomicRefMut<'_, EntityTable>, EcsError> {
         self.entities.exclusive()
@@ -540,6 +552,7 @@ impl World {
             log_unwritten_until: AtomicU64::new(0),
             run_versions: RunVersions::new(),
             shares: AtomicU32::new(0),
+            upkeep_shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
             deferred: DeferredCells::new(references),
             resources: ResourceCells::new(types.resources()),
@@ -1715,8 +1728,9 @@ impl World {
         self.rules.world_batch_bytes_per_step = self.given.world_batch_bytes_per_step;
     }
 
-    /// Whether a graph is bound to the world: a node holds a share of its storage, or a
-    /// binding lives.
+    /// Whether a graph is bound to the world: a node of a graph holds a share of its storage,
+    /// or a binding lives. A share of upkeep alone binds no graph: emptying a store reads and
+    /// writes no value of a component, the mode of authority does not concern it.
     pub(crate) fn graph_bound(&self) -> bool {
         self.cells.shares.load(Ordering::Acquire) > 0
             || self.cells.bindings.load(Ordering::Acquire) > 0
@@ -1757,7 +1771,7 @@ impl World {
                 .identities_refused
                 .saturating_add(self.apply.counters.identities_refused)
                 .saturating_add(self.batch_counters.identities_refused),
-            storage_shares: cells.shares.load(Ordering::Relaxed),
+            storage_shares: cells.shares_alive(),
             storage_binding_open: cells.bindings.load(Ordering::Relaxed).min(1),
             trim_kept_bytes: self.trim_kept_bytes,
             keyed_values,
@@ -3209,7 +3223,7 @@ impl World {
             return Err(EcsError::BindingOpen);
         }
         let refused = |reason| EcsError::RekeyRefused { ty: None, reason };
-        let shares = self.cells.shares.load(Ordering::Acquire);
+        let shares = self.cells.shares_alive();
         if shares > 0 || Arc::get_mut(&mut self.cells).is_none() {
             // Every holder of the storage but the world is a share: the count says them.
             let held = Arc::strong_count(&self.cells).saturating_sub(1);
@@ -3461,11 +3475,25 @@ impl StorageBinding {
         }
     }
 
-    /// A share of the storage, for one node that reaches it.
+    /// A share of the storage, for one node of a graph that reaches it: while it lives, a graph
+    /// is bound to the world.
     pub fn share(&mut self) -> StorageShare {
         self.cells.shares.fetch_add(1, Ordering::Relaxed);
         StorageShare {
             cells: Arc::clone(&self.cells),
+            upkeep: false,
+        }
+    }
+
+    /// A share of the storage for its upkeep alone: a node that empties a store, which reads
+    /// and writes no value of a component. It holds the storage as any share (`World::rekey`
+    /// refuses while it lives), but binds no graph: the mode of authority of the world stays
+    /// free to change (`World::set_authority_check`).
+    pub fn upkeep_share(&mut self) -> StorageShare {
+        self.cells.upkeep_shares.fetch_add(1, Ordering::Relaxed);
+        StorageShare {
+            cells: Arc::clone(&self.cells),
+            upkeep: true,
         }
     }
 }
@@ -3493,6 +3521,9 @@ impl core::fmt::Debug for StorageBinding {
 /// ```
 pub struct StorageShare {
     pub(crate) cells: Arc<WorldCells>,
+    /// Whether the share was taken for the upkeep of the storage alone: the count it is given
+    /// back to at its end.
+    upkeep: bool,
 }
 
 impl StorageShare {
@@ -3566,7 +3597,12 @@ impl LayoutsRead<'_> {
 
 impl Drop for StorageShare {
     fn drop(&mut self) {
-        self.cells.shares.fetch_sub(1, Ordering::Relaxed);
+        let count = if self.upkeep {
+            &self.cells.upkeep_shares
+        } else {
+            &self.cells.shares
+        };
+        count.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
