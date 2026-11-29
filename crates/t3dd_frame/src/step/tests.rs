@@ -510,29 +510,60 @@ fn unlimited_boundary(
     )
 }
 
-#[test]
-fn boundary_steps_allocate_nothing() -> Outcome {
+/// The budget and the bounds of the tally, the budget spent as soon as a boundary begins: a
+/// call after the first waits for the next boundary, and every read waits in the table, whatever
+/// the hour.
+fn spent_boundary(
+    world: &World,
+    rate: Rate,
+) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits) {
+    let (budget, limits) = (tally::TALLY_READER.read)(world, rate);
+    (tally::spent(budget), limits)
+}
+
+/// The steps ahead of the first step of a lot a game action of the tests is dated for: played
+/// within the lot.
+const ACTION_LEAD: u64 = 1;
+
+/// A call of the tests of the boundary: the command, its arguments, and for a game action the
+/// steps ahead of the first step of the lot it is dated for.
+type TallyCall = (&'static str, &'static str, Option<u64>);
+
+/// Plays lots of the systems of the tally that send, in a world of the tally with player 0,
+/// their boundary read by `read`, counted as `counted_lots` does: the table opened before the
+/// first lot; `calls` made before each lot, their envelopes made at the gate, off the count; the
+/// answers taken back after it, `answered` of them. No hook of the boundary: a game action
+/// played calls none. The lot comes back.
+fn tally_lots(
+    read: fn(&World, Rate) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits),
+    calls: &[TallyCall],
+    answered: &dyn Fn(u32) -> bool,
+) -> Outcome<Box<dyn RunInput>> {
     let registry = Arc::new(tally::tally_commands());
     let reader = crate::step::BoundarySettingsReader {
-        read: unlimited_boundary,
+        read,
         ..tally::TALLY_READER
     };
     let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
     let systems = core_systems([&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS]);
+    let mut world = tally_world()?;
+    let (_, limits) = (tally::TALLY_READER.read)(&world, Rate::whole(120));
+    let mut players = t3dd_command::PlayerTable::new(&limits).map_err(|error| error.0)?;
+    players.add(true).ok_or("player 0")?;
+    world.insert_resource(players)?;
     let source = core::cell::RefCell::new(CallSource::interface(9));
-    // The table opened before the first lot; a call of a surface and a read before each lot,
-    // their envelopes made at the gate, off the count, and taken back after it.
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
         if round == 0 {
             let (track, rate) = (lot.track(), lot.plan.anchor.rate);
             lot.boundary.open(track, &mut lot.world, rate)?;
         }
-        for (name, args) in [
-            ("tally.digit.add", r#"{"digit": 3}"#),
-            ("tally.total.get", "{}"),
-        ] {
+        assert!(lot.boundary.hook.is_none());
+        for &(name, args, lead) in calls {
+            let at =
+                lead.map(|lead| t3dd_command::DateTarget::Tick(TickIndex(lot.plan.first.0 + lead)));
             let request = CallRequest {
                 track: Some(lot.track()),
+                at,
                 ..CallRequest::json(name, args)
             };
             if !matches!(
@@ -544,18 +575,48 @@ fn boundary_steps_allocate_nothing() -> Outcome {
         }
         Ok(())
     };
-    let mut after = |_: &mut TrackLot, _: u32| -> Outcome {
-        let mut answered = 0;
+    let mut after = |_: &mut TrackLot, round: u32| -> Outcome {
+        let mut count = 0;
         while registry.take_outbound().is_some() {
-            answered += 1;
+            count += 1;
         }
-        assert_eq!(answered, 2, "the call and the read answered");
+        assert!(answered(count), "{count} answered, round {round}");
         Ok(())
     };
-    let mut input = counted_lots(tally_world()?, template, &systems, &mut before, &mut after)?;
+    counted_lots(world, template, &systems, &mut before, &mut after)
+}
+
+#[test]
+fn boundary_steps_allocate_nothing() -> Outcome {
+    // A call of a surface, a read, and a game action dated for a step of the lot.
+    let calls: [TallyCall; 3] = [
+        ("tally.digit.add", r#"{"digit": 3}"#, None),
+        ("tally.total.get", "{}", None),
+        ("tally.action.run", r#"{"digit": 7}"#, Some(ACTION_LEAD)),
+    ];
+    let mut input = tally_lots(unlimited_boundary, &calls, &|count| count == 3)?;
     let lot = lot_in(&mut *input)?;
     // Each step played the two digits the system sent at the step before.
     assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
+    Ok(())
+}
+
+#[test]
+fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
+    // Two calls of a surface and a read: the budget spent, the second call waits for the next
+    // boundary, and the read is left in the table.
+    let calls: [TallyCall; 3] = [
+        ("tally.digit.add", r#"{"digit": 3}"#, None),
+        ("tally.digit.add", r#"{"digit": 4}"#, None),
+        ("tally.total.get", "{}", None),
+    ];
+    let mut input = tally_lots(spent_boundary, &calls, &|count| count == 2)?;
+    let lot = lot_in(&mut *input)?;
+    let left = lot
+        .world
+        .resource::<t3dd_command::BoundaryReads>()?
+        .pending_len();
+    assert!(left > 0, "the reads left by the budget");
     Ok(())
 }
 

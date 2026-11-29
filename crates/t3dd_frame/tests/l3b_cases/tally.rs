@@ -255,6 +255,20 @@ fn read_field(
     value
 }
 
+/// The budget the tests set to have a boundary whose budget is spent as soon as it begins.
+pub const SPENT_PERMILLE: u32 = 1;
+
+/// `budget`, spent as soon as its boundary begins: `SPENT_PERMILLE` of a step of one nanosecond
+/// is nothing, the deadline of the reads is the instant the boundary began, and a call after the
+/// first waits for the next boundary, whatever the hour.
+pub fn spent(budget: BoundaryBudget) -> BoundaryBudget {
+    BoundaryBudget {
+        budget_permille: SPENT_PERMILLE,
+        step_ns: 1,
+        ..budget
+    }
+}
+
 /// The budget and the bounds of the tests in the copies of `world`, the declared defaults
 /// where it has none.
 pub fn read_boundary(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {

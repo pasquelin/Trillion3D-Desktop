@@ -794,12 +794,14 @@ fn serve_main(rig: &mut Rig, main: TrackId, at: Nanos) {
 const LOTS: &str = "frame.sim.backlog_lots@other";
 
 /// The bounds of catching up of a track: before the writes, once its first lot of service
-/// after them came back, and once it played and was served after that; and the value of the
-/// setting the settings service says runs then.
+/// after them came back, and once it played and was served after that; the lots of service the
+/// track asked for itself once home, to reload what waits; and the value of the setting the
+/// settings service says runs then.
 struct Written {
     before: Option<CatchupLimits>,
     first: Option<CatchupLimits>,
     last: Option<CatchupLimits>,
+    reloads: u64,
     running: u64,
 }
 
@@ -834,7 +836,9 @@ fn written_while_out(values: [u32; 2]) -> Written {
         }
     }
     // Home: the lot of service that follows takes what waits, if anything does.
+    let home = service_lots(&rig, other);
     rig.settle(at);
+    let reloads = service_lots(&rig, other) - home;
     let first = limits(&rig, other);
     served(&mut rig, &[main, other], start, 3..8);
     let running = running(&mut rig, other, "frame.sim.backlog_lots")
@@ -844,6 +848,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
         before,
         first,
         last: limits(&rig, other),
+        reloads,
         running,
     }
 }
@@ -854,7 +859,8 @@ fn a_pending_clock_value_put_back_reloads_nothing() {
         let declared = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
         let written = written_while_out([4, declared]);
         // The wait began, then ended when the value came back: the ring and the bounds stay,
-        // never reloaded with the value that waited.
+        // never reloaded, with the value that waited nor with the same one.
+        assert_eq!(written.reloads, 0);
         assert_eq!(written.first, written.before);
         assert_eq!(written.last, written.before);
         assert_eq!(written.running, u64::from(declared));
@@ -868,6 +874,7 @@ fn a_pending_clock_value_changed_reloads_the_last() {
         // The value that waits changed: the first reload takes the last one, which then runs.
         let wanted = with_lots(6);
         assert_ne!(written.before, Some(wanted));
+        assert_eq!(written.reloads, 1);
         assert_eq!(written.first, Some(wanted));
         assert_eq!(written.last, Some(wanted));
         assert_eq!(written.running, 6);

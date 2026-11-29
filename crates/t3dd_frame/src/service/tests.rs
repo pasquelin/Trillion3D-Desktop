@@ -114,10 +114,12 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
         }
         Ok(())
     };
-    // After each lot: the buffer of the version on the route is applied, as its step would.
+    // After each lot: the buffer of the version on the route is applied, as its step would. No
+    // fan-out: a version deposited calls none.
     let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
         assert!(lot.returns.is_empty(), "S1 gave the buffer back");
         let load = lot.service.main.as_deref_mut().ok_or("the main state")?;
+        assert!(load.fanout.is_none());
         let mut routed = load.route.drain();
         let entry = routed.next().ok_or("a buffer on the route")?;
         assert!(routed.next().is_none());

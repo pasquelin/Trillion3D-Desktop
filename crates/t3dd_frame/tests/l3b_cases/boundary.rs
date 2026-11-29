@@ -29,8 +29,9 @@ use super::STEPS_TO_SLEEP;
 use super::global::{calls_source, served_tally_rig};
 use super::service::home_service;
 use super::tally::{
-    Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, Tally, TallyBoundarySettings,
-    TallyPlaySettings, Total, read_boundary, tally_commands, tally_registry,
+    Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
+    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, spent, tally_commands,
+    tally_registry,
 };
 use super::trial::{TestSettings, add_track_in, core, idle};
 use crate::l2_common::facts::{session_write, test_facts_with_l1d};
@@ -632,23 +633,14 @@ fn open_boundary_refuses_a_track_without_commands() {
     });
 }
 
-/// The budget the tests set to have a boundary whose budget is spent as soon as it begins.
-const SPENT_PERMILLE: u32 = 1;
-
-/// `read_boundary`, but a budget of `SPENT_PERMILLE` is a thousandth of a step of one
-/// nanosecond: nothing, the deadline of the reads is the instant the boundary began.
+/// `read_boundary`, but a budget of `SPENT_PERMILLE` written is spent as soon as its boundary
+/// begins (`spent`).
 fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
     let (budget, limits) = read_boundary(world, rate);
     if budget.budget_permille != SPENT_PERMILLE {
         return (budget, limits);
     }
-    (
-        BoundaryBudget {
-            step_ns: 1,
-            ..budget
-        },
-        limits,
-    )
+    (spent(budget), limits)
 }
 
 #[test]
@@ -885,6 +877,8 @@ struct HookedRun {
     played: Played,
     /// The lots of steps and of service of the main track.
     lots: Option<[u64; LotKind::TRACK_KINDS]>,
+    /// The nodes of the graphs of steps and of service of the main track, by name.
+    nodes: Vec<&'static str>,
     /// The allocations of the loop over the quiet steps.
     quiet_allocations: u64,
 }
@@ -929,10 +923,21 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
             rig.settle(at(step));
         }
     });
+    let slots = rig
+        .conductor
+        .track_slots(main)
+        .map(|slots| [slots.step, slots.service]);
+    let nodes = slots
+        .into_iter()
+        .flatten()
+        .flat_map(|slot| rig.scheduler.graph_nodes(slot).unwrap_or_default())
+        .map(|node| node.name)
+        .collect();
     HookedRun {
         tally: tally_of(&mut rig, main),
         played: played(&registry, main),
         lots: rig.conductor.track_lots(main).map(|(lots, _)| lots),
+        nodes,
         quiet_allocations: counted.count_total,
     }
 }
@@ -941,12 +946,16 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
 fn hooks_cost_nothing_when_empty() {
     within(|| {
         // Without a hook of the boundary nor a fan-out: the actions and the versions apply,
-        // and a step whose boundary has nothing to play allocates nothing in the loop.
+        // and a step whose boundary has nothing to play allocates nothing in the loop. Where a
+        // hook would be called, the node of the game actions and the node of the versions,
+        // nothing is allocated either: counted on the thread of the tests of the crate
+        // (`boundary_steps_allocate_nothing`, `applied_settings_go_back_without_allocation`).
         let empty = hooked_rounds(None);
+        assert!(!empty.nodes.is_empty());
         assert_eq!(empty.quiet_allocations, 0, "allocations of the quiet steps");
         // With the counting ones: called once per action and once per buffer of a version,
-        // and nothing else changes — the same played, the same lots; empty, nothing is
-        // called.
+        // and nothing else changes — the same played, the same lots, the same nodes in the
+        // graphs; empty, nothing is called.
         let calls = Arc::new(HookCalls::default());
         let hooked = hooked_rounds(Some(&calls));
         assert_eq!(hooked, empty);
