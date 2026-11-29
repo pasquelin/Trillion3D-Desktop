@@ -67,6 +67,13 @@ const VULKAN_BUFFER: usize = 1;
 /// Fixed (structure): the rank of `descriptor_indexing` in the binding cell of Vulkan.
 const VULKAN_INDEXING: usize = 2;
 
+/// The queues besides the main one, each native or folded into it.
+const OTHER_QUEUES: [Technique; 3] = [
+    Technique::AsyncCompute,
+    Technique::CopyQueue,
+    Technique::BackgroundQueue,
+];
+
 /// The capabilities of an open device: its profile, the generation it speaks, and one state
 /// per capability. Fixed at the opening, read without synchronisation by every thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,26 +110,35 @@ impl GpuCapabilities {
             (ApiFamily::Vulkan, _, VulkanBinding::Indexing) => Some(VULKAN_INDEXING),
             _ => None,
         };
-        let paths = Technique::ALL.map(|technique| {
-            let force = options.paths.get(technique);
-            let carried = match technique {
-                // Its extension comes with the module of work graphs, which `select` does
-                // not receive yet.
-                Technique::IndirectLevel3 => {
-                    return PathState::Blocked(BlockReason::ModuleNotChosen);
-                }
-                // Never presumed: folded until a measured policy says a pair wins.
-                Technique::AsyncCompute if force == PathForce::Follow => LinkSet::NONE,
-                _ => profile.links[technique.rank()],
-            };
+        let select_row = |technique: Technique, carried| {
             technique.row().select(RowInput {
                 column,
                 carried,
                 metal3,
-                force,
+                force: options.paths.get(technique),
                 requested: binding_link.filter(|_| technique == Technique::Binding),
             })
+        };
+        let mut paths = Technique::ALL.map(|technique| match technique {
+            // Its extension comes with the module of work graphs, which `select` does not
+            // receive yet.
+            Technique::IndirectLevel3 => PathState::Blocked(BlockReason::ModuleNotChosen),
+            // Never presumed: folded until a measured policy says a pair wins.
+            Technique::AsyncCompute if options.paths.get(technique) == PathForce::Follow => {
+                select_row(technique, LinkSet::NONE)
+            }
+            _ => select_row(technique, profile.links[technique.rank()]),
         });
+        // The synchronisation between queues follows the queues: with none native besides
+        // the main one, there is nothing to synchronise, and it is folded.
+        let native_queue = |queue: Technique| {
+            paths[queue.rank()]
+                .path()
+                .is_some_and(|path| Some(path) != queue.row().fallback)
+        };
+        if !OTHER_QUEUES.into_iter().any(native_queue) {
+            paths[Technique::QueueSync.rank()] = select_row(Technique::QueueSync, LinkSet::NONE);
+        }
         if let PathState::Blocked(reason) = paths[Technique::Binding.rank()] {
             return Err(GpuError::PathBlocked {
                 capability: Technique::Binding.name(),
@@ -194,8 +210,8 @@ mod tests {
     use crate::model::identity::{AdapterKind, FloorVerdict};
     use crate::reference::{ALL_LINKS, simulated_adapter, simulated_profile};
     use crate::settings::base::{
-        GpuPathSettings, GpuQueueSettings, OnOffChoice, PathForceChoice, PathSettingValues,
-        QueueChoice, force_key,
+        BackgroundQueueChoice, GpuPathSettings, GpuQueueSettings, OnOffChoice, PathForceChoice,
+        PathSettingValues, QueueChoice, force_key,
     };
 
     /// An adapter of `column` carrying `links`, of the generation `api`.
@@ -584,11 +600,62 @@ mod tests {
             caps(&placement_only, &metal3_options).path(Technique::Sparse),
             Blocked(BlockReason::ForcedNotCarried)
         );
-        // A force a row does not take is refused by the capability's name.
+        // The alias of transients forced to its native chain by its own name.
+        let placed = forces_with(|_, _, _, force| {
+            force_key(force, Technique::Alias, PathForceChoice::Placed);
+        });
+        assert_eq!(
+            caps(&d3d12, &placed).path(Technique::Alias),
+            Forced(PathId::PLACED)
+        );
+        // A force a row does not take is refused by the capability's name; the diagnosis of a
+        // fault is forced to its fallback or off by its own settings.
         let mut refused = crate::model::path::PathForces::FOLLOW;
         assert_eq!(
             refused.set(Technique::Binding, PathForce::Off),
             Err("binding")
+        );
+        for force in [PathForce::Fallback, PathForce::Off] {
+            assert_eq!(refused.set(Technique::FaultDiagnosis, force), Ok(()));
+        }
+        assert_eq!(
+            refused.set(Technique::FaultDiagnosis, PathForce::Native),
+            Err("fault_diagnosis")
+        );
+    }
+
+    #[test]
+    fn the_synchronisation_of_queues_follows_the_queues() {
+        let d3d12 = adapter(ApiFamily::D3d12, GpuApiLevel::D3d12Sm66, ALL_LINKS);
+        // A native copy queue: the queues are synchronised natively.
+        let defaults = caps(&d3d12, &forces_with(|_, _, _, _| {}));
+        assert_eq!(defaults.path(Technique::QueueSync), Taken(PathId::FENCE));
+        // Every queue folded into the main one, by setting or for want of one: nothing to
+        // synchronise.
+        let folded = forces_with(|queue, _, _, _| {
+            queue.copy = QueueChoice::Fold;
+            queue.background = BackgroundQueueChoice::Slices;
+        });
+        assert_eq!(
+            caps(&d3d12, &folded).path(Technique::QueueSync),
+            Taken(PathId::FOLDED_QUEUE)
+        );
+        let mut one_queue = all_but(Technique::CopyQueue, &[]);
+        one_queue[Technique::BackgroundQueue.rank()] = LinkSet::NONE;
+        let alone = adapter(ApiFamily::Vulkan, GpuApiLevel::Vulkan13, one_queue);
+        assert_eq!(
+            caps(&alone, &forces_with(|_, _, _, _| {})).path(Technique::QueueSync),
+            Taken(PathId::FOLDED_QUEUE)
+        );
+        // The compute queue forced native is a second queue.
+        let compute = forces_with(|queue, _, _, _| {
+            queue.copy = QueueChoice::Fold;
+            queue.background = BackgroundQueueChoice::Off;
+            queue.compute = QueueChoice::Native;
+        });
+        assert_eq!(
+            caps(&d3d12, &compute).path(Technique::QueueSync),
+            Taken(PathId::FENCE)
         );
     }
 }

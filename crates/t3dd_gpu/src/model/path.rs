@@ -7,7 +7,7 @@
 
 use core::fmt;
 
-use t3dd_base::same_text;
+use t3dd_base::{is_name_segment, same_text};
 
 use crate::model::identity::ApiFamily;
 use crate::settings::base::PathForceChoice;
@@ -144,7 +144,24 @@ path_names! {
     OPENXR_D3D12 = "openxr_d3d12",
 }
 
-const _: () = assert!(PATH_NAMES.len() <= u8::MAX as usize);
+// Every rank fits the byte of a `PathId`; every name is one segment of a name of the engine,
+// and none is written twice (`PathId::of` takes the first).
+const _: () = {
+    assert!(PATH_NAMES.len() <= 1 << u8::BITS);
+    let mut rank = 0;
+    while rank < PATH_NAMES.len() {
+        assert!(is_name_segment(PATH_NAMES[rank]));
+        let mut other = rank + 1;
+        while other < PATH_NAMES.len() {
+            assert!(!same_text(
+                PATH_NAMES[rank].as_bytes(),
+                PATH_NAMES[other].as_bytes()
+            ));
+            other += 1;
+        }
+        rank += 1;
+    }
+};
 
 impl PathId {
     /// The path named `name`; a name outside the table fails the build.
@@ -238,9 +255,6 @@ pub struct Link {
     /// Whether the link is Metal 4 only: left out when the device speaks Metal 3.
     pub metal4_only: bool,
 }
-
-/// Fixed (structure): the longest chain of a cell; a `LinkSet` holds one bit per link.
-pub const MAX_LINKS: usize = 3;
 
 /// The links of a cell a device carries: bit `i` is link `i` of the cell of its column.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -829,8 +843,8 @@ pub static PATH_TABLE: [PathRow; Technique::COUNT] = [
         ],
         fallback: Some(PathId::MARKERS_ONLY),
         native_force: None,
-        fallback_force: None,
-        may_turn_off: false,
+        fallback_force: Some(ForceBy::OwnSetting),
+        may_turn_off: true,
         force_refusal: "",
     },
     forced_by_path!(
@@ -926,7 +940,7 @@ const _: () = {
     while row < PATH_TABLE.len() {
         let mut column = 0;
         while column < ApiFamily::COLUMNS.len() {
-            assert!(PATH_TABLE[row].cells[column].len() <= MAX_LINKS);
+            assert!(PATH_TABLE[row].cells[column].len() <= u8::BITS as usize);
             column += 1;
         }
         row += 1;
@@ -1004,6 +1018,15 @@ impl Technique {
         }
     }
 }
+
+// Each capability stands at its own rank: its state and its row are never another's.
+const _: () = {
+    let mut rank = 0;
+    while rank < Technique::COUNT {
+        assert!(Technique::ALL[rank].rank() == rank);
+        rank += 1;
+    }
+};
 
 /// What the settings force, one value per capability, in the order of the table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -1113,5 +1136,282 @@ mod tests {
         let past = u8::BITS as usize;
         assert_eq!(links.with(past), links);
         assert!(!LinkSet::ALL.carries(past));
+    }
+
+    #[test]
+    fn each_capability_names_its_own_row() {
+        for technique in Technique::ALL {
+            // The variant's own name, in `snake_case`: written apart from the table.
+            let mut spoken = String::new();
+            for letter in format!("{technique:?}").chars() {
+                if letter.is_ascii_uppercase() && !spoken.is_empty() {
+                    spoken.push('_');
+                }
+                spoken.push(letter.to_ascii_lowercase());
+            }
+            assert_eq!(technique.name(), spoken);
+            assert_eq!(Technique::named(&spoken), Some(technique));
+        }
+    }
+
+    /// The table of the design, transcribed: for each capability, the chain of each column
+    /// (Metal, Vulkan, Direct3D 12, console, WebGPU; `*` marks a link Metal 4 only, `-` no
+    /// native path), then its fallback (`-`: none).
+    const DESIGN_TABLE: [(&str, [&str; 5], &str); Technique::COUNT] = [
+        (
+            "binding",
+            [
+                "argument_table* argument_buffer",
+                "descriptor_heap descriptor_buffer descriptor_indexing",
+                "descriptor_heap",
+                "kit",
+                "bounded",
+            ],
+            "-",
+        ),
+        (
+            "queue_sync",
+            ["shared_event", "timeline_semaphore", "fence", "kit", "-"],
+            "folded_queue",
+        ),
+        (
+            "cuts",
+            [
+                "queue_barrier* fence_and_memory_barrier",
+                "synchronization2",
+                "enhanced_barrier",
+                "kit",
+                "implicit",
+            ],
+            "-",
+        ),
+        (
+            "async_compute",
+            [
+                "second_queue",
+                "compute_family",
+                "compute_queue",
+                "kit",
+                "-",
+            ],
+            "main_queue",
+        ),
+        (
+            "copy_queue",
+            ["copy_queue", "transfer_family", "copy_queue", "kit", "-"],
+            "main_queue",
+        ),
+        (
+            "background_queue",
+            ["-", "global_priority", "idle_priority", "kit", "-"],
+            "slices",
+        ),
+        (
+            "indirect_level1",
+            [
+                "icb_range_address* icb_range_offset",
+                "draw_indirect_count multi_draw_zeroed",
+                "execute_indirect",
+                "kit",
+                "draw_indirect",
+            ],
+            "indirect_loop",
+        ),
+        (
+            "indirect_level2",
+            [
+                "indirect_pipeline_commands",
+                "generated_commands",
+                "execute_indirect_state",
+                "kit",
+                "-",
+            ],
+            "-",
+        ),
+        (
+            "indirect_level3",
+            ["-", "shader_enqueue", "work_graphs", "-", "-"],
+            "-",
+        ),
+        (
+            "mesh",
+            ["mesh_shader", "mesh_shader", "mesh_shader", "kit", "-"],
+            "compute_and_indirect",
+        ),
+        (
+            "tile_memory",
+            ["memoryless", "lazily_allocated", "render_pass", "kit", "-"],
+            "separate_passes",
+        ),
+        (
+            "alias",
+            ["placement_heap", "bound_at_offset", "placed", "kit", "-"],
+            "dedicated",
+        ),
+        (
+            "sparse",
+            [
+                "placement_sparse* sparse_texture",
+                "sparse_binding",
+                "reserved",
+                "kit",
+                "-",
+            ],
+            "software_table",
+        ),
+        (
+            "sampler_feedback",
+            ["-", "-", "sampler_feedback", "kit", "-"],
+            "software_feedback",
+        ),
+        (
+            "file_to_gpu",
+            ["io_queue", "-", "direct_storage", "kit", "-"],
+            "engine_read_and_upload",
+        ),
+        (
+            "rays",
+            ["intersector", "ray_query", "dxr", "kit", "-"],
+            "software_rays",
+        ),
+        (
+            "cooperative_matrix",
+            [
+                "tensor* simdgroup_matrix",
+                "cooperative_matrix",
+                "shader_model_matrix",
+                "kit",
+                "-",
+            ],
+            "plain_compute",
+        ),
+        (
+            "variable_rate",
+            [
+                "rasterization_rate_map",
+                "fragment_shading_rate",
+                "variable_rate_shading",
+                "kit",
+                "-",
+            ],
+            "full_rate",
+        ),
+        (
+            "timing",
+            [
+                "counter_heap* stage_boundary_samples",
+                "timestamp_query",
+                "timestamp_query",
+                "kit",
+                "timestamp_query",
+            ],
+            "command_buffer",
+        ),
+        (
+            "fault_diagnosis",
+            [
+                "markers_and_encoder_status",
+                "device_fault",
+                "dred",
+                "kit",
+                "device_lost_report",
+            ],
+            "markers_only",
+        ),
+        (
+            "native_pipeline_cache",
+            [
+                "pipeline_archive* binary_archive",
+                "pipeline_binary pipeline_cache",
+                "pipeline_library",
+                "kit",
+                "-",
+            ],
+            "compile_at_load",
+        ),
+        (
+            "multi_gpu",
+            ["shared_event", "external_memory", "shared_heap", "kit", "-"],
+            "single_gpu",
+        ),
+        (
+            "shared_surface",
+            [
+                "shared_surface",
+                "external_memory",
+                "shared_handle",
+                "kit",
+                "-",
+            ],
+            "cpu_copy",
+        ),
+        (
+            "multiview",
+            [
+                "vertex_amplification",
+                "multiview",
+                "view_instancing",
+                "kit",
+                "-",
+            ],
+            "pass_per_view",
+        ),
+        (
+            "atomic64",
+            ["atomic64", "shader_int64", "atomic64", "kit", "-"],
+            "two_writes",
+        ),
+        (
+            "forward_progress",
+            ["forward_progress", "-", "-", "kit", "-"],
+            "lock_free",
+        ),
+        (
+            "hdr_output",
+            [
+                "extended_range",
+                "swapchain_colorspace",
+                "dxgi_colorspace",
+                "kit",
+                "browser",
+            ],
+            "sdr",
+        ),
+        (
+            "xr_session",
+            [
+                "compositor_services",
+                "openxr_vulkan",
+                "openxr_d3d12",
+                "kit",
+                "-",
+            ],
+            "-",
+        ),
+    ];
+
+    #[test]
+    fn the_table_is_the_one_of_the_design() {
+        for (technique, (name, cells, fallback)) in Technique::ALL.into_iter().zip(DESIGN_TABLE) {
+            let row = technique.row();
+            assert_eq!(row.capability, name);
+            for (family, design) in ApiFamily::COLUMNS.into_iter().zip(cells) {
+                let written: Vec<String> = row
+                    .cell(family)
+                    .iter()
+                    .map(|link| {
+                        let mark = if link.metal4_only { "*" } else { "" };
+                        format!("{}{mark}", link.path)
+                    })
+                    .collect();
+                let written = if written.is_empty() {
+                    String::from("-")
+                } else {
+                    written.join(" ")
+                };
+                assert_eq!(written, design, "{name}, {family:?}");
+            }
+            assert_eq!(row.fallback.map_or("-", PathId::name), fallback, "{name}");
+        }
     }
 }

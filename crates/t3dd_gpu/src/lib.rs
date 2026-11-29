@@ -46,9 +46,8 @@ pub use model::identity::{
     AdapterKind, ApiFamily, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel, OsVersion,
 };
 pub use model::path::{
-    BlockReason, INDIRECT_LEVEL_SETTING, INDIRECT_LEVELS, Link, LinkSet, MAX_LINKS,
-    PATH_FORCE_SETTING, PATH_NAMES, PATH_TABLE, PathForce, PathForces, PathId, PathRow, PathState,
-    Technique,
+    BlockReason, INDIRECT_LEVEL_SETTING, INDIRECT_LEVELS, Link, LinkSet, PATH_FORCE_SETTING,
+    PATH_NAMES, PATH_TABLE, PathForce, PathForces, PathId, PathRow, PathState, Technique,
 };
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
