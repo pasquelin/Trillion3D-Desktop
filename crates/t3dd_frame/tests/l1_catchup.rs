@@ -155,7 +155,7 @@ fn resume_has_no_burst() {
     let mut track = SimTrack::new(spec, settings(rate, SimSpeed::NORMAL), Nanos(0));
     let plan = track.plan_lot(Nanos(0), 0);
     track.clock.complete_lot(&plan, plan.ticks);
-    let at = track.pause();
+    let at = track.pause(Nanos(0));
     assert_eq!(track.state, TrackState::Paused { at });
     // Ten seconds in pause: no step.
     let later = Nanos(10_000 * NS_PER_MS);

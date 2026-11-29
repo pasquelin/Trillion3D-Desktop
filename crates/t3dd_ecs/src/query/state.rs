@@ -380,11 +380,10 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// Brings the archetypes that match up to date with the world of `cells`: only those made
     /// since the last time are tested. Allocates only when an archetype made since matches.
     pub(crate) fn update(&mut self, cells: &WorldCells) -> Result<(), EcsError> {
+        // Built for the types of another freeze, such as those of the world before they were
+        // given new keys (`World::rekey`).
         if cells.types.stamp() != self.stamp {
-            return Err(EcsError::QueryRefused {
-                ty: "",
-                reason: "the query was built for the types of another freeze: build it again from the types of this world",
-            });
+            return Err(EcsError::TypesChanged);
         }
         if self.world != Some(cells.id) {
             self.world = Some(cells.id);

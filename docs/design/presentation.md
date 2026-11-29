@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P2 |
-| **Statut** | SOUMIS |
+| **Statut** | VALIDÉ |
 | **Date** | 2026-11-27 |
 | **Specs d'entrée** | `docs/specs/presentation-et-latence.md` (lue en entier, §1 à §16, le 2026-11-27) ; ce que `docs/specs/rhi.md` dit de la présentation (§5, §6 « Vulkan : présentation », « Acquisition du drawable Metal », CL-4, CL-5, Q-6, P-12) ; l'étude verrouillée `docs/references/etude-affichage-latence.md` (lue en entier) et sa ligne de `docs/references/etat-de-l-art.md` (§2.6) ; pour ce qu'elles demandent ici : `etude-code-de-jeu.md` §4.3 et §9.1, `etude-interface-jeu.md` §6, `etude-editeur.md` (T-EDI-6), `etude-usages-hors-jeu.md` (T-XR-1, T-XR-2) |
 | **Crates concernées** | `t3dd_platform` (module `window` : les fenêtres, les écrans, la boucle des événements du système), `t3dd_input` (module `input` : les appareils, l'échantillonnage au plus tard, la carte d'entrées), `t3dd_present` (module `present` : le rythme, les images en vol, le limiteur, la présentation, les marqueurs de latence) ; demandées par ce design, toutes en couche 2 : `t3dd_vendor_latency` (module `vendor_latency`, les outils de faible latence des fabricants par le pilote), `t3dd_xr` (module `xr`) ; quatre crates-frontière (§10) : `t3dd_win32_bridge`, `t3dd_apple_bridge`, `t3dd_android_bridge`, `t3dd_openxr_bridge` |
@@ -3634,6 +3634,6 @@ Aucun : le design est soumis, pas encore validé.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-11-29
+- Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-29 (DEC-251) ; lignes écrites à sa demande par l'agent qui conduit (DEC-225). Ses réponses aux huit questions du §13.4, toutes par questionnaire le même jour, toutes l'option recommandée : 1 (a) dater une touche à sa réception, l'heure du système là où un chemin natif la donne (à sa question « winit, c'est quoi, et il n'y a pas mieux ? », la comparaison du §10 lui a été dite : il garde winit) ; 2 (a) le module des outils de faible latence des fabricants pris par défaut pour un jeu, l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon ; 3 (a) le seuil de C-7 : médiane au plus 1,5 période d'écran et p99 au plus 2,5 périodes ; 4 (a) les bibliothèques livrées avec le jeu (XeLL, GameInput) : pas en P2 ; 5 (a) `libudev` admise comme une bibliothèque du système, dite au rapport ; 6 (a) l'écart sur la caméra relue par la carte accepté pour la porte de P2 ; 7 (a) les quatre crates-frontière de ce design attendent la porte de P1 (DEC-242 n'est pas étendue) ; 8 (a) la liaison d'OpenXR se fait dans les crates-frontière de `gpu.md`. Un amendement porte ces réponses au corps du design. Aucun code de ses crates avant la porte de P1.

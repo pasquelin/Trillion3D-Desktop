@@ -47,7 +47,7 @@ fn lot_cycle_allocates_nothing() {
             };
             match cycle % 1_000 {
                 100 => {
-                    track.pause();
+                    track.pause(Nanos(now));
                 }
                 200 => track.resume(Nanos(now)),
                 300 => track
