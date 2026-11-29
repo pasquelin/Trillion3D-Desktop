@@ -278,9 +278,15 @@ fn status_says_role_group_and_state() {
 fn status_board_allocates_nothing_once_warm() {
     within(|| {
         let mut scene = Scene::new();
+        let registry = registry(Some(scene.reader.clone()));
+        let cycles = |registry: &Registry| {
+            result::<FrameStatus>(registry, "frame.status", "{}")
+                .conductor
+                .cycles
+        };
         // Warm: every track and the conductor have their ring.
         let mut now = scene.play(STEPS);
-        let cycles_before = scene.reader.conductor().map_or(0, |record| record.cycles);
+        let cycles_before = cycles(&registry);
         let allocations = allocation_counter::measure(|| {
             for _ in 0..1_000 {
                 scene.rig.settle(now);
@@ -292,8 +298,7 @@ fn status_board_allocates_nothing_once_warm() {
             "the cycles that write the board allocate nothing"
         );
         // The board was written in the window measured.
-        let cycles_after = scene.reader.conductor().map_or(0, |record| record.cycles);
-        assert!(cycles_after > cycles_before + 1_000);
+        assert!(cycles(&registry) > cycles_before + 1_000);
     });
 }
 

@@ -11,6 +11,7 @@
 //! set once per number, read without a lock.
 
 use core::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{Nanos, TrackId};
@@ -497,21 +498,10 @@ impl FixedRecord for OutputRecord {
     }
 }
 
-/// The state of the conductor, as its last cycle left it.
+/// The state of the conductor that a cycle seldom changes, as its last cycle left it: written
+/// only when it changed. What changes at each cycle is in `CycleCounts`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ConductorRecord {
-    /// The instant of the cycle.
-    pub now: u64,
-    /// The instant it sleeps until; none: until woken.
-    pub deadline: Option<u64>,
-    /// Its cycles.
-    pub cycles: u64,
-    /// Its wakes at a deadline.
-    pub wakes_at_deadline: u64,
-    /// Its wakes before a deadline.
-    pub wakes_woken: u64,
-    /// The lots in flight.
-    pub in_flight: u64,
     /// Its lots refused by the scheduler, by kind (steps, service, image).
     pub run_refused: [u64; LotKind::ALL.len()],
     /// Its lots that failed, by kind.
@@ -552,8 +542,6 @@ pub struct ConductorRecord {
     pub source_den: u32,
     /// Whether the source is lost.
     pub source_lost: bool,
-    /// The beats it received.
-    pub source_beats: u64,
     /// The times it was lost.
     pub source_losses: u64,
     /// The times it came back.
@@ -570,18 +558,12 @@ pub struct ConductorRecord {
 
 impl FixedRecord for ConductorRecord {
     /// Fixed (format): the words of the record of the conductor, one per field.
-    const WORDS: usize = 37;
+    const WORDS: usize = 30;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         let mut out = WordsOut { out, at: 0 };
-        out.put(self.now);
-        out.put(opt(self.deadline));
-        out.put(self.cycles);
-        out.put(self.wakes_at_deadline);
-        out.put(self.wakes_woken);
-        out.put(self.in_flight);
         for count in self.run_refused.iter().chain(&self.stage_failed) {
             out.put(*count);
         }
@@ -606,7 +588,6 @@ impl FixedRecord for ConductorRecord {
         out.put(u64::from(self.source_num));
         out.put(u64::from(self.source_den));
         out.put(u64::from(self.source_lost));
-        out.put(self.source_beats);
         out.put(self.source_losses);
         out.put(self.source_restorations);
         out.put(self.drains_refused);
@@ -618,12 +599,6 @@ impl FixedRecord for ConductorRecord {
     fn from_words(words: &[u64]) -> Self {
         let mut words = WordsIn { words, at: 0 };
         let narrow = |word: Option<u64>| word.and_then(|word| u16::try_from(word).ok());
-        let now = words.take();
-        let deadline = read_opt(words.take());
-        let cycles = words.take();
-        let wakes_at_deadline = words.take();
-        let wakes_woken = words.take();
-        let in_flight = words.take();
         let mut run_refused = [0; LotKind::ALL.len()];
         for count in &mut run_refused {
             *count = words.take();
@@ -633,12 +608,6 @@ impl FixedRecord for ConductorRecord {
             *count = words.take();
         }
         Self {
-            now,
-            deadline,
-            cycles,
-            wakes_at_deadline,
-            wakes_woken,
-            in_flight,
             run_refused,
             stage_failed,
             settings_held_back: words.take(),
@@ -660,13 +629,74 @@ impl FixedRecord for ConductorRecord {
             source_num: words.small(),
             source_den: words.small(),
             source_lost: words.flag(),
-            source_beats: words.take(),
             source_losses: words.take(),
             source_restorations: words.take(),
             drains_refused: words.take(),
             swaps: words.take(),
             swaps_failed: words.take(),
             swaps_overran: words.take(),
+        }
+    }
+}
+
+/// What changes at each cycle of the conductor, read apart from its record: written by plain
+/// relaxed stores, read without any agreement between them (counters that go up, but
+/// `in_flight`, a number of the moment, and two instants).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct CycleCounts {
+    /// The instant of the cycle.
+    pub(crate) now: u64,
+    /// The instant it sleeps until; none: until woken.
+    pub(crate) deadline: Option<u64>,
+    /// Its cycles.
+    pub(crate) cycles: u64,
+    /// Its wakes at a deadline.
+    pub(crate) wakes_at_deadline: u64,
+    /// Its wakes before a deadline.
+    pub(crate) wakes_woken: u64,
+    /// The lots in flight.
+    pub(crate) in_flight: u64,
+    /// The beats of the external source received.
+    pub(crate) source_beats: u64,
+}
+
+/// The words of `CycleCounts`, one each.
+#[derive(Debug, Default)]
+struct CycleWords {
+    now: AtomicU64,
+    deadline: AtomicU64,
+    cycles: AtomicU64,
+    wakes_at_deadline: AtomicU64,
+    wakes_woken: AtomicU64,
+    in_flight: AtomicU64,
+    source_beats: AtomicU64,
+}
+
+impl CycleWords {
+    /// Writes `counts`: seven relaxed stores, no barrier.
+    fn store(&self, counts: &CycleCounts) {
+        self.now.store(counts.now, Ordering::Relaxed);
+        self.deadline.store(opt(counts.deadline), Ordering::Relaxed);
+        self.cycles.store(counts.cycles, Ordering::Relaxed);
+        self.wakes_at_deadline
+            .store(counts.wakes_at_deadline, Ordering::Relaxed);
+        self.wakes_woken
+            .store(counts.wakes_woken, Ordering::Relaxed);
+        self.in_flight.store(counts.in_flight, Ordering::Relaxed);
+        self.source_beats
+            .store(counts.source_beats, Ordering::Relaxed);
+    }
+
+    /// Reads them, each on its own.
+    fn load(&self) -> CycleCounts {
+        CycleCounts {
+            now: self.now.load(Ordering::Relaxed),
+            deadline: read_opt(self.deadline.load(Ordering::Relaxed)),
+            cycles: self.cycles.load(Ordering::Relaxed),
+            wakes_at_deadline: self.wakes_at_deadline.load(Ordering::Relaxed),
+            wakes_woken: self.wakes_woken.load(Ordering::Relaxed),
+            in_flight: self.in_flight.load(Ordering::Relaxed),
+            source_beats: self.source_beats.load(Ordering::Relaxed),
         }
     }
 }
@@ -731,11 +761,12 @@ fn newest<R: FixedRecord>(reader: &RingReader<R>) -> Option<R> {
 /// tracks and of the stages.
 struct BoardShared {
     conductor: RingReader<ConductorRecord>,
+    cycle: CycleWords,
     tracks: ReaderTable<TrackRecord>,
     outputs: ReaderTable<OutputRecord>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
-    built: std::sync::atomic::AtomicU64,
+    built: AtomicU64,
 }
 
 /// The reading end of the board, which the host publishes with the registry of the commands:
@@ -749,6 +780,11 @@ impl StatusReader {
     /// The newest record of the conductor; none before its first cycle.
     pub fn conductor(&self) -> Option<ConductorRecord> {
         newest(&self.shared.conductor)
+    }
+
+    /// What the last cycle of the conductor changed at once: its instant, its counts.
+    pub(crate) fn cycle(&self) -> CycleCounts {
+        self.shared.cycle.load()
     }
 
     /// The newest record of every track that exists, in the order of their numbers.
@@ -797,6 +833,8 @@ impl<R: FixedRecord + PartialEq> Written<R> {
 pub struct StatusBoard {
     shared: Arc<BoardShared>,
     conductor: SequencedRing<ConductorRecord>,
+    /// The record of the conductor written last; none before the first.
+    conductor_last: Option<ConductorRecord>,
     tracks: Vec<Option<Written<TrackRecord>>>,
     outputs: Vec<Option<Written<OutputRecord>>>,
 }
@@ -807,10 +845,11 @@ impl StatusBoard {
         let conductor = SequencedRing::new(BOARD_RECORDS);
         let shared = Arc::new(BoardShared {
             conductor: conductor.reader(),
+            cycle: CycleWords::default(),
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
             #[cfg(test)]
-            built: std::sync::atomic::AtomicU64::new(0),
+            built: AtomicU64::new(0),
         });
         let reader = StatusReader {
             shared: Arc::clone(&shared),
@@ -819,6 +858,7 @@ impl StatusBoard {
             Self {
                 shared,
                 conductor,
+                conductor_last: None,
                 tracks: Vec::new(),
                 outputs: Vec::new(),
             },
@@ -827,8 +867,9 @@ impl StatusBoard {
     }
 
     /// Writes the state `conductor` holds at the cycle at `now`, which sleeps until
-    /// `deadline`: each track and stage it marked whose record changed, then the conductor.
-    /// The marks are cleared by the conductor once it is written.
+    /// `deadline`: the counts of the cycle, each track and stage it marked whose record
+    /// changed, then the record of the conductor if it changed. The marks are cleared by the
+    /// conductor once it is written.
     pub(crate) fn publish(
         &mut self,
         conductor: &mut FrameConductor,
@@ -840,6 +881,9 @@ impl StatusBoard {
             (load.swaps, load.swaps_failed, load.swaps_overran)
         });
         let conductor = &*conductor;
+        self.shared
+            .cycle
+            .store(&cycle_counts(conductor, now, deadline));
         let marks = conductor.touched();
         for at in marks.tracks.iter() {
             let Ok(raw) = u16::try_from(at) else {
@@ -849,9 +893,7 @@ impl StatusBoard {
             match conductor.tracks().get(id) {
                 Some(track) => {
                     #[cfg(test)]
-                    self.shared
-                        .built
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.shared.built.fetch_add(1, Ordering::Relaxed);
                     let record = track_record(conductor, id, track);
                     write_at(&mut self.tracks, &self.shared.tracks, at, record);
                 }
@@ -866,8 +908,11 @@ impl StatusBoard {
         }
         #[cfg(debug_assertions)]
         self.guard(conductor);
-        self.conductor
-            .push(conductor_record(conductor, now, deadline, swaps));
+        let record = conductor_record(conductor, swaps);
+        if self.conductor_last != Some(record) {
+            self.conductor.push(record);
+            self.conductor_last = Some(record);
+        }
     }
 
     /// The guard of a construction of debugging: every track and stage not marked is built
@@ -922,7 +967,7 @@ impl StatusBoard {
     /// The counts of swaps the board wrote last: the main track's state is not at home while
     /// its lot of service runs, and its counts are kept until it comes back.
     fn conductor_swaps(&self) -> (u64, u64, u64) {
-        newest(&self.shared.conductor).map_or((0, 0, 0), |record| {
+        self.conductor_last.map_or((0, 0, 0), |record| {
             (record.swaps, record.swaps_failed, record.swaps_overran)
         })
     }
@@ -1060,12 +1105,23 @@ fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord
     })
 }
 
-/// The record of `conductor` at the cycle at `now`, which sleeps until `deadline`, with the
-/// counts of the swaps of the game code `swaps`.
+/// What the cycle of `conductor` at `now`, which sleeps until `deadline`, changed at once.
+fn cycle_counts(conductor: &FrameConductor, now: Nanos, deadline: Option<Nanos>) -> CycleCounts {
+    let status = conductor.status();
+    CycleCounts {
+        now: now.0,
+        deadline: deadline.map(|at| at.0),
+        cycles: status.cycles,
+        wakes_at_deadline: status.wakes_at_deadline,
+        wakes_woken: status.wakes_woken,
+        in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+        source_beats: conductor.clock_source().map_or(0, |state| state.beats),
+    }
+}
+
+/// The record of `conductor`, with the counts of the swaps of the game code `swaps`.
 fn conductor_record(
     conductor: &FrameConductor,
-    now: Nanos,
-    deadline: Option<Nanos>,
     (swaps, swaps_failed, swaps_overran): (u64, u64, u64),
 ) -> ConductorRecord {
     let status = conductor.status();
@@ -1073,12 +1129,6 @@ fn conductor_record(
     let source = conductor.clock_source();
     let master = conductor.phase_master();
     ConductorRecord {
-        now: now.0,
-        deadline: deadline.map(|at| at.0),
-        cycles: status.cycles,
-        wakes_at_deadline: status.wakes_at_deadline,
-        wakes_woken: status.wakes_woken,
-        in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
         settings_held_back: status.settings_held_back,
@@ -1099,7 +1149,6 @@ fn conductor_record(
         source_num: source.map_or(0, |state| state.cadence.num()),
         source_den: source.map_or(0, |state| state.cadence.den()),
         source_lost: source.is_some_and(|state| state.lost),
-        source_beats: source.map_or(0, |state| state.beats),
         source_losses: source.map_or(0, |state| state.losses),
         source_restorations: source.map_or(0, |state| state.restorations),
         drains_refused: crate::idle::drains_refused(),

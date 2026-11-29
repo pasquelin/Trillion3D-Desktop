@@ -13,7 +13,9 @@ mod set {
     use t3dd_collections::NameId;
     use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
 
-    use super::super::board::{ConductorRecord, OutputRecord, StatusReader, TrackRecord};
+    use super::super::board::{
+        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord,
+    };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
     use crate::conductor::{LotKind, WaitMethod};
@@ -346,14 +348,16 @@ mod set {
     }
 
     impl ConductorEntry {
-        fn of(record: &ConductorRecord) -> Self {
+        /// The entry of the record `record` of the conductor and of the counts `cycle` of its
+        /// last cycle, read apart.
+        fn of(record: &ConductorRecord, cycle: &CycleCounts) -> Self {
             Self {
-                now_ns: record.now,
-                deadline_ns: record.deadline,
-                cycles: record.cycles,
-                wakes_at_deadline: record.wakes_at_deadline,
-                wakes_woken: record.wakes_woken,
-                in_flight: record.in_flight,
+                now_ns: cycle.now,
+                deadline_ns: cycle.deadline,
+                cycles: cycle.cycles,
+                wakes_at_deadline: cycle.wakes_at_deadline,
+                wakes_woken: cycle.wakes_woken,
+                in_flight: cycle.in_flight,
                 step_lots_refused: of_kind(&record.run_refused, LotKind::Step),
                 service_lots_refused: of_kind(&record.run_refused, LotKind::Service),
                 image_lots_refused: of_kind(&record.run_refused, LotKind::Image),
@@ -378,7 +382,7 @@ mod set {
                     kind: source_kind_text(kind).to_owned(),
                     rate: rate_text(record.source_num, record.source_den),
                     lost: record.source_lost,
-                    beats: record.source_beats,
+                    beats: cycle.source_beats,
                     losses: record.source_losses,
                     restorations: record.source_restorations,
                 }),
@@ -485,7 +489,7 @@ mod set {
         let mut outputs = Vec::new();
         reader.outputs(|record| outputs.push(OutputEntry::of(&record)));
         Ok(FrameStatus {
-            conductor: ConductorEntry::of(&conductor),
+            conductor: ConductorEntry::of(&conductor, &reader.cycle()),
             tracks,
             outputs,
         })

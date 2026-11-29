@@ -240,6 +240,35 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
     Ok(())
 }
 
+/// A track taken back, then launched again, cycle after cycle: the record of the conductor is
+/// not written again, and the seven counts of the cycle move on.
+#[test]
+fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
+    let mut rig = Rig::new()?;
+    rig.add_track("board_test.ordinary", false)?;
+    let mut now = rig.step()?;
+    let written = rig.reader.shared.conductor.newest();
+    assert!(written > 0, "the record of the conductor is written once");
+    let before = rig.reader.cycle();
+    for _ in 0..20 {
+        rig.cycle(now)?;
+        assert_eq!(rig.reader.cycle().in_flight, 1, "the lot out is counted");
+        rig.finish(now)?;
+        now = Nanos(now.0 + STEP_120);
+    }
+    assert_eq!(
+        rig.reader.shared.conductor.newest(),
+        written,
+        "no record of the conductor written on an ordinary cycle"
+    );
+    let after = rig.reader.cycle();
+    assert!(after.cycles >= before.cycles + 40, "{before:?} {after:?}");
+    assert!(after.now > before.now);
+    assert_eq!(after.in_flight, 0);
+    assert!(after.deadline.is_some(), "its next step is a deadline");
+    Ok(())
+}
+
 /// Each field of each record a value of its own, none the default of its type: a word
 /// written in one place and read in another is seen.
 #[test]
@@ -295,12 +324,6 @@ fn records_read_back_as_written() {
     };
     assert_eq!(again(&output), output);
     let conductor = ConductorRecord {
-        now: 1,
-        deadline: Some(2),
-        cycles: 3,
-        wakes_at_deadline: 4,
-        wakes_woken: 5,
-        in_flight: 6,
         run_refused: [7, 8, 9],
         stage_failed: [10, 11, 12],
         settings_held_back: 13,
@@ -321,7 +344,6 @@ fn records_read_back_as_written() {
         source_num: 25,
         source_den: 26,
         source_lost: true,
-        source_beats: 27,
         source_losses: 28,
         source_restorations: 29,
         drains_refused: 30,
