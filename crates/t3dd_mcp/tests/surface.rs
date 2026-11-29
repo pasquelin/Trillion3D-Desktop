@@ -4892,7 +4892,7 @@ fn cancelled_then_broken(served: Served) -> Result<Vec<String>, Box<dyn std::err
             // calls in flight are cancelled, the one the client cancelled told once more.
             broken.store(true, Ordering::Release);
             serving.send(&request(2, "ping", json!({})))?;
-            host.release(&mut host.until(|seen| seen.told_cancelled == 2)?);
+            host.release(&mut *host.until(|seen| seen.told_cancelled == 2)?);
             let returned = serving.end()?;
             assert!(returned.is_err(), "{returned:?}");
         }
