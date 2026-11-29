@@ -25,7 +25,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_ecs::{EcsError, GraphSlot, StepTime, TestWorld, WakeAt, system};
+use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, StepTime, TestWorld, WakeAt, system};
 
 use crate::track::{RATE, at, on, track_step};
 
@@ -571,5 +571,61 @@ fn a_fixed_step_after_a_failed_variable_step_turns_the_instants_into_steps() -> 
         world.run(&FAILED_WAIT)?;
     }
     assert_eq!(*locked(&FAILED_RUNS), [0, AFTER_FAILED_AT]);
+    Ok(())
+}
+
+/// The rate of the track when `returning_wait` asks one second: the second falls on step 120.
+const RETURN_RATE_BEFORE: Rate = Rate::whole(120);
+
+/// The step the rate falls to 60 a second at, half a second in, while the system is out of its
+/// graph.
+const RETURN_CHANGE_AT: u64 = 60;
+
+/// The rate from that step on.
+const RETURN_RATE_AFTER: Rate = Rate::whole(60);
+
+/// The first step that starts at or after one second at the new rate: step 90.
+const RETURN_AT: u64 = 90;
+
+/// The steps `returning_wait` ran at.
+static RETURN_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At its first run, asks to be called back one second of simulated time on.
+#[system(module = "track_step")]
+fn returning_wait(mut wake: WakeAt<'_>) {
+    locked(&RETURN_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(NS_PER_SECOND);
+    }
+}
+
+/// A system whose duration is asked at 120 steps a second, its graph then prepared without it
+/// while the rate falls to 60, then prepared with it again: its deadline, found again at the
+/// preparation, is the step one second falls on at the new rate, not the one it fell on before.
+#[test]
+fn a_deadline_back_in_a_prepared_graph_follows_the_change_of_rate() -> Outcome {
+    let mut world = test_world()?;
+    let first = RateAnchor::at_birth(RETURN_RATE_BEFORE);
+    let moved = first.moved_to(TickIndex(RETURN_CHANGE_AT), RETURN_RATE_AFTER);
+    track_step(&mut world, on(first, 0))?;
+    world.run(&RETURNING_WAIT)?;
+    let empty = GraphSystems::new(world.id(), world.types());
+    world.prepare_systems(GraphSlot::TESTS, &empty)?;
+    for tick in 1..RETURN_CHANGE_AT {
+        track_step(&mut world, on(first, tick))?;
+    }
+    for tick in RETURN_CHANGE_AT..=RETURN_AT + 1 {
+        track_step(&mut world, on(moved, tick))?;
+        // The test world prepares the graph again with every system it keeps.
+        world.run(&RETURNING_WAIT)?;
+        if tick < RETURN_AT {
+            assert_eq!(
+                world.next_deadline(GraphSlot::TESTS),
+                Some(TickIndex(RETURN_AT)),
+                "at {tick}"
+            );
+        }
+    }
+    assert_eq!(*locked(&RETURN_RUNS), [0, RETURN_AT]);
     Ok(())
 }

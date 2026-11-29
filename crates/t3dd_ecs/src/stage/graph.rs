@@ -263,7 +263,8 @@ impl World {
     /// kept), and the writers and readers `graph` no longer names are retired, so that a graph
     /// compiled again leaves no dead one (an inbox of a reader retired reads `ecs.stale`); the
     /// tables of the types and resources each node of `graph` writes, and of the deadlines of
-    /// its systems (`next_deadline`), replaced. Every check is
+    /// its systems (`next_deadline`), replaced, the due step of each deadline found again for
+    /// the step mode and the anchor of the world (read once). Every check is
     /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
     /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`,
     /// `ecs.types_changed` for systems built for the types of the world before they were given
@@ -321,6 +322,17 @@ impl World {
                 self.clear_graph_resource_writes(graph);
             }
             Preparation::Add => self.node_writes.add_to_graph(graph, nodes)?,
+        }
+        // A cell may come back into a table after a change of the anchor or of the step mode
+        // while it was in none: its due step is found again, for the mode read once.
+        if let Some(mode) = self.cells.run_versions.mode() {
+            for cell in systems
+                .entries
+                .iter()
+                .filter_map(|entry| entry.deadline.as_ref())
+            {
+                cell.settle(mode);
+            }
         }
         for entry in &systems.entries {
             self.declare_graph_resource_writes(graph, entry.rank, &entry.resources)?;
