@@ -2024,6 +2024,98 @@ mod tests {
         after: PassStages::COPY,
     };
 
+    /// `metal3_fence_wait_covers_every_earlier_update` (P139, §13.3): under Metal 3, in one batch, a
+    /// long copy A, a cut from the copies to the copies, a short pass B of another kind (a clear),
+    /// then the pass C that reads what A wrote: C waits for the fence of the queue, which B updated
+    /// last; a thousand times, C never reads the data from before A (each round copies the other
+    /// of two patterns). It keeps the reading of Apple's page that a wait on a fence covers every
+    /// update before it; it runs under the validation of Metal by the script of the lot.
+    #[test]
+    fn metal3_fence_wait_covers_every_earlier_update() {
+        /// The rounds of the test.
+        const ROUNDS: usize = 1000;
+        /// The bytes of the long copy.
+        const LONG: u64 = 32 << 20;
+        /// The bytes of each of the two patterns.
+        const PATTERNS: [u8; 2] = [0x11, 0x22];
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let long = usize::try_from(LONG).must();
+        let mut ring = device
+            .create_upload_ring(
+                &BufferDesc {
+                    bytes: 2 * LONG,
+                    kind: MemoryKind::Upload,
+                    usage: BufferUsage::COPY_SOURCE,
+                    upload_ring: true,
+                },
+                NonZeroUsize::MIN,
+            )
+            .must();
+        assert_eq!(
+            ring.begin_region(device, 0, None),
+            Ok(RegionOutcome::Opened)
+        );
+        let sources = PATTERNS.map(|pattern| {
+            let mut slice = ring.upload_slice(0, long).must();
+            for byte in slice.bytes() {
+                byte.write(pattern);
+            }
+            slice.offset()
+        });
+        let written = device
+            .create_buffer(&BufferDesc {
+                bytes: LONG,
+                kind: MemoryKind::Device,
+                usage: BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+                upload_ring: false,
+            })
+            .must();
+        let cleared = target(device, TextureUsage::RENDER_TARGET);
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let slot = device.readback_slot(0).must();
+        let copies_to_copies = Cut {
+            before: PassStages::COPY,
+            after: PassStages::COPY,
+        };
+        for round in 0..ROUNDS {
+            let which = round % PATTERNS.len();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let copy = BufferCopy {
+                source: ring.slot(),
+                source_offset: sources[which],
+                destination: written,
+                destination_offset: 0,
+                bytes: LONG,
+            };
+            batch.copy_buffer(device, &copy).must();
+            batch.cut(device, &copies_to_copies).must();
+            batch.clear(device, cleared, [0.0, 0.0, 0.0, 1.0]).must();
+            let end = ReadSource::Buffer {
+                buffer: written,
+                offset: LONG - BUFFER_BYTES,
+                bytes: BUFFER_BYTES,
+            };
+            batch.read_back(device, end, slot).must();
+            let sent = send(device, batch, &[]);
+            wait_done(&opened, queue, sent.value);
+            let ReadOutcome::Ready(read) = device.try_take(slot).must() else {
+                panic!("the slot is written and its writer done");
+            };
+            assert!(
+                read.bytes().iter().all(|byte| *byte == PATTERNS[which]),
+                "round {round}: C read the data from before A"
+            );
+            drop(read);
+            pool.recycle(sent.spent).must();
+        }
+    }
+
     /// `cut_orders_every_pass_before_it` (F16j, P139): clear X, copy Y to Z,
     /// cut, read X: the read sees X cleared, though the clear is not the pass just before the cut.
     /// Metal 4: the clear in a render pass, the copy and the read in one pass of copy, ordered by
