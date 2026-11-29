@@ -435,8 +435,9 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
 
 impl Machine {
     /// Takes `given`, facts given by the launch: when they give the levels of the cores, the
-    /// scheduler starts on them, and the units the process may use follow them; every fact
-    /// given wins over what the levels give.
+    /// scheduler starts on them; every fact given is kept, to win over the readings after it.
+    /// The facts of the machine are not written: only the start before the freeze reads them
+    /// (`write_given`).
     ///
     /// # Errors
     ///
@@ -458,15 +459,24 @@ impl Machine {
         )
         .map_err(error::fact)?
         {
-            topology_facts(&mut self.facts, &topology);
             self.topology = topology;
             self.given_topology = true;
         }
         for (name, value) in given.iter() {
-            self.facts.set(name, value.clone());
             self.given.set(name, value.clone());
         }
         Ok(())
+    }
+
+    /// Writes into the facts of the machine what `given`, taken, changes: the units the process
+    /// may use follow the levels given, and every fact given wins over what the levels give.
+    fn write_given(&mut self, given: &FactSet) {
+        if self.given_topology {
+            topology_facts(&mut self.facts, &self.topology);
+        }
+        for (name, value) in given.iter() {
+            self.facts.set(name, value.clone());
+        }
     }
 }
 
@@ -569,6 +579,7 @@ fn freeze(
     let launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
     machine.take_given(&given)?;
+    machine.write_given(&given);
     builder.add_facts(machine.facts.clone());
     // The files: of the project, of the player, of the session, through the storage.
     let working = working_folder();
