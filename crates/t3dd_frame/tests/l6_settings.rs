@@ -1,9 +1,9 @@
 //! The settings of the frame loop (`docs/design/frame.md` §9): every set `frame.*` enters a
-//! registry with its defaults and its scopes, and the blends last the same time on screen at
-//! any rate (DEC-224).
+//! registry with its defaults and its scopes, and the blend of the interpolation lasts the
+//! same time on screen at any rate (DEC-224).
 
 use t3dd_base::{HostKind, HostProfile, Rate};
-use t3dd_frame::settings::{FrameInterpolationBlendSettings, FrameLateSettings, declare_sets};
+use t3dd_frame::settings::{FrameInterpolationBlendSettings, declare_sets};
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
 
 /// A registry of settings with every set `frame.*`.
@@ -21,18 +21,14 @@ fn frame_registry() -> SettingsRegistry {
 #[test]
 fn blend_auto_follows_rate() {
     let interpolation = FrameInterpolationBlendSettings::default();
-    let late = FrameLateSettings::default();
     // The nearest whole number of steps of the duration, at the rates of a display and of the
     // television: the same time on screen at any rate.
-    for (hz, interpolated, presented_late) in [(60, 4, 2), (120, 8, 4), (144, 10, 5), (240, 16, 8)]
-    {
-        let rate = Rate::whole(hz);
+    for (hz, steps) in [(60, 4), (120, 8), (144, 10), (240, 16)] {
         assert_eq!(
-            interpolation.ticks_at(rate),
-            interpolated,
+            interpolation.ticks_at(Rate::whole(hz)),
+            steps,
             "at {hz} per second"
         );
-        assert_eq!(late.ticks_at(rate), presented_late, "at {hz} per second");
     }
     // A rational rate: 67 ms at 24000/1001 per second are 1.6 steps, rounded to 2.
     assert_eq!(interpolation.ticks_at(Rate::new_const(24_000, 1_001)), 2);
@@ -43,13 +39,13 @@ fn blend_auto_follows_rate() {
     };
     assert_eq!(half.ticks_at(Rate::whole(4)), 1);
     // At least one step, at most the upper bound of the setting.
-    let shortest = FrameLateSettings {
-        blend_span_ms: *FrameLateSettings::BLEND_SPAN_MS_RANGE.start(),
+    let shortest = FrameInterpolationBlendSettings {
+        blend_span_ms: *FrameInterpolationBlendSettings::BLEND_SPAN_MS_RANGE.start(),
         blend_ticks: None,
     };
     assert_eq!(
         shortest.ticks_at(Rate::whole(1)),
-        *FrameLateSettings::BLEND_TICKS_RANGE.start()
+        *FrameInterpolationBlendSettings::BLEND_TICKS_RANGE.start()
     );
     let longest = FrameInterpolationBlendSettings {
         blend_span_ms: *FrameInterpolationBlendSettings::BLEND_SPAN_MS_RANGE.end(),
@@ -60,9 +56,9 @@ fn blend_auto_follows_rate() {
         *FrameInterpolationBlendSettings::BLEND_TICKS_RANGE.end()
     );
     // A number of steps the author writes is kept at any rate.
-    let written = FrameLateSettings {
+    let written = FrameInterpolationBlendSettings {
         blend_ticks: Some(3),
-        ..FrameLateSettings::default()
+        ..FrameInterpolationBlendSettings::default()
     };
     assert_eq!(written.ticks_at(Rate::whole(240)), 3);
 }
@@ -95,8 +91,6 @@ fn frame_settings_declared() {
         ("frame.idle.sleep", Scope::Track),
         ("frame.interpolation.blend_span_ms", Scope::Output),
         ("frame.interpolation.blend_ticks", Scope::Output),
-        ("frame.late.blend_span_ms", Scope::Track),
-        ("frame.late.blend_ticks", Scope::Track),
     ] {
         let decl = index
             .decl(key(name))
@@ -107,22 +101,23 @@ fn frame_settings_declared() {
             Some("frame")
         );
     }
-    // The defaults of the durations of the blends, and their rules `auto` left empty.
+    // The blend of a late presentation is declared by the work that reads it, not here.
+    for name in ["frame.late.blend_span_ms", "frame.late.blend_ticks"] {
+        assert!(
+            !matches!(index.lookup(name), Lookup::Found { .. }),
+            "{name} has no reader yet"
+        );
+    }
+    // The default of the duration of the blend, and its rule `auto` left empty.
     let value = |name: &str| registry.effective(key(name), Address::Common).cloned();
     let interpolation = FrameInterpolationBlendSettings::default();
-    let late = FrameLateSettings::default();
     assert_eq!(
         value("frame.interpolation.blend_span_ms"),
         Some(SettingValue::Unsigned(u64::from(
             interpolation.blend_span_ms
         )))
     );
-    assert_eq!(
-        value("frame.late.blend_span_ms"),
-        Some(SettingValue::Unsigned(u64::from(late.blend_span_ms)))
-    );
     assert_eq!(interpolation.blend_ticks, None);
-    assert_eq!(late.blend_ticks, None);
     // Declared twice, the sets are refused: one name has one owner.
     let mut twice = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     assert!(declare_sets(&mut twice).is_ok());
