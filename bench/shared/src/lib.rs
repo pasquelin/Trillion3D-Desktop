@@ -489,16 +489,10 @@ pub fn clock_step_changes() -> Result<u64, String> {
 /// The setting [`CLOCK_STEP_CHANGES`] that `lookup` gives, or its default, within its bounds:
 /// the one reading of the run ([`MachineSettings`]) and of its processes.
 fn clock_step_changes_in(lookup: Lookup) -> Result<u64, Stop> {
-    let changes = whole_setting_in(
+    clock_changes_named(
         lookup,
         CLOCK_STEP_CHANGES.variable,
         DEFAULT_CLOCK_STEP_CHANGES,
-        LEAST_CLOCK_STEP_CHANGES,
-    )?;
-    at_most(
-        CLOCK_STEP_CHANGES.variable,
-        changes,
-        MOST_CLOCK_STEP_CHANGES,
     )
 }
 
@@ -508,13 +502,14 @@ fn clock_step_changes_in(lookup: Lookup) -> Result<u64, Stop> {
 /// out of them is refused by the name `variable`, as a usage error, when the bench reads its
 /// settings.
 pub fn own_clock_step_changes(variable: &str, lookup: Lookup) -> Result<u64, Stop> {
-    let changes = whole_setting_in(
-        lookup,
-        variable,
-        clock_step_changes_in(lookup)?,
-        LEAST_CLOCK_STEP_CHANGES,
-    )?;
-    at_most(variable, changes, MOST_CLOCK_STEP_CHANGES)
+    clock_changes_named(lookup, variable, clock_step_changes_in(lookup)?)
+}
+
+/// The changes of the clock the variable `name` gives, or `default`, within the bounds of
+/// [`CLOCK_STEP_CHANGES`]: the one place they are applied.
+fn clock_changes_named(lookup: Lookup, name: &str, default: u64) -> Result<u64, Stop> {
+    let changes = whole_setting_in(lookup, name, default, LEAST_CLOCK_STEP_CHANGES)?;
+    at_most(name, changes, MOST_CLOCK_STEP_CHANGES)
 }
 
 /// The factor of the noise rule in thousandths: the setting [`NOISE_IQR`], from the variable
