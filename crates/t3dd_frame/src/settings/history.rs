@@ -3,8 +3,8 @@
 //! duration, the same time on screen at any rate, turned into steps of the track whose image
 //! is drawn by its rule `auto`, or a number of steps the author writes. The helpers of the
 //! wait of the conductor under Windows and Xbox, which the host reads when it builds that
-//! wait. And the inscription of every set `frame.*` of the crate, which the host calls with the
-//! sets of the foundation.
+//! wait. And the inscription of every set `frame.*` of the crate, to show them in a host that
+//! runs no conductor.
 
 use t3dd_base::{MS_PER_SECOND, Rate};
 use t3dd_reflect::Reflect;
@@ -18,12 +18,15 @@ use super::{
 };
 use crate::step::FRAME_MODULE;
 
-/// Declares every set `frame.*` of the crate in `builder`, under the module `frame`.
+/// Declares every set `frame.*` of the crate in `builder`, under the module `frame`, for a host
+/// with no conductor and no track: the settings there are checked and shown, and no value of
+/// the scope `track` can be set, for want of a track. A host that runs a conductor does not
+/// call it: it inscribes only the sets whose every setting has a reader at its scope.
 ///
 /// # Errors
 ///
 /// What the builder refuses (a name declared twice).
-pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
+pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
     for decl in [
         FrameTimeSettings::DECL,
         FrameTracksSettings::DECL,

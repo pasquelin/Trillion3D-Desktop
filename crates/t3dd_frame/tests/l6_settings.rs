@@ -3,13 +3,13 @@
 //! same time on screen at any rate (DEC-224).
 
 use t3dd_base::{HostKind, HostProfile, Rate};
-use t3dd_frame::settings::{FrameInterpolationBlendSettings, declare_sets};
+use t3dd_frame::settings::{FrameInterpolationBlendSettings, declare_sets_to_show};
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
 
 /// A registry of settings with every set `frame.*`.
 fn frame_registry() -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    if let Err(error) = declare_sets(&mut builder) {
+    if let Err(error) = declare_sets_to_show(&mut builder) {
         panic!("the sets frame.* are taken: {error}");
     }
     match builder.freeze() {
@@ -120,6 +120,6 @@ fn frame_settings_declared() {
     assert_eq!(interpolation.blend_ticks, None);
     // Declared twice, the sets are refused: one name has one owner.
     let mut twice = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    assert!(declare_sets(&mut twice).is_ok());
-    assert!(declare_sets(&mut twice).is_err());
+    assert!(declare_sets_to_show(&mut twice).is_ok());
+    assert!(declare_sets_to_show(&mut twice).is_err());
 }
