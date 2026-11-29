@@ -48,9 +48,9 @@
 //! | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programs that stop a measure unless allowed |
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
-//! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, 0 to 100, where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
-//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`], [`clock_step_changes`]), 1 to 1000000; the benches that read it: [`CLOCK_STEP_CHANGES`]; never by a series |
-//! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), 1 to 100000; read once by each process of a bench, never by a series |
+//! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, at most [`MOST_SAME_LEVEL_PERCENT`], where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
+//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`], [`clock_step_changes`]), [`LEAST_CLOCK_STEP_CHANGES`] to [`MOST_CLOCK_STEP_CHANGES`]; the benches that read it: [`CLOCK_STEP_CHANGES`]; never by a series |
+//! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), [`LEAST_NOISE_IQR_PERMILLE`] to [`MOST_NOISE_IQR_PERMILLE`]; read once by each process of a bench, never by a series |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
