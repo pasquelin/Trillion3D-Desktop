@@ -78,30 +78,47 @@ enum AppleSystem {
     VisionOs,
 }
 
-/// Writes the floor of the systems of Apple once, by its numbers: the decision of production,
-/// `system_meets_floor`, a call of `objc2::available!`, which takes only written numbers and
-/// compares the version of the running system with the entry of the system the crate is built
-/// for (a binary of iOS, wherever it runs, with the version of iOS its host carries); and, for the
-/// tests alone, the table `APPLE_SYSTEM_FLOOR`. The crate has no comparison of versions of its own.
+/// The floor of the systems of Apple, its numbers written once: the decision of production, and
+/// the table of the tests.
+struct SystemFloor {
+    /// Whether the running system meets it: one call of `objc2::available!`, which takes only
+    /// written numbers and compares the version of the running system with the entry of the system
+    /// the crate is built for (a binary of iOS, wherever it runs, with the version of iOS its host
+    /// carries); the version read once per process (`objc2` keeps it in an atomic word), then one
+    /// atomic read per call. The crate has no comparison of versions of its own.
+    meets: fn() -> bool,
+    /// The floor of each system, as the decision reads it.
+    #[cfg(test)]
+    table: &'static [(AppleSystem, u16)],
+}
+
+/// Makes the [`SystemFloor`] of its numbers, each written once.
 macro_rules! apple_system_floor {
     ($($system:ident: $name:ident = $major:literal),+ $(,)?) => {
-        /// Whether the running system meets its floor (P2): its version read once per process
-        /// (`objc2` keeps it in an atomic word), then one atomic read per call; off the image.
-        fn system_meets_floor() -> bool {
-            objc2::available!($($name = $major),+)
+        SystemFloor {
+            meets: {
+                fn meets() -> bool {
+                    objc2::available!($($name = $major),+)
+                }
+                meets
+            },
+            #[cfg(test)]
+            table: &[$((AppleSystem::$system, $major)),+],
         }
-
-        /// The floor of each system, as the decision reads it.
-        #[cfg(test)]
-        const APPLE_SYSTEM_FLOOR: &[(AppleSystem, u16)] = &[$((AppleSystem::$system, $major)),+];
     };
 }
 
-// Fixed (standard): the first version of each system that has residency sets, the floor of the
-// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; fiche
-// `MTLResidencySet`, read on 2026-11-27 and 2026-11-29): macOS 15, iOS and iPadOS 18, tvOS 18,
-// visionOS 2.
-apple_system_floor!(MacOs: macos = 15, Ios: ios = 18, TvOs: tvos = 18, VisionOs: visionos = 2);
+/// Fixed (standard): the first version of each system that has residency sets, the floor of the
+/// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; fiche
+/// `MTLResidencySet`, read on 2026-11-27 and 2026-11-29): macOS 15, iOS and iPadOS 18, tvOS 18,
+/// visionOS 2.
+const APPLE_SYSTEM_FLOOR: SystemFloor =
+    apple_system_floor!(MacOs: macos = 15, Ios: ios = 18, TvOs: tvos = 18, VisionOs: visionos = 2);
+
+/// Whether the running system meets its floor (P2): off the image.
+fn system_meets_floor() -> bool {
+    (APPLE_SYSTEM_FLOOR.meets)()
+}
 
 /// The largest side of a 2D texture on a device of `family` (P9).
 fn texture_side_of(family: AppleFamily) -> u32 {
@@ -1211,7 +1228,7 @@ mod tests {
     #[test]
     fn apple_system_below_its_floor_is_refused_by_name() {
         assert_eq!(
-            APPLE_SYSTEM_FLOOR,
+            APPLE_SYSTEM_FLOOR.table,
             [
                 (AppleSystem::MacOs, 15),
                 (AppleSystem::Ios, 18),
