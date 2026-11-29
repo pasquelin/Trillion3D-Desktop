@@ -18,6 +18,21 @@ const SHORT_WAIT_MS: u32 = 1;
 /// How long a test looks for a fact before it fails: wide, it never decides a success.
 const FACT_WAIT: Duration = Duration::from_secs(30);
 
+/// What `fact` gives, looked for again and again until it gives something; fails, saying `what`
+/// was looked for, past [`FACT_WAIT`].
+fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
+    let looked_until = std::time::Instant::now() + FACT_WAIT;
+    loop {
+        if let Some(found) = fact() {
+            return Ok(found);
+        }
+        if std::time::Instant::now() > looked_until {
+            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// A read of the events of `job.finished` after the first, waiting `wait_ms` for one: what the
 /// gate answers now, the call that waits.
 fn read_waiting(
@@ -68,14 +83,9 @@ fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
         .ok_or("at once")?;
     assert!(!source.answers_later(at_once.invocation));
     // The short deadline passes: the time left is zero, the fact this waits for.
-    let looked_until = std::time::Instant::now() + FACT_WAIT;
-    while nearest.time_left(&registry) != Some(Duration::ZERO) {
-        assert!(
-            std::time::Instant::now() < looked_until,
-            "the deadline passed"
-        );
-        std::thread::yield_now();
-    }
+    looked_for("the deadline passed", || {
+        (nearest.time_left(&registry) == Some(Duration::ZERO)).then_some(())
+    })?;
     // Served: the short wait answers, and the long one is the nearest again.
     let answered = registry.service_waits(&mut source);
     assert_eq!(answered.len(), 1);
@@ -383,18 +393,10 @@ fn a_pending_that_announces_its_answer_of_end_carries_the_mark() -> Outcome {
         assert!(validator.is_valid(&json), "{json}");
     }
     // The answer of end itself announces nothing more.
-    let looked_until = std::time::Instant::now() + FACT_WAIT;
-    let answered = loop {
+    let answered = looked_for("the deadline passed", || {
         let answered = registry.service_waits(&mut source);
-        if !answered.is_empty() {
-            break answered;
-        }
-        assert!(
-            std::time::Instant::now() < looked_until,
-            "the deadline passed"
-        );
-        std::thread::yield_now();
-    };
+        (!answered.is_empty()).then_some(answered)
+    })?;
     assert_eq!(answered[0].invocation, waiting.invocation);
     assert!(!answered[0].answer_follows);
     assert!(written(&answered[0])?.get("answer_follows").is_none());

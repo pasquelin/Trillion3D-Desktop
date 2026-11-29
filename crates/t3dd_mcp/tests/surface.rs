@@ -4722,8 +4722,7 @@ impl tokio::io::AsyncRead for FailingAfter {
     }
 }
 
-/// Fixed (test): the bytes the pipe of the output holds before its writer waits, fewer than a
-/// line: the writer of the server on `rmcp` is held in the middle of its first line until the
+/// The bytes the pipe of the output holds before its writer waits, fewer than a line: the writer of the server on `rmcp` is held in the middle of its first line until the
 /// test reads, after the server returned.
 #[cfg(feature = "rmcp")]
 const NARROW_PIPE: usize = 16;
