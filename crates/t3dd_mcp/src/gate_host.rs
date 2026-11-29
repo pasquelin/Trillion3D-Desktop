@@ -457,7 +457,10 @@ impl Answers {
     fn run_router(&self, commands: &Registry, source: &Mutex<CallSource>, nearest: &NearestWait) {
         let _published = self.router.thread.set(std::thread::current());
         loop {
-            self.router.woken.store(false, Ordering::SeqCst);
+            // Taken by an exchange, never written over: a wake that comes as it is taken is read
+            // by it, and what that wake tells (the level of the sorter, the nearest deadline)
+            // is seen by the round; one that comes after is seen before the sleep.
+            let _taken = self.router.woken.swap(false, Ordering::SeqCst);
             let whole = self.round(commands, source, nearest);
             self.router.rounds.fetch_add(1, Ordering::Release);
             if self.router.closing.load(Ordering::SeqCst) {
