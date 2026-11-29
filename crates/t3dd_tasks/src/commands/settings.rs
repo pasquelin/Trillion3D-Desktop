@@ -1363,6 +1363,22 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 /// does not export it.
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
+/// The most places of participant the settings admit: the most participants, or the workers
+/// past them, and the attached threads. What names a place in a word holds it.
+pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
+    let (most, frame, service) = (
+        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
+        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
+        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
+    );
+    let workers = if most > frame + service {
+        most
+    } else {
+        frame + service
+    };
+    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
+};
+
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
 /// (amendment 26 point 4). Read at start.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

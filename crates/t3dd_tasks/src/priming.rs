@@ -25,7 +25,7 @@ use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use crate::atomics::{
     AtomicWord, Atomics, Backoff, CountingWord, Hardware, generation_of, phase_of, word,
 };
-use crate::commands::TaskSettings;
+use crate::commands::MOST_PARTICIPANT_PLACES;
 use crate::diagnostics::wide;
 use crate::fixed::TaskPayload;
 use crate::participant::{
@@ -159,24 +159,12 @@ const LONGEST_PLACE_BITS: u32 = 16;
 /// The mask of the participant in the longest play of a case.
 const LONGEST_PLACE_MASK: u64 = (1 << LONGEST_PLACE_BITS) - 1;
 
-// Every place of participant the settings admit — the most participants, or the workers past
-// them, and the attached threads — holds in the bits of the participant of the longest play.
-const _: () = {
-    let (most, frame, service, attached) = (
-        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
-        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
-        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
-        *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64,
-    );
-    let workers = if most > frame + service {
-        most
-    } else {
-        frame + service
-    };
-    assert!(workers + attached <= LONGEST_PLACE_MASK + 1);
-};
+// Every place of participant the settings admit holds in the bits of the participant of the
+// longest play.
+const _: () = assert!(MOST_PARTICIPANT_PLACES <= LONGEST_PLACE_MASK + 1);
 /// The mark, in the longest play of a case, of a play longer than the budget written to the
-/// journal: once per enlistment.
+/// journal: once per enlistment, and once more by each such play that ends after its
+/// enlistment left the case.
 const OVERLONG_SAID: u64 = 1 << LONGEST_PLACE_BITS;
 /// Where the duration starts in the longest play of a case.
 const LONGEST_NANOS_SHIFT: u32 = LONGEST_PLACE_BITS + 1;
@@ -253,9 +241,12 @@ impl<A: Atomics> CaseWords<A> {
     }
 
     /// Publishes the case taken, its content written: no longest play yet. A play of the
-    /// enlistment the case held before that reads this zero sees the case taken again.
+    /// enlistment the case held before is never noted over this zero: it notes under a read
+    /// borrow of the content, which the writing of the content waited out, or it borrows after
+    /// that writing and sees the case taken again (`note_under_borrow`). The borrow orders, so
+    /// the longest play itself needs no order.
     pub(crate) fn publish(&self, number: u64) {
-        self.longest.store(0, Ordering::Release);
+        self.longest.store(0, Ordering::Relaxed);
         self.word.store(word(number, LIVE), Ordering::Release);
     }
 
@@ -391,19 +382,20 @@ impl<A: Atomics> CaseWords<A> {
     }
 
     /// Keeps the play of `nanos` on participant `place` of the enlistment `number` when it is
-    /// the longest, and marks a play over the budget (`over`) told: whether this play is the
-    /// first over it, to write to the journal. Nothing is kept once the case holds another
+    /// the longest, and marks a play over the budget (`over`) told: whether this play is to
+    /// write to the journal — the first over it, or one over it that ended after its enlistment
+    /// left the case, said without a mark. Nothing is kept once the case holds another
     /// enlistment: its word is read between the read of the longest play and its exchange, its
     /// caller holding the content borrowed so that the case is not taken again meanwhile
     /// (`note_under_borrow`).
     pub(crate) fn note_play(&self, number: u64, nanos: u64, place: usize, over: bool) -> bool {
         let this = (nanos.min(u64::MAX >> LONGEST_NANOS_SHIFT) << LONGEST_NANOS_SHIFT)
             | (wide(place) & LONGEST_PLACE_MASK);
-        let mut held = self.longest.load(Ordering::Acquire);
+        let mut held = self.longest.load(Ordering::Relaxed);
         loop {
             let now = self.seen();
             if generation_of(now) != number || !matches!(phase_of(now), LIVE | FAILING | FAILED) {
-                return false;
+                return over;
             }
             let first_over = over && held & OVERLONG_SAID == 0;
             let said = (held & OVERLONG_SAID) | if first_over { OVERLONG_SAID } else { 0 };
@@ -414,8 +406,8 @@ impl<A: Atomics> CaseWords<A> {
             match self.longest.compare_exchange_weak(
                 held,
                 kept,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
             ) {
                 Ok(_) => return first_over,
                 Err(seen) => held = seen,
@@ -425,7 +417,7 @@ impl<A: Atomics> CaseWords<A> {
 
     /// The longest play and its participant, when one ended.
     pub(crate) fn longest(&self) -> Option<(NanoDuration, usize)> {
-        let longest = self.longest.load(Ordering::Acquire) & !OVERLONG_SAID;
+        let longest = self.longest.load(Ordering::Relaxed) & !OVERLONG_SAID;
         (longest != 0).then(|| {
             (
                 NanoDuration(longest >> LONGEST_NANOS_SHIFT),
@@ -927,6 +919,8 @@ pub(crate) fn status(shared: &Shared) -> (u32, u32) {
             continue;
         }
         match state_of(shared, at, generation_of(now)) {
+            // Withdrawn while read: neither live nor pending.
+            NOT_IN_TABLE => {}
             PrimingState::Played => live += 1,
             PrimingState::Pending { .. } => {
                 live += 1;
