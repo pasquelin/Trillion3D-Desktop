@@ -379,7 +379,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     'turns: loop {
         // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
         // priming waits for its rest, so that a worker woken for a task runs it first.
-        if ends_turn(shared, place, None, &mut play_at_rest) {
+        if ends_turn(shared, slot, place, None, &mut play_at_rest) {
             break;
         }
         while let Some(found) = seeker.find(shared) {
@@ -402,7 +402,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             let band = found.band;
             run_found(shared, place, &mut arena, &mut stage, found);
             // The look of the next turn, right after the task, its band in hand.
-            if ends_turn(shared, place, Some(band), &mut play_at_rest) {
+            if ends_turn(shared, slot, place, Some(band), &mut play_at_rest) {
                 break 'turns;
             }
         }
@@ -587,14 +587,21 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
 /// The look of a worker at the top of a turn (§3.15, amendment 31 points 1 and 18): the stop,
 /// then its word of departure read once, whole. While it is zero — no departure, no request of
 /// priming — nothing more is read nor tested: the same reads as without priming. `after` is the
-/// band of the task it just ran, `None` with no task in hand. Whether it leaves.
+/// band of the task it just ran, `None` with no task in hand; `slot` is the place `place`, held
+/// by the loop. Whether it leaves.
 #[inline(always)]
-fn ends_turn(shared: &Shared, place: usize, after: Option<Band>, play_at_rest: &mut bool) -> bool {
+fn ends_turn(
+    shared: &Shared,
+    slot: &super::ParticipantSlot,
+    place: usize,
+    after: Option<Band>,
+    play_at_rest: &mut bool,
+) -> bool {
     if stop_seen_at_work::<Hardware>(&shared.stopping) {
         return true;
     }
-    let word = shared.slots[place].state.departure.load(Ordering::Acquire);
-    word != 0 && asked_at_turn(shared, place, word, after, play_at_rest)
+    let word = slot.state.departure.load(Ordering::Acquire);
+    word != 0 && asked_at_turn(shared, slot, place, word, after, play_at_rest)
 }
 
 /// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
@@ -605,12 +612,13 @@ fn ends_turn(shared: &Shared, place: usize, after: Option<Band>, play_at_rest: &
 #[inline(never)]
 fn asked_at_turn(
     shared: &Shared,
+    slot: &super::ParticipantSlot,
     place: usize,
     word: u32,
     after: Option<Band>,
     play_at_rest: &mut bool,
 ) -> bool {
-    if super::departure_of(word) != super::STAYING && shared.slots[place].state.decide_to_leave() {
+    if super::departure_of(word) != super::STAYING && slot.state.decide_to_leave() {
         return true;
     }
     if word & super::PRIMING_ASKED != 0 {
