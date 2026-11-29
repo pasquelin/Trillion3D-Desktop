@@ -88,15 +88,7 @@ impl FactBox {
     fn declares(&self, name: &str) -> bool {
         self.declared
             .iter()
-            .any(|declared| fact_matches(declared, name))
-    }
-}
-
-/// Whether `name` is the fact `declared`, or one of the family `declared` (`prefix.*`).
-pub(crate) fn fact_matches(declared: &str, name: &str) -> bool {
-    match declared.strip_suffix('*') {
-        Some(prefix) => name.len() > prefix.len() && name.starts_with(prefix),
-        None => declared == name,
+            .any(|declared| t3dd_settings::name_matches(declared, name))
     }
 }
 

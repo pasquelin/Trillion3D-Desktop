@@ -375,10 +375,7 @@ fn check_stop_wait(
 /// Refuses a fact `module` declares it gives that the engine does not know, or whose provider
 /// is another.
 fn check_fact(fact: &str, module: ModuleName) -> Result<(), EngineError> {
-    let Some(known) = t3dd_settings::KNOWN_FACTS
-        .iter()
-        .find(|known| known.name == fact)
-    else {
+    let Some(known) = t3dd_settings::known_fact(fact) else {
         return Err(EngineError::new(
             codes::FACT_UNKNOWN,
             t3dd_base::message!(

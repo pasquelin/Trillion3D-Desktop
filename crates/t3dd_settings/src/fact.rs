@@ -189,9 +189,54 @@ impl FactSet {
         self.entries.is_empty()
     }
 
+    /// The facts of the family `pattern` (`gpu.*`), in the order of their names: the names of a
+    /// family are next to one another in the set, and its range is found by a binary search, so
+    /// that reading a family costs its members, not every fact. A name that is not a family
+    /// gives the fact of that name, when the set holds it.
+    pub fn members(&self, pattern: &'static str) -> FactMembers<'_> {
+        let (prefix, exact) = match pattern.strip_suffix('*') {
+            Some(prefix) => (prefix, false),
+            None => (pattern, true),
+        };
+        let start = self.entries.partition_point(|(held, _)| &**held < prefix);
+        FactMembers {
+            rest: self.entries.get(start..).unwrap_or_default().iter(),
+            prefix,
+            exact,
+        }
+    }
+
     fn position(&self, name: &str) -> Result<usize, usize> {
         self.entries
             .binary_search_by(|(held, _)| (**held).cmp(name))
+    }
+}
+
+/// The facts of one family of a set, in the order of their names (`FactSet::members`).
+#[derive(Clone, Debug)]
+pub struct FactMembers<'a> {
+    rest: core::slice::Iter<'a, (Box<str>, FactValue)>,
+    prefix: &'static str,
+    exact: bool,
+}
+
+impl<'a> Iterator for FactMembers<'a> {
+    type Item = (&'a str, &'a FactValue);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (name, value) = self.rest.next()?;
+        let member = if self.exact {
+            &**name == self.prefix
+        } else {
+            name.len() > self.prefix.len() && name.starts_with(self.prefix)
+        };
+        if member {
+            Some((&**name, value))
+        } else {
+            // Past the range: nothing after it belongs to the family.
+            self.rest = Default::default();
+            None
+        }
     }
 }
 
@@ -360,15 +405,26 @@ const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
     }
 }
 
-/// What the engine knows of the fact `name`.
-pub(crate) fn known_fact(name: &str) -> Option<&'static KnownFact> {
-    KNOWN_FACTS
-        .iter()
-        .find(|fact| name_matches(fact.name, name))
+/// What the engine knows of the fact `name`: the line of that exact name first, else the
+/// family whose prefix is the longest. The one rule of the names of the facts and of their
+/// families, which the modules read too. Two walks of a static table, off the frame.
+pub fn known_fact(name: &str) -> Option<&'static KnownFact> {
+    known_in(KNOWN_FACTS, name)
+}
+
+/// The line of `table` that knows `name`: its exact name first, else the family of the longest
+/// prefix.
+fn known_in(table: &'static [KnownFact], name: &str) -> Option<&'static KnownFact> {
+    table.iter().find(|fact| fact.name == name).or_else(|| {
+        table
+            .iter()
+            .filter(|fact| fact.name.ends_with(".*") && name_matches(fact.name, name))
+            .max_by_key(|fact| fact.name.len())
+    })
 }
 
 /// Whether `name` is `pattern`, or falls under the family `pattern` (`gpu.*`).
-pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+pub fn name_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix(".*") {
         Some(prefix) => name
             .strip_prefix(prefix)
@@ -526,6 +582,7 @@ mod tests {
     #[test]
     fn families_match_their_members_only() {
         assert!(name_matches("gpu.*", "gpu.memory_bytes"));
+        assert!(!name_matches("platform.a11y.*", "platform.a11y"));
         assert!(!name_matches("gpu.*", "gpu"));
         assert!(!name_matches("gpu.*", "gpux.memory"));
         assert!(known_fact("platform.a11y.text_scale").is_some());
@@ -547,5 +604,40 @@ mod tests {
         assert!(Means::TrueIsFewer.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
         assert!(!Means::Neutral.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
         assert_eq!(available_units(&[level("p", 2, 8), level("e", 4, 4)]), 6);
+    }
+
+    /// The facts of the tests: a family of one provider, and an exact name under it of another.
+    static TABLE: &[KnownFact] = &[
+        known("test.reader.*", "facade", true, Means::Neutral),
+        known("test.reader.screen", "window", true, Means::Neutral),
+        known("test.*", "base", true, Means::Neutral),
+    ];
+
+    /// The line of an exact name wins over the family it falls under; a name of the family is
+    /// the family's, and a family nested in another wins over it by its longer prefix.
+    #[test]
+    fn an_exact_fact_wins_over_its_family() {
+        let provider = |name: &str| known_in(TABLE, name).map(|fact| fact.provider);
+        assert_eq!(provider("test.reader.screen"), Some("window"));
+        assert_eq!(provider("test.reader.braille"), Some("facade"));
+        assert_eq!(provider("test.other"), Some("base"));
+        assert_eq!(provider("elsewhere"), None);
+    }
+
+    /// The members of a family are its range in the set, in order, and nothing around it: a
+    /// name that only shares the beginning, the name of the family itself, the facts after.
+    #[test]
+    fn family_members_are_its_range() {
+        let facts = FactSet::new()
+            .with("gpu", FactValue::Unsigned(1))
+            .with("gpu.memory", FactValue::Unsigned(2))
+            .with("gpu.name", FactValue::Unsigned(3))
+            .with("gpux.memory", FactValue::Unsigned(4))
+            .with("os", FactValue::Unsigned(5));
+        let names: Vec<&str> = facts.members("gpu.*").map(|(name, _)| name).collect();
+        assert_eq!(names, ["gpu.memory", "gpu.name"]);
+        let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
+        assert_eq!(exact, ["os"]);
+        assert_eq!(facts.members("audio.*").count(), 0);
     }
 }

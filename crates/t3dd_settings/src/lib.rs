@@ -49,8 +49,8 @@ pub use decl::{
     TakesEffect, Writer,
 };
 pub use fact::{
-    CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,
-    PRESSURE_LEVELS, THERMAL_STATES,
+    CpuLevel, DEVICE_CLASSES, FactMembers, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact,
+    Means, PRESSURE_LEVELS, THERMAL_STATES, known_fact, name_matches,
 };
 pub use index::{DeclIndex, DeclaredKey, KeyDefault, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, RegistrySettings};
