@@ -5,11 +5,8 @@
 //! thread of the gamepads, the thread of the raw input (which also writes what it reads of
 //! XInput). The injection by command has several writers and takes the bounded queue.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use t3dd_tasks::DedicatedContext;
 
-use crate::board::InputStateBoard;
 use crate::ring::ProducerRing;
 
 /// Fixed (format): a producer of input, and the order of its ring among equal times at the
@@ -60,49 +57,14 @@ impl ProducerKind {
     }
 }
 
-/// What a producer reads to know it must return: the stop request of the scheduler to its
-/// thread, or, for a realisation tried without a scheduler, a flag.
-pub struct StopToken<'a> {
-    source: StopSource<'a>,
-}
-
-enum StopSource<'a> {
-    Thread(&'a DedicatedContext),
-    Flag(&'a AtomicBool),
-}
-
-impl<'a> StopToken<'a> {
-    /// The stop request of the dedicated thread the producer runs on.
-    pub fn of_thread(context: &'a DedicatedContext) -> Self {
-        Self {
-            source: StopSource::Thread(context),
-        }
-    }
-
-    /// A flag raised by whoever stops the producer.
-    pub fn of_flag(flag: &'a AtomicBool) -> Self {
-        Self {
-            source: StopSource::Flag(flag),
-        }
-    }
-
-    /// Whether the producer must return.
-    #[inline]
-    pub fn should_stop(&self) -> bool {
-        match self.source {
-            StopSource::Thread(context) => context.should_stop(),
-            StopSource::Flag(flag) => flag.load(Ordering::Acquire),
-        }
-    }
-}
-
 /// A producer that runs on its own thread (gilrs, the raw input, the kit of a console):
 /// started once when the module `input` starts, it writes 64-byte records into its ring and
-/// advances the slots of its devices, until its stop token says so. The events of the window
-/// system are written by the loop of the window, through a ring of the same kind, without
-/// this trait.
+/// advances the slots of its devices, until the scheduler asks its thread to stop. The events
+/// of the window system are written by the loop of the window, through a ring of the same
+/// kind, without this trait.
 pub trait InputProducer: Send {
-    /// Writes into `out` until `stop` says so; never waits on the engine, only on the system.
-    /// The board is read for the kinds served natively.
-    fn run(&mut self, out: &mut ProducerRing, board: &InputStateBoard, stop: &StopToken<'_>);
+    /// Writes into `out` until `stop` says so (`DedicatedContext::should_stop`, the stop
+    /// request of its dedicated thread); never waits on the engine, only on the system. It
+    /// writes the board only through `out`.
+    fn run(&mut self, out: &mut ProducerRing, stop: &DedicatedContext);
 }

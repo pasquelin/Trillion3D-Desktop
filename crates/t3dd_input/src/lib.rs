@@ -28,7 +28,7 @@ pub use devices::{
     InputDeviceId, InputPath,
 };
 pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
-pub use producer::{InputProducer, ProducerKind, StopToken};
+pub use producer::{InputProducer, ProducerKind};
 pub use record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase};
 pub use ring::{
     DrainReport, EventTime, InputRings, InputShared, ProducerRing, ProducerStatus, RingSizes,

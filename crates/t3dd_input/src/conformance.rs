@@ -9,7 +9,7 @@
 //! and release comes in its order, and the slot holds what the records say; a ring that
 //! fills never makes the producer wait, its overflow is counted, and the next boundary
 //! leaves no key down; a device detached releases what it held, then frees its slot; the
-//! producer returns when its stop token says so. No check depends on a delay: the suite
+//! producer returns when the scheduler asks its thread to stop. No check depends on a delay: the suite
 //! waits for counts, never for a time, and gives up after the patience of the trial, a
 //! number of looks, with a failure that names what it waited for.
 
@@ -21,7 +21,7 @@ use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, 
 
 use crate::board::BoardShape;
 use crate::devices::DeviceState;
-use crate::producer::{InputProducer, ProducerKind, StopToken};
+use crate::producer::{InputProducer, ProducerKind};
 use crate::record::{InputKind, InputRecord};
 use crate::ring::{InputRings, InputShared, RingSizes, StampRules};
 
@@ -117,7 +117,6 @@ pub fn check_producer(
         .open_producer(setup.producer, true)
         .ok_or_else(|| failed("the ring of the producer opens", setup.producer))?;
     let mut producer = harness.producer();
-    let board = Arc::clone(&shared);
     let spec = DedicatedSpec {
         name: "t3dd-input-trial",
         role: DedicatedRole::Peripheral { clock: false },
@@ -129,7 +128,7 @@ pub fn check_producer(
         .spawn_dedicated(
             spec,
             Box::new(move |context: &DedicatedContext| {
-                producer.run(&mut ring, board.board(), &StopToken::of_thread(context));
+                producer.run(&mut ring, context);
             }),
         )
         .map_err(|error| {
@@ -336,14 +335,13 @@ mod tests {
 
     use t3dd_base::Nanos;
     use t3dd_collections::{BoundedQueue, intern};
-    use t3dd_tasks::{Count, Scheduler, SchedulerConfig};
+    use t3dd_tasks::{Count, DedicatedContext, Scheduler, SchedulerConfig};
     use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
     use super::{ConformanceSetup, HarnessStep, ProducerHarness, check_producer};
     use crate::board::BoardShape;
-    use crate::board::InputStateBoard;
     use crate::devices::{DeviceKind, InputDeviceId, InputPath};
-    use crate::producer::{InputProducer, ProducerKind, StopToken};
+    use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
 
@@ -358,7 +356,7 @@ mod tests {
     }
 
     impl InputProducer for StepProducer {
-        fn run(&mut self, out: &mut ProducerRing, _: &InputStateBoard, stop: &StopToken<'_>) {
+        fn run(&mut self, out: &mut ProducerRing, stop: &DedicatedContext) {
             while !stop.should_stop() {
                 let Some(step) = self.steps.pop() else {
                     std::thread::yield_now();
