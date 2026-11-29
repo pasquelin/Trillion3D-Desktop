@@ -218,7 +218,7 @@ pub use queue::{ApiPath, NativeQueue, NativeWait};
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub use readback::{MappedRead, ReadOutcome, ReadSlot};
+pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",

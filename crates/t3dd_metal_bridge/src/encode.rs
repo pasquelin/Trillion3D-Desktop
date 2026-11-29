@@ -1228,9 +1228,16 @@ impl NativeBatch {
     ) -> Result<(), BridgeError> {
         self.check(device)?;
         let parts = &mut *self.parts;
-        let ring = parts.readbacks.slots();
+        let read = parts.readbacks.slots().read(slot)?;
+        let ring = read.ring()?;
+        // A ring made after the opening is named once resident (P180).
+        if let Some(buffer) = ring.resident_from()
+            && !device.is_ready(buffer)?
+        {
+            return Err(BridgeError::NotResidentYet);
+        }
         let (offset, room) = ring.range_of(slot)?;
-        let slots_buffer = ring.buffer(slot)?;
+        let slots_buffer = ring.buffer()?;
         let table = device.table();
         let mark = match from {
             ReadSource::Buffer {
@@ -1292,7 +1299,7 @@ impl NativeBatch {
                 Ok(())
             }
             Err(error) => {
-                parts.readbacks.slots().discard(mark);
+                ring.discard(mark);
                 Err(error)
             }
         }

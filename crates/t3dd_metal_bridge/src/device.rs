@@ -40,12 +40,15 @@ use crate::BridgeError;
 use crate::epoch::Epochs;
 use crate::event::{QueueEvents, WatchHold, Watcher};
 use crate::memory::{
-    self, BindTable, BufferDesc, HeapCreator, HeapDesc, MemoryLimits, NativeObject, NewHeap,
-    ReturnedHeap, TextureDesc, ViewDesc,
+    self, BindTable, BufferDesc, BufferObject, BufferUsage, HeapCreator, HeapDesc, MemoryKind,
+    MemoryLimits, NativeObject, NewHeap, ReturnedHeap, SharedBuffer, TextureDesc, ViewDesc,
 };
 use crate::pool::{PoolHome, PoolSizes};
 use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
-use crate::readback::{READBACK_SLOT_ALIGNMENT, ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
+use crate::readback::{
+    OPENED_RING, READBACK_SLOT_ALIGNMENT, ReadOutcome, ReadRingId, ReadSlot, ReadbackSlots,
+    SlotMemory,
+};
 use crate::residency::{ResidencyKeeper, ServiceHome, ServicePoint};
 use crate::table::{NativeSlot, NativeTable};
 
@@ -359,16 +362,22 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         .0
         .addAllocation(ProtocolObject::from_ref(&*readback_buffer.0));
     residency.0.commit();
-    let readback = ReadbackSlots::with_rings(
-        id,
-        core::iter::once((
-            options.readback_slots,
-            Some(SlotMemory {
-                buffer: readback_buffer,
-                slot_bytes: slot_step,
-            }),
-        )),
-    );
+    // The place of the ring of the opening, then one per slot of the table: a ring is an object
+    // of the table (amendment 5, line 5).
+    let places = counts
+        .capacity()?
+        .checked_add(ReadbackSlots::place_of_rank(0))
+        .ok_or(BridgeError::InvalidDescription)?;
+    let readback = ReadbackSlots::with_places(id, places);
+    readback.add_ring(
+        OPENED_RING,
+        options.readback_slots,
+        SlotMemory {
+            buffer: readback_buffer,
+            slot_bytes: slot_step,
+        },
+        None,
+    )?;
     let watcher = Watcher::new(id, &events);
     let watch = watcher.hold();
     // The way back of the heaps their placers let go (P182): a place for every heap the device
@@ -495,10 +504,6 @@ impl ObjectCounts {
         self.alive[kind as usize].fetch_sub(1, Ordering::Relaxed);
     }
 }
-
-/// Fixed (structure): the ring of readback slots the opening makes, the first; its slots are
-/// those of `OpenOptions::readback_slots`.
-const OPENED_RING: usize = 0;
 
 /// Objects kept until the end of the process because the GPU may still use them (F3):
 /// `gpu.device.closed` says it.
@@ -786,6 +791,81 @@ impl BridgeDevice {
     /// borrow borrows the device: it cannot outlive it (P5).
     pub fn try_take(&self, slot: ReadSlot) -> Result<ReadOutcome<'_>, BridgeError> {
         self.readback.try_take(slot, self)
+    }
+
+    /// Makes a ring of `slots` readback slots of `slot_bytes` bytes each (F13
+    /// `create_readback_ring`; amendment 5, line 5), off the image: its buffer is an object of the
+    /// table, counted in `gpu.objects.max_buffers` (`gpu.table_full`), resident from the next
+    /// service point (a copy into one of its slots before is refused, `gpu.not_resident_yet`);
+    /// its rank in the table names the ring in the links of the chains. Refused for no slot, or
+    /// a size of zero (`gpu.invalid_description`). It allocates.
+    pub fn create_readback_ring(
+        &self,
+        slots: usize,
+        slot_bytes: u64,
+    ) -> Result<ReadRingId, BridgeError> {
+        let step = slot_bytes
+            .checked_next_multiple_of(READBACK_SLOT_ALIGNMENT)
+            .filter(|step| *step > 0)
+            .ok_or(BridgeError::InvalidDescription)?;
+        let bytes = u32::try_from(slots)
+            .ok()
+            .filter(|slots| *slots != 0 && *slots != u32::MAX)
+            .and_then(|slots| u64::from(slots).checked_mul(step))
+            .ok_or(BridgeError::InvalidDescription)?;
+        let made = crate::autorelease::per_call(|| {
+            memory::new_readback_buffer(&self.native, bytes, &self.limits)
+        })?;
+        let held = SharedBuffer(Retained::clone(&made.0));
+        let buffer = self.publish(ObjectKind::Buffer, None, || {
+            Ok(NativeObject::Buffer(BufferObject {
+                native: made,
+                bytes,
+                kind: MemoryKind::Readback,
+                // No command names it: its slots are written by `read_back` alone.
+                usage: BufferUsage::default(),
+                placed: false,
+            }))
+        })?;
+        let place = ReadbackSlots::place_of_rank(buffer.rank());
+        let memory = SlotMemory {
+            buffer: held,
+            slot_bytes: step,
+        };
+        let generation = self.readback.add_ring(place, slots, memory, Some(buffer))?;
+        Ok(ReadRingId {
+            place: u32::try_from(place).map_err(|_| BridgeError::OutOfBounds)?,
+            generation,
+            buffer,
+        })
+    }
+
+    /// Lets the ring `ring` go (F13 `release_readback_ring`; amendment 5, line 5): refused while
+    /// a slot of it is `Writing`, `Written` or `Borrowed`, or given up with its writer not done
+    /// (`gpu.readback_in_use`), nothing changed; else no link will name it, and its buffer is
+    /// retired: the service point gives it back once its epoch is reached
+    /// ([`crate::ServicePoint::release`] of [`ReadRingId::buffer_slot`]), so that no work of the
+    /// GPU still writes it. A ring let go already is refused (`gpu.stale_handle`).
+    pub fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), BridgeError> {
+        if ring.buffer.device() != self.id.tag() {
+            return Err(BridgeError::WrongDevice);
+        }
+        self.readback
+            .remove_ring(ring.place as usize, ring.generation)?;
+        self.retire(ring.buffer)
+    }
+
+    /// The readback slot of index `index` of the ring `ring` (F13).
+    pub fn readback_slot_in(
+        &self,
+        ring: ReadRingId,
+        index: usize,
+    ) -> Result<ReadSlot, BridgeError> {
+        let slot = self.readback.slot(ring.place as usize, index)?;
+        if self.readback.generation_of(ring.place as usize) != Some(ring.generation) {
+            return Err(BridgeError::StaleHandle);
+        }
+        Ok(slot)
     }
 
     /// Gives the readback slot `slot` up (F13 `abandon`, P35).
@@ -1178,6 +1258,89 @@ mod tests {
             opened.device.retire(texture).must();
             settle(&mut opened);
             release_fully(&mut opened, texture);
+        }
+    }
+
+    /// `readback_ring_is_created_and_released_after_its_cases` (F13; amendment 5, line 5): a ring
+    /// made after the opening is named once resident; a copy into one of its slots is read back;
+    /// the ring is not let go while a slot is written or borrowed, then is, and its buffer goes
+    /// back through the epochs as any buffer; a slot of it, and the ring, are refused after,
+    /// even once a new ring takes its place. On each path.
+    #[test]
+    fn readback_ring_is_created_and_released_after_its_cases() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            assert_eq!(
+                device.create_readback_ring(0, 256).err(),
+                Some(BridgeError::InvalidDescription)
+            );
+            // The source resident first: the copy waits only for the ring.
+            let source = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let ring = device.create_readback_ring(2, 256).must();
+            let slot = device.readback_slot_in(ring, 0).must();
+            let from = ReadSource::Buffer {
+                buffer: source,
+                offset: 0,
+                bytes: 256,
+            };
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            assert_eq!(
+                batch.read_back(device, from, slot),
+                Err(BridgeError::NotResidentYet),
+                "{api:?}"
+            );
+            drop(batch);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            batch.read_back(device, from, slot).must();
+            let sent = send(device, batch, &[]);
+            assert_eq!(
+                device.release_readback_ring(ring),
+                Err(BridgeError::ReadbackInUse),
+                "{api:?}: a slot written"
+            );
+            wait_done(&opened, queue, sent.value);
+            let device = &opened.device;
+            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
+                panic!("{api:?}: the slot is written and its writer done");
+            };
+            assert_eq!(borrow.bytes().len(), 256);
+            assert_eq!(
+                device.release_readback_ring(ring),
+                Err(BridgeError::ReadbackInUse),
+                "{api:?}: a slot borrowed"
+            );
+            drop(borrow);
+            device.release_readback_ring(ring).must();
+            assert_eq!(
+                device.release_readback_ring(ring),
+                Err(BridgeError::StaleHandle)
+            );
+            assert_eq!(
+                device.try_take(slot).err(),
+                Some(BridgeError::ReadbackUnavailable)
+            );
+            pool.recycle(sent.spent).must();
+            settle(&mut opened);
+            release_fully(&mut opened, ring.buffer_slot());
+            let device = &opened.device;
+            let again = device.create_readback_ring(2, 256).must();
+            assert_eq!(
+                device.readback_slot_in(ring, 0).err(),
+                Some(BridgeError::StaleHandle)
+            );
+            assert_eq!(
+                device.try_take(slot).err(),
+                Some(BridgeError::ReadbackUnavailable),
+                "{api:?}: a slot of the ring let go never names the new one"
+            );
+            device.readback_slot_in(again, 1).must();
         }
     }
 

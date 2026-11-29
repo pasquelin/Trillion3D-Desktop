@@ -3,7 +3,10 @@
 //! P33, P34, P35 and P67 of the audit).
 //!
 //! The slots of a device are in **rings**, each one buffer of its own; a slot is named by its
-//! ring and its index ([`ReadSlot`]). Each slot has one state, changed by compare-and-swap on one
+//! ring, the generation of that ring, and its index ([`ReadSlot`]). The ring of the opening is the
+//! first; a ring made after it (F13 `create_readback_ring`, amendment 5, line 5) is an object of
+//! the table, its buffer counted, made resident and given back as any buffer, and it is let go
+//! only while no slot of it is written, borrowed or given up under a writer not done. Each slot has one state, changed by compare-and-swap on one
 //! word: `Free`, `Writing` (a batch encoded writes it), `Written` (that batch is submitted; its
 //! queue and value are written before this state, and read after it), `Borrowed` (a borrow reads
 //! it), `WritingDropped` and `Dropped` (given up by its requester while a batch still writes it,
@@ -38,8 +41,10 @@
 //! the other; the GPU writes a slot only by a copy (invariant 2), and the processor reads it only
 //! through a borrow.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+
+use arc_swap::{ArcSwapOption, Guard};
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
@@ -49,7 +54,7 @@ use crate::encode::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT;
 use crate::memory::SharedBuffer;
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, TimelineValues};
-use crate::table::{halves_of, two_halves};
+use crate::table::{NativeSlot, halves_of, two_halves};
 use crate::{BridgeError, keep_forever};
 
 /// The memory of the slots of a ring: one buffer, `slot_bytes` bytes per slot, one after the
@@ -170,11 +175,13 @@ impl ReadbackSlot {
     }
 }
 
-/// A readback slot named by its requester: its device, its ring and its index.
+/// A readback slot named by its requester: its device, its ring, the generation of that ring, and
+/// its index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadSlot {
     device: DeviceId,
     ring: u32,
+    generation: u32,
     index: u32,
 }
 
@@ -186,19 +193,66 @@ impl ReadSlot {
     }
 }
 
+/// A ring of readback slots made by [`crate::BridgeDevice::create_readback_ring`] (F13): its place
+/// among the rings, the generation of its place, and the slot of its buffer in the table of the
+/// native objects, through which its buffer is counted, made resident and given back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadRingId {
+    pub(crate) place: u32,
+    pub(crate) generation: u32,
+    pub(crate) buffer: NativeSlot,
+}
+
+impl ReadRingId {
+    /// The slot of the buffer of the ring: once the ring is let go
+    /// ([`crate::BridgeDevice::release_readback_ring`], which retires it), the service point
+    /// gives it back as any buffer ([`crate::ServicePoint::release`]).
+    pub fn buffer_slot(&self) -> NativeSlot {
+        self.buffer
+    }
+}
+
 /// One ring of readback slots, reserved at its creation.
 #[derive(Debug)]
 struct ReadbackRing {
     slots: Box<[ReadbackSlot]>,
     /// The bytes of the slots; none in the tests of the states alone.
     memory: Option<SlotMemory>,
+    /// The generation of its place when it was put there.
+    generation: u32,
+    /// Raised by its release: no slot of it is taken for writing any more (`SeqCst`, with the
+    /// state of each slot: a writer takes its slot, then reads this; the release raises it, then
+    /// reads every slot; one of them sees the other).
+    closing: AtomicBool,
+    /// The slot of its buffer in the table, for a ring made after the opening: named by a batch
+    /// only once resident (P180).
+    resident_from: Option<NativeSlot>,
 }
 
-/// The readback slots of one device, ring by ring, reserved at their creation.
+/// The place of a ring: empty, or a ring; its generation moves each time a ring takes it.
+#[derive(Debug)]
+struct RingPlace {
+    ring: ArcSwapOption<ReadbackRing>,
+    generation: AtomicU32,
+}
+
+/// The readback slots of one device, ring by ring (amendment 5, line 5): the ring of the opening
+/// in the first place; the rings made after it in the place one past the rank of their buffer in
+/// the table, so that the rank of a ring fits a link. A ring is read through `arc-swap`, as the
+/// objects of the table are: a read is held for one call, never an `Arc` kept but by a borrow.
 #[derive(Debug)]
 pub(crate) struct ReadbackSlots {
     device: DeviceId,
-    rings: Box<[ReadbackRing]>,
+    places: Box<[RingPlace]>,
+}
+
+/// A ring read for one call.
+pub(crate) struct RingRead(Guard<Option<Arc<ReadbackRing>>>);
+
+impl core::fmt::Debug for RingRead {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("RingRead")
+    }
 }
 
 /// What a try to read a slot gives: never a wait.
@@ -210,53 +264,61 @@ pub enum ReadOutcome<'r> {
     NotYet,
 }
 
-impl ReadbackSlots {
-    /// Rings of `counts` slots each, of the device `device`, all free, without bytes: the states
-    /// alone.
-    #[cfg(test)]
-    pub(crate) fn new(device: DeviceId, counts: &[usize]) -> Arc<Self> {
-        Self::with_rings(device, counts.iter().map(|count| (*count, None)))
-    }
+/// Fixed (structure): the place of the ring of the opening.
+pub(crate) const OPENED_RING: usize = 0;
 
-    /// The rings of the device `device`: for each, its count of slots and their bytes; all free.
-    /// The caller keeps the counts below `u32::MAX`, which a link names. Allocates once, at the
-    /// opening.
-    pub(crate) fn with_rings(
-        device: DeviceId,
-        rings: impl Iterator<Item = (usize, Option<SlotMemory>)>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            device,
-            rings: rings
-                .map(|(count, memory)| ReadbackRing {
-                    memory,
-                    slots: (0..count)
-                        .map(|_| ReadbackSlot {
-                            state: AtomicU32::new(ReadState::Free as u32),
-                            queue: AtomicUsize::new(0),
-                            value: AtomicU64::new(0),
-                            bytes: AtomicU64::new(0),
-                            next: AtomicU64::new(CHAIN_END),
-                        })
-                        .collect(),
+/// Fixed (structure): the places before those of the rings made after the opening: the ring of
+/// the opening's.
+const OPENING_PLACES: usize = 1;
+
+impl ReadbackRing {
+    fn new(count: usize, memory: Option<SlotMemory>, generation: u32) -> Self {
+        Self {
+            memory,
+            generation,
+            closing: AtomicBool::new(false),
+            resident_from: None,
+            slots: (0..count)
+                .map(|_| ReadbackSlot {
+                    state: AtomicU32::new(ReadState::Free as u32),
+                    queue: AtomicUsize::new(0),
+                    value: AtomicU64::new(0),
+                    bytes: AtomicU64::new(0),
+                    next: AtomicU64::new(CHAIN_END),
                 })
                 .collect(),
-        })
+        }
     }
 
-    /// Keeps the buffers of the rings until the end of the process (P4).
-    pub(crate) fn keep_memory(&self) -> usize {
-        self.rings
-            .iter()
-            .filter_map(|ring| ring.memory.as_ref())
-            .map(|memory| keep_forever(&memory.buffer.0))
-            .count()
+    /// The slot of `index`.
+    #[inline]
+    fn slot(&self, index: u32) -> Result<&ReadbackSlot, BridgeError> {
+        self.slots
+            .get(index as usize)
+            .ok_or(BridgeError::OutOfBounds)
     }
+}
 
-    /// The offset of `slot` in the buffer of its ring, and its room in bytes.
-    pub(crate) fn range_of(&self, slot: ReadSlot) -> Result<(u64, u64), BridgeError> {
-        let (ring, _) = self.slot_of(slot)?;
-        let memory = ring
+impl RingRead {
+    /// The ring, live.
+    #[inline]
+    pub(crate) fn ring(&self) -> Result<RingView<'_>, BridgeError> {
+        self.0
+            .as_deref()
+            .map(RingView)
+            .ok_or(BridgeError::ReadbackUnavailable)
+    }
+}
+
+/// A live ring, for one call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RingView<'r>(&'r ReadbackRing);
+
+impl<'r> RingView<'r> {
+    /// The offset of `slot` in the buffer of the ring, and its room in bytes.
+    pub(crate) fn range_of(self, slot: ReadSlot) -> Result<(u64, u64), BridgeError> {
+        let memory = self
+            .0
             .memory
             .as_ref()
             .ok_or(BridgeError::ReadbackUnavailable)?;
@@ -266,20 +328,174 @@ impl ReadbackSlots {
         Ok((offset, memory.slot_bytes))
     }
 
-    /// The buffer of the ring of `slot`, the destination of the copies into it.
-    pub(crate) fn buffer(
-        &self,
-        slot: ReadSlot,
-    ) -> Result<&ProtocolObject<dyn MTLBuffer>, BridgeError> {
-        let (ring, _) = self.slot_of(slot)?;
-        ring.memory
+    /// The buffer of the ring, the destination of the copies into it.
+    pub(crate) fn buffer(self) -> Result<&'r ProtocolObject<dyn MTLBuffer>, BridgeError> {
+        self.0
+            .memory
             .as_ref()
             .map(|memory| &*memory.buffer.0)
             .ok_or(BridgeError::ReadbackUnavailable)
     }
 
-    /// The bytes the writer of `slot` copied, for a borrow just granted: read after the `Acquire`
-    /// that saw `Written`, which publishes their count.
+    /// The slot of the table of the ring's buffer, for a ring made after the opening, which a
+    /// batch names only once resident (P180).
+    pub(crate) fn resident_from(self) -> Option<NativeSlot> {
+        self.0.resident_from
+    }
+
+    /// Marks `slot` as written by a batch being encoded, which copies `bytes` bytes into it
+    /// (transition 1, P67): refused while it is borrowed or written by a batch not yet done
+    /// (`gpu.readback_in_use`), or once its ring is being let go (`gpu.readback_unavailable`). A
+    /// slot given up whose writer is done is taken at once.
+    ///
+    /// `SeqCst` on the swap that takes the slot, then on the read of `closing`: with the release
+    /// of the ring, one sees the other. `Acquire` with it: it pairs with the `Release` of the
+    /// borrow that freed the slot, so that the reading of the old bytes happens before the
+    /// encoding of the copy that writes new ones. One compare-and-swap and one atomic read; one
+    /// more for a slot given up.
+    #[inline]
+    pub(crate) fn begin_write(
+        self,
+        slot: ReadSlot,
+        bytes: u64,
+        values: &dyn TimelineValues,
+    ) -> Result<WriteMark, BridgeError> {
+        let target = self.0.slot(slot.index)?;
+        let taken = match target.swap(ReadState::Free, ReadState::Writing, Ordering::SeqCst) {
+            Ok(()) => true,
+            Err(state) if state == ReadState::Dropped as u32 => {
+                // The failed swap read `Dropped` with `Relaxed`: read it again with `Acquire`
+                // before the queue and the value it publishes.
+                target.state.load(Ordering::Acquire) == ReadState::Dropped as u32
+                    && target.writer_done(values)
+                    && target
+                        .swap(ReadState::Dropped, ReadState::Writing, Ordering::SeqCst)
+                        .is_ok()
+            }
+            Err(_) => false,
+        };
+        if !taken {
+            return Err(BridgeError::ReadbackInUse);
+        }
+        if self.0.closing.load(Ordering::SeqCst) {
+            target
+                .state
+                .store(ReadState::Free as u32, Ordering::Release);
+            return Err(BridgeError::ReadbackUnavailable);
+        }
+        // The slot is this writer's alone while `Writing`; published by its next state.
+        target.bytes.store(bytes, Ordering::Relaxed);
+        Ok(WriteMark { slot })
+    }
+
+    /// The single slot of `mark`, not linked in a chain, given back: the copy that was to write it
+    /// was refused. `Writing → Free`.
+    pub(crate) fn discard(self, mark: WriteMark) {
+        if let Ok(target) = self.0.slot(mark.slot.index) {
+            target.discarded();
+        }
+    }
+}
+
+impl ReadbackSlots {
+    /// Rings of `counts` slots each, of the device `device`, all free, without bytes: the states
+    /// alone.
+    #[cfg(test)]
+    pub(crate) fn new(device: DeviceId, counts: &[usize]) -> Arc<Self> {
+        let slots = Self::with_places(device, counts.len());
+        for (place, count) in slots.places.iter().zip(counts) {
+            place
+                .ring
+                .store(Some(Arc::new(ReadbackRing::new(*count, None, 0))));
+        }
+        slots
+    }
+
+    /// The places of the rings of the device `device`, the ring of the opening's and one per
+    /// slot of the table: all empty. Allocates once, at the opening.
+    pub(crate) fn with_places(device: DeviceId, places: usize) -> Arc<Self> {
+        Arc::new(Self {
+            device,
+            places: (0..places)
+                .map(|_| RingPlace {
+                    ring: ArcSwapOption::empty(),
+                    generation: AtomicU32::new(0),
+                })
+                .collect(),
+        })
+    }
+
+    /// The place of the ring whose buffer is the object of rank `rank` of the table.
+    pub(crate) fn place_of_rank(rank: usize) -> usize {
+        rank + OPENING_PLACES
+    }
+
+    /// Puts a ring of `count` slots, all free, of `memory`, in `place`, empty; resident from the
+    /// service point after the creation of `resident_from` if given. Its new generation. The
+    /// caller keeps `count` below `u32::MAX`, which a link names. Off the image: it allocates.
+    pub(crate) fn add_ring(
+        &self,
+        place: usize,
+        count: usize,
+        memory: SlotMemory,
+        resident_from: Option<NativeSlot>,
+    ) -> Result<u32, BridgeError> {
+        let named = self.places.get(place).ok_or(BridgeError::OutOfBounds)?;
+        let generation = named.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut ring = ReadbackRing::new(count, Some(memory), generation);
+        ring.resident_from = resident_from;
+        named.ring.store(Some(Arc::new(ring)));
+        Ok(generation)
+    }
+
+    /// Takes the ring of `place` out (F13 `release_readback_ring`; amendment 5, line 5): refused
+    /// while a slot of it is `Writing`, `Written`, `Borrowed` or given up with its writer not
+    /// done (`gpu.readback_in_use`), nothing changed; else no link names it, and none will: the
+    /// ring raises `closing` first, then reads every slot (`SeqCst`, against `begin_write`). A
+    /// ring of another generation is refused (`gpu.stale_handle`).
+    pub(crate) fn remove_ring(&self, place: usize, generation: u32) -> Result<(), BridgeError> {
+        let named = self.places.get(place).ok_or(BridgeError::OutOfBounds)?;
+        let read = RingRead(named.ring.load());
+        let ring = read.ring().map_err(|_| BridgeError::StaleHandle)?.0;
+        if ring.generation != generation {
+            return Err(BridgeError::StaleHandle);
+        }
+        ring.closing.store(true, Ordering::SeqCst);
+        let busy = ring
+            .slots
+            .iter()
+            .any(|slot| slot.state.load(Ordering::SeqCst) != ReadState::Free as u32);
+        if busy {
+            ring.closing.store(false, Ordering::SeqCst);
+            return Err(BridgeError::ReadbackInUse);
+        }
+        drop(read);
+        named.ring.store(None);
+        Ok(())
+    }
+
+    /// The generation of the ring of `place`, if one is there.
+    pub(crate) fn generation_of(&self, place: usize) -> Option<u32> {
+        let read = RingRead(self.places.get(place)?.ring.load());
+        read.ring().ok().map(|ring| ring.0.generation)
+    }
+
+    /// Keeps the buffers of the rings until the end of the process (P4).
+    pub(crate) fn keep_memory(&self) -> usize {
+        self.places
+            .iter()
+            .filter_map(|place| {
+                let read = RingRead(place.ring.load());
+                let ring = read.ring().ok()?.0;
+                ring.memory
+                    .as_ref()
+                    .map(|memory| keep_forever(&memory.buffer.0))
+            })
+            .count()
+    }
+
+    /// The bytes the writer of `slot` copied, for a borrow granted: read after the `Acquire` that
+    /// saw `Written`, which publishes their count.
     fn bytes_of<'r>(ring: &'r ReadbackRing, slot: &ReadbackSlot, index: u32) -> &'r [u8] {
         let Some(memory) = &ring.memory else {
             return &[];
@@ -306,124 +522,96 @@ impl ReadbackSlots {
             .cast_const()
             .wrapping_add(start);
         // SAFETY: P33, P34 — the range is inside the buffer (compared above), whose contents
-        // pointer stays valid while the buffer lives, and the buffer lives as long as these
-        // slots, which the borrow borrows; the slot is `Borrowed`: no batch writing it can be
-        // encoded while the borrow lives (one state word, transition 1), and its writer is done on
-        // the GPU (transition 3), so nothing writes these bytes while the slice lives. That the
-        // bytes the GPU wrote are visible to the processor once its value is reached, on shared
-        // memory, is not verified (P33, M; `metal-L1`): without it, the slice would hold old
-        // bytes, never memory of another object.
+        // pointer stays valid while the buffer lives, and the buffer lives as long as its ring,
+        // which the borrow holds; the slot is `Borrowed`: no batch writing it can be encoded
+        // while the borrow lives (one state word, transition 1), and its writer is done on the GPU
+        // (transition 3), so nothing writes these bytes while the slice lives. That the bytes the
+        // GPU wrote are visible to the processor once its value is reached, on shared memory, is
+        // not verified (P33, M; `metal-L1`): without it, the slice would hold old bytes, never
+        // memory of another object.
         unsafe { core::slice::from_raw_parts(first, length) }
     }
 
-    /// The slot of index `index` of the ring `ring`, refused past the rings or past the ring
-    /// (`gpu.out_of_bounds`).
+    /// The slot of index `index` of the ring in `ring`, refused past the places or past the ring
+    /// (`gpu.out_of_bounds`), or for an empty place (`gpu.readback_unavailable`).
     pub(crate) fn slot(&self, ring: usize, index: usize) -> Result<ReadSlot, BridgeError> {
-        let inside = self
-            .rings
-            .get(ring)
-            .is_some_and(|named| index < named.slots.len());
-        match (inside, u32::try_from(ring), u32::try_from(index)) {
+        let read = RingRead(
+            self.places
+                .get(ring)
+                .ok_or(BridgeError::OutOfBounds)?
+                .ring
+                .load(),
+        );
+        let named = read.ring()?.0;
+        match (
+            index < named.slots.len(),
+            u32::try_from(ring),
+            u32::try_from(index),
+        ) {
             (true, Ok(ring), Ok(index)) => Ok(ReadSlot {
                 device: self.device,
                 ring,
+                generation: named.generation,
                 index,
             }),
             _ => Err(BridgeError::OutOfBounds),
         }
     }
 
+    /// The ring of `slot`, read for one call: refused for a slot of another device
+    /// (`gpu.wrong_device`), past the places (`gpu.out_of_bounds`), or of a ring let go
+    /// (`gpu.readback_unavailable`). One read of `arc-swap`.
     #[inline]
-    fn slot_of(&self, slot: ReadSlot) -> Result<(&ReadbackRing, &ReadbackSlot), BridgeError> {
+    pub(crate) fn read(&self, slot: ReadSlot) -> Result<RingRead, BridgeError> {
         if slot.device != self.device {
             return Err(BridgeError::WrongDevice);
         }
-        let ring = self
-            .rings
-            .get(slot.ring as usize)
-            .ok_or(BridgeError::OutOfBounds)?;
-        let named = ring
-            .slots
-            .get(slot.index as usize)
-            .ok_or(BridgeError::OutOfBounds)?;
-        Ok((ring, named))
+        let read = RingRead(
+            self.places
+                .get(slot.ring as usize)
+                .ok_or(BridgeError::OutOfBounds)?
+                .ring
+                .load(),
+        );
+        let ring = read.ring()?.0;
+        if ring.generation != slot.generation {
+            return Err(BridgeError::ReadbackUnavailable);
+        }
+        ring.slot(slot.index)?;
+        Ok(read)
     }
 
-    /// The slot a link of a chain names, or `None` at its end.
+    /// Does `act` on the slot a link of a chain names, and gives its link; `None` at the end.
     #[inline]
-    fn linked(&self, link: u64) -> Option<&ReadbackSlot> {
+    fn linked(&self, link: u64, act: &impl Fn(&ReadbackSlot)) -> Option<u64> {
         if link == CHAIN_END {
             return None;
         }
         let (ring, index) = halves_of(link);
-        self.rings
-            .get(ring as usize)
-            .and_then(|named| named.slots.get(index as usize))
-    }
-
-    /// Marks `slot` as written by a batch being encoded, which copies `bytes` bytes into it
-    /// (transition 1, P67): refused while it is borrowed or written by a batch not yet done
-    /// (`gpu.readback_in_use`). A slot given up whose writer is done is taken at once.
-    ///
-    /// `Acquire`: it pairs with the `Release` of the borrow that freed the slot, so that the
-    /// reading of the old bytes happens before the encoding of the copy that writes new ones.
-    /// One compare-and-swap; one more for a slot given up.
-    #[inline]
-    pub(crate) fn begin_write(
-        &self,
-        slot: ReadSlot,
-        bytes: u64,
-        values: &dyn TimelineValues,
-    ) -> Result<WriteMark, BridgeError> {
-        let (_, target) = self.slot_of(slot)?;
-        let taken = match target.swap(ReadState::Free, ReadState::Writing, Ordering::Acquire) {
-            Ok(()) => true,
-            Err(state) if state == ReadState::Dropped as u32 => {
-                // The failed swap read `Dropped` with `Relaxed`: read it again with `Acquire`
-                // before the queue and the value it publishes.
-                target.state.load(Ordering::Acquire) == ReadState::Dropped as u32
-                    && target.writer_done(values)
-                    && target
-                        .swap(ReadState::Dropped, ReadState::Writing, Ordering::Acquire)
-                        .is_ok()
-            }
-            Err(_) => false,
-        };
-        if !taken {
-            return Err(BridgeError::ReadbackInUse);
-        }
-        // The slot is this writer's alone while `Writing`; published by its next state.
-        target.bytes.store(bytes, Ordering::Relaxed);
-        Ok(WriteMark { slot })
-    }
-
-    /// The single slot of `mark`, not linked in a chain, given back: the copy that was to write it
-    /// was refused. `Writing → Free`.
-    pub(crate) fn discard(&self, mark: WriteMark) {
-        if let Ok((_, target)) = self.slot_of(mark.slot) {
-            target.discarded();
-        }
+        let read = RingRead(self.places.get(ring as usize)?.ring.load());
+        let slot = read.ring().ok()?.0.slot(index).ok()?;
+        let next = slot.unlink();
+        act(slot);
+        Some(next)
     }
 
     /// Links the slot of `mark` in front of the chain whose head is `head`, and gives the new
     /// head. The slot is `Writing`, its writer's alone.
     fn link(&self, mark: WriteMark, head: u64) -> u64 {
-        match self.slot_of(mark.slot) {
-            Ok((_, target)) => {
-                target.next.store(head, Ordering::Relaxed);
-                mark.slot.link()
-            }
-            Err(_) => head,
-        }
+        let linked = self.read(mark.slot).and_then(|read| {
+            let target = read.ring()?.0.slot(mark.slot.index)?;
+            target.next.store(head, Ordering::Relaxed);
+            Ok(mark.slot.link())
+        });
+        linked.unwrap_or(head)
     }
 
     /// Follows the chain from `head`, reading each slot's link before its state changes, and
     /// does `act` on each slot.
     fn walk(&self, head: u64, act: impl Fn(&ReadbackSlot)) {
         let mut link = head;
-        while let Some(slot) = self.linked(link) {
-            link = slot.unlink();
-            act(slot);
+        while let Some(next) = self.linked(link, &act) {
+            link = next;
         }
     }
 
@@ -431,14 +619,14 @@ impl ReadbackSlots {
     /// batch is submitted and done on the GPU, [`ReadOutcome::NotYet`] before. Refused if the
     /// slot is borrowed already (`gpu.readback_in_use`), free (`gpu.readback_not_requested`) or
     /// given up (`gpu.readback_abandoned`). The loss of the device, which no slot survives, comes
-    /// with
-    /// its reading (F4, `metal-pont-L2`).
+    /// with its reading (F4, `metal-pont-L2`).
     pub(crate) fn try_take(
         &self,
         slot: ReadSlot,
         values: &dyn TimelineValues,
     ) -> Result<ReadOutcome<'_>, BridgeError> {
-        let (ring, target) = self.slot_of(slot)?;
+        let read = self.read(slot)?;
+        let target = read.ring()?.0.slot(slot.index)?;
         match target.state.load(Ordering::Acquire) {
             state if state == ReadState::Written as u32 => {
                 if !target.writer_done(values) {
@@ -448,8 +636,9 @@ impl ReadbackSlots {
                 match target.swap(ReadState::Written, ReadState::Borrowed, Ordering::Acquire) {
                     Ok(()) => Ok(ReadOutcome::Ready(MappedRead {
                         device: self.device,
-                        slot: target,
-                        bytes: Self::bytes_of(ring, target, slot.index),
+                        index: slot.index,
+                        ring: read,
+                        lent: core::marker::PhantomData,
                     })),
                     // Given up meanwhile.
                     Err(_) => Err(BridgeError::ReadbackAbandoned),
@@ -468,7 +657,8 @@ impl ReadbackSlots {
     /// `Relaxed`: giving up publishes nothing; the queue and the value stay published by the
     /// submission, whose release sequence this read-modify-write continues.
     pub(crate) fn abandon(&self, slot: ReadSlot) -> Result<(), BridgeError> {
-        let (_, target) = self.slot_of(slot)?;
+        let read = self.read(slot)?;
+        let target = read.ring()?.0.slot(slot.index)?;
         loop {
             let state = target.state.load(Ordering::Relaxed);
             let to = if state == ReadState::Writing as u32 {
@@ -493,24 +683,29 @@ impl ReadbackSlots {
     }
 
     /// Frees the slots given up whose writer is done (transition 5), at the service point. One
-    /// atomic read per slot, one swap per slot freed.
+    /// read of `arc-swap` per place, one atomic read per slot, one swap per slot freed.
     pub(crate) fn reclaim(&self, values: &dyn TimelineValues) {
-        for target in self.rings.iter().flat_map(|ring| ring.slots.iter()) {
-            if target.state.load(Ordering::Acquire) == ReadState::Dropped as u32
-                && target.writer_done(values)
-            {
-                // Nothing of the processor is published by this transition: the GPU is done.
-                // A failure means a writer took the slot first, which is as good.
-                let _taken_first =
-                    target.swap(ReadState::Dropped, ReadState::Free, Ordering::Relaxed);
+        for place in &self.places {
+            let read = RingRead(place.ring.load());
+            let Ok(ring) = read.ring() else {
+                continue;
+            };
+            for target in &ring.0.slots {
+                if target.state.load(Ordering::Acquire) == ReadState::Dropped as u32
+                    && target.writer_done(values)
+                {
+                    // Nothing of the processor is published by this transition: the GPU is done.
+                    // A failure means a writer took the slot first, which is as good.
+                    let _taken_first =
+                        target.swap(ReadState::Dropped, ReadState::Free, Ordering::Relaxed);
+                }
             }
         }
     }
 }
 
 /// The mark of a batch being encoded that writes a readback slot: the slot. Given to the batch's
-/// [`ReadChain`] once its copy is encoded, or to [`ReadbackSlots::discard`] if the copy is
-/// refused.
+/// [`ReadChain`] once its copy is encoded, or to [`RingView::discard`] if the copy is refused.
 #[derive(Debug)]
 #[must_use = "a mark is linked in its batch's chain or given back"]
 pub(crate) struct WriteMark {
@@ -548,8 +743,8 @@ impl ReadChain {
     }
 
     /// The batch is submitted on `queue` and signals `value`: every slot of the chain turns
-    /// `Written` (or `Dropped`), its link read first. Per slot, one swap of its link, two stores
-    /// and one compare-and-swap.
+    /// `Written` (or `Dropped`), its link read first. Per slot, one read of `arc-swap`, one swap
+    /// of its link, two stores and one compare-and-swap.
     #[inline]
     pub(crate) fn submitted(&mut self, queue: NativeQueue, value: u64) {
         let head = core::mem::replace(&mut self.head, CHAIN_END);
@@ -571,12 +766,14 @@ impl Drop for ReadChain {
 }
 
 /// A borrow of a readback slot whose writer is done: while it lives, no batch writing the slot
-/// can be encoded. It borrows its device: it cannot outlive it (P5).
+/// can be encoded, and its ring cannot be let go. It borrows its device: it cannot outlive it
+/// (P5).
 #[derive(Debug)]
 pub struct MappedRead<'r> {
     device: DeviceId,
-    slot: &'r ReadbackSlot,
-    bytes: &'r [u8],
+    index: u32,
+    ring: RingRead,
+    lent: core::marker::PhantomData<&'r ReadbackSlots>,
 }
 
 impl MappedRead<'_> {
@@ -587,7 +784,13 @@ impl MappedRead<'_> {
 
     /// The bytes the batch copied into the slot, as the GPU wrote them.
     pub fn bytes(&self) -> &[u8] {
-        self.bytes
+        let Ok(ring) = self.ring.ring() else {
+            return &[];
+        };
+        match ring.0.slot(self.index) {
+            Ok(slot) => ReadbackSlots::bytes_of(ring.0, slot, self.index),
+            Err(_) => &[],
+        }
     }
 }
 
@@ -595,9 +798,36 @@ impl Drop for MappedRead<'_> {
     /// `Borrowed → Free`. `Release`: the reading of the bytes happens before the next writer's
     /// encoding, whose swap is `Acquire`.
     fn drop(&mut self) {
-        self.slot
-            .state
-            .store(ReadState::Free as u32, Ordering::Release);
+        if let Ok(ring) = self.ring.ring()
+            && let Ok(slot) = ring.0.slot(self.index)
+        {
+            slot.state.store(ReadState::Free as u32, Ordering::Release);
+        }
+    }
+}
+
+/// What the tests of the states call on the slots directly, through the ring of each slot.
+#[cfg(test)]
+impl ReadbackSlots {
+    pub(crate) fn begin_write(
+        &self,
+        slot: ReadSlot,
+        bytes: u64,
+        values: &dyn TimelineValues,
+    ) -> Result<WriteMark, BridgeError> {
+        self.read(slot)?.ring()?.begin_write(slot, bytes, values)
+    }
+
+    pub(crate) fn discard(&self, mark: WriteMark) {
+        if let Ok(read) = self.read(mark.slot)
+            && let Ok(ring) = read.ring()
+        {
+            ring.discard(mark);
+        }
+    }
+
+    pub(crate) fn range_of(&self, slot: ReadSlot) -> Result<(u64, u64), BridgeError> {
+        self.read(slot)?.ring()?.range_of(slot)
     }
 }
 
@@ -810,7 +1040,8 @@ mod tests {
 
     /// The state of `slot`, and whether its link is at the end, for the tests.
     fn state_and_end(slots: &ReadbackSlots, slot: ReadSlot) -> (u32, bool) {
-        let (_, target) = slots.slot_of(slot).must();
+        let read = slots.read(slot).must();
+        let target = read.ring().must().0.slot(slot.index).must();
         (
             target.state.load(Ordering::Acquire),
             target.next.load(Ordering::Relaxed) == CHAIN_END,
