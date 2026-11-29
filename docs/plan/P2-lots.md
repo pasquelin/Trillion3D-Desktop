@@ -68,3 +68,40 @@
 | `vulkan-pont-xr` | `gpu.md` amendement 7 (la liaison d'OpenXR dans la crate-frontière Vulkan : F33 `create_xr_session`, P196 à P200, sous l'option Cargo `xr`) | `openxr` 0.22.0 au `Cargo.toml` racine, sans option par défaut (téléchargement à demander au mainteneur) ; les pages des extensions de liaison à lire et à dater, la fonction reste bloquée (`gpu.path_blocked`) tant qu'elles ne le sont pas | **pas lancé** : attend la porte de P1 (DEC-251, réponse 7 : DEC-242 n'est pas étendue) et `vulkan-pont-L1` ; avant `xr-L1` |
 | `d3d12-pont-xr` | `gpu.md` amendement 7 (la liaison d'OpenXR dans la crate-frontière Direct3D 12 : F33, P196 à P200, sous l'option Cargo `xr`) | comme `vulkan-pont-xr` ; conçu sans être mesuré sur la machine de mesure | **pas lancé** : attend la porte de P1 et `d3d12-pont-L1` ; avant `xr-L1` |
 | `metal-pont-xr` | `gpu.md` amendement 7, ses retouches (la voie du casque d'Apple dans la crate-frontière Metal : F34, par les services d'affichage du casque ; DEC-251 appliquée par analogie) | `objc2-compositor-services` 0.3.2 (téléchargement à demander au mainteneur) ; la fonction reste bloquée par son nom tant que sa documentation n'est pas lue | **reporté (DEC-256)** : le desktop d'abord ; rien avant qu'une interface existe pour essayer ; avant lui, les retouches de la conformité de l'amendement 2 de `presentation.md` et l'étude de DEC-255 (2) |
+
+## Retouches reportées (DEC-256)
+
+Le desktop d'abord : rien ici ne se fait avant qu'une interface existe pour essayer. À reprendre juste avant le premier lot d'un casque, d'Apple TV ou du casque d'Apple, par un architecte puis une conformité neuve.
+
+**`presentation.md` amendement 2**, relecture de conformité du 2026-11-29 (« conforme après retouches » : aucun bloquant, six majeurs, huit mineurs) :
+
+- M1 — majeur : DEC-254 est contredite à sept endroits, et aucun lot ne compile les chemins de tvOS et de visionOS de ce design
+- M2 — majeur : sous tvOS et visionOS, ce design n'affiche rien et ne lit aucune manette ; l'écart est déclaré sous la mauvaise règle et son coût n'est dit qu'en partie
+- M3 — majeur : le refus « casque d'Apple bloqué » n'est codé que par `xr-L2`, qui attend justement qu'il ne serve plus
+- M4 — majeur : l'ordre du démarrage du casque se contredit (réouverture de la carte, instance, verrou, fil)
+- M5 — majeur : la sortie du casque passe sur `t3dd-xr-frame`, sans dire ce qu'elle garde de la mécanique d'une sortie
+- M6 — majeur : l'arrêt du module, ou la fin d'une session, pendant une attente sans borne n'est pas écrit ; deux phrases se contredisent
+- m1 — mineur : le verrou du §3.17 ne nomme pas la liste de Metal, et aucun essai de ce design ne couvre le refus de la carte sous Metal
+- m2 — mineur : la reprise après `gpu.queue_busy` ne dit pas son coût au pire, et la phrase « lu à chaque reprise » est ambiguë
+- m3 — mineur : qui lit les exigences du runtime, et sous quelle cible `t3dd_xr` prend `openxr`
+- m4 — mineur : PA12 ne couvre que la frontière d'Apple
+- m5 — mineur : la question de la couche du casque n'est pas dite comme une question du mainteneur
+- m6 — mineur : des renvois périmés par la ligne 11 de `gpu.md`, entrée dans le même commit
+- m7 — mineur : la ligne de dépendance de `t3dd_gpu_metal` dans le `Cargo.toml` de `t3dd_xr` n'est donnée à aucun lot
+- m8 — mineur : l'ordre série de la boucle du casque n'est pas pesé
+
+**`gpu.md`, de son côté** (même relecture) :
+
+- **l. 408**, ligne `[xr_session]` : « macOS, iOS, iPadOS, tvOS : aucun casque, bloqué par son nom ». Son §3.20 point 7, F34 (l. 4863) et `presentation.md` l. 430 ouvrent macOS 26 (rendu d'un Mac vers un casque).
+- **l. 5384**, §13.1 : l'écart est encore titré « ni compilé ni mesuré », alors que la troisième colonne le dit levé par DEC-254.
+- **l. 3108-3109**, §3.20 point 2 : les exigences lues « par `t3dd_openxr_bridge` » (m3). Et l. 3117-3118 : « quand le module `xr` s'allume » (M4 (a)).
+- **l. 3620**, §4 : « received from presentation.md's **shell** » suppose une coquille, une des options de la question encore ouverte au mainteneur. À écrire sans présumer la voie.
+- **La ligne 11 (c) acceptée n'est pas portée au corps** :
+- l'accès sûr de `t3dd_gpu_metal` à la couche reçue manque au §4 (l. 3615-3621) ;
+- la prise de la pose par ARKit dans `t3dd_metal_bridge` manque à F34 (l. 4863), à la ligne `metal-pont-xr` (l. 6104) et au §10 : la liaison d'ARKit, sa licence, et le dossier DEC-083 (« les trois écrits précèdent tout `unsafe` » et s'écrivent dans le design, `07-conventions-rust.md`), qu'on ne peut pas remettre au lot ;
+- pourquoi une crate-frontière « qui ne fait qu'une chose » enveloppe aussi le suivi d'ARKit n'est pas justifié.
+- **l. 5846**, §13.6 : la marge « à nommer par son amendement » s'appelle maintenant `xr.busy_retry_margin_permille`, avec ses comptes `busy_retries` et `busy_lost`.
+- **F34 et `gpu.queue_busy`** : `gpu.md` ne dit pas si les appels de `CompositorFrameGate` ou d'`acquire` et `present` de la surface de la couche prennent le jeton de soumission. `presentation.md` l. 1927 ne couvre ce cas que par un « si ».
+- **CompositorServices sous macOS avant 26** : rien ne dit que le cadre est lié faiblement. Sans cela, un jeu qui prend `xr` ne démarrerait pas sous macOS 15 à 25, au lieu d'y être refusé par son nom. Non vérifié.
+
+**DEC-255 (2)**, reportée : l'étude de recherche sur la réception de l'écran immersif du casque d'Apple par une application en Rust, puis la question au mainteneur.
