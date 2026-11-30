@@ -315,10 +315,7 @@ impl LinkClient {
             .read_exact(&mut prefix)
             .map_err(broken("reading from the host"))?;
         let bytes = u64::from(u32::from_be_bytes(prefix));
-        let Some(length) = (bytes <= self.most)
-            .then(|| usize::try_from(bytes).ok())
-            .flatten()
-        else {
+        let Some(length) = usize::try_from(bytes).ok().filter(|_| bytes <= self.most) else {
             self.stream.shut();
             return Err(LinkError::TooLarge {
                 bytes,

@@ -30,17 +30,24 @@ pub const LENGTH_PREFIX_BYTES: usize = 4;
 /// Fixed (format): what ends the header of a message that has a body.
 const HEADER_END: u8 = b'\n';
 
+/// Fixed (format): the header of an answer before its number, as JSON writes the keys `kind`
+/// then `id`: written straight, so that an answer costs no allocation.
+const ANSWER_HEADER_OPEN: &[u8] = br#"{"kind":"answer","id":"#;
+
+/// Fixed (format): what closes an object of JSON.
+const OBJECT_CLOSE: u8 = b'}';
+
 /// What a message is, by the key `kind` of its header.
 mod kind {
-    /// A client greets the host.
+    /// Fixed (format): a client greets the host.
     pub const HELLO: &str = "hello";
-    /// The host takes the client.
+    /// Fixed (format): the host takes the client.
     pub const WELCOME: &str = "welcome";
-    /// A client calls a command.
+    /// Fixed (format): a client calls a command.
     pub const CALL: &str = "call";
-    /// The host answers a call.
+    /// Fixed (format): the host answers a call; `ANSWER_HEADER_OPEN` writes it too.
     pub const ANSWER: &str = "answer";
-    /// The host refuses a message.
+    /// Fixed (format): the host refuses a message.
     pub const REFUSED: &str = "refused";
 }
 
@@ -108,7 +115,7 @@ fn split(message: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-/// The header of `message` as an object of JSON, and its kind.
+/// The header of `message` as an object of JSON, and its body.
 fn header(message: &[u8]) -> Result<(Map<String, Value>, &[u8]), WireFault> {
     let (header, body) = split(message);
     match serde_json::from_slice::<Value>(header) {
@@ -146,6 +153,11 @@ fn optional_number<T: TryFrom<u64>>(
             .map(Some)
             .ok_or(WireFault::BadField(key)),
     }
+}
+
+/// The whole number of `key`, within `T`.
+fn number<T: TryFrom<u64>>(map: &Map<String, Value>, key: &'static str) -> Result<T, WireFault> {
+    optional_number(map, key)?.ok_or(WireFault::BadField(key))
 }
 
 /// The optional truth of `key`; absent, false.
@@ -272,14 +284,13 @@ pub fn read_to_client(message: &[u8]) -> Result<ToClient<'_>, WireFault> {
                 return Err(WireFault::BadField("wire"));
             }
             Ok(ToClient::Welcome {
-                source: optional_number(&map, "source")?.ok_or(WireFault::BadField("source"))?,
+                source: number(&map, "source")?,
                 resumed: flag(&map, "resumed")?,
-                generation: optional_number(&map, "generation")?
-                    .ok_or(WireFault::BadField("generation"))?,
+                generation: number(&map, "generation")?,
             })
         }
         kind::ANSWER => Ok(ToClient::Answer {
-            id: optional_number(&map, "id")?.ok_or(WireFault::BadField("id"))?,
+            id: number(&map, "id")?,
             envelope: body,
         }),
         kind::REFUSED => Ok(ToClient::Refused {
@@ -304,10 +315,18 @@ pub struct MessageWriter<'o> {
 impl<'o> MessageWriter<'o> {
     /// Starts a message at the end of `out` with `header`, one line of JSON.
     fn start(out: &'o mut Vec<u8>, header: &Value) -> Self {
+        Self::open(out, |out| {
+            // Writing a value of JSON into a vector cannot fail.
+            let _written = serde_json::to_writer(out, header);
+        })
+    }
+
+    /// Starts a message at the end of `out`, its header, one line of JSON, written by
+    /// `write_header`.
+    fn open(out: &'o mut Vec<u8>, write_header: impl FnOnce(&mut Vec<u8>)) -> Self {
         let start = out.len();
         out.extend_from_slice(&[0; LENGTH_PREFIX_BYTES]);
-        // Writing a value of JSON into a vector cannot fail.
-        let _written = serde_json::to_writer(&mut *out, header);
+        write_header(&mut *out);
         let head = out.len() - start;
         Self {
             out,
@@ -406,10 +425,12 @@ pub fn write_welcome(out: &mut Vec<u8>, source: u32, resumed: bool, generation: 
 
 /// Starts an answer to the call `id` at the end of `out`: its envelope is written in its body.
 pub fn start_answer(out: &mut Vec<u8>, id: u64) -> MessageWriter<'_> {
-    let mut header = Map::new();
-    header.insert("kind".into(), kind::ANSWER.into());
-    header.insert("id".into(), id.into());
-    MessageWriter::start(out, &Value::Object(header))
+    MessageWriter::open(out, |out| {
+        out.extend_from_slice(ANSWER_HEADER_OPEN);
+        // Writing a number of JSON into a vector cannot fail.
+        let _written = serde_json::to_writer(&mut *out, &id);
+        out.push(OBJECT_CLOSE);
+    })
 }
 
 /// Writes a refusal at the end of `out`, of the call `id` when it names one.
