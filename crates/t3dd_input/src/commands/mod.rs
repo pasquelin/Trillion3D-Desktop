@@ -35,12 +35,13 @@ pub(crate) const TEXT_ARG_MAX_BYTES: u32 = {
     }
 };
 
-/// The refusal of a device the table does not hold now.
+/// The refusal of a device the table does not hold now, by a command that reads every device,
+/// real or injected.
 fn unknown_device(id: &str) -> CommandError {
     CommandError::new(
         crate::codes::UNKNOWN_DEVICE,
         t3dd_base::message!(
-            "the device {id} no longer exists, or is not an injected device",
+            "the device {id} does not exist, or no longer exists",
             id = id;
             hint_command = "input.device.list"
         ),
@@ -314,5 +315,17 @@ mod tests {
             .map(|kind| device_kind_name(*kind))
             .collect();
         assert_eq!(names_of::<DeviceListArgs>("kind"), devices);
+    }
+
+    #[test]
+    fn a_reading_command_refuses_a_device_without_naming_the_injection() {
+        // `input.device.get` and `input.state.get` read every device, real or injected: their
+        // refusal says only that the device is not there, with the code of the injection's.
+        let refused = super::unknown_device("0v1");
+        assert_eq!(refused.code(), codes::UNKNOWN_DEVICE);
+        let said = refused.0.message.to_string();
+        assert!(said.contains("the device 0v1"), "{said}");
+        assert!(said.contains("no longer exists"), "{said}");
+        assert!(!said.contains("inject"), "{said}");
     }
 }
