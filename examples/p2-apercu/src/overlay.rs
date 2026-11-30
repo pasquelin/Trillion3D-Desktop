@@ -3,7 +3,10 @@
 //! with the line of the period of the screen, the marks the clicks left, and a cross that follows
 //! the mouse. Its storage is fixed: nothing is allocated per image.
 
+use std::fmt::Write as _;
+
 use crate::canvas::{Canvas, Pixel, rgb};
+use crate::font;
 
 /// The images the graph shows, the newest on the right.
 pub(crate) const GRAPH_IMAGES: usize = 240;
@@ -17,8 +20,20 @@ const BAR_POINTS: f64 = 3.0;
 /// The margin between the edge of the image and the graph, in points.
 const MARGIN_POINTS: f64 = 12.0;
 
-/// The periods of the screen the height of the graph spans.
+/// The periods of the screen the height of the graph spans at least.
 const GRAPH_PERIODS: f32 = 3.0;
+
+/// The periods of the screen the height of the graph spans at most: a longer time is cut.
+const MAX_GRAPH_PERIODS: f32 = 60.0;
+
+/// The side of a dot of the labels of the graph, in points.
+const LABEL_DOT_POINTS: f64 = 1.0;
+
+/// The room reserved for a label of the graph, in bytes.
+const LABEL_BYTES: usize = 32;
+
+/// The labels of the graph.
+const LABEL: Pixel = rgb(200, 200, 200);
 
 /// An image whose time passes this many periods of the screen is late: its bar turns red.
 const LATE_PERIODS: f32 = 1.5;
@@ -96,6 +111,11 @@ pub(crate) struct Overlay {
     next_mark: usize,
     /// The marks left, up to the ring's length.
     mark_count: usize,
+    /// The labels of the graph: one period, two periods, its top; written again only when the
+    /// period or the scale changes, in their reserved room.
+    labels: [String; 3],
+    /// The period and the top the labels were written for, in milliseconds.
+    labeled: (f32, f32),
 }
 
 impl Overlay {
@@ -110,6 +130,12 @@ impl Overlay {
             marks: [(0, 0); MAX_MARKS],
             next_mark: 0,
             mark_count: 0,
+            labels: [
+                String::with_capacity(LABEL_BYTES),
+                String::with_capacity(LABEL_BYTES),
+                String::with_capacity(LABEL_BYTES),
+            ],
+            labeled: (0.0, 0.0),
         }
     }
 
@@ -154,6 +180,7 @@ impl Overlay {
             (graph_left, graph_top, graph_width, graph_height),
             bar,
             period_ms,
+            pixels(LABEL_DOT_POINTS),
         );
 
         // The moving square, above the graph, one step per image, across the image.
@@ -184,16 +211,38 @@ impl Overlay {
     }
 
     /// The graph in the rectangle `left`, `top`, `width`, `height`: a bar of `bar` pixels per
-    /// image, its height its time, the lines of one and two periods of the screen.
+    /// image, its height its time, the lines of one and two periods of the screen, and their
+    /// labels in dots of `dot` pixels.
     fn draw_graph(
-        &self,
+        &mut self,
         canvas: &mut Canvas,
         (left, top, width, height): (i64, i64, i64, i64),
         bar: i64,
         period_ms: f32,
+        dot: i64,
     ) {
         canvas.fill(left, top, width, height, GRAPH_BACKGROUND);
-        let span_ms = period_ms * GRAPH_PERIODS;
+        // The height spans whole periods: three at least, more when an image of the graph took
+        // longer, so that a heavy world shows what it costs.
+        let longest = self.times_ms[..self.recorded]
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+        let periods = (longest / period_ms)
+            .ceil()
+            .clamp(GRAPH_PERIODS, MAX_GRAPH_PERIODS);
+        let span_ms = period_ms * periods;
+        if self.labeled != (period_ms, span_ms) {
+            self.labeled = (period_ms, span_ms);
+            for (label, milliseconds) in
+                self.labels
+                    .iter_mut()
+                    .zip([period_ms, 2.0 * period_ms, span_ms])
+            {
+                label.clear();
+                let _ = write!(label, "{milliseconds:.1} MS");
+            }
+        }
         let to_height = |milliseconds: f32| {
             ((milliseconds / span_ms).clamp(0.0, 1.0) * height as f32).round() as i64
         };
@@ -211,10 +260,20 @@ impl Overlay {
             let x = left + (first_slot + age) as i64 * bar;
             canvas.fill(x, top + height - bar_height, bar, bar_height, color);
         }
-        for (periods, color) in [(1.0, PERIOD_LINE), (2.0, TWO_PERIODS_LINE)] {
+        let label_height = font::GLYPH_HEIGHT * dot;
+        for (index, (periods, color)) in [(1.0, PERIOD_LINE), (2.0, TWO_PERIODS_LINE)]
+            .into_iter()
+            .enumerate()
+        {
             let y = top + height - to_height(period_ms * periods);
             canvas.fill(left, y, width, 1, color);
+            let label = &self.labels[index];
+            let x = left + width - (font::width_in_dots(label) + 1) * dot;
+            font::draw(canvas, x, y - label_height - dot, dot, LABEL, label);
         }
+        let top_label = &self.labels[2];
+        let x = left + width - (font::width_in_dots(top_label) + 1) * dot;
+        font::draw(canvas, x, top + dot, dot, LABEL, top_label);
         canvas.frame(left - 1, top - 1, width + 2, height + 2, 1, GRAPH_FRAME);
     }
 }

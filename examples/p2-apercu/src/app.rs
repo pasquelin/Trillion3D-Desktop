@@ -17,6 +17,7 @@ use winit::keyboard::{Key, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::args::{self, Options, Parsed};
+use crate::banner::{Banner, Figures};
 use crate::canvas::{Canvas, pixel_count};
 use crate::card::{self, Pattern};
 use crate::input::{self, Action};
@@ -28,6 +29,9 @@ use crate::swarm::Swarm;
 
 /// The title of the window, before the figures.
 const TITLE: &str = "Trillion3D Desktop";
+
+/// The name the status banner starts with.
+const BANNER_NAME: &str = "TRILLION3D DESKTOP";
 
 /// How often the figures of the title are written: twice a second, never at every image.
 const TITLE_PERIOD: Duration = Duration::from_millis(500);
@@ -163,8 +167,10 @@ impl Stats {
 struct Title {
     /// When they were last written.
     since: Instant,
-    /// The images presented then.
-    presented: u64,
+    /// The times between two images presented since then: their count, their sum, the longest.
+    intervals: u32,
+    total: Duration,
+    worst: Duration,
     /// The text, its room reserved once.
     text: String,
 }
@@ -189,6 +195,8 @@ struct Running {
     /// The period of the screen of the window, in milliseconds.
     period_ms: f32,
     title: Title,
+    /// The status banner at the top of the image.
+    banner: Banner,
     modifiers: ModifiersState,
     /// Whether the system says the window cannot be seen (minimized, hidden, covered).
     occluded: bool,
@@ -214,32 +222,43 @@ impl Running {
     /// Writes the figures in the title, and reads the period of the screen again (the window may
     /// have moved to another screen), once every [`TITLE_PERIOD`]. Off the image: the title is
     /// written in its reserved room, the system copies it.
-    fn update_title(&mut self, stats: &Stats, now: Instant) {
+    fn update_title(&mut self, now: Instant) {
         let elapsed = now - self.title.since;
         if elapsed < TITLE_PERIOD {
             return;
         }
         self.period_ms = screen_period_ms(&self.window);
-        let images = stats.presented - self.title.presented;
-        let seconds = elapsed.as_secs_f64();
+        let seconds = self.title.total.as_secs_f64();
+        let (per_second, mean_ms) = if self.title.intervals > 0 && seconds > 0.0 {
+            let images = f64::from(self.title.intervals);
+            (images / seconds, seconds * f64::from(MILLI) / images)
+        } else {
+            (0.0, 0.0)
+        };
         let extent = self.presenter.extent();
         self.title.text.clear();
         let _ = write!(
             self.title.text,
-            "{TITLE} | {} | {}x{} | {:.1} images/s | {:.2} ms",
-            self.adapter_name,
-            extent.width,
-            extent.height,
-            images as f64 / seconds,
-            if images > 0 {
-                seconds * f64::from(MILLI) / images as f64
-            } else {
-                0.0
-            },
+            "{TITLE} | {} | {}x{} | {per_second:.1} images/s | {mean_ms:.2} ms",
+            self.adapter_name, extent.width, extent.height,
         );
         self.window.set_title(&self.title.text);
+        let figures = Figures {
+            adapter: &self.adapter_name,
+            api: api_name(self.presenter.api()),
+            width: extent.width,
+            height: extent.height,
+            per_second,
+            mean_ms,
+            worst_ms: millis(self.title.worst),
+            entities: self.swarm.entities(),
+            paused: false,
+        };
+        self.banner.update(BANNER_NAME, &figures);
         self.title.since = now;
-        self.title.presented = stats.presented;
+        self.title.intervals = 0;
+        self.title.total = Duration::ZERO;
+        self.title.worst = Duration::ZERO;
     }
 }
 
@@ -340,9 +359,12 @@ impl App {
             period_ms,
             title: Title {
                 since: Instant::now(),
-                presented: 0,
+                intervals: 0,
+                total: Duration::ZERO,
+                worst: Duration::ZERO,
                 text: String::with_capacity(TITLE_BYTES),
             },
+            banner: Banner::new(BANNER_NAME),
             modifiers: ModifiersState::empty(),
             occluded: false,
         })
@@ -381,6 +403,7 @@ impl App {
         running
             .overlay
             .draw(&mut running.frame, scale, running.period_ms);
+        running.banner.draw(&mut running.frame, scale);
         let shown = running.presenter.present(running.frame.bytes())?;
         if let Some(test) = self.self_test.as_mut() {
             let surface = running.presenter.extent();
@@ -400,8 +423,11 @@ impl App {
             running
                 .overlay
                 .record_time((interval.as_secs_f64() * f64::from(MILLI)) as f32);
+            running.title.intervals += 1;
+            running.title.total += interval;
+            running.title.worst = running.title.worst.max(interval);
         }
-        running.update_title(&self.stats, now);
+        running.update_title(now);
         Ok(())
     }
 

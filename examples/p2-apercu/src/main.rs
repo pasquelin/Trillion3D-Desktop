@@ -10,9 +10,13 @@ mod app;
 #[cfg(target_os = "macos")]
 mod args;
 #[cfg(target_os = "macos")]
+mod banner;
+#[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
 mod card;
+#[cfg(target_os = "macos")]
+mod font;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]

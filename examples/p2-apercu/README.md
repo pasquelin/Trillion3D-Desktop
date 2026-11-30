@@ -14,6 +14,13 @@ cargo run --release -p p2-apercu -- --seconds 5 --snapshot /path/to/image.bmp
 the pattern (the test card, or a field of colors under a grid of single-pixel lines); a click
 leaves a mark.
 
+At the top of the image, a status banner: the name, the graphics adapter, the generation of
+Metal, the size of the image, the images per second, the mean and the worst time of an image over
+the last half second, and the entities of the world, written again twice a second. Its text, and
+the labels of the graph (one and two periods of the screen, and its top, in milliseconds), are
+drawn with a small font of 5 by 7 dots (`src/font.rs`) on the processor: **the engine has no
+rendering of text yet; this font is for the preview alone.**
+
 What it shows over the pattern, at every image: a swarm of 400 small squares, the entities of a
 world of the engine's ECS (`t3dd_ecs`), each with a position and a velocity, moved by one step of
 the world per image and bouncing on the edges (yellow going right, blue going left); a white square that moves by a fixed step per

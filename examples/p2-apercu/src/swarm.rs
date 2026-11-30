@@ -145,6 +145,11 @@ impl Swarm {
         })
     }
 
+    /// The entities of the world.
+    pub(crate) fn entities(&self) -> u64 {
+        u64::from(ENTITIES)
+    }
+
     /// Plays one step of the world: every entity moves by its velocity, and bounces on the
     /// edges. Then draws every entity on `canvas`, `scale` pixels to the point.
     ///
