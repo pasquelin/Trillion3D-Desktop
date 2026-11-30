@@ -748,11 +748,7 @@ fn serve_until_lent(
     state: ModuleState,
 ) -> bool {
     until(|| {
-        let lent = ServeLent {
-            settings: settings.as_deref_mut(),
-            budget: None,
-        };
-        serve_lent(host, ctx, lent);
+        serve_settings(host, ctx, settings.as_deref_mut());
         host.board().state_of(name) == Some(state)
     })
 }
@@ -799,11 +795,7 @@ fn switch_and_serve_lent(
     });
     let mut left = LeftOver::default();
     let reached = until(|| {
-        let lent = ServeLent {
-            settings: settings.as_deref_mut(),
-            budget: None,
-        };
-        left = left.with(serve_lent(host, ctx, lent).left_over);
+        left = left.with(serve_settings(host, ctx, settings.as_deref_mut()).left_over);
         host.board().state_of(name) == wanted
     });
     if !reached {
@@ -1060,14 +1052,7 @@ pub fn head_of(text: &str) -> u64 {
 /// the graphs of the generation wanted said in force, then the host served with no settings
 /// service and no budget.
 pub fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
-    serve_lent(
-        host,
-        ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    )
+    serve_settings(host, ctx, None)
 }
 
 /// A service point without the facade: nothing said in force, the host served with no settings
@@ -1100,11 +1085,20 @@ pub fn serve_with(
     ctx: &mut ServiceContext<'_>,
     service: &mut SettingsService,
 ) -> ServeReport {
+    serve_settings(host, ctx, Some(service))
+}
+
+/// A service point of the tests lent `settings` when given, without a budget.
+fn serve_settings(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    settings: Option<&mut SettingsService>,
+) -> ServeReport {
     serve_lent(
         host,
         ctx,
         ServeLent {
-            settings: Some(service),
+            settings,
             budget: None,
         },
     )
