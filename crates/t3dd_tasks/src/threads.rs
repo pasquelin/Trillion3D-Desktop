@@ -923,8 +923,10 @@ mod stop_tests {
     }
 }
 
+/// The enlistments of the tests of the crate: those of a dedicated thread, and what the tests of
+/// the opener share with them.
 #[cfg(test)]
-mod priming_tests {
+pub(crate) mod priming_tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
 
@@ -961,13 +963,14 @@ mod priming_tests {
         Ok(())
     }
 
-    static LONE_PRIMING: PrimingKind = PrimingKind {
-        name: "test.thread.lone_priming",
+    /// A priming task that does nothing.
+    pub(crate) static PLAY_NOTHING: PrimingKind = PrimingKind {
+        name: "test.priming.nothing",
         run: play_nothing,
     };
 
     /// The module of the enlistment `task` in the table of `scheduler`, when it is there.
-    fn module_of(scheduler: &Scheduler, task: &str) -> Option<String> {
+    pub(crate) fn module_of(scheduler: &Scheduler, task: &str) -> Option<String> {
         primings_of(scheduler)
             .primings
             .into_iter()
@@ -1034,9 +1037,9 @@ mod priming_tests {
             "a dropped enlistment stays in the table"
         );
 
-        let lone = enlisted_on_a_thread(&scheduler, None, &LONE_PRIMING)?;
+        let lone = enlisted_on_a_thread(&scheduler, None, &PLAY_NOTHING)?;
         assert_eq!(
-            module_of(&scheduler, LONE_PRIMING.name).as_deref(),
+            module_of(&scheduler, PLAY_NOTHING.name).as_deref(),
             Some(""),
             "a thread of no module enlisted under a module"
         );

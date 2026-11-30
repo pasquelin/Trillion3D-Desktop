@@ -221,6 +221,7 @@ mod tests {
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
     use crate::participant::{given_machine, until};
+    use crate::threads::priming_tests::{PLAY_NOTHING, module_of};
     use crate::{
         Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler,
         SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
@@ -378,15 +379,6 @@ mod tests {
         Ok(())
     }
 
-    fn play_nothing(_payload: TaskPayload) -> Result<(), t3dd_base::ErrorCode> {
-        Ok(())
-    }
-
-    static PLAY_NOTHING: crate::PrimingKind = crate::PrimingKind {
-        name: "test.opener.priming",
-        run: play_nothing,
-    };
-
     /// What the opener enlists lands in the table of the scheduler that gave it, under the
     /// module of its spec, and leaves it when dropped; once the scheduler stopped, it refuses.
     #[test]
@@ -403,16 +395,15 @@ mod tests {
             module: ModuleName("test.opener"),
         };
         let priming = opener.enlist_priming(spec)?;
-        let listed = |scheduler: &Scheduler| {
-            crate::priming::primings_of(scheduler)
-                .primings
-                .iter()
-                .any(|entry| entry.module == "test.opener" && entry.task == "test.opener.priming")
-        };
-        assert!(listed(&scheduler), "the enlistment is not in the table");
+        assert_eq!(
+            module_of(&scheduler, PLAY_NOTHING.name).as_deref(),
+            Some("test.opener"),
+            "the enlistment is not in the table under its module"
+        );
         drop(priming);
-        assert!(
-            !listed(&scheduler),
+        assert_eq!(
+            module_of(&scheduler, PLAY_NOTHING.name),
+            None,
             "a dropped enlistment stays in the table"
         );
         let _ = scheduler.stop();
