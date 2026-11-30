@@ -467,3 +467,51 @@ impl core::fmt::Debug for RangeBuffer {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A span from `start` to `end`.
+    const fn span(start: u64, end: u64) -> Span {
+        Span { start, end }
+    }
+
+    #[test]
+    fn the_fresh_span_is_cut_around_what_just_left() {
+        let fresh = span(10, 20);
+        // What left, then the piece before it and the piece after it, each byte of the fresh
+        // span in one piece unless it left, none outside it.
+        let table = [
+            // Before the fresh span, apart and touching it.
+            (fresh, span(0, 5), NOTHING_LEAVING, fresh),
+            (fresh, span(5, 10), NOTHING_LEAVING, fresh),
+            // After it, apart and touching it.
+            (fresh, span(25, 30), fresh, FRESH_EMPTY),
+            (fresh, span(20, 25), fresh, FRESH_EMPTY),
+            // At its start, at its end, across each of its bounds.
+            (fresh, span(10, 15), NOTHING_LEAVING, span(15, 20)),
+            (fresh, span(15, 20), span(10, 15), FRESH_EMPTY),
+            (fresh, span(5, 15), NOTHING_LEAVING, span(15, 20)),
+            (fresh, span(15, 25), span(10, 15), FRESH_EMPTY),
+            // In its middle, one byte in its middle, the whole of it, all around it.
+            (fresh, span(12, 15), span(10, 12), span(15, 20)),
+            (fresh, span(14, 15), span(10, 14), span(15, 20)),
+            (fresh, fresh, NOTHING_LEAVING, FRESH_EMPTY),
+            (fresh, span(5, 25), NOTHING_LEAVING, FRESH_EMPTY),
+            // A fresh span of one byte: that byte, or a byte beside it.
+            (span(10, 11), span(10, 11), NOTHING_LEAVING, FRESH_EMPTY),
+            (span(10, 11), span(9, 10), NOTHING_LEAVING, span(10, 11)),
+            (span(10, 11), span(11, 12), span(10, 11), FRESH_EMPTY),
+            // The fresh span empty: nothing either side.
+            (FRESH_EMPTY, span(0, 5), NOTHING_LEAVING, FRESH_EMPTY),
+        ];
+        for (fresh, gone, before, after) in table {
+            assert_eq!(
+                fresh.around(gone),
+                (before, after),
+                "{fresh:?} around {gone:?}"
+            );
+        }
+    }
+}
