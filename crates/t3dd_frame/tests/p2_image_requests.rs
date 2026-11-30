@@ -27,6 +27,7 @@ use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot, Scheduler};
 
 use asleep::put_to_sleep;
+use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, Probe, Rig, STEP_120, TestStage, config, graph_of, idle_service, image, locked,
     wakes, within, within_alone,
@@ -160,13 +161,6 @@ fn scheduled(rig: &mut Rig, name: NameKey, start: Nanos) -> (OutputId, Arc<Drawi
         rig.add_stage(name, TestStage::new(graph, 120, start)),
         drawings,
     )
-}
-
-fn key(name: &str) -> NameKey {
-    match NameKey::new(name) {
-        Ok(key) => key,
-        Err(error) => panic!("a name key: {error}"),
-    }
 }
 
 /// A rig with one paused track at 120 steps per second: no step is ever played, nothing is

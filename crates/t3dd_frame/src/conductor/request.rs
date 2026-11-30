@@ -103,8 +103,8 @@ impl ImageRequests {
     pub(crate) fn new(wake: WakeHandle) -> Self {
         Self {
             summary: CacheAligned(AtomicU32::new(0)),
-            stages: AtomicUsize::new(0),
             wakes: AtomicU64::new(0),
+            stages: AtomicUsize::new(0),
             flags: core::array::from_fn(|_| OnceLock::new()),
             wake,
         }
@@ -151,7 +151,8 @@ impl ImageRequests {
     /// Raises again the flag of the stage of place `place`, whose image the scheduler refused:
     /// the conductor, which alone calls it, serves it at its next cycle. No wake: the retry of
     /// the image wakes the conductor. A request of the system that comes meanwhile still wakes
-    /// it at rest: this bit is not one of theirs. Relaxed: the conductor reads it on its own thread.
+    /// it at rest: this bit is not one of theirs. Relaxed: the conductor reads it on its own
+    /// thread.
     pub(crate) fn ask_again(&self, place: usize) {
         if let Some(flag) = self.flag(place) {
             flag.store(true, Ordering::Relaxed);

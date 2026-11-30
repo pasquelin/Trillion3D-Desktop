@@ -3394,8 +3394,8 @@ impl FrameConductor {
 
     /// For each stage at home, its image if one is due with something new to show or asked by
     /// the system; while a track in lockstep plays, the phase master's image once the steps of
-    /// the image are all back. `pass` says which stages: the master alone, before the lots of the cycle, or every
-    /// stage still at home, after them.
+    /// the image are all back. `pass` says which stages: the master alone, before the lots of
+    /// the cycle, or every stage still at home, after them.
     fn launch_images(
         &mut self,
         now: Nanos,
