@@ -3,7 +3,9 @@
 //!
 //! - A worker of a frame holds a [`FramePool`]. At the start of each image,
 //!   [`crate::BridgeDevice::reserve_frame_pools`] looks at every one, without touching it: a pool
-//!   still busy (a batch open, its parts out, or its last value not reached) is exchanged for a
+//!   still busy (a batch open, its parts out, or its parts not free to reopen: under Metal 4, the
+//!   feedback of their last commit not come; under Metal 3, their last value not reached) is
+//!   exchanged for a
 //!   free pool of the **spare reservoir** (`gpu.pools.spare`), else of the **background
 //!   reservoir** (`gpu.pools.background`) of the same family, and goes to the way back of the
 //!   device; a take that fails undoes the exchanges made, in reverse order, and refuses the image
@@ -476,7 +478,8 @@ impl BridgeDevice {
     ///
     /// Cost per pool: one atomic read; for a pool whose parts came home by its box (a spent batch
     /// let go, not given back by `recycle`), the take from the box, two atomic reads, a
-    /// compare-and-swap and a store; for a pool whose parts are home, one message to its event;
+    /// compare-and-swap and a store; for a pool whose parts are home, under Metal 4 one atomic
+    /// read (and one message to its event for parts that presented), under Metal 3 one message;
     /// per exchange, a take and a push on queues without a lock, and no count of the reservoirs
     /// taken. No allocation, no wait.
     pub fn reserve_frame_pools(&self, pools: &mut [FramePool]) -> Result<(), PoolExhausted> {

@@ -453,8 +453,9 @@ impl QueueTimelines {
     /// The place of one more command pool of `queue` (§3.10, §3.11): the first place free and with
     /// no feedback awaited; refused when every place is taken or awaits one (`gpu.table_full`), or
     /// past this device's queues (`gpu.unknown_queue`). One compare-and-swap per place tried,
-    /// bounded by the places, so that two creations never both fail while a place is left; the
-    /// token is never touched. Off the image.
+    /// bounded by the places; a creation may be refused while a place frees itself during its
+    /// walk (another creation held it a moment, or its feedback came just after it was read),
+    /// which the next service point makes again. The token is never touched. Off the image.
     pub(crate) fn take_pool_place(&self, queue: NativeQueue) -> Result<PoolPlace, BridgeError> {
         let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
         for (index, mark) in timeline.marks.iter().enumerate() {

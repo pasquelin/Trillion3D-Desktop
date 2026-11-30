@@ -477,8 +477,9 @@ impl BatchParts {
     }
 
     /// The batch is submitted and signals `value`: noted, the slots of its chain turn `Written`,
-    /// and the pool may open its next batch once the parts are given back to it and the GPU
-    /// reached the value.
+    /// and the pool may open its next batch once the parts are given back to it and free to
+    /// reopen (under Metal 4, the feedback of their commit came; under Metal 3, the GPU reached
+    /// the value).
     fn submitted(&mut self, value: u64) {
         // Given to the API: never held nor presented again (P153).
         self.shown = self
@@ -663,7 +664,8 @@ impl CommandPool {
     }
 
     /// Gives back the parts of a batch once submitted: the pool opens its next batch with them,
-    /// once the GPU reached the value they signal. Refused for the parts of another pool
+    /// once they are free to reopen (under Metal 4, the feedback of their commit came; under Metal
+    /// 3, the GPU reached the value they signal). Refused for the parts of another pool
     /// (`gpu.pool_mismatch`): they go home to theirs, by its box, as the spent batch dies (P38).
     pub fn recycle(&mut self, mut spent: SpentBatch) -> Result<(), BridgeError> {
         let Some(parts) = spent.parts.take_if(|parts| self.owns(parts)) else {
