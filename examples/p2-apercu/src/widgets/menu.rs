@@ -5,12 +5,20 @@
 //! glyphs (each column only in a list where a line uses it), its label, its shortcut at the end,
 //! an arrow for a submenu (one level only); titles of groups and rules between them. The line
 //! under the pointer or the keys is filled with the accent, its ink in the color on the accent; a
-//! line that cannot be played is at 40 % and never lit. A list opened at a point turns to the
-//! other side where it would leave the window; a list opened under a field is at least as wide as
-//! the field and opens over it when the room below is short. The arrows move, Right opens a
-//! submenu and Left closes it, Enter or Space chooses, Escape or Tab closes; a press outside, the
-//! wheel or the loss of the focus closes it.
+//! line that cannot be played is at 40 % and never lit.
+//!
+//! The list and its submenu are each a surface of their own ([`super::Surface`]): a list opened at
+//! a point turns to the other side where the room is short; a list opened under a field is at
+//! least as wide as the field, at most as tall as the look allows, opens over it when only the room
+//! above holds it, and never covers it while the room allows; a submenu opens at the right of its
+//! line, at its left when the room is short. A list shorter than its lines scrolls by the wheel and
+//! follows the line the keys light. The arrows move, Right opens a submenu and Left closes it,
+//! Enter or Space chooses, Escape or Tab closes; a press away, the wheel away or the loss of the
+//! focus closes it. Only a press or a move on the list arms a release: the release of the press
+//! that opened it never chooses.
 
+use super::empty::Align;
+use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::{self, Icon};
@@ -132,6 +140,15 @@ enum Anchor {
     Under(Rect),
 }
 
+/// Which surface of a menu: its list, or the submenu open from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// The list.
+    List,
+    /// The submenu open.
+    Sub,
+}
+
 /// The state of a list, kept by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Menu {
@@ -143,6 +160,21 @@ pub(crate) struct Menu {
     sub: Option<(usize, Option<usize>)>,
     /// Whether the keys are in the submenu.
     in_sub: bool,
+    /// How far the list is scrolled, in pixels from its top.
+    offset: i64,
+    /// Whether the keys moved the line lit since the list last scrolled: it is kept in view.
+    follow: bool,
+    /// Whether the pointer went down or moved on the list since it opened: only then does a
+    /// release choose.
+    armed: bool,
+}
+
+/// A list where it lies, and how far it is scrolled, at most `most`.
+#[derive(Clone, Copy, Debug)]
+struct View {
+    rect: Rect,
+    offset: i64,
+    most: i64,
 }
 
 /// The height of an entry: a control, or a rule and its margins.
@@ -179,14 +211,8 @@ fn columns<L: Lines + ?Sized>(lines: &L) -> Columns {
     columns
 }
 
-/// The rectangle of a list of `lines` opening at `anchor`, within `bounds`.
-fn list_rect<L: Lines + ?Sized>(
-    text: &Text,
-    look: &Look,
-    lines: &L,
-    anchor: Anchor,
-    bounds: Rect,
-) -> Rect {
+/// The size of a list of `lines` laid whole: its width and its height.
+fn natural<L: Lines + ?Sized>(text: &Text, look: &Look, lines: &L) -> (i64, i64) {
     let columns = columns(lines);
     let style = look.menu_style;
     let mut widest = 0;
@@ -211,51 +237,39 @@ fn list_rect<L: Lines + ?Sized>(
     }
     let column = look.glyph_row + look.gap;
     let shown = i64::from(columns.ticks) + i64::from(columns.glyphs) + i64::from(columns.arrows);
-    let natural = widest + shown * column + 2 * look.field_padding + 2 * look.menu_padding;
-    let (x, y, width) = match anchor {
-        Anchor::Point(x, y) => {
-            let width = natural.max(look.menu_min_width);
-            let x = if x + width > bounds.right() {
-                x - width
-            } else {
-                x
-            };
-            let y = if y + height > bounds.bottom() {
-                y - height
-            } else {
-                y
-            };
-            (x, y, width)
-        }
-        Anchor::Under(field) => {
-            let below = field.bottom() + look.menu_gap;
-            let above = field.y - look.menu_gap - height;
-            let y = if below + height > bounds.bottom() && above >= bounds.y {
-                above
-            } else {
-                below
-            };
-            (field.x, y, natural.max(field.w))
-        }
-    };
-    Rect::new(
-        x.clamp(bounds.x, (bounds.right() - width).max(bounds.x)),
-        y.clamp(bounds.y, (bounds.bottom() - height).max(bounds.y)),
-        width,
-        height,
-    )
+    let width = widest + shown * column + 2 * look.field_padding + 2 * look.menu_padding;
+    (width, height)
 }
 
-/// The entries of a list of `lines` at `menu` from the top, each with its index and its
-/// rectangle: each entry read once.
+/// The surface of a list `size` large (its width at least the least of a menu), hanging from
+/// `anchor` at `side` with `gap`: it keeps the keys in the window that opens it, scrolls down to
+/// one line, and closes at everything.
+fn list_surface(look: &Look, (anchor, side, gap): (Rect, Side, i64), size: (i64, i64)) -> Surface {
+    let width = size.0.max(look.menu_min_width);
+    let one_line = look.control + 2 * look.menu_padding;
+    Surface {
+        anchor,
+        side,
+        align: Align::Start,
+        gap,
+        size: (width, size.1),
+        least: (width, size.1.min(one_line)),
+        keys: SurfaceKeys::Shares,
+        pointer_through: false,
+        closes: Closes::ALL,
+    }
+}
+
+/// The entries of a list of `lines` at `menu` scrolled by `offset`, from the top, each with its
+/// index and its rectangle: each entry read once.
 fn rows<'l, L: Lines + ?Sized>(
     look: &Look,
     lines: &'l L,
-    menu: Rect,
+    (menu, offset): (Rect, i64),
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
     let (x, w) = (menu.x + look.menu_padding, menu.w - 2 * look.menu_padding);
     let gap = look.menu_gap;
-    let mut y = menu.y + look.menu_padding;
+    let mut y = menu.y + look.menu_padding - offset;
     (0..lines.count()).map(move |index| {
         let entry = lines.entry(index);
         let height = entry_height(look, &entry);
@@ -265,17 +279,18 @@ fn rows<'l, L: Lines + ?Sized>(
     })
 }
 
-/// The entry of a list of `lines` at `menu` under `point`, and its index.
+/// The entry of a list of `lines` seen at `view` under `point`, and its index.
 fn entry_at<'l, L: Lines + ?Sized>(
     look: &Look,
     lines: &'l L,
-    menu: Rect,
+    view: View,
     point: (f32, f32),
 ) -> Option<(usize, MenuEntry<'l>)> {
-    if !menu.contains(point) {
+    if !view.rect.contains(point) {
         return None;
     }
-    rows(look, lines, menu)
+    rows(look, lines, (view.rect, view.offset))
+        .take_while(|(.., row)| row.y < view.rect.bottom())
         .find(|(.., row)| row.contains(point))
         .map(|(index, entry, _)| (index, entry))
 }
@@ -312,6 +327,7 @@ impl Menu {
         *self = Self {
             anchor: Some(Anchor::Under(field)),
             lit,
+            follow: lit.is_some(),
             ..Self::default()
         };
     }
@@ -321,7 +337,55 @@ impl Menu {
         self.anchor.is_some()
     }
 
-    /// The rectangle of the list of `lines`, if it is open.
+    /// What the list of `lines` opens over the content, if it is open: its anchor in the pixels of
+    /// the window that opened it.
+    pub(crate) fn surface<L: Lines + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        lines: &L,
+    ) -> Option<Surface> {
+        let anchor = self.anchor?;
+        let (width, height) = natural(text, look, lines);
+        Some(match anchor {
+            Anchor::Point(x, y) => list_surface(
+                look,
+                (Rect::new(x, y, 0, 0), Side::Below, 0),
+                (width, height),
+            ),
+            Anchor::Under(field) => list_surface(
+                look,
+                (field, Side::Below, look.menu_gap),
+                (width.max(field.w), height.min(look.flyout_height)),
+            ),
+        })
+    }
+
+    /// What the submenu open opens, the list of `lines` lying at `list` (where its surface was
+    /// placed, in the pixels of the window that opened it): at the right of its line.
+    pub(crate) fn sub_surface<L: Lines + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        lines: &L,
+        list: Rect,
+    ) -> Option<Surface> {
+        let (line, _) = self.sub?;
+        let view = self.view(look, lines, list);
+        let (_, MenuEntry::Submenu(_, items), row) =
+            rows(look, lines, (view.rect, view.offset)).nth(line)?
+        else {
+            return None;
+        };
+        let pad = look.menu_padding;
+        let anchor = Rect::new(list.x, row.y - pad, list.w, row.h + 2 * pad);
+        Some(list_surface(
+            look,
+            (anchor, Side::Right, 0),
+            natural(text, look, items),
+        ))
+    }
+
+    /// The rectangle of the list of `lines` drawn in the window that opens it, within `bounds`, if
+    /// it is open.
     pub(crate) fn rect<L: Lines + ?Sized>(
         &self,
         text: &Text,
@@ -329,34 +393,158 @@ impl Menu {
         lines: &L,
         bounds: Rect,
     ) -> Option<Rect> {
-        self.anchor
-            .map(|anchor| list_rect(text, look, lines, anchor, bounds))
+        Some(self.surface((text, look), lines)?.place(bounds))
     }
 
-    /// The rectangle and the entries of the submenu of the line `line` of a list of `lines` at
-    /// `menu`: at its right, or at its left when there is no room on its right.
-    fn sub_rect<'e, L: Lines + ?Sized>(
-        text: &Text,
-        look: &Look,
-        (lines, line): (&'e L, usize),
-        menu: Rect,
-        bounds: Rect,
-    ) -> Option<(Rect, &'e [MenuEntry<'e>])> {
-        let (_, MenuEntry::Submenu(_, items), row) = rows(look, lines, menu).nth(line)? else {
+    /// The submenu open: its line, its line lit, its entries.
+    fn sub_items<'e, L: Lines + ?Sized>(
+        &self,
+        lines: &'e L,
+    ) -> Option<(usize, Option<usize>, &'e [MenuEntry<'e>])> {
+        let (line, lit) = self.sub?;
+        if line >= lines.count() {
             return None;
-        };
-        let at = Anchor::Point(menu.right(), row.y - look.menu_padding);
-        let rect = list_rect(text, look, items, at, bounds);
-        let rect = if rect.x < menu.right() {
-            Rect::new(menu.x - rect.w, rect.y, rect.w, rect.h)
-        } else {
-            rect
-        };
-        Some((rect, items))
+        }
+        match lines.entry(line) {
+            MenuEntry::Submenu(_, items) => Some((line, lit, items)),
+            _ => None,
+        }
     }
 
-    /// Takes `event` for the list of `lines`, within `bounds`; gives [`Intent::Chosen`] (a line
-    /// of the list), [`Intent::ChosenIn`] (a line of a submenu) or [`Intent::Closed`].
+    /// The list of `lines` at `rect`: how far it is scrolled, kept within its lines, and following
+    /// the line lit when the keys moved it.
+    fn view<L: Lines + ?Sized>(&self, look: &Look, lines: &L, rect: Rect) -> View {
+        let mut content = 2 * look.menu_padding;
+        let mut lit_span = None;
+        for (index, _, row) in rows(look, lines, (Rect::new(0, 0, 0, 0), 0)) {
+            if self.follow && self.lit == Some(index) {
+                lit_span = Some((row.y - look.menu_padding, row.bottom() + look.menu_padding));
+            }
+            content = row.bottom() + look.menu_padding;
+        }
+        let most = (content - rect.h).max(0);
+        let mut offset = self.offset.clamp(0, most);
+        if let Some((top, bottom)) = lit_span {
+            if top < offset {
+                offset = top;
+            } else if bottom > offset + rect.h {
+                offset = bottom - rect.h;
+            }
+        }
+        View {
+            rect,
+            offset: offset.clamp(0, most),
+            most,
+        }
+    }
+
+    /// Takes the event of the pointer `event` for the list seen at `list` and the submenu at
+    /// `sub` (where each lies, in the pixels of the event; `None` for what is not there).
+    fn pointer<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        lines: &L,
+        (list, sub): (Option<View>, Option<(Rect, &[MenuEntry<'_>])>),
+    ) -> Intent {
+        let sub_view = sub.map(|(rect, items)| {
+            (
+                View {
+                    rect,
+                    offset: 0,
+                    most: 0,
+                },
+                items,
+            )
+        });
+        let in_list = |point| list.is_some_and(|view| view.rect.contains(point));
+        let in_sub = |point| sub.is_some_and(|(rect, _)| rect.contains(point));
+        match event {
+            Event::Move(point, _) => {
+                if let Some((view, items)) = sub_view
+                    && view.rect.contains(point)
+                {
+                    self.armed = true;
+                    if let Some((line, _)) = self.sub {
+                        let lit = entry_at(look, items, view, point)
+                            .filter(|(_, entry)| entry.playable())
+                            .map(|(index, _)| index);
+                        self.sub = Some((line, lit));
+                        self.in_sub = true;
+                    }
+                    return Intent::None;
+                }
+                if let Some(view) = list
+                    && view.rect.contains(point)
+                {
+                    self.armed = true;
+                    if let Some((lit, entry)) =
+                        entry_at(look, lines, view, point).filter(|(_, entry)| entry.playable())
+                    {
+                        self.lit = Some(lit);
+                        self.follow = false;
+                        self.in_sub = false;
+                        self.sub = matches!(entry, MenuEntry::Submenu(..)).then_some((lit, None));
+                    }
+                }
+                Intent::None
+            }
+            Event::Down(point, _) | Event::Secondary(point, _) => {
+                if in_list(point) || in_sub(point) {
+                    self.armed = true;
+                    Intent::None
+                } else {
+                    self.close()
+                }
+            }
+            Event::Up(point, _) => {
+                if !self.armed {
+                    return Intent::None;
+                }
+                if let Some((view, items)) = sub_view
+                    && view.rect.contains(point)
+                {
+                    let Some((line, _)) = self.sub else {
+                        return Intent::None;
+                    };
+                    return match entry_at(look, items, view, point) {
+                        Some((index, entry)) if entry.chooses() => {
+                            self.close();
+                            Intent::ChosenIn(line, index)
+                        }
+                        _ => Intent::None,
+                    };
+                }
+                match list.and_then(|view| entry_at(look, lines, view, point)) {
+                    Some((index, entry)) if entry.chooses() => {
+                        self.close();
+                        Intent::Chosen(index)
+                    }
+                    _ => Intent::None,
+                }
+            }
+            Event::Wheel(point, down) => {
+                if let Some(view) = list
+                    && view.rect.contains(point)
+                {
+                    self.offset = (view.offset + down.round() as i64).clamp(0, view.most);
+                    self.follow = false;
+                    self.sub = None;
+                    self.in_sub = false;
+                    Intent::None
+                } else if in_sub(point) {
+                    Intent::None
+                } else {
+                    self.close()
+                }
+            }
+            _ => Intent::None,
+        }
+    }
+
+    /// Takes `event` for the list of `lines` drawn in the window that opens it, within `bounds`;
+    /// gives [`Intent::Chosen`] (a line of the list), [`Intent::ChosenIn`] (a line of a submenu)
+    /// or [`Intent::Closed`].
     pub(crate) fn event<L: Lines + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -368,64 +556,17 @@ impl Menu {
         let Some(menu) = self.rect(text, look, lines, bounds) else {
             return Intent::None;
         };
-        let sub = self.sub.and_then(|(line, lit)| {
-            let (rect, items) = Self::sub_rect(text, look, (lines, line), menu, bounds)?;
-            Some((line, lit, rect, items))
-        });
         match event {
-            Event::Move(point, _) => {
-                if let Some((line, _, rect, items)) = sub
-                    && rect.contains(point)
-                {
-                    let lit = entry_at(look, items, rect, point)
-                        .filter(|(_, entry)| entry.playable())
-                        .map(|(index, _)| index);
-                    self.sub = Some((line, lit));
-                    self.in_sub = true;
-                    return Intent::None;
-                }
-                if let Some((lit, entry)) =
-                    entry_at(look, lines, menu, point).filter(|(_, entry)| entry.playable())
-                {
-                    self.lit = Some(lit);
-                    self.in_sub = false;
-                    self.sub = matches!(entry, MenuEntry::Submenu(..)).then_some((lit, None));
-                }
-                Intent::None
+            Event::Key(key, _) => self.key(key, lines),
+            Event::FocusLost => self.close(),
+            _ if event.is_pointer() => {
+                let list = self.view(look, lines, menu);
+                let sub = self
+                    .sub_surface((text, look), lines, menu)
+                    .zip(self.sub_items(lines))
+                    .map(|(surface, (_, _, items))| (surface.place(bounds), items));
+                self.pointer(event, look, lines, (Some(list), sub))
             }
-            Event::Down(point, _) | Event::Secondary(point, _) => {
-                let in_sub = sub.is_some_and(|(_, _, rect, _)| rect.contains(point));
-                if menu.contains(point) || in_sub {
-                    Intent::None
-                } else {
-                    self.close()
-                }
-            }
-            Event::Up(point, _) => {
-                if let Some((line, _, rect, items)) = sub
-                    && rect.contains(point)
-                {
-                    return match entry_at(look, items, rect, point) {
-                        Some((index, entry)) if entry.chooses() => {
-                            self.close();
-                            Intent::ChosenIn(line, index)
-                        }
-                        _ => Intent::None,
-                    };
-                }
-                match entry_at(look, lines, menu, point) {
-                    Some((index, entry)) if entry.chooses() => {
-                        self.close();
-                        Intent::Chosen(index)
-                    }
-                    _ => Intent::None,
-                }
-            }
-            Event::Key(key, _) => {
-                let sub = sub.map(|(line, lit, _, items)| (line, lit, items));
-                self.key(key, lines, sub)
-            }
-            Event::FocusLost | Event::Wheel(..) => self.close(),
             _ => Intent::None,
         }
     }
@@ -449,15 +590,54 @@ impl Menu {
         self.event(event, text, look, lines, bounds)
     }
 
-    /// Takes `key`; `sub` is the submenu open, its line lit and its entries.
-    fn key<L: Lines + ?Sized>(
+    /// Takes `event` of the window that opened the list of `lines` (the list lies in a surface of
+    /// its own): the keys go to the list; a press or the wheel there, or the loss of the focus,
+    /// close it.
+    pub(crate) fn event_opener<L: Lines + ?Sized>(
         &mut self,
-        key: Key,
+        event: Event<'_>,
         lines: &L,
-        sub: Option<(usize, Option<usize>, &[MenuEntry<'_>])>,
     ) -> Intent {
+        match event {
+            Event::Key(key, _) => self.key(key, lines),
+            Event::Down(..) | Event::Secondary(..) | Event::Wheel(..) | Event::FocusLost => {
+                self.close()
+            }
+            _ => Intent::None,
+        }
+    }
+
+    /// Takes `event`, in the pixels of the surface of `level` (`size` large), for the list of
+    /// `lines`.
+    pub(crate) fn event_surface<L: Lines + ?Sized>(
+        &mut self,
+        (level, event): (Level, Event<'_>),
+        look: &Look,
+        lines: &L,
+        size: (i64, i64),
+    ) -> Intent {
+        let frame = Rect::new(0, 0, size.0, size.1);
+        match event {
+            Event::Key(key, _) => self.key(key, lines),
+            Event::FocusLost => self.close(),
+            _ if event.is_pointer() => match level {
+                Level::List => {
+                    let list = self.view(look, lines, frame);
+                    self.pointer(event, look, lines, (Some(list), None))
+                }
+                Level::Sub => {
+                    let sub = self.sub_items(lines).map(|(_, _, items)| (frame, items));
+                    self.pointer(event, look, lines, (None, sub))
+                }
+            },
+            _ => Intent::None,
+        }
+    }
+
+    /// Takes `key`, in the submenu when the keys are there.
+    fn key<L: Lines + ?Sized>(&mut self, key: Key, lines: &L) -> Intent {
         if self.in_sub
-            && let Some((line, lit, items)) = sub
+            && let Some((line, lit, items)) = self.sub_items(lines)
         {
             return match key {
                 Key::Up | Key::Down => {
@@ -469,6 +649,7 @@ impl Menu {
                     self.sub = None;
                     Intent::None
                 }
+                Key::Tab => self.close(),
                 Key::Enter | Key::Space => match lit {
                     Some(index) if items[index].chooses() => {
                         self.close();
@@ -482,6 +663,7 @@ impl Menu {
         match key {
             Key::Up | Key::Down => {
                 self.lit = step(lines, self.lit, key == Key::Down);
+                self.follow = true;
                 self.sub = None;
                 Intent::None
             }
@@ -514,7 +696,8 @@ impl Menu {
         if was { Intent::Closed } else { Intent::None }
     }
 
-    /// Draws the list of `lines`, within `bounds`, when it is open: last, over everything.
+    /// Draws the list of `lines` in the window that opens it, within `bounds`, when it is open:
+    /// last, over everything.
     pub(crate) fn draw<L: Lines + ?Sized>(
         &self,
         canvas: &mut Canvas,
@@ -526,27 +709,75 @@ impl Menu {
         let Some(menu) = self.rect(text, look, lines, bounds) else {
             return;
         };
-        draw_list(canvas, text, look, lines, menu, self.lit);
-        if let Some((line, lit)) = self.sub
-            && let Some((rect, items)) = Self::sub_rect(text, look, (lines, line), menu, bounds)
+        paint::floating(canvas, look, menu, look.radius_large);
+        draw_list(
+            canvas,
+            text,
+            look,
+            lines,
+            self.view(look, lines, menu),
+            self.lit,
+        );
+        if let Some(surface) = self.sub_surface((text, look), lines, menu)
+            && let Some((_, lit, items)) = self.sub_items(lines)
         {
-            draw_list(canvas, text, look, items, rect, lit);
+            let rect = surface.place(bounds);
+            paint::floating(canvas, look, rect, look.radius_large);
+            let view = View {
+                rect,
+                offset: 0,
+                most: 0,
+            };
+            draw_list(canvas, text, look, items, view, lit);
+        }
+    }
+
+    /// Draws the surface of `level`, `size` large, from (0, 0) of its own `canvas`, for the list
+    /// of `lines`.
+    pub(crate) fn draw_surface<L: Lines + ?Sized>(
+        &self,
+        (level, canvas): (Level, &mut Canvas),
+        (text, look): (&Text, &Look),
+        lines: &L,
+        size: (i64, i64),
+    ) {
+        let frame = Rect::new(0, 0, size.0, size.1);
+        paint::surface_frame(canvas, look, frame);
+        match level {
+            Level::List => {
+                let view = self.view(look, lines, frame);
+                draw_list(canvas, text, look, lines, view, self.lit);
+            }
+            Level::Sub => {
+                if let Some((_, lit, items)) = self.sub_items(lines) {
+                    let view = View {
+                        rect: frame,
+                        offset: 0,
+                        most: 0,
+                    };
+                    draw_list(canvas, text, look, items, view, lit);
+                }
+            }
         }
     }
 }
 
-/// Draws the list of `lines` at `menu`, the line `lit` in the accent.
+/// Draws the lines of `lines` seen at `view`, the line `lit` in the accent: only those in view,
+/// cut at its edges.
 fn draw_list<L: Lines + ?Sized>(
     canvas: &mut Canvas,
     text: &Text,
     look: &Look,
     lines: &L,
-    menu: Rect,
+    view: View,
     lit: Option<usize>,
 ) {
-    paint::floating(canvas, look, menu, look.radius_large);
     let columns = columns(lines);
-    for (index, entry, row) in rows(look, lines, menu) {
+    let before = paint::clip(canvas, view.rect);
+    let seen = rows(look, lines, (view.rect, view.offset))
+        .take_while(|(.., row)| row.y < view.rect.bottom())
+        .filter(|(.., row)| row.bottom() > view.rect.y);
+    for (index, entry, row) in seen {
         match entry {
             MenuEntry::Separator => {
                 let width = row.w * 4 / 5;
@@ -577,6 +808,7 @@ fn draw_list<L: Lines + ?Sized>(
             }
         }
     }
+    canvas.restore(before);
 }
 
 /// Draws the line `item` at `row` with the `columns` of its list, lit or not, with the arrow of a

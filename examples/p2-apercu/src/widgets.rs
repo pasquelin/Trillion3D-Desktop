@@ -113,6 +113,7 @@ mod section;
 mod select;
 mod setting;
 mod slider;
+mod surface;
 mod table;
 mod tabs;
 mod tick;
@@ -140,7 +141,7 @@ pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
-pub(crate) use menu::{Choices, Menu, MenuEntry, MenuItem};
+pub(crate) use menu::{Choices, Level, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
 pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use monitor::{Monitor, MonitorParts};
@@ -158,6 +159,7 @@ pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
+pub(crate) use surface::{Closes, Side, Surface, SurfaceKeys};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
@@ -209,6 +211,19 @@ impl Rect {
     /// Its bottom edge.
     pub(crate) const fn bottom(&self) -> i64 {
         self.y + self.h
+    }
+
+    /// Moved the least to lie inside `bounds`: its start kept when it is larger than them.
+    pub(crate) fn kept_within(self, bounds: Self) -> Self {
+        Self {
+            x: self
+                .x
+                .clamp(bounds.x, (bounds.right() - self.w).max(bounds.x)),
+            y: self
+                .y
+                .clamp(bounds.y, (bounds.bottom() - self.h).max(bounds.y)),
+            ..self
+        }
     }
 }
 
@@ -734,6 +749,8 @@ impl std::fmt::Debug for Small {
 mod chart_tests;
 #[cfg(test)]
 mod composed_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod test_kit;
 #[cfg(test)]

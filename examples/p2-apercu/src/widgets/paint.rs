@@ -128,6 +128,19 @@ pub(crate) fn floating(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64
     );
 }
 
+/// The frame of a surface of its own (a list, a picker, a tooltip in a window of the system
+/// without a frame) at `rect`, its whole canvas: the surface and its edge; its shadow is the
+/// system's. One drawing for every surface.
+pub(crate) fn surface_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
+    rounded(
+        canvas,
+        rect,
+        0,
+        Some(look.surface),
+        Some((look.border, look.edge)),
+    );
+}
+
 /// Limits what is drawn to `rect` (within the clip already set); gives the clip before, for
 /// `Canvas::restore`: a list that scrolls draws its lines cut at its edges.
 pub(crate) fn clip(canvas: &mut Canvas, rect: Rect) -> crate::canvas::Clip {

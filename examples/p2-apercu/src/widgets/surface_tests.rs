@@ -1,0 +1,255 @@
+//! What opens over the content, each control in its surface of its own: nothing drawn in the
+//! window that opens it, the size it wants, its place by the one placing (past the edges of its
+//! window), its events in its own pixels, what closes it, and nothing allocated at a second
+//! opening.
+
+use super::test_kit::{NONE, canvas, center, click, text};
+use super::{Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Rect, Select};
+use crate::canvas::Canvas;
+
+/// The work area of the screen, in the pixels of the window that opens (the window is 400 by
+/// 400).
+const WORK: Rect = Rect::new(0, 0, 1000, 800);
+
+const OPTIONS: [&str; 3] = ["Lumen", "Lumière", "Sans"];
+
+/// Whether `canvas` holds `color` anywhere.
+fn holds(canvas: &Canvas, color: crate::canvas::Pixel) -> bool {
+    let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+    (0..height).any(|y| (0..width).any(|x| canvas.pixel(x, y) == Some(color)))
+}
+
+/// The middle of the line `index` of a list of lines of one height, in its own pixels.
+fn line_middle(look: &Look, index: i64) -> (f32, f32) {
+    let y = look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2;
+    (look.menu_padding as f32 + 20.0, y as f32)
+}
+
+#[test]
+fn a_select_opens_its_list_in_a_surface_of_its_own_and_draws_nothing_in_its_window() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let field = Rect::new(20, 360, 160, look.control);
+    let options = (&OPTIONS[..], 0);
+    let mut closed = canvas(400, 400);
+    Select::default().draw(&mut closed, &text, &look, field, OPTIONS[0]);
+    let mut select = Select::default();
+    let [down, up] = click(center(field));
+    assert_eq!(select.event_field(down, field, options), Intent::Opened);
+    assert_eq!(select.event_field(up, field, options), Intent::None);
+    let mut window = canvas(400, 400);
+    select.draw(&mut window, &text, &look, field, OPTIONS[0]);
+    assert!(
+        window.bytes() == closed.bytes(),
+        "nothing of the list in its window"
+    );
+    let Some(surface) = select.surface((&text, &look), options) else {
+        panic!("open");
+    };
+    let lines = 3 * look.control + 2 * look.menu_gap + 2 * look.menu_padding;
+    assert_eq!(surface.size.1, lines, "as tall as its lines");
+    assert!(surface.size.0 >= field.w, "at least as wide as its field");
+    let placed = surface.place(WORK);
+    assert_eq!(
+        (placed.x, placed.y),
+        (field.x, field.bottom() + look.menu_gap)
+    );
+    assert!(placed.bottom() > 400, "past the edge of its window");
+    let size = (placed.w, placed.h);
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    select.draw_surface(&mut own, (&text, &look), options, size);
+    assert!(holds(&own, look.accent), "the choice lit, from (0, 0)");
+    let [down, up] = click(line_middle(&look, 1));
+    assert_eq!(
+        select.event_surface(down, &look, options, size),
+        Intent::None
+    );
+    assert_eq!(
+        select.event_surface(up, &look, options, size),
+        Intent::Chosen(1)
+    );
+    assert!(select.surface((&text, &look), options).is_none(), "closed");
+}
+
+#[test]
+fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened_it() {
+    let look = Look::chart(1.0);
+    let field = Rect::new(20, 20, 160, look.control);
+    let options = (&OPTIONS[..], 0);
+    let mut select = Select::default();
+    for closing in [
+        Event::Key(Key::Escape, NONE),
+        Event::Down(center(field), NONE),
+        Event::Down((300.0, 300.0), NONE),
+        Event::Wheel((300.0, 300.0), 40.0),
+        Event::FocusLost,
+    ] {
+        let enter = Event::Key(Key::Enter, NONE);
+        assert_eq!(select.event_field(enter, field, options), Intent::Opened);
+        assert_eq!(
+            select.event_field(closing, field, options),
+            Intent::Closed,
+            "{closing:?}"
+        );
+        assert!(!select.is_open());
+    }
+    // The keys of its window go to the open list: down to the second line, Enter chooses it.
+    select.event_field(Event::Key(Key::Enter, NONE), field, options);
+    select.event_field(Event::Key(Key::Down, NONE), field, options);
+    assert_eq!(
+        select.event_field(Event::Key(Key::Enter, NONE), field, options),
+        Intent::Chosen(1)
+    );
+}
+
+#[test]
+fn the_release_of_the_press_that_opens_a_list_never_chooses() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    // A window too low for the list under or over its field: drawn in it, the list covers the
+    // field.
+    let bounds = Rect::new(0, 0, 300, look.control + 2 * look.menu_padding);
+    let field = Rect::new(10, 0, 200, look.control);
+    let options = (&OPTIONS[..], 1);
+    let mut select = Select::default();
+    let [down, up] = click(center(field));
+    assert_eq!(
+        select.event(down, field, (&text, &look), options, bounds),
+        Intent::Opened
+    );
+    let Some(list) = select.menu_rect(&text, &look, options, bounds) else {
+        panic!("open");
+    };
+    assert!(list.contains(center(field)), "the list covers its field");
+    assert_eq!(
+        select.event(up, field, (&text, &look), options, bounds),
+        Intent::None
+    );
+    assert!(select.is_open());
+}
+
+#[test]
+fn a_long_list_is_held_to_its_room_scrolls_by_the_wheel_and_follows_the_keys() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let names: Vec<String> = (0..40).map(|index| format!("Option {index}")).collect();
+    let options: Vec<&str> = names.iter().map(String::as_str).collect();
+    let field = Rect::new(20, 20, 160, look.control);
+    let mut select = Select::default();
+    select.event_field(Event::Key(Key::Enter, NONE), field, (&options, 0));
+    let Some(surface) = select.surface((&text, &look), (&options, 0)) else {
+        panic!("open");
+    };
+    assert_eq!(
+        surface.size.1, look.flyout_height,
+        "no taller than the look"
+    );
+    let work = Rect::new(0, 0, 1000, 240);
+    let placed = surface.place(work);
+    assert_eq!(placed.bottom(), work.bottom(), "held to the room below");
+    let size = (placed.w, placed.h);
+    // The wheel scrolls the list: the line at its top is no longer the first.
+    let top = line_middle(&look, 0);
+    let wheel = Event::Wheel(top, (look.control * 5) as f32);
+    select.event_surface(wheel, &look, (&options, 0), size);
+    let [down, up] = click(top);
+    select.event_surface(down, &look, (&options, 0), size);
+    let Intent::Chosen(chosen) = select.event_surface(up, &look, (&options, 0), size) else {
+        panic!("a line chosen");
+    };
+    assert!(chosen >= 4, "scrolled: {chosen}");
+    // Up from the first line lights the last, brought into view.
+    select.event_field(Event::Key(Key::Enter, NONE), field, (&options, 0));
+    select.event_field(Event::Key(Key::Up, NONE), field, (&options, 0));
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    select.draw_surface(&mut own, (&text, &look), (&options, 0), size);
+    assert!(holds(&own, look.accent), "the line lit is in view");
+    assert_eq!(
+        select.event_field(Event::Key(Key::Enter, NONE), field, (&options, 0)),
+        Intent::Chosen(39)
+    );
+}
+
+const INNER: [MenuEntry<'static>; 2] = [
+    MenuEntry::Item(MenuItem::new("Petit")),
+    MenuEntry::Item(MenuItem::new("Grand")),
+];
+
+const ENTRIES: [MenuEntry<'static>; 3] = [
+    MenuEntry::Item(MenuItem::new("Nom")),
+    MenuEntry::Submenu(MenuItem::new("Taille"), &INNER),
+    MenuEntry::Item(MenuItem::new("Date")),
+];
+
+#[test]
+fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let button = Rect::new(20, 20, 80, look.control);
+    let mut menu = MenuButton::default();
+    for event in click(center(button)) {
+        menu.event_button(event, button, &ENTRIES);
+    }
+    let no_list = Rect::default();
+    let Some(surface) = menu.surface((Level::List, no_list), (&text, &look), &ENTRIES) else {
+        panic!("open");
+    };
+    let list = surface.place(WORK);
+    let size = (list.w, list.h);
+    let over = line_middle(&look, 1);
+    let moved = Event::Move(over, NONE);
+    menu.event_surface((Level::List, moved), &look, &ENTRIES, size);
+    let Some(sub) = menu.surface((Level::Sub, list), (&text, &look), &ENTRIES) else {
+        panic!("the submenu opens");
+    };
+    let sub = sub.place(WORK);
+    assert_eq!(sub.x, list.right(), "at the right of its list");
+    assert_eq!(sub.y, list.y + look.control + look.menu_gap, "at its line");
+    let sub_size = (sub.w, sub.h);
+    let [down, up] = click(line_middle(&look, 1));
+    menu.event_surface((Level::Sub, down), &look, &ENTRIES, sub_size);
+    assert_eq!(
+        menu.event_surface((Level::Sub, up), &look, &ENTRIES, sub_size),
+        Intent::ChosenIn(1, 1)
+    );
+    assert!(!menu.is_open());
+}
+
+#[test]
+fn tab_in_a_submenu_closes_the_menu() {
+    let button = Rect::new(20, 20, 80, 24);
+    let mut menu = MenuButton::default();
+    for event in click(center(button)) {
+        menu.event_button(event, button, &ENTRIES);
+    }
+    for key in [Key::Down, Key::Down, Key::Right] {
+        menu.event_button(Event::Key(key, NONE), button, &ENTRIES);
+    }
+    assert_eq!(
+        menu.event_button(Event::Key(Key::Tab, NONE), button, &ENTRIES),
+        Intent::Closed
+    );
+}
+
+#[test]
+fn a_list_opened_again_allocates_nothing() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let field = Rect::new(20, 20, 160, look.control);
+    let options = (&OPTIONS[..], 0);
+    let mut own = canvas(400, 400);
+    let open_draw_close = |select: &mut Select, own: &mut Canvas| {
+        select.event_field(Event::Key(Key::Enter, NONE), field, options);
+        if let Some(surface) = select.surface((&text, &look), options) {
+            let placed = surface.place(WORK);
+            let size = (placed.w, placed.h);
+            select.event_surface(
+                Event::Move(line_middle(&look, 2), NONE),
+                &look,
+                options,
+                size,
+            );
+            select.draw_surface(own, (&text, &look), options, size);
+        }
+        select.event_field(Event::Key(Key::Escape, NONE), field, options);
+    };
+    let mut select = Select::default();
+    open_draw_close(&mut select, &mut own);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut select, &mut own));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}

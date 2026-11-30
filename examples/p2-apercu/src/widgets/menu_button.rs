@@ -2,7 +2,8 @@
 //! glyph and a small chevron; the menu is the one floating list, its lines ticked for the choices
 //! that turn on and off.
 
-use super::menu::{Lines, Menu};
+use super::menu::{Level, Lines, Menu};
+use super::surface::Surface;
 use super::{Button, ButtonKind, ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -43,11 +44,70 @@ impl MenuButton {
                 .menu
                 .event_under(event, (text, look), rect, lines, bounds);
         }
+        self.open(event, rect)
+    }
+
+    /// Opens the menu under the button at `rect` when `event` presses it.
+    fn open(&mut self, event: Event<'_>, rect: Rect) -> Intent {
         if self.button.event(event, rect) == Intent::Pressed {
             self.menu.open_under(rect, None);
             return Intent::Opened;
         }
         Intent::None
+    }
+
+    /// Takes `event` of the window the button at `rect` is in, its menu of `lines` in a surface
+    /// of its own: closed, a click opens it; open, the keys go to the menu, and a press, the wheel
+    /// or the loss of the focus there close it.
+    pub(crate) fn event_button<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        lines: &L,
+    ) -> Intent {
+        if self.menu.is_open() {
+            // The button under the pointer is no longer lit once its menu closes.
+            self.button.event(event, rect);
+            return self.menu.event_opener(event, lines);
+        }
+        self.open(event, rect)
+    }
+
+    /// What its open menu of `lines` opens over the content (`Level::List`), or its submenu open
+    /// (`Level::Sub`, the list lying at `list`, where its surface was placed).
+    pub(crate) fn surface<L: Lines + ?Sized>(
+        &self,
+        (level, list): (Level, Rect),
+        (text, look): (&Text, &Look),
+        lines: &L,
+    ) -> Option<Surface> {
+        match level {
+            Level::List => self.menu.surface((text, look), lines),
+            Level::Sub => self.menu.sub_surface((text, look), lines, list),
+        }
+    }
+
+    /// Takes `event`, in the pixels of the surface of `level` (`size` large).
+    pub(crate) fn event_surface<L: Lines + ?Sized>(
+        &mut self,
+        (level, event): (Level, Event<'_>),
+        look: &Look,
+        lines: &L,
+        size: (i64, i64),
+    ) -> Intent {
+        self.menu.event_surface((level, event), look, lines, size)
+    }
+
+    /// Draws the surface of `level` at (0, 0) of its canvas, `size` large.
+    pub(crate) fn draw_surface<L: Lines + ?Sized>(
+        &self,
+        (level, canvas): (Level, &mut Canvas),
+        (text, look): (&Text, &Look),
+        lines: &L,
+        size: (i64, i64),
+    ) {
+        self.menu
+            .draw_surface((level, canvas), (text, look), lines, size);
     }
 
     /// Draws the button at `rect` with `label`: its ground, its word at its start, its chevron.
