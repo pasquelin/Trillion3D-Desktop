@@ -70,7 +70,7 @@ design. `editeur.md` part de l'éditeur web lancé et de son source, pas de l'é
 et ne propose un panneau ou une disposition à lui que là où le natif l'exige. Les menus sont ceux du système, sur chaque système (DEC-272) : sous macOS, la barre de menus
 du système ; sous Windows, la barre de menus native de la fenêtre ; sous Linux, le menu natif du
 bureau. L'en-tête de la fenêtre ne dessine jamais de menu, et ce que la fenêtre du système offre
-déjà (plein écran, boutons de fenêtre) ne se redessine pas.
+déjà (plein écran, boutons de fenêtre) ne se redessine pas. Les fenêtres de l'éditeur (les réglages, une boîte de dialogue, une fenêtre flottante, un panneau détaché) et tout ce qui s'ouvre par-dessus le contenu (liste déroulante, menu du clic droit, bulle, notification) sont de vraies fenêtres du système, jamais des panneaux dessinés dans la fenêtre principale : l'éditeur est une application de bureau, pas une page web (DEC-275).
 
 Les **identifiants du code** restent à nous (DEC-018). L'étude signale ce que l'éditeur
 web tenait d'Unreal dans sa disposition et ses libellés ; le mainteneur le renomme dans
