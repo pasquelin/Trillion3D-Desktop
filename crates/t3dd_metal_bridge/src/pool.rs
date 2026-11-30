@@ -196,9 +196,9 @@ impl InFlightParts {
 
     /// Parts let go before they were free, from any thread: in play, into the guard, counted once
     /// as a set (the guard full, under Metal 4 by defense, under Metal 3 past its size: kept until
-    /// the end of the process, their objects counted at close); once the destruction began, what is not free kept until the end of the
-    /// process and counted at close. One atomic read, one atomic addition and one push on a queue
-    /// without a lock; no wait, no allocation.
+    /// the end of the process, their objects counted at close); once the destruction began, what is
+    /// not free kept until the end of the process and counted at close. One atomic read, one atomic
+    /// addition and one push on a queue without a lock; no wait, no allocation.
     pub(crate) fn hold(&self, parts: AwaitedParts) {
         // `Relaxed`: the flag publishes nothing; it only says where the parts go.
         if self.closing.load(Ordering::Relaxed) {
@@ -214,9 +214,10 @@ impl InFlightParts {
 
     /// At a service point: each set the guard holds now is read once; free, it is given back, its
     /// place with it; else it goes back into the guard (full meanwhile, under Metal 4 by defense,
-    /// under Metal 3 past its size: kept until the end of the process, counted at close). An empty guard costs the reading of its length; each
-    /// set held, a pop, its reading (under Metal 4 three atomic reads, under Metal 3 one message)
-    /// and a push while it awaits. No allocation of its own.
+    /// under Metal 3 past its size: kept until the end of the process, counted at close). An empty
+    /// guard costs the reading of its length; each set held, a pop, its reading (under Metal 4
+    /// three atomic reads, under Metal 3 one message) and a push while it awaits. No allocation of
+    /// its own.
     pub(crate) fn serve(&self) {
         for _ in 0..self.awaiting.len() {
             let Some(parts) = self.awaiting.pop() else {
@@ -1255,12 +1256,12 @@ mod tests {
 
     /// `full_guard_keeps_the_set_it_refuses` (§3.10, P4): under Metal 3, which has no places of
     /// pools, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound of its
-    /// declaration, one (the least its type holds), has a guard of one set. One pool more than
-    /// the guard holds, its size read on it, let go in flight: the guard takes the first sets;
-    /// the last, refused by the guard full, is kept until the end of the process, its commands
-    /// counted; every one is counted as a set let go in flight. The GPU let go, the next service
-    /// point gives the guarded sets back; the last stays kept. Metal 3 is the path of every adapter at the floor; on a machine without one, said
-    /// skipped.
+    /// declaration, one (the least its type holds), has a guard of one set. One pool more than the
+    /// guard holds, its size read on it, let go in flight: the guard takes the first sets; the
+    /// last, refused by the guard full, is kept until the end of the process, its commands counted;
+    /// every one is counted as a set let go in flight. The GPU let go, the next service point gives
+    /// the guarded sets back; the last stays kept. Metal 3 is the path of every adapter at the
+    /// floor; on a machine without one, said skipped.
     #[test]
     fn full_guard_keeps_the_set_it_refuses() {
         let Some(mut opened) = one_set_guard() else {
