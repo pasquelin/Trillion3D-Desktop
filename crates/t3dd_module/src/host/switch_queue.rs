@@ -164,13 +164,15 @@ const READER_GONE: u64 = 1 << 8;
 const COUNT_SHIFT: u32 = 16;
 /// Fixed (format): the bits of the use count of a place: it never comes back to a value it had
 /// in the life of a host (2⁴⁸ uses of one place).
-pub(crate) const COUNT_BITS: u32 = 48;
+const COUNT_BITS: u32 = 48;
 /// The mask of a use count.
 const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
 /// Fixed (format): the bits of the rank of a place in a receipt, below its count: a reserve
-/// holds at most 2¹⁶ places, which the validation of `module.switch_requests_per_module`
-/// guarantees.
+/// holds at most 2¹⁶ places — the host is not born with a larger one
+/// (`module.reserve_too_large`), and `SwitchQueue::new` makes no more.
 pub(crate) const RANK_BITS: u32 = 16;
+/// The mask of a rank in a receipt.
+const RANK_MASK: u64 = (1 << RANK_BITS) - 1;
 /// The most places a reserve holds.
 pub(crate) const MOST_PLACES: usize = 1 << RANK_BITS;
 
@@ -260,14 +262,14 @@ pub(crate) struct PlaceUse {
 impl PlaceUse {
     /// As one word.
     pub(crate) const fn word(self) -> u64 {
-        ((self.count & COUNT_MASK) << RANK_BITS) | (self.rank as u64 & ((1 << RANK_BITS) - 1))
+        ((self.count & COUNT_MASK) << RANK_BITS) | (self.rank as u64 & RANK_MASK)
     }
 
     /// From one word.
     pub(crate) const fn of_word(word: u64) -> Self {
         Self {
             // The mask keeps 16 bits: the cast is exact.
-            rank: (word & ((1 << RANK_BITS) - 1)) as u32,
+            rank: (word & RANK_MASK) as u32,
             count: (word >> RANK_BITS) & COUNT_MASK,
         }
     }

@@ -1,6 +1,6 @@
 //! What the host decided for a switch asked: the outcome a place holds until the wait of its
-//! command read it, its copy in the ring of the outcomes, read after `pending` by
-//! `module.get_switch_outcome`, and the table of the reasons of the blocks.
+//! command read it, its copy in the ring of the outcomes, read by the number of its invocation
+//! by `module.get_switch_outcome`, and the table of the reasons of the blocks.
 //!
 //! **An outcome** is a head — the kind of the request, the decision, the end that answers it,
 //! the cause, the bit « unchanged », the bit « reason not kept » —, the head of its code, the head
@@ -37,15 +37,15 @@ const BITS_WORDS: usize = 3;
 pub(crate) const MODULES_PER_BITS_RECORD: usize = BITS_WORDS * u64::BITS as usize;
 /// Fixed (format): the mark of a head, in the low byte of the second word of a record.
 const HEAD_MARK: u64 = 1;
+/// Fixed (format): the mark of a record of bits, at the same place.
+const BITS_MARK: u64 = 2;
+/// Fixed (format): the mask of one byte: a mark, a kind, a decision or a cause.
+const BYTE_MASK: u64 = 0xFF;
+/// Fixed (format): where the rank of a slice sits in the second word of a record of bits.
+const SLICE_SHIFT: u32 = 8;
 /// Fixed (structure): the whole outcomes the ring of the outcomes holds at least, whatever its
 /// setting: no combination of settings cuts one — a rule of the ring, not a format.
 const WHOLE_OUTCOMES_KEPT: usize = 2;
-/// Fixed (format): the mark of a record of bits, at the same place.
-const BITS_MARK: u64 = 2;
-/// Fixed (format): the mask of a mark, one byte.
-const MARK_MASK: u64 = 0xFF;
-/// Fixed (format): where the rank of a slice sits in the second word of a record of bits.
-const SLICE_SHIFT: u32 = 8;
 
 /// Fixed (format): the kind of a request, as a place carries it, by the number of its variant.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,7 +119,7 @@ impl SwitchRequest {
         Self {
             // The low half: the cast keeps it whole.
             module: word as u32,
-            kind: SwitchKind::of((word >> KIND_SHIFT) & MARK_MASK),
+            kind: SwitchKind::of((word >> KIND_SHIFT) & BYTE_MASK),
             admin: word & ADMIN_BIT != 0,
         }
     }
@@ -213,14 +213,14 @@ impl OutcomeHead {
     /// when the first is not a head.
     pub(crate) const fn of_held(words: [u64; HELD_OUTCOME_WORDS]) -> Option<Self> {
         let head = words[0];
-        if head & MARK_MASK != HEAD_MARK {
+        if head & BYTE_MASK != HEAD_MARK {
             return None;
         }
         Some(Self {
-            kind: SwitchKind::of((head >> OUTCOME_KIND_SHIFT) & MARK_MASK),
-            decision: SwitchDecision::of((head >> DECISION_SHIFT) & MARK_MASK),
+            kind: SwitchKind::of((head >> OUTCOME_KIND_SHIFT) & BYTE_MASK),
+            decision: SwitchDecision::of((head >> DECISION_SHIFT) & BYTE_MASK),
             // The mask keeps one byte: the cast is exact.
-            cause: ((head >> CAUSE_SHIFT) & MARK_MASK) as u8,
+            cause: ((head >> CAUSE_SHIFT) & BYTE_MASK) as u8,
             unchanged: head & UNCHANGED != 0,
             reason_not_kept: head & REASON_NOT_KEPT != 0,
             code: words[1],
@@ -297,7 +297,7 @@ impl OutcomeRecord {
 
     /// Its mark.
     const fn mark(self) -> u64 {
-        self.0[1] & MARK_MASK
+        self.0[1] & BYTE_MASK
     }
 }
 
@@ -386,7 +386,8 @@ pub(crate) fn find_outcome(
     let lost = oldest.saturating_sub(1);
     let slices = u64::try_from(modules.div_ceil(MODULES_PER_BITS_RECORD)).unwrap_or(u64::MAX);
     let mut sequence = newest;
-    while sequence >= oldest && sequence > 0 {
+    // `oldest` is one at least: the walk never goes below the first record.
+    while sequence >= oldest {
         if let RingRead::Record(record) = reader.get(sequence)
             && record.invocation() == invocation
             && record.mark() == HEAD_MARK
@@ -487,7 +488,8 @@ impl ReasonTable {
     /// most, for a reason not found: counted, and said « not kept » by the outcome. A walk of
     /// the table, when a module says it blocked — a rare event, already in the journal.
     pub(crate) fn keep(&self, reason: &ErrorMessage) -> Option<u64> {
-        if let Some(rank) = self.reasons.iter().position(|(_, kept)| kept == reason) {
+        // The index the table gives, the one `get` reads by.
+        if let Some((rank, _)) = self.reasons.iter().find(|(_, kept)| *kept == reason) {
             return u64::try_from(rank).ok().map(|rank| rank + 1);
         }
         if self.reasons.count() >= self.most {
@@ -519,18 +521,19 @@ mod tests {
         ring_capacity,
     };
 
-    /// A head of an outcome, every field set.
+    /// A head of an outcome, every field set; the module named on all of its sixteen bits and
+    /// the cause on its whole byte, so that a field spilling onto another shows.
     fn head() -> OutcomeHead {
         OutcomeHead {
             kind: SwitchKind::DisableCascade,
             decision: SwitchDecision::Failed,
-            cause: 2,
+            cause: u8::MAX,
             unchanged: true,
             reason_not_kept: true,
             code: 77,
             capability: 88,
             reason: 3,
-            module: 507,
+            module: 65_535,
         }
     }
 
@@ -546,6 +549,20 @@ mod tests {
         assert_eq!(request.kind.sense(), Direction::On);
         assert_eq!(SwitchKind::DisableCascade.sense(), Direction::Off);
         assert_eq!(OutcomeHead::of_held(head().held()), Some(head()));
+        // Each field alone, the others empty: none reads into another.
+        let fields_off = OutcomeHead {
+            cause: 0,
+            unchanged: false,
+            reason_not_kept: false,
+            ..head()
+        };
+        let module_off = OutcomeHead {
+            module: 0,
+            ..head()
+        };
+        for alone in [fields_off, module_off] {
+            assert_eq!(OutcomeHead::of_held(alone.held()), Some(alone));
+        }
         assert_eq!(OutcomeHead::of_held([0, 0, 0, 0]), None);
     }
 
