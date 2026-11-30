@@ -54,7 +54,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8856 |
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
 | [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 47 | 11 | 25 | 16 | 48 | 21568 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 35 | 10 | 34 | 31 | 44 | 19300 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 40 | 10 | 34 | 33 | 48 | 21015 |
 | [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8294 |
 | [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8302 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
@@ -67,7 +67,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 27 specs** | | | **494** | **155** | | | | **287876** |
+| **Total : 27 specs** | | | **499** | **155** | | | | **289591** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -95,7 +95,7 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D14 | 7 | 2 |
 | D15 | 41 | 12 |
 | D16 | 72 | 24 |
-| hors liste | 173 | |
+| hors liste | 178 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
