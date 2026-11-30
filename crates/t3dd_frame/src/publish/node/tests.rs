@@ -14,7 +14,7 @@ use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
 use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
 
-use super::{Publication, PublishFeed, PublishNode};
+use super::{Publication, PublishCursor, PublishFeed, PublishNode};
 use crate::conductor::TrackLot;
 use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
 use crate::settings::FramePublishSettings;
@@ -339,6 +339,28 @@ fn drifting() -> [StepSystem; 1] {
 }
 
 #[test]
+fn never_wins_every_merge() {
+    use t3dd_ecs::change::WorldVersion;
+    let (old, new) = (
+        PublishCursor::at(WorldVersion(3)),
+        PublishCursor::at(WorldVersion(9)),
+    );
+    let never = PublishCursor::NEVER;
+    // « Never » is older than every version, in both orders: a complete publication waiting
+    // is never lost to a merge.
+    for version in [old, new, PublishCursor::at(WorldVersion(0))] {
+        assert_eq!(PublishCursor::older(never, version), never);
+        assert_eq!(PublishCursor::older(version, never), never);
+    }
+    assert_eq!(PublishCursor::older(never, never), never);
+    // Two versions: the older, in both orders.
+    assert_eq!(PublishCursor::older(old, new), old);
+    assert_eq!(PublishCursor::older(new, old), old);
+    assert_eq!(never.since(), None);
+    assert_eq!(new.since(), Some(WorldVersion(9)));
+}
+
+#[test]
 fn publish_copies_only_moved() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let entities = row_of(&mut world, ENTITIES)?;
@@ -483,8 +505,7 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
     };
     // Published up to now: nothing moved since. The state of the plan held elsewhere: a plan
     // that borrowed it would be refused; it does not even try.
-    feed.published
-        .store(world.version().0, core::sync::atomic::Ordering::Relaxed);
+    feed.move_cursor(PublishCursor::at(world.version()));
     {
         let _held = node
             .state
@@ -578,13 +599,15 @@ fn publish_never_hands_over_the_round_of_a_failed_step() -> Outcome {
     let _ = publish(&mut world, &mut slot, 1, 10)?;
     assert_eq!(feed.output.cases(), 0, "the round closed");
     assert_eq!(slot.publication().transforms().used(), 0, "nothing given");
-    let published = feed.published.load(core::sync::atomic::Ordering::Relaxed);
-    assert_eq!(published, 0, "the version published stays");
+    assert_eq!(
+        feed.cursor(),
+        PublishCursor::at(WorldVersion(0)),
+        "the cursor stays"
+    );
     // The next publication gives those rows again, in its own step.
     let next = publish(&mut world, &mut slot, 2, 0)?;
     assert!(slot.publication().transforms().used() > 0);
-    let published = feed.published.load(core::sync::atomic::Ordering::Relaxed);
-    assert_eq!(published, next);
+    assert_eq!(feed.cursor(), PublishCursor::at(WorldVersion(next)));
     Ok(())
 }
 

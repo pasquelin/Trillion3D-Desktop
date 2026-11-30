@@ -82,6 +82,58 @@ const SET_FLAGS: u32 = flags::LATE_MEMBER
     | flags::CPU_IN
     | flags::CPU_OUT;
 
+/// The cursor of the publication: the version after which the next walk keeps the rows
+/// changed, or « never », older than every version: a run of publications not yet opened.
+/// Every merge of two cursors goes through `older`, so a complete publication waiting is never
+/// lost.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct PublishCursor(u64);
+
+impl PublishCursor {
+    /// Fixed (format): « never published », as the atomic of the feed holds it: no version of
+    /// the world reaches it, its 64 bits never wrap.
+    pub(crate) const NEVER: Self = Self(u64::MAX);
+
+    /// The cursor after `version`.
+    #[inline]
+    pub(crate) const fn at(version: WorldVersion) -> Self {
+        Self(version.0)
+    }
+
+    /// The cursor `raw` holds, as the atomic of the feed keeps it.
+    #[inline]
+    const fn of_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// The word the atomic of the feed keeps.
+    #[inline]
+    const fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// The version after which the walk keeps the rows changed; none for « never ».
+    #[inline]
+    pub(crate) fn since(self) -> Option<WorldVersion> {
+        (self != Self::NEVER).then_some(WorldVersion(self.0))
+    }
+
+    /// The older of `a` and `b`: « never » when either is, the older version otherwise.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "merged by the repair of a broken run of publications in the conductor, written apart; its rule is proved here"
+        )
+    )]
+    pub(crate) fn older(a: Self, b: Self) -> Self {
+        match (a.since(), b.since()) {
+            (Some(a), Some(b)) => Self::at(a.min(b)),
+            _ => Self::NEVER,
+        }
+    }
+}
+
 /// The case of one part: the records of its blocks, those of the display sets apart, and the
 /// rows it published sheared.
 pub(crate) struct PartCase {
@@ -131,8 +183,8 @@ pub(crate) struct PublishFeed {
     output: BlockOutput<PartCase>,
     /// The version node 9 planned to publish at.
     planned: AtomicU64,
-    /// The version of the last publication handed over: what the next walk keeps the rows
-    /// changed after.
+    /// The cursor (`PublishCursor`): the version of the last publication handed over, what the
+    /// next walk keeps the rows changed after.
     published: AtomicU64,
 }
 
@@ -152,8 +204,20 @@ impl PublishFeed {
                 PartCase::new(account)
             }),
             planned: AtomicU64::new(0),
-            published: AtomicU64::new(0),
+            published: AtomicU64::new(PublishCursor::at(WorldVersion(0)).raw()),
         }
+    }
+
+    /// The cursor of the publication.
+    #[inline]
+    pub(crate) fn cursor(&self) -> PublishCursor {
+        PublishCursor::of_raw(self.published.load(Ordering::Relaxed))
+    }
+
+    /// Moves the cursor of the publication to `cursor`.
+    #[inline]
+    fn move_cursor(&self, cursor: PublishCursor) {
+        self.published.store(cursor.raw(), Ordering::Relaxed);
     }
 
     /// Node 1, after the version due at the step is applied: notes whether the step is the last
@@ -234,8 +298,7 @@ impl PublishFeed {
         // The round is over: the next step that plans nothing hands over nothing.
         self.output.begin(0)?;
         if slot.is_some() {
-            self.published
-                .store(self.planned.load(Ordering::Relaxed), Ordering::Relaxed);
+            self.move_cursor(PublishCursor::at(planned));
         }
         Ok(())
     }
@@ -306,11 +369,11 @@ impl PublishNode {
         if feed.policy == PublishPolicy::LastOfLot && !feed.last_of_lot.load(Ordering::Relaxed) {
             return WorkPlan::default();
         }
-        let since = feed.published.load(Ordering::Relaxed);
+        let since = feed.cursor().since().unwrap_or_default();
         let moved = self
             .watched
             .iter()
-            .any(|&key| share.type_version(key).is_ok_and(|at| at.0 > since));
+            .any(|&key| share.type_version(key).is_ok_and(|at| at > since));
         if !moved {
             return WorkPlan::default();
         }
@@ -337,7 +400,7 @@ impl PublishNode {
         let parts = state.threads.min(blocks);
         if parts == 0 {
             // No row to publish at all: nothing to hand over, the version is published.
-            feed.published.store(version.0, Ordering::Relaxed);
+            feed.move_cursor(PublishCursor::at(version));
             return WorkPlan::default();
         }
         if let Err(error) = feed.output.begin(parts) {
@@ -348,7 +411,7 @@ impl PublishNode {
         state.blocks = blocks;
         state.parts = parts;
         state.version = version;
-        state.since = WorldVersion(since);
+        state.since = since;
         WorkPlan {
             blocks: parts,
             rows: None,
