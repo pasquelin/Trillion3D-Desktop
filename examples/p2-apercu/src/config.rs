@@ -39,6 +39,9 @@ use crate::widgets::{
 /// scene open alone.
 const SCOPE: &str = "settings.scope";
 
+/// The name `--open` gives the capture of a shortcut given a combination another command holds.
+const HELD_SHORTCUT: &str = "shortcut.held";
+
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
@@ -1898,6 +1901,18 @@ impl Config {
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> bool {
+        // The capture of the undo given the shortcut of the pause: the warning of a combination
+        // another command holds.
+        if name == HELD_SHORTCUT {
+            let Some((key, mods)) = command::combination_of(Action::TogglePause) else {
+                return false;
+            };
+            let pressed = self.press_shortcut(Action::Undo, (text, look), session);
+            if pressed {
+                let _ = self.event(Event::Key(key, mods), (text, look), session);
+            }
+            return pressed;
+        }
         match self.rows.iter().position(|row| row.name == name) {
             Some(index) => self.press_row(index, (text, look), session),
             None => false,
@@ -2083,8 +2098,8 @@ impl Config {
     }
 }
 
-/// The words and the button `replace` of the warning of a combination held, at `rect`: under the
-/// control of the line, the button at its end.
+/// The words and the button `replace` of the warning of a combination held, at `rect`: the words
+/// from the start of the line, the button under the end of the control.
 fn conflict_parts(text: &Text, look: &Look, rect: Rect, replace: &str) -> (Rect, Rect) {
     let line = SettingLine::at(
         text,
@@ -2100,9 +2115,9 @@ fn conflict_parts(text: &Text, look: &Look, rect: Rect, replace: &str) -> (Rect,
     let width = Button::width(text, look, replace).min(control.w);
     let button = Rect::new(control.right() - width, control.y, width, control.h);
     let words = Rect::new(
-        control.x,
+        line.label.x,
         control.y,
-        (button.x - look.gap - control.x).max(0),
+        (button.x - look.gap - line.label.x).max(0),
         control.h,
     );
     (words, button)
