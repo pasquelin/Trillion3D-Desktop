@@ -25,7 +25,7 @@ use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
-use super::switch_queue::PlaceUse;
+use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, millis, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
@@ -425,8 +425,9 @@ impl ModuleHost {
     /// Node S3 of the service lot. At rest — nothing asked, no set changed, no fact moved, no
     /// thread watched — it pays the load of the word of demand, the look at the sets changed,
     /// one comparison of the generation of the facts and the test of an empty list: no clock,
-    /// no allocation, no lock. With work: the outcomes of the preparations; the modules asked
-    /// off stop, in the reverse order of the sort; the recipe of the graphs of a new set is
+    /// no allocation, no lock. With work: the requests deposited, each decided whole; the
+    /// modules whose trim panicked torn down; the outcomes of the preparations; the stops the
+    /// decider says due, in the reverse order of the sort; the recipe of the graphs of a new set is
     /// built; the modules asked on are prepared in the background, and installed once prepared,
     /// once what they require runs and once the graphs in force reach their generation; then
     /// the core and each module running are told of the sets of settings that changed, each
@@ -611,8 +612,8 @@ impl ModuleHost {
         true
     }
 
-    /// The starts the decider says due, in the order of the sort: a module asked on and off is
-    /// prepared, one prepared whose requirements run is installed once the graphs in force
+    /// The starts the decider says due, in the order of the sort: a module asked on that is off
+    /// is prepared, one prepared whose requirements run is installed once the graphs in force
     /// reach its generation; then a module blocked whose service was asked is prepared again.
     /// Whether the pass may go on.
     fn start_due(
@@ -1047,7 +1048,7 @@ impl ModuleHost {
         self.tell(HostEvent::HostStops(cause), Some(&mut *ctx), None, None);
         // (4) A request deposited during the stop is refused; one its command refused itself is
         // given back without an answer.
-        self.refuse_deposited(None);
+        self.refuse_deposited();
         core::mem::take(&mut self.left_by_acts)
     }
 
@@ -1376,6 +1377,17 @@ impl ModuleHost {
         }
     }
 
+    /// Drops what the module at `place` holds in its phase — prepared, running or kept —,
+    /// caught, and leaves it off.
+    fn drop_phase(&mut self, place: usize) {
+        let module = &mut self.modules[place];
+        drop_caught(
+            &self.board.counts,
+            module.present.name,
+            core::mem::replace(&mut module.phase, Phase::Off),
+        );
+    }
+
     /// Ends the living life of the module at `place`, when it has one: its handles refuse,
     /// what it opened is closed, its facts go absent.
     fn end_life_if_living(&mut self, place: usize, facts: Option<&FactSet>) {
@@ -1410,12 +1422,7 @@ impl ModuleHost {
         ctx: Option<&mut ServiceContext<'_>>,
         facts: Option<&FactSet>,
     ) {
-        let module = &mut self.modules[place];
-        drop_caught(
-            &self.board.counts,
-            module.present.name,
-            core::mem::replace(&mut module.phase, Phase::Off),
-        );
+        self.drop_phase(place);
         self.end_life_if_living(place, facts);
         let said = self.record_unstarted(place, ending);
         self.tell(HostEvent::EndedUnstarted(place), ctx, facts, Some(said));
@@ -1434,15 +1441,10 @@ impl ModuleHost {
         ctx: Option<&mut ServiceContext<'_>>,
         facts: Option<&FactSet>,
     ) {
-        let module = &mut self.modules[place];
-        if !matches!(module.phase, Phase::Preparing) {
+        if !matches!(self.modules[place].phase, Phase::Preparing) {
             // What it prepared or kept drops before its life ends; a preparation running keeps
             // the fall, which its outcome records.
-            drop_caught(
-                &self.board.counts,
-                module.present.name,
-                core::mem::replace(&mut module.phase, Phase::Off),
-            );
+            self.drop_phase(place);
             self.end_life_if_living(place, facts);
         }
         let event = HostEvent::StartFailed {
@@ -1506,11 +1508,7 @@ impl ModuleHost {
         module.presence.set_absent();
         module.trim_panicked = false;
         // Its fields drop here, caught as well.
-        drop_caught(
-            &self.board.counts,
-            module.present.name,
-            core::mem::replace(&mut module.phase, Phase::Off),
-        );
+        self.drop_phase(place);
         if let Some(ctx) = ctx {
             let _ = self.modules[place].record.clear_left_over(ctx.world);
         }
@@ -1540,15 +1538,13 @@ impl ModuleHost {
     /// it prepared or kept drops caught, its life ends; never a requirement that fell before it.
     fn drop_prepared(&mut self) {
         for place in (0..self.modules.len()).rev() {
-            let module = &mut self.modules[place];
-            if !matches!(module.phase, Phase::Prepared(_) | Phase::Blocked(_)) {
+            if !matches!(
+                self.modules[place].phase,
+                Phase::Prepared(_) | Phase::Blocked(_)
+            ) {
                 continue;
             }
-            drop_caught(
-                &self.board.counts,
-                module.present.name,
-                core::mem::replace(&mut module.phase, Phase::Off),
-            );
+            self.drop_phase(place);
             self.end_life_if_living(place, None);
             self.tell(HostEvent::LaunchCancelled(place), None, None, None);
         }
@@ -2013,19 +2009,13 @@ impl ModuleHost {
     /// and what it gives is carried out. A change of the demand raises the generation wanted
     /// once, and marks each module whose demand changed with it.
     pub(super) fn apply_deposited(&mut self) {
-        loop {
-            let Some(taken) = self.board.switches.as_ref().and_then(|q| q.take_request()) else {
-                return;
-            };
-            let rank = taken.place.rank;
-            if let Some(slot) = usize::try_from(rank)
-                .ok()
-                .and_then(|at| self.taken.get_mut(at))
-            {
-                *slot = (taken.place.count, taken.request);
-            }
-            self.rules
-                .apply(rank, taken.invocation, taken.request, &mut self.effects);
+        while let Some(taken) = self.take_deposited() {
+            self.rules.apply(
+                taken.place.rank,
+                taken.invocation,
+                taken.request,
+                &mut self.effects,
+            );
             if !self.effects.wanted.is_empty() {
                 let generation = self.board.raise_wanted();
                 for &module in &self.effects.wanted {
@@ -2040,24 +2030,30 @@ impl ModuleHost {
 
     /// Refuses each request deposited, the host stopped or dropped: answered
     /// `module.host_stopped`, nothing applied; a place its command refused itself is given back
-    /// without an answer.
-    pub(super) fn refuse_deposited(&mut self, ctx: Option<&mut ServiceContext<'_>>) {
-        let mut ctx = ctx;
-        loop {
-            let Some(taken) = self.board.switches.as_ref().and_then(|q| q.take_request()) else {
-                return;
-            };
-            let rank = taken.place.rank;
-            if let Some(slot) = usize::try_from(rank)
-                .ok()
-                .and_then(|at| self.taken.get_mut(at))
-            {
-                *slot = (taken.place.count, taken.request);
-            }
-            self.rules
-                .refuse_stopped(rank, taken.invocation, taken.request, &mut self.effects);
-            self.carry_out(ctx.as_deref_mut(), None, None);
+    /// without an answer. A refusal asks no act: no world is needed.
+    pub(super) fn refuse_deposited(&mut self) {
+        while let Some(taken) = self.take_deposited() {
+            self.rules.refuse_stopped(
+                taken.place.rank,
+                taken.invocation,
+                taken.request,
+                &mut self.effects,
+            );
+            self.carry_out(None, None, None);
         }
+    }
+
+    /// Takes the next request deposited, its use and its word kept for its place, which the
+    /// answer reads: `None` once the queue is empty.
+    fn take_deposited(&mut self) -> Option<Taken> {
+        let taken = self.board.switches.as_ref()?.take_request()?;
+        if let Some(slot) = usize::try_from(taken.place.rank)
+            .ok()
+            .and_then(|at| self.taken.get_mut(at))
+        {
+            *slot = (taken.place.count, taken.request);
+        }
+        Some(taken)
     }
 
     /// Tells the decider `event`, then carries out what it gives; `said` is the change the
@@ -2205,16 +2201,10 @@ impl ModuleHost {
     /// one refused, failed or undone.
     fn say_answer(&self, answered: Answered) {
         let module = self.module_of(answered.place);
-        let Some(commands) = &self.commands else {
-            return;
-        };
-        let Some(hosted) = usize::try_from(module)
-            .ok()
-            .and_then(|at| self.modules.get(at))
-        else {
-            return;
-        };
         let place = usize::try_from(module).unwrap_or(usize::MAX);
+        let (Some(commands), Some(hosted)) = (&self.commands, self.modules.get(place)) else {
+            return;
+        };
         let name = hosted.present.name;
         let head = answered.head;
         match (head.kind.sense(), head.decision) {
@@ -2323,30 +2313,20 @@ impl ModuleHost {
                         self.modules[place].present.name.0
                     );
                 }
-                match self.stop_one(place, ctx, None, (cause, code)) {
-                    Some((left, said)) => {
+                let said = self
+                    .stop_one(place, ctx, None, (cause, code))
+                    .map(|(left, said)| {
                         self.left_by_acts = self.left_by_acts.with(left);
-                        self.tell(HostEvent::Stopped(place), Some(ctx), facts, Some(said));
-                    }
-                    None => self.tell(HostEvent::Stopped(place), Some(ctx), facts, None),
-                }
+                        said
+                    });
+                self.tell(HostEvent::Stopped(place), Some(ctx), facts, said);
             }
             Act::EndUnstarted(place) => {
-                let ending = self
-                    .rules
-                    .ending(place)
-                    .map_or((ChangeCause::HostStop, self.heads.start_cancelled), |end| {
-                        (end.cause, end.code)
-                    });
+                let ending = self.unstarted_ending(place);
                 self.end_unstarted(place, ending, ctx, facts);
             }
             Act::LeavePreparation(place) => {
-                let ending = self
-                    .rules
-                    .ending(place)
-                    .map_or((ChangeCause::HostStop, self.heads.start_cancelled), |end| {
-                        (end.cause, end.code)
-                    });
+                let ending = self.unstarted_ending(place);
                 // No longer the preparation under way: its outcome drops when it comes.
                 self.modules[place].phase = Phase::Off;
                 self.end_life_if_living(place, facts);
@@ -2360,6 +2340,16 @@ impl ModuleHost {
         }
     }
 
+    /// The cause and the code of head of the end the decider imposed on the module at `place`,
+    /// which never ran: a switch-on cancelled by the stop of the host when none is kept.
+    fn unstarted_ending(&self, place: usize) -> (ChangeCause, u64) {
+        self.rules
+            .ending(place)
+            .map_or((ChangeCause::HostStop, self.heads.start_cancelled), |end| {
+                (end.cause, end.code)
+            })
+    }
+
     /// The drop of the host without its stop, in one order: the queue closes and each request
     /// deposited is refused, nothing applied; then, module by module in the reverse order of
     /// the sort, what it made drops caught, its state is published off and its list answered.
@@ -2367,17 +2357,11 @@ impl ModuleHost {
         if let Some(switches) = &self.board.switches {
             switches.close();
         }
-        self.refuse_deposited(None);
+        self.refuse_deposited();
         for place in (0..self.modules.len()).rev() {
+            self.drop_phase(place);
             let module = &mut self.modules[place];
-            let name = module.present.name;
-            let counts = &self.board.counts;
-            drop_caught(
-                counts,
-                name,
-                core::mem::replace(&mut module.phase, Phase::Off),
-            );
-            drop_offers(counts, name, &mut module.offered);
+            drop_offers(&self.board.counts, module.present.name, &mut module.offered);
             self.tell(HostEvent::ModuleDropped(place), None, None, None);
         }
     }
