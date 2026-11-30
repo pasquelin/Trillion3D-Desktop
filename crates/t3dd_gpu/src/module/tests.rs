@@ -604,6 +604,7 @@ static MIXED: GpuModule = GpuModule::new(
     ],
     None,
 );
+static P_MIXED: PresentModule = present(&MIXED);
 static NO_DRIVER: GpuModule = GpuModule::new(
     &[Realization {
         backend: BackendChoice::Metal,
@@ -617,7 +618,7 @@ static NO_DRIVER: GpuModule = GpuModule::new(
 /// search.
 const DRAINS_BEFORE_SEARCH: u32 = 2;
 
-/// The messages of the channel of the module that hold a text.
+/// The messages of a channel of the journal that hold a text.
 struct TextSearch<'a> {
     text: &'a str,
     found: usize,
@@ -634,9 +635,9 @@ impl t3dd_journal::JournalSink for TextSearch<'_> {
     fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
 }
 
-/// The records of the channel of the module numbered past `after` that hold `text`, once every
+/// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
-fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
+fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
     let start = Instant::now();
     let mut drained = 0;
     while drained < DRAINS_BEFORE_SEARCH {
@@ -650,13 +651,16 @@ fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
         }
     }
     let filter = t3dd_journal::JournalFilter {
-        channel: Some(GPU_CHANNEL),
+        channel: Some(channel),
         ..t3dd_journal::JournalFilter::ALL
     };
     let mut search = TextSearch { text, found: 0 };
     t3dd_journal::read_after(after, &filter, &mut search);
     Ok(search.found)
 }
+
+/// Fixed (format): the channel of the journal of the host of the modules.
+const HOST_CHANNEL: &str = "module";
 
 /// What the journal says of the realization without a driver as a preparation skips it.
 const NO_DRIVER_SAID: &str = "the realization metal lists no adapter";
@@ -687,7 +691,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 1,
         }
     );
-    assert_eq!(journal_lines_after(before, NO_DRIVER_SAID)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
     // No realization that makes its backend: blocked all the same, having listed nothing, its
     // refusal in the journal.
     let before = t3dd_journal::newest_sequence();
@@ -699,7 +703,33 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 0,
         }
     );
-    assert_eq!(journal_lines_after(before, NO_DRIVER_SAID)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
+    // Prepared by the host, the module gives it its reason, which the host says in its journal
+    // as it blocks the module. A record of the journal holds a bounded text: the line cuts the
+    // reason after its head, so the head is what is read there.
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let start = Start::on(vec![Box::new(values.adapter.clone())]);
+    let before = t3dd_journal::newest_sequence();
+    let mut host = host_of(&P_MIXED, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert_eq!(
+        host.state_of("gpu"),
+        Some(ModuleState::Blocked {
+            capability: ADAPTER_CAPABILITY
+        })
+    );
+    let reason = text_of(&GpuError::NoUsableAdapter {
+        listed: 2,
+        below_floor: 1,
+        software_refused: 1,
+    });
+    let head = reason.split(" (").next().ok_or("the reason has a head")?;
+    let said = format!("it misses {ADAPTER_CAPABILITY} ({head}");
+    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
     Ok(())
 }
 
