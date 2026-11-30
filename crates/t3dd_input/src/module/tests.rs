@@ -778,12 +778,16 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     Ok(())
 }
 
-/// The ring of the window the lender of the tests took, for the test to write on as the module
-/// `window` does.
-static LENT_WINDOW: Mutex<Option<OfferLease>> = Mutex::new(None);
+/// The place where a lender leaves the ring of the window it took, for its test to write on as
+/// the module `window` does: one per test, so that two tests run at once never take each
+/// other's ring.
+type LentWindow = Mutex<Option<OfferLease>>;
 
-/// A module that requires `input`, takes the ring of the window and lends it to the test.
-struct WindowLender;
+/// A module that requires `input`, takes the ring of the window and lends it to its test,
+/// through `lent`.
+struct WindowLender {
+    lent: &'static LentWindow,
+}
 
 impl ModuleDefinition for WindowLender {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -797,7 +801,7 @@ impl ModuleDefinition for WindowLender {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let lease = context.take_offer("input", WINDOW_RING)?;
-        *LENT_WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
         Ok(Box::new(Lent))
     }
 }
@@ -821,8 +825,60 @@ impl RunningModule for Lent {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-static LENDER: WindowLender = WindowLender;
-static P_LENDER: PresentModule = present("window", &["input"], &LENDER);
+static LENT_TO_RULES: LentWindow = Mutex::new(None);
+static RULES_LENDER: WindowLender = WindowLender {
+    lent: &LENT_TO_RULES,
+};
+static P_RULES_LENDER: PresentModule = present("window", &["input"], &RULES_LENDER);
+
+static LENT_TO_BACKGROUND: LentWindow = Mutex::new(None);
+static BACKGROUND_LENDER: WindowLender = WindowLender {
+    lent: &LENT_TO_BACKGROUND,
+};
+static P_BACKGROUND_LENDER: PresentModule = present("window", &["input"], &BACKGROUND_LENDER);
+
+/// A tool that runs the module and the lender `lender`, the settings of the module in its
+/// world.
+struct WithWindow {
+    scheduler: Scheduler,
+    host: ModuleHost,
+    commands: Arc<Registry>,
+    service: SettingsService,
+    world: World,
+    /// The ring of the window the lender took.
+    lease: OfferLease,
+}
+
+/// Prepares and installs the module and `lender`, which leaves the ring of the window in
+/// `lent`.
+fn running_with_window(lender: &'static PresentModule, lent: &LentWindow) -> Outcome<WithWindow> {
+    let scheduler = scheduler()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_INPUT, lender], DIRECTORY, values(), clock)?;
+    let commands = commands_of(&host)?;
+    prepare(&mut host, &scheduler, &commands, &[], true)?;
+    let mut service = input_settings()?;
+    let mut world = new_world(types_of(&host))?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install(&mut host, &mut ctx)?;
+    let lease = lent
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the ring of the window lent")?;
+    Ok(WithWindow {
+        scheduler,
+        host,
+        commands,
+        service,
+        world,
+        lease,
+    })
+}
 
 /// Fixed (structure): the source of calls the settings service of the tests keeps for its
 /// saves, which no test makes.
@@ -912,24 +968,18 @@ fn early(at: u64) -> EventTime {
 
 #[test]
 fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
-    let scheduler = scheduler()?;
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_INPUT, &P_LENDER], DIRECTORY, values(), clock)?;
-    let commands = commands_of(&host)?;
-    prepare(&mut host, &scheduler, &commands, &[], true)?;
-    let mut service = input_settings()?;
-    let mut world = new_world(types_of(&host))?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let WithWindow {
+        scheduler,
+        mut host,
+        commands,
+        mut service,
+        mut world,
+        mut lease,
+    } = running_with_window(&P_RULES_LENDER, &LENT_TO_RULES)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    install(&mut host, &mut ctx)?;
-    let mut lease = LENT_WINDOW
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or("the ring of the window lent")?;
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -1025,6 +1075,50 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
             .released,
         0
     );
+    drop(lease);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn background_keep_writes_presses_after_focus_loss() -> Outcome {
+    let WithWindow {
+        scheduler,
+        mut host,
+        commands,
+        mut service,
+        mut world,
+        mut lease,
+    } = running_with_window(&P_BACKGROUND_LENDER, &LENT_TO_BACKGROUND)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let window = lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?;
+    // The ring stops no press: it tells the producers, by the word they read, whether to write
+    // them. With `ignore`, by default, the word follows the focus.
+    assert!(!window.set_process_focus(false));
+    assert!(!window.accepts_presses());
+    // `keep`, by its service point: the word stays true without the focus.
+    let keep = ("input.background", SettingValue::Choice(1));
+    assert_eq!(
+        change(&mut host, &mut ctx, &mut service, &commands, keep)?,
+        1
+    );
+    assert!(window.accepts_presses());
+    assert!(window.set_process_focus(false));
+    // Back to `ignore`, still without the focus: false again.
+    let ignore = ("input.background", SettingValue::Choice(0));
+    assert_eq!(
+        change(&mut host, &mut ctx, &mut service, &commands, ignore)?,
+        1
+    );
+    assert!(!window.accepts_presses());
+    assert!(!window.set_process_focus(false));
     drop(lease);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
