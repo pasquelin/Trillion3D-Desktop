@@ -871,7 +871,7 @@ lancer :
 
 ## 5. Consignes de lancement
 
-**Le contrôle des cibles de téléphone avant la fusion (ajouté le 2026-11-30, `gpu.md` amendement 11 point 3, risque R-33).** Tout lot qui touche une crate du socle ou une crate de la liste des crates à code d'iPhone et d'iPad (`APPLE_MOBILE_CRATES` dans `xtask/src/features.rs` : `t3dd_alloc`, `t3dd_engine`, `t3dd_link`, `t3dd_metal_bridge`, `t3dd_profiling`, `t3dd_tasks`, `t3dd_topology`) passe, en plus du contrôle complet, l'étape nommée `tools/check.sh mobile-targets` avant sa fusion ; l'agent qui conduit lit ce qu'elle refuse. Tant que `alloc-option-par-cible` n'est pas fusionné et que le kit Android manque sur la machine, elle reste rouge pour ces deux causes connues, et pour elles seules : tout autre refus arrête la fusion.
+**Le contrôle des cibles de téléphone avant la fusion (ajouté le 2026-11-30, `gpu.md` amendement 11 point 3, risque R-33).** Tout lot qui touche une crate du socle ou une crate de la liste des crates à code d'iPhone et d'iPad (`APPLE_MOBILE_CRATES` dans `xtask/src/features.rs` : `t3dd_alloc`, `t3dd_engine`, `t3dd_gpu` (ajoutée par `gpu-L1`, 2026-12-01), `t3dd_link`, `t3dd_metal_bridge`, `t3dd_profiling`, `t3dd_tasks`, `t3dd_topology`) passe, en plus du contrôle complet, l'étape nommée `tools/check.sh mobile-targets` avant sa fusion ; l'agent qui conduit lit ce qu'elle refuse. Tant que `alloc-option-par-cible` n'est pas fusionné et que le kit Android manque sur la machine, elle reste rouge pour ces deux causes connues, et pour elles seules : tout autre refus arrête la fusion.
 
 
 Modèle : `docs/agents/README.md`, « Implémenter un lot ». Chaque consigne se donne telle
