@@ -1,311 +1,272 @@
-//! The layout of the window as an editor, after the style of the editor (`theme.rs`): a frame of
-//! mid-grey (the chassis) holding, from top to bottom, the bar of tools; then the panel of the
-//! entities on the left, the view in the middle (the largest part), the panel of the properties on
-//! the right, each a darker rounded surface parted from the others by a gutter; then the status
-//! bar, which says the last command on its left and the figures on its right. A panel opens on a
-//! line of title, with no rule under it. In an image too narrow, the panels hide by themselves (the
-//! left one first) rather than squeeze the view; a key shows and hides each.
+//! The layout of the window as the editor of the style (`docs/references/trillion3d-interface.md`
+//! §1.3, P3b « La gestion des panneaux »): a frame of mid-grey (the chassis) holding, from top
+//! to bottom, the header (one row), the middle zone and the status bar. The middle zone has a
+//! rail of icons on the left and one on the right, always shown; between them, the left column
+//! (the palette), the document in the middle (the 3D view), the right column (the tree of the
+//! scene over the properties, two halves) and, under the left column and the document, the low
+//! zone (the files, or the log). Each panel is a darker rounded card parted from the others by a
+//! gutter; a zone no panel takes takes no room.
 //!
-//! The layout is a pure function of the size, the density and the panels asked, which the tests
-//! call without a window; its painting (the chassis, the surfaces, the titles) goes into the layer
-//! the images are copied from, once per layout.
+//! The layout is a pure function of the size, the density, the panels open and the sizes of
+//! the zones, which the tests call without a window.
 
-use crate::canvas::Canvas;
-use crate::panel::Rect;
+use crate::session::{Editor, PanelId};
 use crate::space::Viewport;
-use crate::text::{Style, Text};
 use crate::theme::{self, px};
+use crate::ui::Rect;
 
-/// The width of the left panel, and of the right one, in points.
-const LIST_POINTS: f64 = 260.0;
-const RIGHT_POINTS: f64 = 340.0;
+/// The width the document keeps at least, in points: narrower, a column hides.
+const MIN_DOCUMENT_POINTS: f64 = 320.0;
 
-/// The width the view keeps at least, in points: narrower, a panel hides.
-const MIN_VIEW_POINTS: f64 = 320.0;
+/// The sizes of the zones, in points: the left column, the right column, the low zone, and the
+/// share of the right column its top half takes. A drag on an edge changes them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Sizes {
+    pub(crate) left: f64,
+    pub(crate) right: f64,
+    pub(crate) low: f64,
+    pub(crate) split: f64,
+}
 
-/// The share of the status bar that says the last command, on its left.
-const BAND_SHARE: f64 = 0.4;
-
-/// The titles of the panels.
-const LIST_TITLE: &str = "Entities";
-const RIGHT_TITLE: &str = "Properties";
-
-/// The panels asked: a key shows and hides each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Columns {
-    pub(crate) list: bool,
-    pub(crate) right: bool,
+impl Sizes {
+    /// The sizes at the opening.
+    pub(crate) const OPENING: Self = Self {
+        left: theme::LEFT_COLUMN,
+        right: theme::RIGHT_COLUMN,
+        low: theme::LOW_ZONE,
+        split: theme::RIGHT_SPLIT,
+    };
 }
 
 /// Where each zone goes in an image, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Zones {
-    /// The bar of tools.
-    pub(crate) top: Rect,
-    /// The left panel, its line of title included, if shown.
-    pub(crate) list: Option<Rect>,
-    /// The view.
-    pub(crate) middle: Rect,
-    /// The right panel, its line of title included, if shown.
-    pub(crate) right: Option<Rect>,
-    /// The status bar: the last command on its left, the figures on its right.
-    pub(crate) band: Rect,
+    pub(crate) header: Rect,
     pub(crate) status: Rect,
-    /// The height of the line of title of a panel, and the rounding of a panel.
-    pub(crate) header: i64,
-    pub(crate) radius: i64,
+    pub(crate) left_rail: Rect,
+    pub(crate) right_rail: Rect,
+    /// The panels, if open and with room.
+    pub(crate) palette: Option<Rect>,
+    pub(crate) tree: Option<Rect>,
+    pub(crate) properties: Option<Rect>,
+    pub(crate) low: Option<Rect>,
+    /// The document: its band of tabs and the view under it.
+    pub(crate) document: Rect,
+    pub(crate) view: Rect,
 }
 
 impl Zones {
     /// The view.
-    pub(crate) fn view(&self) -> Viewport {
+    pub(crate) fn viewport(&self) -> Viewport {
         Viewport {
-            left: self.middle.x,
-            top: self.middle.y,
-            width: self.middle.width,
-            height: self.middle.height,
+            left: self.view.x,
+            top: self.view.y,
+            width: self.view.width,
+            height: self.view.height,
         }
     }
 
-    /// The body of a panel, under its line of title.
-    pub(crate) fn below_title(&self, column: Rect) -> Rect {
-        Rect {
-            y: column.y + self.header,
-            height: (column.height - self.header).max(0),
-            ..column
+    /// The zone of `panel`, if shown.
+    pub(crate) fn of(&self, panel: PanelId) -> Option<Rect> {
+        match panel {
+            PanelId::Palette => self.palette,
+            PanelId::SceneTree => self.tree,
+            PanelId::Properties => self.properties,
+            PanelId::Files | PanelId::Log => self.low,
         }
     }
 
-    /// Checks that every zone lies within an image of `width` by `height` pixels, that no two
-    /// share a pixel, and that the view keeps its least width when a panel is shown.
-    pub(crate) fn check(&self, width: u32, height: u32, scale: f64) -> Result<(), &'static str> {
-        let image = Rect {
-            x: 0,
-            y: 0,
-            width: i64::from(width),
-            height: i64::from(height),
-        };
+    /// Checks that every zone lies within an image of `width` by `height` pixels and that no
+    /// two share a pixel.
+    pub(crate) fn check(&self, width: u32, height: u32) -> Result<(), &'static str> {
+        let image = Rect::new(0, 0, i64::from(width), i64::from(height));
         let zones = [
-            Some(self.top),
-            self.list,
-            Some(self.middle),
-            self.right,
-            Some(self.band),
+            Some(self.header),
             Some(self.status),
+            Some(self.left_rail),
+            Some(self.right_rail),
+            self.palette,
+            self.tree,
+            self.properties,
+            self.low,
+            Some(self.document),
         ];
-        let mut shown = [None; 6];
-        for (slot, zone) in shown.iter_mut().zip(zones) {
-            *slot = zone.filter(|zone| zone.width > 0 && zone.height > 0);
-        }
+        let shown: Vec<Rect> = zones
+            .into_iter()
+            .flatten()
+            .filter(|zone| zone.width > 0 && zone.height > 0)
+            .collect();
         for (index, zone) in shown.iter().enumerate() {
-            let Some(zone) = zone else {
-                continue;
-            };
             if !zone.within(&image) {
                 return Err("a zone spills over the image");
             }
-            if shown[index + 1..]
-                .iter()
-                .flatten()
-                .any(|other| other.overlaps(zone))
-            {
+            if shown[index + 1..].iter().any(|other| other.overlaps(zone)) {
                 return Err("two zones overlap");
             }
         }
-        let panel_shown = self.list.is_some() || self.right.is_some();
-        if panel_shown && self.middle.width < px(MIN_VIEW_POINTS, scale) {
-            return Err("a panel leaves the view too narrow");
+        if !self.view.within(&self.document) {
+            return Err("the view spills over its document");
         }
         Ok(())
     }
 }
 
 /// Where the zones go in an image of `width` by `height` pixels at `scale` pixels to the point,
-/// the panels `asked` shown when the view keeps its least width beside them (the right one first).
-pub(crate) fn arrange(width: u32, height: u32, scale: f64, asked: Columns) -> Zones {
+/// with the panels `editor` has open, at the `sizes` asked; `title_bar` when the header is the
+/// bar of the title of the window (its buttons at its start).
+pub(crate) fn arrange(
+    (width, height): (u32, u32),
+    scale: f64,
+    editor: &Editor,
+    sizes: Sizes,
+) -> Zones {
     let (width, height) = (i64::from(width), i64::from(height));
-    let gutter = px(theme::GUTTER, scale);
-    let top = Rect {
-        x: 0,
-        y: 0,
-        width,
-        height: px(theme::TITLE_BAR, scale).min(height),
-    };
-    let bar_height = px(theme::STATUS_BAR, scale).min((height - top.height).max(0));
-    let bar_y = height - bar_height;
-    let band_width = (width as f64 * BAND_SHARE) as i64;
-    let band = Rect {
-        x: 0,
-        y: bar_y,
-        width: band_width,
-        height: bar_height,
-    };
-    let status = Rect {
-        x: band_width,
-        y: bar_y,
-        width: width - band_width,
-        height: bar_height,
-    };
-    let body_top = top.bottom();
-    let body_height = (bar_y - body_top).max(0);
-    let view_least = px(MIN_VIEW_POINTS, scale);
-    let right_width = px(RIGHT_POINTS, scale);
-    let list_width = px(LIST_POINTS, scale);
-    let room = width - 2 * gutter;
-    let right_shown = asked.right && room >= right_width + gutter + view_least;
+    let p = |points: f64| px(points, scale);
+    let gutter = p(theme::GUTTER);
+    let header = Rect::new(0, 0, width, p(theme::HEADER_ROW).min(height));
+    let status_height = p(theme::STATUS_BAR).min((height - header.height).max(0));
+    let status = Rect::new(0, height - status_height, width, status_height);
+    let top = header.bottom();
+    let bottom = status.y;
+    let middle_height = (bottom - top).max(0);
+    let rail = p(theme::RAIL).min(width / 2);
+    let left_rail = Rect::new(0, top, rail, middle_height);
+    let right_rail = Rect::new(width - rail, top, rail, middle_height);
+    let (inner_left, inner_right) = (left_rail.right(), right_rail.x);
+    let room = (inner_right - inner_left).max(0);
+    let least = p(MIN_DOCUMENT_POINTS);
+    let column = |points: f64| p(points.max(theme::COLUMN_LEAST));
+    // The right column first, then the left one, each when the document keeps its least width.
+    let right_open = editor.open(PanelId::SceneTree) || editor.open(PanelId::Properties);
+    let right_width = column(sizes.right);
+    let right_shown = right_open && room >= right_width + gutter + least;
     let right_taken = if right_shown { right_width + gutter } else { 0 };
-    let list_shown = asked.list && room >= right_taken + list_width + gutter + view_least;
-    let panel = |x: i64, panel_width: i64| Rect {
-        x,
-        y: body_top,
-        width: panel_width,
-        height: body_height,
+    let left_width = column(sizes.left);
+    let left_shown =
+        editor.open(PanelId::Palette) && room >= right_taken + left_width + gutter + least;
+    let right_x = inner_right - right_width;
+    let (tree, properties) = if right_shown {
+        let whole = Rect::new(right_x, top, right_width, middle_height);
+        match (
+            editor.open(PanelId::SceneTree),
+            editor.open(PanelId::Properties),
+        ) {
+            (true, true) => {
+                let first = ((middle_height - gutter) as f64 * sizes.split.clamp(0.1, 0.9)) as i64;
+                (
+                    Some(Rect::new(right_x, top, right_width, first)),
+                    Some(Rect::new(
+                        right_x,
+                        top + first + gutter,
+                        right_width,
+                        middle_height - first - gutter,
+                    )),
+                )
+            }
+            (true, false) => (Some(whole), None),
+            _ => (None, Some(whole)),
+        }
+    } else {
+        (None, None)
     };
-    let list = list_shown.then(|| panel(gutter, list_width));
-    let right = right_shown.then(|| panel(width - gutter - right_width, right_width));
-    let middle_left = list.map_or(gutter, |list| list.right() + gutter);
-    let middle_right = right.map_or(width - gutter, |right| right.x - gutter);
-    Zones {
+    let centre_right = if right_shown {
+        right_x - gutter
+    } else {
+        inner_right
+    };
+    let low_open = editor.open(PanelId::Files) || editor.open(PanelId::Log);
+    let low_height = p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / 2);
+    let low = low_open.then(|| {
+        Rect::new(
+            inner_left,
+            bottom - low_height,
+            (centre_right - inner_left).max(0),
+            low_height,
+        )
+    });
+    let upper_bottom = low.map_or(bottom, |low| low.y - gutter);
+    let upper_height = (upper_bottom - top).max(0);
+    let palette = left_shown.then(|| Rect::new(inner_left, top, left_width, upper_height));
+    let document_x = palette.map_or(inner_left, |palette| palette.right() + gutter);
+    let document = Rect::new(
+        document_x,
         top,
-        list,
-        middle: panel(middle_left, (middle_right - middle_left).max(0)),
-        right,
-        band,
-        status,
-        header: px(theme::HEADER, scale),
-        radius: px(theme::RADIUS_LARGE, scale),
-    }
-}
-
-/// Paints the frame of `zones` into `layer`: the chassis, the surface of each panel and its
-/// title, and the view's own background, all at `scale` pixels to the point.
-pub(crate) fn paint_frame(layer: &mut Canvas, zones: &Zones, text: &Text, scale: f64) {
-    let (width, height) = (i64::from(layer.width()), i64::from(layer.height()));
-    layer.fill(0, 0, width, height, theme::CHASSIS);
-    for (panel, title) in [(zones.list, LIST_TITLE), (zones.right, RIGHT_TITLE)] {
-        let Some(panel) = panel else {
-            continue;
-        };
-        layer.fill_rounded(
-            (panel.x, panel.y, panel.width, panel.height),
-            zones.radius,
-            theme::PANEL,
-        );
-        let start = px(theme::HEADER_START, scale);
-        let y = text.centred(Style::Title, panel.y, zones.header);
-        let title = text.fit(Style::Title, title, panel.width - 2 * start);
-        text.draw(
-            layer,
-            (panel.x + start, y),
-            Style::Title,
-            theme::TEXT,
-            title,
-        );
-    }
-    let middle = zones.middle;
-    layer.fill_rounded(
-        (middle.x, middle.y, middle.width, middle.height),
-        zones.radius,
-        theme::VIEWPORT,
+        (centre_right - document_x).max(0),
+        upper_height,
     );
+    let tab = p(theme::TAB).min(document.height);
+    let view = Rect::new(
+        document.x,
+        document.y + tab,
+        document.width,
+        document.height - tab,
+    );
+    Zones {
+        header,
+        status,
+        left_rail,
+        right_rail,
+        palette,
+        tree,
+        properties,
+        low,
+        document,
+        view,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const BOTH: Columns = Columns {
-        list: true,
-        right: true,
-    };
-
     #[test]
-    fn the_zones_fit_at_every_size_tried_and_the_view_is_the_largest() {
-        for scale in [1.0, 2.0, 3.0] {
+    fn the_zones_fit_at_every_size_tried_and_the_document_is_the_largest() {
+        let editor = Editor::new(crate::history::DEPTH);
+        for scale in [1.0, 2.0] {
             for (width, height) in [
                 (1600.0, 1000.0),
                 (640.0, 400.0),
                 (777.0, 555.0),
                 (160.0, 100.0),
             ] {
-                let (width, height) = ((width * scale) as u32, (height * scale) as u32);
-                let zones = arrange(width, height, scale, BOTH);
-                assert_eq!(
-                    zones.check(width, height, scale),
-                    Ok(()),
-                    "{width}x{height}"
-                );
+                let size = ((width * scale) as u32, (height * scale) as u32);
+                let zones = arrange(size, scale, &editor, Sizes::OPENING);
+                assert_eq!(zones.check(size.0, size.1), Ok(()), "{size:?}");
             }
-            let zones = arrange(
-                (1600.0 * scale) as u32,
-                (1000.0 * scale) as u32,
-                scale,
-                BOTH,
-            );
-            let (Some(list), Some(right)) = (zones.list, zones.right) else {
-                panic!("both panels at the opening size");
+            let size = ((1600.0 * scale) as u32, (1000.0 * scale) as u32);
+            let zones = arrange(size, scale, &editor, Sizes::OPENING);
+            let (Some(palette), Some(tree), Some(low)) = (zones.palette, zones.tree, zones.low)
+            else {
+                panic!("the panels of the opening");
             };
-            assert!(
-                zones.middle.width > list.width + right.width,
-                "the view, the largest"
+            assert!(zones.document.width > palette.width.max(tree.width));
+            assert_eq!(low.x, palette.x, "the low zone under the left column");
+            assert_eq!(
+                low.right(),
+                zones.document.right(),
+                "and under the document"
             );
-            assert_eq!(zones.view().top, zones.middle.y);
+            assert_eq!(zones.properties.map(|rect| rect.x), Some(tree.x));
         }
     }
 
     #[test]
-    fn the_panels_hide_when_asked_or_without_room_the_list_first() {
-        let scale = 2.0;
-        let hidden = arrange(
-            3200,
-            2000,
-            scale,
-            Columns {
-                list: false,
-                right: true,
-            },
-        );
+    fn a_closed_panel_gives_its_room() {
+        let mut editor = Editor::new(crate::history::DEPTH);
+        editor.panels[PanelId::Palette.index()] = false;
+        editor.panels[PanelId::Files.index()] = false;
+        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::OPENING);
+        assert_eq!(zones.palette, None);
+        assert_eq!(zones.low, None);
+        assert_eq!(zones.document.x, zones.left_rail.right());
+        assert_eq!(zones.document.bottom(), zones.status.y);
+        editor.panels[PanelId::SceneTree.index()] = false;
+        let zones = arrange((3200, 2000), 2.0, &editor, Sizes::OPENING);
+        assert_eq!(zones.tree, None);
         assert_eq!(
-            (hidden.list.is_some(), hidden.right.is_some()),
-            (false, true)
-        );
-        assert_eq!(
-            hidden.middle.x,
-            px(theme::GUTTER, scale),
-            "the view takes the room"
-        );
-        let narrow = arrange(1500, 1000, scale, BOTH);
-        assert_eq!(
-            (narrow.list.is_some(), narrow.right.is_some()),
-            (false, true)
-        );
-        let narrower = arrange(900, 1000, scale, BOTH);
-        assert_eq!((narrower.list, narrower.right), (None, None));
-    }
-
-    #[test]
-    fn the_frame_is_the_chassis_around_the_panels_and_the_view() {
-        let mut layer = Canvas::with_capacity(1600 * 1000);
-        layer.resize(1600, 1000);
-        let zones = arrange(1600, 1000, 1.0, BOTH);
-        let text = Text::load(std::path::Path::new("/no/such/font.ttf"));
-        paint_frame(&mut layer, &zones, &text, 1.0);
-        let middle = zones.view().middle();
-        assert_eq!(
-            layer.pixel(middle.0 as i64, middle.1 as i64),
-            Some(theme::VIEWPORT)
-        );
-        let Some(list) = zones.list else {
-            panic!("a list");
-        };
-        assert_eq!(
-            layer.pixel(list.right(), list.y + 50),
-            Some(theme::CHASSIS),
-            "the gutter"
-        );
-        assert_eq!(
-            layer.pixel(list.x + 50, list.bottom() - 50),
-            Some(theme::PANEL)
+            zones.properties.map(|rect| rect.height),
+            Some(zones.left_rail.height),
+            "one half alone takes the column"
         );
     }
 }

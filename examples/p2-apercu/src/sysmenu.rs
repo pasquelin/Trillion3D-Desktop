@@ -1,0 +1,146 @@
+//! The menus in the bar of menus of the system (macOS, DEC-081): built from the one table of
+//! the menus (`shell::MENUS`), as the menus drawn in the window are, through `muda`. A row clicked
+//! gives the place of its menu and of its row; the window plays the same command as the row drawn
+//! in the window would.
+
+use muda::accelerator::Accelerator;
+use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+
+use crate::command::Action;
+use crate::labels::{Label, Language};
+use crate::session::Editor;
+use crate::shell::{MENUS, Row};
+
+/// The bar of menus of the system, and its rows that tick.
+pub(crate) struct SystemMenu {
+    /// Kept alive while the bar shows it.
+    _bar: Menu,
+    /// The rows that tick: the place of their menu and of their row, and the row.
+    ticks: Vec<(usize, usize, CheckMenuItem)>,
+}
+
+/// The identity of the row `row` of the menu `menu`.
+fn id_of(menu: usize, row: usize) -> String {
+    format!("{menu}.{row}")
+}
+
+/// The place of the menu and of the row an event of the bar names, if it names one.
+pub(crate) fn place_of(event: &MenuEvent) -> Option<(usize, usize)> {
+    let (menu, row) = event.id.0.split_once('.')?;
+    Some((menu.parse().ok()?, row.parse().ok()?))
+}
+
+/// The shortcut the bar of the system shows and plays for `row`: those with Command alone,
+/// which the system keeps for its menus.
+fn accelerator(row: Row) -> Option<Accelerator> {
+    let keys = match row {
+        Row::Act(Action::Quit) => "CmdOrCtrl+KeyQ",
+        Row::Act(Action::Settings(true)) => "CmdOrCtrl+Comma",
+        Row::Act(Action::Undo) => "CmdOrCtrl+KeyZ",
+        Row::Act(Action::Redo) => "CmdOrCtrl+Shift+KeyZ",
+        // The shortcut of the system for the full screen.
+        Row::Fullscreen => "Ctrl+Super+KeyF",
+        _ => return None,
+    };
+    keys.parse().ok()
+}
+
+impl SystemMenu {
+    /// Puts the menus in the bar of the system, in `language`, ticked as `editor` stands.
+    pub(crate) fn install(
+        language: Language,
+        editor: &Editor,
+        paused: bool,
+    ) -> Result<Self, String> {
+        let failed = |error: muda::Error| format!("the bar of menus of the system: {error}");
+        let bar = Menu::new();
+        let brand = Submenu::new(Label::Brand.text(language), true);
+        brand
+            .append(&PredefinedMenuItem::about(
+                Some(Label::About.text(language)),
+                None,
+            ))
+            .map_err(failed)?;
+        brand
+            .append(&PredefinedMenuItem::separator())
+            .map_err(failed)?;
+        // The settings, where the system keeps them: in the menu of the application (⌘,).
+        let settings = Row::Act(Action::Settings(true));
+        if let Some(place) = MENUS[0].1.iter().position(|row| *row == settings) {
+            brand
+                .append(&MenuItem::with_id(
+                    id_of(0, place),
+                    format!("{}…", Label::SetTitle.text(language)),
+                    true,
+                    accelerator(settings),
+                ))
+                .map_err(failed)?;
+            brand
+                .append(&PredefinedMenuItem::separator())
+                .map_err(failed)?;
+        }
+        brand
+            .append(&MenuItem::with_id(
+                id_of(0, MENUS[0].1.len() - 1),
+                Label::Quit.text(language),
+                true,
+                accelerator(Row::Act(Action::Quit)),
+            ))
+            .map_err(failed)?;
+        bar.append(&brand).map_err(failed)?;
+        let mut ticks = Vec::new();
+        for (menu, (title, rows)) in MENUS.iter().enumerate() {
+            let submenu = Submenu::new(title.text(language), true);
+            for (place, row) in rows.iter().enumerate() {
+                // Quit and the settings are in the menu of the application, where the system
+                // keeps them.
+                if matches!(*row, Row::Act(Action::Quit | Action::Settings(true))) {
+                    continue;
+                }
+                let words = row.label().text(language);
+                let item: Box<dyn IsMenuItem> = match row {
+                    Row::Separator => Box::new(PredefinedMenuItem::separator()),
+                    Row::Inert(_) => Box::new(MenuItem::new(
+                        format!("{words} — {}", Label::NotYet.text(language)),
+                        false,
+                        None,
+                    )),
+                    _ => match row.ticked(editor, paused) {
+                        Some(on) => {
+                            let check = CheckMenuItem::with_id(
+                                id_of(menu, place),
+                                words,
+                                true,
+                                on,
+                                accelerator(*row),
+                            );
+                            ticks.push((menu, place, check.clone()));
+                            Box::new(check)
+                        }
+                        None => Box::new(MenuItem::with_id(
+                            id_of(menu, place),
+                            words,
+                            true,
+                            accelerator(*row),
+                        )),
+                    },
+                };
+                submenu.append(item.as_ref()).map_err(failed)?;
+            }
+            bar.append(&submenu).map_err(failed)?;
+        }
+        bar.init_for_nsapp();
+        Ok(Self { _bar: bar, ticks })
+    }
+
+    /// Ticks the rows as `editor` stands.
+    pub(crate) fn follow(&self, editor: &Editor, paused: bool) {
+        for (menu, place, check) in &self.ticks {
+            if let Some(on) = MENUS[*menu].1[*place].ticked(editor, paused)
+                && check.is_checked() != on
+            {
+                check.set_checked(on);
+            }
+        }
+    }
+}

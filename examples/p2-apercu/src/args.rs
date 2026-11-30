@@ -4,6 +4,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::labels::Language;
+
 /// Default: the width of the window at its opening, in points (logical pixels): room for the
 /// list, the view and the fiche side by side.
 const DEFAULT_WIDTH_POINTS: f64 = 1440.0;
@@ -15,11 +17,17 @@ const DEFAULT_HEIGHT_POINTS: f64 = 900.0;
 /// leaves the small font of dots of the preview.
 const DEFAULT_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
 
-/// Default: the entities of the world at the opening.
-const DEFAULT_ENTITIES: u64 = 400;
+/// Default: the boxes of the swarm at the opening: none, the scene alone.
+const DEFAULT_SWARM: u64 = 0;
 
-/// The most entities `--entities` takes: a world beyond would not fit the memory of a machine.
-const MAX_ENTITIES_ARGUMENT: f64 = 100_000_000.0;
+/// The most boxes `--swarm` takes: a world beyond would not fit the memory of a machine.
+const MAX_SWARM_ARGUMENT: f64 = 100_000_000.0;
+
+/// Default: the zoom of the interface: one point of the style is one point of the screen.
+const DEFAULT_ZOOM: f64 = 1.0;
+
+/// Default: the folder of the project the files show, the sample beside the preview.
+const DEFAULT_PROJECT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sample-project");
 
 /// The help the preview prints for `--help`.
 const USAGE: &str = "\
@@ -35,26 +43,38 @@ Options:
   --height <points>  height of the window at its opening, in points (default 900)
   --font <path>      the TrueType font of the text (default /System/Library/Fonts/SFNS.ttf;
                      a font that cannot be read leaves a small font of dots)
-  --entities <n>     the entities of the world at the opening (default 400; keys + and - change
-                     them by ten times)
+  --swarm <n>        boxes that move, besides the scene, at the opening (default 0; keys + and -
+                     change them by ten times)
+  --language <code>  the language of the window: fr, en, de, es, hi, id, it, ja, ko, pt, ru, tr,
+                     vi, zh, ar, or system (default: the language of the system)
+  --menus <where>    system (the bar of menus of the system; the default on macOS) or window
+                     (the menus in the header of the window; the default elsewhere)
+  --zoom <factor>    the zoom of the interface (default 1)
+  --project <path>   the folder of the project the files show (default: the sample beside the
+                     preview)
+  --history <n>      the edits undo keeps (default 64)
+  --spin <radians>   turn the camera by that much at every image (a measure of the images while
+                     the view moves; the end line gives the time of each part of an image)
+  --settings <page>  open the window of settings at the opening, on the page: general,
+                     appearance, keys, project, quality, rendering, world, physics, audio,
+                     debug, compiler, view, devices, shortcuts or mcp
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
   --help             print this help
 
-The window is laid out as an editor: a bar of tools at the top (pause, new entity, delete, undo,
-redo, camera back, show or hide each column), the list of the entities on the left (the wheel
-scrolls it, a click chooses), the 3D view in the middle, the fiche of the entity chosen and a panel
-of commands on the right, the band of the last command and a status bar at the bottom.
+The window is laid out as the editor of the style: the header, the rails of icons that open and
+close the panels, the palette on the left, the 3D view in the middle with its tools, the tree of the
+scene and the properties on the right, the files (or the log of the commands) at the bottom, the
+status bar. Every action is a command of the engine's registry.
 
 In the 3D view, a click chooses the entity under the mouse; drag (or A, D, W, S) to turn the camera,
-the wheel (or Z, X) brings it closer or farther, C puts it back. N makes an entity, Delete removes
-the one chosen, Cmd+Z undoes, Cmd+Shift+Z redoes, L hides or shows the list, H the right column.
-M takes the tool that moves: a drag on an axis of the entity chosen moves it along that axis; V
-takes back the tool that chooses. K gives the entity chosen the next colour; Tab picks the value of
-the fiche that [ and ] change. Escape or Cmd+Q closes, + and - change the entities ten times, P
-pauses the world. The band says the last command and its answer.";
+the wheel (or Z, X) brings it closer or farther, C puts it back. N makes a box, Delete removes the
+one chosen, Escape chooses nothing, Cmd+Z undoes, Cmd+Shift+Z redoes, Cmd+Q closes. M takes the
+tool that moves (a drag on an axis of the entity chosen moves it along that axis), V the tool that
+chooses. K gives the entity chosen the next colour; + and - change the swarm ten times, P pauses
+the world.";
 
 /// What the preview runs with.
 #[derive(Debug, Clone)]
@@ -69,10 +89,25 @@ pub(crate) struct Options {
     pub(crate) height_points: f64,
     /// Whether to run the self-test.
     pub(crate) self_test: bool,
-    /// The entities of the world at the opening.
-    pub(crate) entities: u64,
+    /// The boxes of the swarm at the opening.
+    pub(crate) swarm: u64,
     /// The font of the text.
     pub(crate) font: PathBuf,
+    /// The language asked, if not the system's.
+    pub(crate) language: Option<Language>,
+    /// Whether the menus are in the window (else in the bar of the system).
+    pub(crate) menus_in_window: bool,
+    /// The zoom of the interface.
+    pub(crate) zoom: f64,
+    /// The folder of the project.
+    pub(crate) project: PathBuf,
+    /// The edits undo keeps.
+    pub(crate) history: usize,
+    /// A turn of the camera at every image, in radians, for a measure of the images while it
+    /// turns.
+    pub(crate) spin: Option<f64>,
+    /// The page the window of settings opens on at the opening, if it opens.
+    pub(crate) settings: Option<crate::sample_data::PageId>,
 }
 
 /// What the command line asks.
@@ -97,8 +132,15 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
         self_test: false,
-        entities: DEFAULT_ENTITIES,
+        swarm: DEFAULT_SWARM,
         font: PathBuf::from(DEFAULT_FONT),
+        language: None,
+        menus_in_window: !cfg!(target_os = "macos"),
+        zoom: DEFAULT_ZOOM,
+        project: PathBuf::from(DEFAULT_PROJECT),
+        history: crate::history::DEPTH,
+        spin: None,
+        settings: None,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -106,14 +148,62 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
             "--self-test" => options.self_test = true,
-            "--entities" => {
+            "--swarm" => {
                 let value = positive(&name, arguments.next())?;
-                if value.fract() != 0.0 || value > MAX_ENTITIES_ARGUMENT {
+                if value.fract() != 0.0 || value > MAX_SWARM_ARGUMENT {
                     return Err(format!(
-                        "{name} needs a whole number up to {MAX_ENTITIES_ARGUMENT}"
+                        "{name} needs a whole number up to {MAX_SWARM_ARGUMENT}"
                     ));
                 }
-                options.entities = value as u64;
+                options.swarm = value as u64;
+            }
+            "--history" => {
+                let value = positive(&name, arguments.next())?;
+                if value.fract() != 0.0 {
+                    return Err(format!("{name} needs a whole number"));
+                }
+                options.history = value as usize;
+            }
+            "--zoom" => options.zoom = positive(&name, arguments.next())?,
+            "--settings" => {
+                let page = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a page"))?;
+                let page = page.to_string_lossy();
+                options.settings = Some(
+                    crate::config::page_named(&page)
+                        .ok_or_else(|| format!("{name}: no page {page}"))?,
+                );
+            }
+            "--spin" => options.spin = Some(positive(&name, arguments.next())?),
+            "--language" => {
+                let code = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a code"))?;
+                let code = code.to_string_lossy();
+                options.language = match code.as_ref() {
+                    "system" => None,
+                    other => Some(
+                        Language::from_code(other)
+                            .ok_or_else(|| format!("{name}: no language {other}"))?,
+                    ),
+                };
+            }
+            "--menus" => {
+                let place = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs system or window"))?;
+                options.menus_in_window = match place.to_string_lossy().as_ref() {
+                    "window" => true,
+                    "system" => false,
+                    other => return Err(format!("{name}: system or window, not {other}")),
+                };
+            }
+            "--project" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a path"))?;
+                options.project = PathBuf::from(path);
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => options.width_points = positive(&name, arguments.next())?,
@@ -176,12 +266,18 @@ mod tests {
             panic!("the self-test is read");
         };
         assert!(options.self_test);
-        assert_eq!(options.entities, DEFAULT_ENTITIES);
-        let Ok(Parsed::Run(options)) = parse(words("--entities 40000")) else {
-            panic!("the entities are read");
+        assert_eq!(options.swarm, DEFAULT_SWARM);
+        let Ok(Parsed::Run(options)) = parse(words(
+            "--swarm 40000 --language fr --menus window --zoom 0.8",
+        )) else {
+            panic!("the values are read");
         };
-        assert_eq!(options.entities, 40_000);
-        assert!(parse(words("--entities 1.5")).is_err());
+        assert_eq!(options.swarm, 40_000);
+        assert_eq!(options.language, Some(Language::French));
+        assert!(options.menus_in_window);
+        assert_eq!(options.zoom, 0.8);
+        assert!(parse(words("--swarm 1.5")).is_err());
+        assert!(parse(words("--language xx")).is_err());
     }
 
     #[test]
