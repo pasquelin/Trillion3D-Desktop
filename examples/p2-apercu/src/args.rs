@@ -150,6 +150,14 @@ pub(crate) fn usage() -> &'static str {
     USAGE
 }
 
+impl Options {
+    /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
+    /// never takes the hand from the application the person works in.
+    pub(crate) fn unattended(&self) -> bool {
+        self.self_test || self.snapshot.is_some() || self.seconds.is_some()
+    }
+}
+
 /// Reads the arguments (the program's name already taken off).
 pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut options = Options {
