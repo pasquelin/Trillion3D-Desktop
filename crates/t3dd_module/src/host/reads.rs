@@ -65,7 +65,10 @@ impl FactReads {
     /// The reads of the module at `place`: none for a place no module holds.
     fn of_place<'r>(reads: &'r mut [Read], starts: &[usize], place: usize) -> &'r mut [Read] {
         let start = starts.get(place).copied().unwrap_or(0);
-        let end = starts.get(place.saturating_add(1)).copied().unwrap_or(start);
+        let end = starts
+            .get(place.saturating_add(1))
+            .copied()
+            .unwrap_or(start);
         reads.get_mut(start..end).unwrap_or_default()
     }
 

@@ -101,7 +101,11 @@ pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleC
 /// Says the module at `place` waits, blocked, missing `capability`: `module.blocked`, with the
 /// head of the hash of the name of the capability.
 pub(crate) fn say_blocked(registry: &Registry, place: usize, capability: &str) {
-    emit_words(registry, BLOCKED.name, &[place_word(place), name_head(capability)]);
+    emit_words(
+        registry,
+        BLOCKED.name,
+        &[place_word(place), name_head(capability)],
+    );
 }
 
 /// Says the module at `place`, blocked, was prepared again: `module.unblocked`.
