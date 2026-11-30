@@ -272,6 +272,30 @@ fn every_example_of_the_module_commands_passes_the_gate() -> Outcome {
     Ok(())
 }
 
+/// A name of a module as long as the longest name of the engine passes the gate of the commands
+/// that take one; one byte more is refused for its arguments.
+#[test]
+fn a_module_name_is_bound_by_the_longest_name_of_the_engine() -> Outcome {
+    let (registry, _host) = registry()?;
+    let mut gate = Gate::open(registry)?;
+    for (bytes, refused) in [
+        (t3dd_base::NAME_MAX_BYTES, false),
+        (t3dd_base::NAME_MAX_BYTES + 1, true),
+    ] {
+        let args = format!("{{\"name\":\"{}\"}}", "m".repeat(bytes));
+        for command in ["module.describe", "module.enable", "module.disable"] {
+            let envelope = gate.answer(CallRequest::json(command, &args).dry_run())?;
+            assert_eq!(
+                envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS),
+                refused,
+                "{command} {bytes}: {:?}",
+                envelope.error
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The track and the lots the facade carries graphs of the mode waited over.
 const CARRIED_TRACK: u16 = 2;
 const CARRIED_LOTS: u32 = 5;

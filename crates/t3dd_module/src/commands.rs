@@ -262,6 +262,14 @@ mod set {
     };
 
     use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_number, invocation_of};
+
+    /// Fixed (format): the longest name of a module an argument gives, the longest name of the
+    /// engine (`t3dd_base::NAME_MAX_BYTES`) in the width of a bound of length; the assertion
+    /// makes the cast exact, at compile time.
+    const NAME_ARG_MAX_BYTES: u32 = {
+        assert!(t3dd_base::NAME_MAX_BYTES <= u32::MAX as usize);
+        t3dd_base::NAME_MAX_BYTES as u32
+    };
     use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
     use crate::host::Switch;
     use crate::state::ModuleState;
@@ -363,7 +371,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct NameArgs {
         /// The module.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
         pub name: String,
     }
 
@@ -520,7 +528,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ChangesArgs {
         /// Only the changes of this module; every module when absent.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
         pub name: Option<String>,
         /// The number of the last change already read; from the oldest kept when 0. A number
         /// of 64 bits, written as text.
@@ -703,7 +711,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct DisableArgs {
         /// The module.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
         pub name: String,
         /// Switch off as well the modules switched on that require it.
         pub cascade: bool,
