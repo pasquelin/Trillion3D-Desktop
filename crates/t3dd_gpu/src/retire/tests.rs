@@ -1854,6 +1854,18 @@ fn send_within(ranges: &mut RangeBuffer, budget: u64, received: &mut [u8]) -> Ve
     handed
 }
 
+/// One send with the region full, as the upload ring says it: `gpu.upload_full` for every
+/// span, which is never a refusal.
+fn send_with_the_ring_full(ranges: &mut RangeBuffer) {
+    let full = ranges.send(&mut |_, bytes| {
+        Err(GpuError::UploadFull {
+            asked: length_of(bytes),
+            left: 0,
+        })
+    });
+    assert_eq!(full, Ok(()), "a lack of room is no refusal");
+}
+
 /// Whether the bytes at `offset` of the buffer are of `range`.
 fn within(range: RangeId, offset: u64) -> bool {
     (range.offset()..range.offset() + range.bytes()).contains(&offset)
@@ -1873,7 +1885,7 @@ fn bytes_of(received: &[u8], range: RangeId) -> &[u8] {
 
 /// That every byte of `range` in `received` arrived, as `image_bytes` writes it, at image
 /// `image` written less than `bound` images ago: a range rewritten at every image and sent
-/// within `bound` sends, one a image, has an age of at most `bound` less one.
+/// within `bound` images has an age of at most `bound` less one.
 fn assert_arrived_within(received: &[u8], range: RangeId, image: u64, bound: u64) {
     for (at, &byte) in (0..).zip(bytes_of(received, range)) {
         let written = image_of(byte, at, range.bytes())
@@ -1916,13 +1928,7 @@ fn a_range_larger_than_the_region_arrives_in_pieces() {
     // the small one leaves at the send after it.
     let (mut ranges, [(large, _), (small, small_bytes)]) = large_then_small(&device);
     let whole = ranges.pending_bytes();
-    let full = ranges.send(&mut |_, bytes| {
-        Err(GpuError::UploadFull {
-            asked: length_of(bytes),
-            left: 0,
-        })
-    });
-    assert_eq!(full, Ok(()));
+    send_with_the_ring_full(&mut ranges);
     assert_eq!(ranges.pending_bytes(), whole, "nothing sent, nothing lost");
     received.fill(0);
     let handed = send_within(&mut ranges, REGION_BYTES, &mut received);
@@ -2071,7 +2077,7 @@ fn two_ranges_with_the_ring_full_every_other_image_both_arrive() {
     let mut ranges = device
         .create_range_buffer(&buffer_desc(PIECES_BUFFER_BYTES), ALTERNATE_RANGES)
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
-    let both = [TWO_ROOMS_BYTES; 2].map(|bytes| {
+    let both = [TWO_ROOMS_BYTES; ALTERNATE_RANGES as usize].map(|bytes| {
         ranges
             .take_range(bytes, 1)
             .unwrap_or_else(|| panic!("a range"))
@@ -2094,13 +2100,7 @@ fn two_ranges_with_the_ring_full_every_other_image_both_arrive() {
         if image % IMAGES_PER_ROOM == 1 {
             send_within(&mut ranges, REGION_BYTES, &mut received);
         } else {
-            let full = ranges.send(&mut |_, bytes| {
-                Err(GpuError::UploadFull {
-                    asked: length_of(bytes),
-                    left: 0,
-                })
-            });
-            assert_eq!(full, Ok(()));
+            send_with_the_ring_full(&mut ranges);
         }
         if image < bound {
             continue;

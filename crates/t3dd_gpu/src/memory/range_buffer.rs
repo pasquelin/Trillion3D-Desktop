@@ -17,14 +17,14 @@
 //! in one send. A span the image does not hold whole leaves in pieces: its
 //! start only moves on, no mark widens it (marks go to the fresh span), and, at the head of a
 //! send and once it took a byte, its place is put last in the list, so that it never holds
-//! back the spans after it; a head that took nothing keeps its place, and that send changes
-//! nothing. The span leaving goes on to the end of the range before it starts again from its
-//! start: from its mark, a byte waits for at most L − 1 bytes of its range, and at most
-//! (k + 1) × ⌈L ÷ R⌉ useful sends, those where something leaves and that no refusal other
-//! than the room stops; L the length of its range, R the fewest bytes a useful send takes of
-//! it when it is at the head, k the most other ranges listed meanwhile; a range alone,
-//! ⌈L ÷ R⌉. So the end of a range rewritten at every image leaves too, and no byte leaves
-//! twice unless it was marked again.
+//! back the spans after it; a head that took nothing keeps its place, and that send sends no
+//! byte and moves no place. The span leaving goes on to the end of the range before it starts
+//! again from its start: from its mark, a byte waits for at most L − 1 bytes of its range,
+//! and at most (k + 1) × ⌈L ÷ R⌉ useful sends, those where something leaves and that no
+//! refusal other than the room stops; L the length of its range, R the fewest bytes a useful
+//! send takes of it when it is at the head, k the most other ranges listed meanwhile; a range
+//! alone, ⌈L ÷ R⌉. So the end of a range rewritten at every image leaves too, and no byte
+//! leaves twice unless it was marked again.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact; and 72 bytes per range for its send, its two nodes each holding two
@@ -476,7 +476,7 @@ impl RangeBuffer {
             }
         }
         // Only the head of the send goes last when taken in part, and only once it took a
-        // byte: a head that took nothing keeps its place and the send changes nothing; a range
+        // byte: a head that took nothing keeps its place and the send sends no byte; a range
         // reached further on, the room of the image spent before it, keeps its place, which is
         // then the head. So every useful send that does not serve a range moves one node at
         // least from before it.
