@@ -325,6 +325,13 @@ des workers ne lui retire donc aucun cœur. Il n'exécute aucune tâche. P2 l'a 
 (`presentation.md` §3.6, amendement 13 point 114) : sur un thread dédié dès que le module `window`
 est présent, déclaré `Sleeping` lui aussi ; sur le thread qui appelle `Engine::run` sans lui.
 
+**La pompe d'un fil attaché** (`ordonnanceur.md` amendement 34 point 24 ; amendement 26 point 1).
+`AttachedThread::pump` rend `Result<PumpReport, TaskError>` et refuse `task.wait_inside_task` quand
+il est appelé depuis une tâche (`ordonnanceur.md` amendement 34 point 24). Le conducteur n'appelle
+pas `pump` (ni ce design ni `crates/t3dd_frame/src`, lus le 2026-11-30) ; s'il l'appelle un jour,
+c'est hors de toute tâche, et une erreur rendue remonte, jamais avalée. L'aide d'essai de
+`crates/t3dd_frame/src/step/tests.rs` garde `let _ =` et ne change pas.
+
 **La période d'image visée, donnée à l'ordonnanceur.** `ordonnanceur.md` (§3.13, §3.20) règle le
 budget d'un lot et celui d'un pas de travail de fond en fractions de « la période d'image visée
 par `frame.md` » (`task.batch_budget_fraction`, `task.background_step_budget_fraction`, un
@@ -3904,6 +3911,12 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 | 2 | **Coût** : `request`, deux `fetch_or` et, au repos seulement, un réveil ; le conducteur, une lecture `Relaxed` de plus par cycle ; rien quand personne ne demande ; rien au repos (le conducteur dort, rien ne lit) ; aucune allocation, aucun verrou | §5 |
 | 3 | **Essais** (`crates/t3dd_frame/tests/l2_cases/service_request.rs`, neuf, joué par `tests/l2_conductor.rs`) : `track_service_request_runs_a_paused_track_lot` (une piste en pause : un lot sans pas joue, son nœud S4 est appelé), `track_service_request_serves_a_sleeping_track` (une piste endormie : son lot de service joue, elle reste endormie), `track_service_request_wakes_a_resting_conductor` (le conducteur au repos, une demande d'un autre fil : réveillé une fois), `track_service_request_lost_never` (chaque ordre forcé entre la demande, la lecture du résumé et la mise au repos), `track_service_for_a_retired_track_is_counted`, `no_track_service_request_costs_one_load_per_cycle` | §12 |
 | 4 | **Le lot `frame-service-par-piste`** (P1, neuf ; sa ligne à inscrire dans `docs/plan/P1-lots.md` par l'agent qui conduit) : **fichiers** : `crates/t3dd_frame/src/conductor/service_request.rs` (neuf), les seules lignes de `src/conductor/cycle.rs` (la lecture du résumé, l'ajout aux raisons de la piste), de `src/conductor/mod.rs` et de `src/lib.rs` (le module et l'export), de `src/service/swap.rs` (le champ `track_service`) et des lignes qui construisent un `ServiceContext`, de `src/commands/mod.rs` (le compte de `frame.status`), et les essais du point 3 ; **dépendances** : aucun lot ouvert sur ces fichiers (`frame-calage-images`, `frame-sortie-au-repos`, `frame-attente-precise`, `frame-L6a` et `frame-L6b` les touchent aussi : jamais ouverts ensemble, l'ordre fixé par l'agent qui conduit) `[à vérifier au départ]` ; **ce qui en dépend** : `arret-garde-travail` (`core.md` points 274 et 275) et `scene-L7` (`scene.md` amendement 22 point 11) ; **critère de fin** : `tools/check.sh` ; les essais du point 3 ; zéro allocation dans `request` et dans la lecture du conducteur (`track_service_path_allocates_nothing`) | §14 |
+
+**Amendement 26 (2026-11-30 ; écrit par l'architecte en brouillon, sa validation revient à l'agent qui conduit, DEC-233 ; ce que `ordonnanceur.md` amendement 34 point 24, validé, demande à ce design)** : `AttachedThread::pump` change de signature et refuse d'être appelé depuis une tâche. Aucune règle neuve pour ce design, aucune promesse retirée (DEC-264). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (demandé par `ordonnanceur.md` amendement 34 point 24, son texte versé mot pour mot ; vérifié le 2026-11-30 : aucun appel de `pump` dans `crates/t3dd_frame/src` hors de l'aide d'essai `src/step/tests.rs`, écrite `let _ =`) **La pompe d'un fil attaché**, au §3.5 après « Où il tourne » : « `AttachedThread::pump` rend `Result<PumpReport, TaskError>` et refuse `task.wait_inside_task` quand il est appelé depuis une tâche (`ordonnanceur.md` amendement 34 point 24). Le conducteur n'appelle pas `pump` (ni ce design ni `crates/t3dd_frame/src`, lus le 2026-11-30) ; s'il l'appelle un jour, c'est hors de toute tâche, et une erreur rendue remonte, jamais avalée. L'aide d'essai de `crates/t3dd_frame/src/step/tests.rs` garde `let _ =` et ne change pas. » Aucune phrase plus ancienne de ce design ne dit le contraire : le §3.5 dit déjà que le conducteur « n'exécute aucune tâche ». La même phrase, pour la façade, est au §3.7 de `core.md` (« La pompe d'un fil attaché », amendement 25 point 279). **Lot** : aucun dans ce design ; la signature change dans `tasks-fin-sans-blocage` (`ordonnanceur.md` amendement 34 point 24), et rien de `t3dd_frame` n'est à récrire | §3.5 |
 
 ## 16. Validation
 
