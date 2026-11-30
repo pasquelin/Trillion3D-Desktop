@@ -7,8 +7,6 @@
 //!
 //! A word with a number in it holds `{}` where the number goes ([`fill`]).
 
-use std::fmt::Write as _;
-
 /// A language of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Language {
@@ -127,19 +125,6 @@ fn preferred_by_the_system() -> Option<Language> {
         .output()
         .ok()?;
     Language::from_code(String::from_utf8_lossy(&output.stdout).trim())
-}
-
-/// Writes `value` with `places` decimals into `out`, with the decimal sign of `language`. In the
-/// room of `out`: no allocation once it is large enough.
-pub(crate) fn decimal(out: &mut String, value: f64, places: usize, language: Language) {
-    let start = out.len();
-    let _ = write!(out, "{value:.places$}");
-    let sign = language.decimal_sign();
-    if sign != '.'
-        && let Some(dot) = out[start..].find('.')
-    {
-        out.replace_range(start + dot..start + dot + 1, sign.encode_utf8(&mut [0; 4]));
-    }
 }
 
 /// Writes `template` into `out`, each `{}` in it replaced by the next of `values`. No allocation
@@ -1262,10 +1247,11 @@ mod tests {
             assert_eq!(language.code(), code);
         }
         let mut out = String::with_capacity(32);
-        decimal(&mut out, 2.614, 2, Language::French);
+        let sign = |language: Language| language.decimal_sign();
+        let _ = crate::widgets::write_number(&mut out, 2.614, 2, sign(Language::French));
         assert_eq!(out, "2,61");
         out.clear();
-        decimal(&mut out, 2.614, 1, Language::English);
+        let _ = crate::widgets::write_number(&mut out, 2.614, 1, sign(Language::English));
         assert_eq!(out, "2.6");
         let room = out.capacity();
         out.clear();

@@ -1993,13 +1993,14 @@ impl Running {
             let seconds = self.readout_total.as_secs_f64();
             if self.readout_intervals > 0 && seconds > 0.0 {
                 let images = f64::from(self.readout_intervals);
-                labels::decimal(&mut texts.readout, images / seconds, 0, language);
+                let sign = language.decimal_sign();
+                let _ = widgets::write_number(&mut texts.readout, images / seconds, 0, sign);
                 let _ = write!(texts.readout, " {} · ", Label::PerSecond.text(language));
-                labels::decimal(
+                let _ = widgets::write_number(
                     &mut texts.readout,
                     seconds * f64::from(MILLI) / images,
                     1,
-                    language,
+                    sign,
                 );
                 let _ = write!(texts.readout, " {}", Label::Milliseconds.text(language));
             } else {
@@ -2037,7 +2038,8 @@ impl Running {
                 texts.camera.push_str(" · ");
             }
             let _ = write!(texts.camera, "{letter} ");
-            labels::decimal(&mut texts.camera, f64::from(value), 2, language);
+            let sign = language.decimal_sign();
+            let _ = widgets::write_number(&mut texts.camera, f64::from(value), 2, sign);
         }
         let _ = write!(
             texts.camera,

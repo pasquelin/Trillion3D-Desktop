@@ -590,9 +590,12 @@ impl EditorWindow {
             } => {
                 let view = layout.list;
                 let rows = Licences(order);
-                if let TableIntent::Sort(sort) =
-                    table.event(event, look, (view, *offset), (&columns, &rows))
-                {
+                let intent = table.event(event, look, (view, *offset), (&columns, &rows));
+                // A line chosen by an arrow is brought into view.
+                if let (TableIntent::Choose(_), Event::Key(..)) = (intent, event) {
+                    *offset = table.revealed(look, (view, *offset), LICENCES.len());
+                }
+                if let TableIntent::Sort(sort) = intent {
                     table.head.sort = sort;
                     order.sort_by(|a, b| match sort {
                         Some((column, way)) => {

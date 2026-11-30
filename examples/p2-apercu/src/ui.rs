@@ -9,7 +9,7 @@ use t3dd_ecs::EntityHandle;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::session::PanelId;
 use crate::text::{Cut, Style, Text};
@@ -452,7 +452,7 @@ impl Paint<'_> {
     /// `icon` of `size` points, its top left at `x`, `y`.
     pub(crate) fn icon(&mut self, icon: Icon, (x, y): (i64, i64), size: f64, color: Pixel) {
         let size = self.p(size);
-        icons::draw(self.canvas, icon, x, y, size, color);
+        self.text.icon(self.canvas, icon, x, y, size, color);
     }
 
     /// `icon` of `size` points in the middle of `rect`.
@@ -462,7 +462,7 @@ impl Paint<'_> {
             rect.x + (rect.width - side) / 2,
             rect.y + (rect.height - side) / 2,
         );
-        icons::draw(self.canvas, icon, at.0, at.1, side, color);
+        self.text.icon(self.canvas, icon, at.0, at.1, side, color);
     }
 
     /// Writes `words` in `style` from `x`, in the middle of the band `y`, `height` high, within
@@ -536,9 +536,9 @@ impl Paint<'_> {
             let place = widgets::ToolButton::rect(&self.inputs.look, host, at);
             let _ = button.event(widgets::Event::Move(middle, mods), place);
         }
-        widgets::ToolButton::draw(
+        widgets::ToolButton::draw_kept(
             self.canvas,
-            &self.inputs.look,
+            (self.text, &self.inputs.look),
             (host, icon),
             at,
             &button,

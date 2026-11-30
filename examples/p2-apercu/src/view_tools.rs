@@ -10,12 +10,12 @@
 use crate::canvas::Canvas;
 use crate::command::Action;
 use crate::icons::Icon;
-use crate::labels::{self, Label, Language};
+use crate::labels::{Label, Language};
 use crate::text::Text;
 use crate::theme;
 use crate::widgets::{
     Event, Lay, Level, Look, MenuEntry, MenuItem, Rect, Surface, Tool, ToolHost, ToolIntent,
-    ToolItem, ToolList, Toolbar,
+    ToolItem, ToolList, Toolbar, write_number,
 };
 
 /// The two bars: the column of tools, and the bar beside it.
@@ -140,7 +140,7 @@ impl Words {
                 if matches!(unit, Unit::Times) {
                     word.push('×');
                 }
-                labels::decimal(&mut word, *value, places(*value), language);
+                let _ = write_number(&mut word, *value, places(*value), language.decimal_sign());
                 match unit {
                     Unit::Speed => word.push_str(" m/s"),
                     Unit::Degrees => word.push('°'),
