@@ -1199,16 +1199,14 @@ mod tests {
 
     /// `full_guard_keeps_the_set_it_refuses` (§3.10, P4): under Metal 3, which has no places of
     /// pools, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound of its
-    /// declaration, one (the least its type holds), has a guard of one set. Two pools let go in
-    /// flight: the first set goes to the guard; the second, refused by the guard full, is kept
-    /// until the end of the process, its commands counted; both are counted as sets let go in
-    /// flight. The GPU let go, the next service point gives the first back; the second stays
-    /// kept. Metal 3 is the path of every adapter at the floor; on a machine without one, said
+    /// declaration, one (the least its type holds), has a guard of one set. One pool more than
+    /// the guard holds, its size read on it, let go in flight: the guard takes the first sets;
+    /// the last, refused by the guard full, is kept until the end of the process, its commands
+    /// counted; every one is counted as a set let go in flight. The GPU let go, the next service
+    /// point gives the guarded sets back; the last stays kept. Metal 3 is the path of every adapter at the floor; on a machine without one, said
     /// skipped.
     #[test]
     fn full_guard_keeps_the_set_it_refuses() {
-        /// The pools let go in flight: one more than the guard holds.
-        const LET_GO: usize = 2;
         let Some((adapter, api)) = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal3)
         else {
             return;
@@ -1226,11 +1224,13 @@ mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let guard = device.pool_home().in_flight_parts();
+        // The pools let go in flight: one more than the guard holds.
+        let let_go = guard.awaiting.capacity() + 1;
         let commands = crate::encode::commands_kept_on_this_thread();
-        let mut held = Vec::with_capacity(LET_GO);
-        let mut watched = Vec::with_capacity(LET_GO);
+        let mut held = Vec::with_capacity(let_go);
+        let mut watched = Vec::with_capacity(let_go);
         let mut last = 0;
-        for _ in 0..LET_GO {
+        for _ in 0..let_go {
             let one = let_one_go(device, queue);
             held.push(one.held);
             watched.push(one.watched);
@@ -1241,8 +1241,8 @@ mod tests {
                 guard.sets(),
                 crate::encode::commands_kept_on_this_thread() - commands
             ),
-            (u64::try_from(LET_GO).must(), 1),
-            "both counted as let go in flight, the one the guard refused kept"
+            (u64::try_from(let_go).must(), 1),
+            "each counted as let go in flight, the one the guard refused kept"
         );
         for event in &held {
             event.setSignaledValue(1);
@@ -1251,13 +1251,17 @@ mod tests {
             device.completed(queue) >= last
         });
         opened.service.service(&opened.device).must();
-        for object in &watched[0] {
+        let (guarded, refused) = watched.split_at(let_go - 1);
+        for object in guarded.iter().flatten() {
             wait_until("held by the guard past the service point", || {
                 object.load().is_none()
             });
         }
         assert!(
-            watched[1].iter().all(|object| object.load().is_some()),
+            refused
+                .iter()
+                .flatten()
+                .all(|object| object.load().is_some()),
             "the set the guard refused given back"
         );
         assert_eq!(
