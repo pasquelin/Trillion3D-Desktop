@@ -158,35 +158,50 @@ pub enum RegionOutcome {
 
 /// The objects of a device: made, retired, released after the counters, and read. No method
 /// has a body of its own: a realization that forgets one does not compile.
+///
+/// What every realization holds, so that the layer stays right whatever it runs on: each
+/// method says it below. And when the realization is dropped, it gives back every native
+/// object it still holds, released or not, once the single wait of the closing is done; only
+/// what that wait counts kept survives the device. The layer never gives back an object still
+/// live at the closing (the ring, the blocks, the objects their owners hold): the drop does.
 pub trait ObjectBackend: Send + Sync {
     /// Makes a native object; a view or a sampler is written into its case by the realization
-    /// itself, which refuses an occupied case. Off the frame, or at the service point.
+    /// itself, which refuses an occupied case. Off the frame, or at the service point. A
+    /// resource placed in a heap keeps that heap alive until the resource is released, as a
+    /// view keeps its resource.
     ///
     /// # Errors
     ///
-    /// What the description or the API refused, by its code.
+    /// What the description or the API refused, by its code: nothing is made, no case
+    /// written, no dependant taken, nothing to give back.
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError>;
 
-    /// Marks `slot` retiring: a batch encoded from now on that names it is refused. From any
-    /// thread.
+    /// Marks `slot` retiring: a batch encoded from now on that names it is refused. It notes
+    /// now, on every native queue of the device, the last value submitted there: the slot is
+    /// released only once each queue reached its own. From any thread; the layer calls it
+    /// before the request enters its queue.
     ///
     /// # Errors
     ///
     /// `gpu.stale_handle` for a slot of another generation or another device,
-    /// `gpu.already_retiring` for a slot already retiring: nothing is marked.
+    /// `gpu.already_retiring` for a slot already retiring: nothing is marked and nothing
+    /// noted.
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError>;
 
-    /// Releases `slot`, retired, once the GPU can see it no more and no other object names it.
-    /// A view or a sampler is released in two calls: the first writes the neutral value into
-    /// its case, a later one destroys the object. At the service point, in the order of the
-    /// retirements.
+    /// Releases `slot`, retired, once every queue reached the value `retire` noted on it and
+    /// no other object names the slot. A view or a sampler is released in two calls: the
+    /// first writes the neutral value into its case, a later one destroys the object. At the
+    /// service point, in the order of the retirements. A slot of another generation, released
+    /// already, gives `Ok` and nothing is done.
     ///
     /// # Errors
     ///
-    /// `NotYet` while the proof is missing: nothing is released.
+    /// `NotYet` while the proof is missing, and for a slot whose `retire` has not returned
+    /// `Ok` (live, or being marked): nothing is released.
     fn release(&self, slot: NativeSlot) -> Result<(), NotYet>;
 
-    /// Once per service point, before the releases: moves the proof of the releases forward.
+    /// Once per service point, before the releases: moves the proof of the releases forward
+    /// without ever waiting for the GPU; it reads only what the GPU has already reached.
     fn service(&self);
 
     /// Whether `slot` is resident, so that a batch may name it: one load of its word of state.
@@ -207,7 +222,8 @@ pub trait ObjectBackend: Send + Sync {
 
     /// Opens `region` of the upload ring once `after` is reached (`None`: a region never
     /// submitted) and no slice of its turn before is alive, its position back at zero;
-    /// otherwise `NotYet`, nothing changed, nothing waited. At the service point only, by one
+    /// otherwise `NotYet`, nothing changed, nothing waited. With `None`, a region already open
+    /// gives `Opened`, its position and its slices kept. At the service point only, by one
     /// thread; the realization stays sound whoever calls it.
     ///
     /// # Errors
@@ -221,9 +237,11 @@ pub trait ObjectBackend: Send + Sync {
     ) -> Result<RegionOutcome, GpuError>;
 
     /// Takes a slice of `bytes` of the open region `region`, lends it to `write` for the time
-    /// of the call, gives it back, and returns its offset in the ring's buffer. Two slices
-    /// never overlap, and a region never opens again while one of its slices is alive. From
-    /// any thread, without a lock on the path of an image, nothing per byte.
+    /// of the call, gives it back, and returns its offset in the ring's buffer, a multiple of
+    /// `GpuLimits::upload_align_bytes` of its own profile. Two slices never overlap, and a
+    /// region never opens again while one of its slices is alive. `write` never calls the ring
+    /// again: a slice is lent for the time of the call only. From any thread, without a lock
+    /// on the path of an image, nothing per byte.
     ///
     /// # Errors
     ///

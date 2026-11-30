@@ -1668,3 +1668,66 @@ fn a_refused_retire_leaves_nothing_marked() {
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     assert_eq!(device.objects.places.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn a_slot_not_announced_is_never_released() {
+    let device = device(&DeviceOptions::default());
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    let (_, native) = device
+        .objects
+        .buffers
+        .live(small.raw(), "buffer")
+        .unwrap_or_else(|error| panic!("live: {error}"));
+    for (queue, value) in submit_everywhere(&device) {
+        reference(&device).simulate_progress(queue, value);
+    }
+    // Live, every queue past it, never retired: the realization refuses its release.
+    assert_eq!(
+        ObjectBackend::release(reference(&device), native),
+        Err(NotYet)
+    );
+    assert_eq!(device.buffer_state(small), ResourceState::Ready);
+}
+
+#[test]
+fn a_placed_resource_keeps_its_heap() {
+    let device = device(&DeviceOptions::default());
+    let heap = device
+        .create_heap(&HeapDesc {
+            bytes: 1 << 20,
+            kind: MemoryKind::Device,
+            account: test_account(),
+            name: test_name(),
+        })
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let placed = device
+        .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
+        .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
+    let pass_every_queue = || {
+        for (queue, value) in submit_everywhere(&device) {
+            reference(&device).simulate_progress(queue, value);
+        }
+    };
+    // The heap destroyed first: it waits on its placed buffer, whatever the counters say.
+    device
+        .destroy(DeviceObject::Heap(heap))
+        .unwrap_or_else(|error| panic!("the heap destroyed: {error}"));
+    pass_every_queue();
+    assert_eq!(device.serve_objects().released, 0);
+    assert!(
+        device
+            .resource(DeviceObject::Heap(heap))
+            .is_some_and(|entry| entry.retiring)
+    );
+    // The buffer leaves, then the heap after it.
+    device
+        .destroy(DeviceObject::Buffer(placed))
+        .unwrap_or_else(|error| panic!("the buffer destroyed: {error}"));
+    pass_every_queue();
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.resource(DeviceObject::Buffer(placed)), None);
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+}

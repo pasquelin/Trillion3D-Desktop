@@ -11,13 +11,13 @@ use crate::model::identity::DriverIdentity;
 use crate::retire::DeviceObjects;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
-/// declared: the realization (`backend`) stays last, so that every part made on it is given
-/// back first.
+/// declared: the realization (`backend`) stays last, so that the parts of the layer drop
+/// first; dropped last, the realization gives back every native object it still holds.
 pub struct GpuDevice {
     adapter: AdapterId,
     identity: DriverIdentity,
     capabilities: GpuCapabilities,
-    /// Its objects, its tables, its queues: given back before the realization.
+    /// Its objects, its tables, its queues: dropped before the realization.
     pub(crate) objects: DeviceObjects,
     backend: Box<dyn DeviceBackend>,
 }
