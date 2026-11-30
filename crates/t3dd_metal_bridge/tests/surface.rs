@@ -570,12 +570,15 @@ mod apple {
 
         /// A batch that clears the output image, then a cut before the copy. Under Metal 4, the
         /// pool is busy from the GPU's end of its last batch until Metal's feedback of its commit:
-        /// the opening is tried again, yielding the core, the delay bounding a fault alone.
+        /// the opening is tried again, yielding the core, the delay bounding a fault alone. Under
+        /// Metal 3, the pool is free once the value is reached, which the submission waited for:
+        /// a refusal fails at once.
         fn open(&mut self, device: &BridgeDevice) -> Result<NativeBatch, String> {
             let start = Instant::now();
+            let feedback = device.api() == ApiPath::Metal4;
             let mut batch = loop {
                 match device.open_batch(&mut self.pool, BatchKind::Frame) {
-                    Err(BridgeError::PoolBusy) if start.elapsed() < FAULT_DELAY => {
+                    Err(BridgeError::PoolBusy) if feedback && start.elapsed() < FAULT_DELAY => {
                         std::thread::yield_now();
                     }
                     opened => break must(opened, "a batch")?,
