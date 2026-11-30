@@ -90,9 +90,9 @@ says the file, the line, the column and the admitted range, and the program retu
 A start refused writes nothing on the standard output. One host runs at a time in a program: a
 second start while one runs is refused first, before anything is read or touched
 (`engine.host_already_running`, naming the kind and profile of the host that runs); once that
-host has stopped, another starts, and the journal wakes the loop of the new one. A player's file that is no file of
-settings at all (past `setting.file_max_bytes` as the project, the session and the command
-line set it, or not UTF-8) is also set aside when the host starts, unless
+host has stopped, another starts, and the journal wakes the loop of the new one. A player's
+file that is no file of settings at all (past `setting.file_max_bytes` as the project, the
+session and the command line set it, or not UTF-8) is also set aside when the host starts, unless
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by
 `setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`;
 a second one set aside the same day takes a counter after the date, `.1`, then `.2`), never

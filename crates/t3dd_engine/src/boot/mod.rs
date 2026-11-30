@@ -1,5 +1,6 @@
 //! The start of a host (docs/design/core.md §3.7), in this
-//! order: the clocks before any thread, the seed of the tables, the facts of the machine read
+//! order: the hold of the waker of the journal, before anything of the process is touched (one
+//! host runs at a time in a process); the clocks before any thread, the seed of the tables, the facts of the machine read
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the
@@ -723,7 +724,8 @@ fn freeze(
 ///
 /// # Errors
 ///
-/// A refusal of the start: an argument, a key declared twice, a file under
+/// A refusal of the start: another host that runs in the process (`engine.host_already_running`,
+/// nothing of the process touched), an argument, a key declared twice, a file under
 /// `setting.strict_files`, a fact given wrong, the folder of the project, the memory under the
 /// lowest budget, the scheduler; its code, its message and its hint.
 pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
