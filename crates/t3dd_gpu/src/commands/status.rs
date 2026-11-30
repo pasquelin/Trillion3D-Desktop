@@ -3,6 +3,7 @@
 //! here when something changes (the installation, a new reading of the adapters), off the
 //! frame: a command reads a copy, and nothing is computed per image.
 
+use t3dd_base::HasErrorCode;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
@@ -10,12 +11,10 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
 use crate::model::capability::GpuCapabilities;
-use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
-use crate::model::path::{PathState, Technique};
-use t3dd_base::HasErrorCode;
-
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
+use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
+use crate::model::path::{PathState, Technique};
 use crate::system::{AdapterChange, AdapterChoice, GpuSystem};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
@@ -284,8 +283,8 @@ impl GpuState {
         }
     }
 
-    /// The state of a device open on `system`: the realization `realization`, the fallback
-    /// of the choice when one was taken, and what asks the service of the module.
+    /// The state of `device`, open on `system` as `opened` says, and `requester`, what asks
+    /// the service of the module.
     pub(crate) fn open(
         system: &GpuSystem,
         device: &GpuDevice,
@@ -317,39 +316,7 @@ impl GpuState {
             },
         }
     }
-}
 
-/// How the device of the module was opened: on which realization, from which choice, with
-/// which version of the system.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct OpenedBy {
-    /// The value of `gpu.backend` of the realization.
-    pub(crate) realization: &'static str,
-    /// The choice that named nothing at the floor, and why, when `auto` was taken instead.
-    pub(crate) fallback: Option<(AdapterChoice, t3dd_base::ErrorCode)>,
-    /// The version of the system, from the fact `os.version`.
-    pub(crate) os_version: Option<OsVersion>,
-}
-
-/// `version` as `gpu.status` writes it.
-fn os_version_text(version: Option<OsVersion>) -> String {
-    version.map_or_else(
-        || OS_VERSION_ABSENT.to_owned(),
-        |version| format!("{}.{}.{}", version.major, version.minor, version.patch),
-    )
-}
-
-/// The adapters of `system`, `device` open on one of them.
-fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> {
-    system
-        .adapters()
-        .iter()
-        .enumerate()
-        .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
-        .collect()
-}
-
-impl GpuState {
     /// Asks a new reading of the adapters: its number.
     pub(crate) fn ask_reread(&mut self) -> u64 {
         self.asked.reread = self.asked.reread.saturating_add(1);
@@ -390,6 +357,36 @@ impl GpuState {
             }
         }
     }
+}
+
+/// How the device of the module was opened: on which realization, from which choice, with
+/// which version of the system.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenedBy {
+    /// The value of `gpu.backend` of the realization.
+    pub(crate) realization: &'static str,
+    /// The choice that named nothing at the floor, and why, when `auto` was taken instead.
+    pub(crate) fallback: Option<(AdapterChoice, t3dd_base::ErrorCode)>,
+    /// The version of the system, from the fact `os.version`.
+    pub(crate) os_version: Option<OsVersion>,
+}
+
+/// `version` as `gpu.status` writes it.
+fn os_version_text(version: Option<OsVersion>) -> String {
+    version.map_or_else(
+        || OS_VERSION_ABSENT.to_owned(),
+        |version| format!("{}.{}.{}", version.major, version.minor, version.patch),
+    )
+}
+
+/// The adapters of `system`, `device` open on one of them.
+fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> {
+    system
+        .adapters()
+        .iter()
+        .enumerate()
+        .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
+        .collect()
 }
 
 /// The entry of `adapter`, at `rank` in its list.
