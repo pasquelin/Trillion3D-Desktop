@@ -183,9 +183,6 @@ impl SteppedJob for PrepareJob {
         let share = HostShare {
             kept: Arc::clone(&shelf.kept),
             topics: &shelf.topics,
-            board: &self.outcomes.board,
-            place: self.place,
-            instance: self.instance,
         };
         let mut context = PrepareContext::new(
             self.present.name,

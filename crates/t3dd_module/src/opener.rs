@@ -114,6 +114,12 @@ impl ModuleOpener {
         Arc::downgrade(&self.board)
     }
 
+    /// The board of the host, the place of the module on it, and the number of the life the
+    /// handle was given to: where that life is read.
+    pub(crate) fn life_on_board(&self) -> (&Arc<ModuleBoard>, usize, u32) {
+        (&self.board, self.place, self.life.instance)
+    }
+
     /// A handle that only asks the service of this life of the module, `Sync`, which the state
     /// of the module in the world may hold for its commands.
     pub fn service_requester(&self) -> ServiceRequester {

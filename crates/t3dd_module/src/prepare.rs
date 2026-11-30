@@ -30,7 +30,6 @@ use t3dd_tasks::TaskContext;
 use crate::codes;
 use crate::emitter::TopicEmitter;
 use crate::facts::FactOutbox;
-use crate::host::ModuleBoard;
 use crate::offer::{OfferLease, OfferPlace};
 use crate::opener::ModuleOpener;
 
@@ -81,15 +80,11 @@ pub(crate) struct OfferToTake {
 pub(crate) type KeptCell = Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>;
 
 /// What the host lends one preparation beyond its inputs: a clone of the cell of the value its
-/// module keeps for the host, the topics the sets of commands of the module declare, and where
-/// the life prepared is read — the board, the place of the module on it, the number of the
-/// life.
+/// module keeps for the host, and the topics the sets of commands of the module declare. Where
+/// the life prepared is read, the opener of the preparation holds.
 pub(crate) struct HostShare<'a> {
     pub(crate) kept: KeptCell,
     pub(crate) topics: &'a [&'static str],
-    pub(crate) board: &'a Arc<ModuleBoard>,
-    pub(crate) place: usize,
-    pub(crate) instance: u32,
 }
 
 impl PrepareInputs {
@@ -161,8 +156,8 @@ pub struct PrepareContext<'a> {
     kept: Option<Box<dyn Any + Send>>,
     /// Set by `blocked`: what the host keeps while the module waits.
     pub(crate) blocked: Option<Blocked>,
-    /// What the host lends beyond the inputs: the cell of the value kept for it, and what an
-    /// emitter needs.
+    /// What the host lends beyond the inputs: the cell of the value kept for it, and the topics
+    /// an emitter may be asked for.
     share: HostShare<'a>,
 }
 
@@ -244,7 +239,8 @@ impl<'a> PrepareContext<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(value);
-        crate::host::drop_module_value(self.share.board, self.module, former);
+        let (board, _, _) = self.opener.life_on_board();
+        crate::host::drop_module_value(board, self.module, former);
     }
 
     /// The value the module handed the host: the one given in this preparation if it gave one,
@@ -289,11 +285,12 @@ impl<'a> PrepareContext<'a> {
                 ),
             ));
         };
+        let (board, place, instance) = self.opener.life_on_board();
         Ok(TopicEmitter::new(
             Arc::clone(&self.inputs.commands),
             found,
-            Arc::clone(self.share.board),
-            (self.share.place, self.share.instance),
+            Arc::clone(board),
+            (place, instance),
         ))
     }
 
