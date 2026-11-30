@@ -113,10 +113,11 @@ impl ModuleDefinition for Lingering {
             context.opener(),
             "test-linger",
             Box::new(move |_thread| {
-                // Never its stop: the end of its channel, then the test.
-                while !(watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire)) {
-                    std::thread::yield_now();
-                }
+                // Never its stop: the end of its channel, then the test; bounded, asleep
+                // between two looks.
+                let _ = until(|| {
+                    watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire)
+                });
                 seen.ended.fetch_add(1, Ordering::Relaxed);
             }),
         )?;

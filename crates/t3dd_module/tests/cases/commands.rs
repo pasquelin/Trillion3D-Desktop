@@ -74,7 +74,7 @@ fn registry() -> Outcome<(Registry, ModuleHost)> {
 
 #[test]
 fn module_commands_enter_the_registry() -> Outcome {
-    let (registry, _host) = registry()?;
+    let (registry, host) = registry()?;
     for (name, has_plan) in [
         ("module.list", false),
         ("module.describe", false),
@@ -92,6 +92,8 @@ fn module_commands_enter_the_registry() -> Outcome {
     for topic in ["module.started", "module.stopped", "module.stop_left_over"] {
         assert!(registry.topic(topic).is_some(), "{topic} is declared");
     }
+    drop(registry);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -99,7 +101,7 @@ fn module_commands_enter_the_registry() -> Outcome {
 /// `module.describe` a module present; a module absent and a name unknown are told apart.
 #[test]
 fn module_list_and_describe_read_the_board() -> Outcome {
-    let (registry, _host) = registry()?;
+    let (registry, host) = registry()?;
     let list: ModuleList = result(&registry, "module.list", "{}")?;
     let seen: Vec<(&str, &str)> = list
         .modules
@@ -139,6 +141,8 @@ fn module_list_and_describe_read_the_board() -> Outcome {
     assert_eq!(unknown.error_code(), Some(codes::UNKNOWN));
     let changes: ChangeList = result(&registry, "module.list_changes", r#"{"after":"0"}"#)?;
     assert!(changes.changes.is_empty());
+    drop(registry);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -166,6 +170,8 @@ fn module_status_reads_the_host() -> Outcome {
         ),
         (3, 1, 2, "module.graphs_refused", "remote", false, false)
     );
+    drop(registry);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -242,6 +248,8 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
         )?;
     }
     assert_eq!(host.board().wanted_generation(), asked, "nothing asked");
+    drop(gate);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -249,7 +257,7 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
 /// through it, none is refused for its arguments.
 #[test]
 fn every_example_of_the_module_commands_passes_the_gate() -> Outcome {
-    let (registry, _host) = registry()?;
+    let (registry, host) = registry()?;
     let decls: Vec<_> = registry
         .decls()
         .filter(|decl| decl.name.starts_with("module."))
@@ -269,6 +277,8 @@ fn every_example_of_the_module_commands_passes_the_gate() -> Outcome {
             );
         }
     }
+    drop(gate);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -313,6 +323,8 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
         r#"{"name":"core_part","cascade":true}"#,
     )?;
     assert_eq!(cascade.changes, ["top_part", "core_part"]);
+    drop(gate);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -320,7 +332,7 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
 /// that take one; one byte more is refused for its arguments.
 #[test]
 fn a_module_name_is_bound_by_the_longest_name_of_the_engine() -> Outcome {
-    let (registry, _host) = registry()?;
+    let (registry, host) = registry()?;
     let mut gate = Gate::open(registry)?;
     for (bytes, refused) in [
         (t3dd_base::NAME_MAX_BYTES, false),
@@ -337,6 +349,8 @@ fn a_module_name_is_bound_by_the_longest_name_of_the_engine() -> Outcome {
             );
         }
     }
+    drop(gate);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -371,6 +385,8 @@ fn module_status_says_the_carried_authority() -> Outcome {
         ),
         ("off", 0, 0)
     );
+    drop((registry, board));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 

@@ -415,9 +415,8 @@ static NEVER: TaskKind = TaskKind {
 /// A body that returns once asked to stop.
 fn until_asked() -> Box<dyn FnOnce(&DedicatedContext) + Send> {
     Box::new(|context| {
-        while !context.should_stop() {
-            std::thread::yield_now();
-        }
+        // Bounded: a host that never asks fails the test rather than hang it.
+        let _ = until(|| context.should_stop());
     })
 }
 

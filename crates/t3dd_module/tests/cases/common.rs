@@ -45,11 +45,11 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 /// What a test gives back: a failure is said by its message.
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// The bound of a wait for something that must come. Only a hang reaches it: a slow machine
+/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches it: a slow machine
 /// does not change the result.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-/// The pause between two looks of a wait: short against any wait, long enough that a test
+/// Fixed (structure): the pause between two looks of a wait: short against any wait, long enough that a test
 /// waiting leaves its cores to the threads it waits for.
 const LOOK_PAUSE: Duration = Duration::from_micros(100);
 
@@ -97,7 +97,7 @@ pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
             return Err("the journal was never drained".into());
         }
         if t3dd_journal::drain().busy {
-            std::thread::yield_now();
+            std::thread::sleep(LOOK_PAUSE);
         } else {
             drained += 1;
         }
@@ -524,35 +524,27 @@ pub fn scheduler() -> Outcome<Scheduler> {
 
 /// The scheduler of `scheduler`, its threads started by `provider`.
 pub fn scheduler_with(provider: Box<dyn ThreadProvider>) -> Outcome<Scheduler> {
-    scheduler_of(
-        provider,
-        Count::Set(1),
-        SchedulerConfig::default().max_blocking,
-    )
+    scheduler_of(provider, Count::Set(1), None)
 }
 
 /// A scheduler without a worker of service: it refuses every job that blocks in the system,
 /// as a preparation does.
 pub fn scheduler_refusing_preparations() -> Outcome<Scheduler> {
-    scheduler_of(
-        Box::new(NativeThreads),
-        Count::Set(0),
-        SchedulerConfig::default().max_blocking,
-    )
+    scheduler_of(Box::new(NativeThreads), Count::Set(0), None)
 }
 
 /// A scheduler of `scheduler` with two workers of service, each free to block: two
 /// preparations run at once.
 pub fn scheduler_of_two_services() -> Outcome<Scheduler> {
-    scheduler_of(Box::new(NativeThreads), Count::Set(2), Count::Set(2))
+    scheduler_of(Box::new(NativeThreads), Count::Set(2), Some(Count::Set(2)))
 }
 
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
-/// once, its threads started by `provider`.
+/// once when given — the default otherwise —, its threads started by `provider`.
 fn scheduler_of(
     provider: Box<dyn ThreadProvider>,
     service_workers: Count,
-    max_blocking: Count,
+    max_blocking: Option<Count>,
 ) -> Outcome<Scheduler> {
     let description = TopologyDescription::of_levels(
         vec![LevelDescription::cores("Performance", 4)],
@@ -560,15 +552,16 @@ fn scheduler_of(
         16_384,
     );
     let topology = CpuTopology::from_description(&description)?;
+    let defaults = SchedulerConfig::default();
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers,
-        max_blocking,
+        max_blocking: max_blocking.unwrap_or(defaults.max_blocking),
         max_participants: Count::Set(4),
         stack_bytes_frame: 256 << 10,
         stack_bytes_service: 256 << 10,
         arena_initial_bytes: Some(64 << 10),
-        ..SchedulerConfig::default()
+        ..defaults
     };
     Ok(Scheduler::start_with(&config, &topology, provider)?)
 }
