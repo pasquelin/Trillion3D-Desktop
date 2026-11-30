@@ -722,6 +722,20 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
 }
 
 #[test]
+fn a_share_done_is_written_as_a_percentage_never_below_zero_nor_unread() {
+    let written = |done: f32| {
+        let mut into = Small::new();
+        progress::percent(&mut into, done);
+        into
+    };
+    assert_eq!(written(0.374).as_str(), "37 %");
+    assert_eq!(written(-0.0).as_str(), "0 %");
+    assert_eq!(written(-0.2).as_str(), "0 %");
+    assert_eq!(written(f32::NAN).as_str(), "0 %");
+    assert_eq!(written(3.0).as_str(), "100 %");
+}
+
+#[test]
 fn a_slow_move_of_a_touchpad_scrolls_by_its_fractions() {
     let look = Look::chart(1.0);
     let view = Rect::new(0, 0, 200, 100);

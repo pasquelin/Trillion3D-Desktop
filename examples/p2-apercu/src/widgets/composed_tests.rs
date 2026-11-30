@@ -1302,6 +1302,13 @@ fn a_drop_over_a_row_lands_before_into_or_after_it() {
     );
     // The rule of insertion starts at the level aimed at.
     let mut canvas = canvas(200, 200);
+    // A row with no width left draws nothing and never stops the editor.
+    DropZone::draw_landing(
+        &mut canvas,
+        &look,
+        (Rect::new(50, 0, -8, 20), 60),
+        Landing::After,
+    );
     DropZone::draw_landing(&mut canvas, &look, (row, 60), Landing::After);
     let y = row.bottom() - 1;
     assert_eq!(canvas.pixel(100, y), Some(look.accent));
