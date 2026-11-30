@@ -578,6 +578,59 @@ fn counted(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
 static HEADLESS: GpuModule = GpuModule::new(&[realization(counted)], None);
 static P_HEADLESS: PresentModule = present(&HEADLESS);
 
+/// The times `counted_off` made its backend.
+static OFF_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// A card at the floor, its making counted: the module that holds it stays off.
+fn counted_off(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    OFF_MADE.fetch_add(1, Ordering::Relaxed);
+    card_and_old_card(options)
+}
+
+static STAYS_OFF: GpuModule = GpuModule::new(&[realization(counted_off)], None);
+static P_STAYS_OFF: PresentModule = present(&STAYS_OFF);
+
+/// Fixed (structure): the service points the test of the module off serves.
+const OFF_SERVICE_POINTS: usize = 1_000;
+
+#[test]
+fn gpu_off_costs_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let threads = scheduler.thread_list().len();
+    let start = Start {
+        on: false,
+        ..Start::on(Vec::new())
+    };
+    let mut host = host_of(&P_STAYS_OFF, &start, &scheduler, &commands)?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..OFF_SERVICE_POINTS {
+            host.serve(&mut ctx, unbounded());
+        }
+    });
+    // Chosen and off: no allocation at its service points, no call to a backend, no thread,
+    // no state in the world, no capability, no fact.
+    assert_eq!(counted.count_total, 0);
+    assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
+    assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(scheduler.thread_list().len(), threads);
+    assert!(ctx.world.resource::<GpuState>().is_err());
+    let mut given = Vec::new();
+    host.capabilities(&mut given);
+    assert!(given.is_empty());
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    assert_eq!(published.len(), 0);
+    scheduler.stop();
+    Ok(())
+}
+
 #[test]
 fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let scheduler = scheduler()?;
