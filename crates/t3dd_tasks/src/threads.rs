@@ -314,12 +314,45 @@ impl ThreadRegistry {
 
     /// Takes a free place for `record`.
     pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
-        self.enlist_for(record, Opened::default())
+        let mut records = lock(&self.records);
+        self.take_free(
+            &mut records,
+            Listed {
+                record,
+                opened: Opened::default(),
+            },
+        )
     }
 
-    /// Takes a free place for `record`, with what opened it beside it.
-    fn enlist_for(&self, record: ThreadRecord, opened: Opened) -> Result<Enlisted, TaskError> {
+    /// Takes a free place for the dedicated thread `record`, with what opened it beside it,
+    /// unless `most` dedicated threads are listed already. The count and the taking happen
+    /// under the same lock: two openings at once never pass the bound together.
+    fn enlist_dedicated(
+        &self,
+        record: ThreadRecord,
+        opened: Opened,
+        most: u32,
+    ) -> Result<Enlisted, TaskError> {
         let mut records = lock(&self.records);
+        let dedicated = records
+            .iter()
+            .flatten()
+            .filter(|listed| matches!(listed.record.kind, ThreadKind::Dedicated(_)))
+            .count();
+        if dedicated >= usize::try_from(most).unwrap_or(usize::MAX) {
+            return Err(TaskError::TooManyThreads {
+                places: "the dedicated threads (`task.max_dedicated_threads`)",
+            });
+        }
+        self.take_free(&mut records, Listed { record, opened })
+    }
+
+    /// Puts `listed` in the first free place of `records`, the lock held by the caller.
+    fn take_free(
+        &self,
+        records: &mut [Option<Listed>],
+        listed: Listed,
+    ) -> Result<Enlisted, TaskError> {
         let (at, place) = records
             .iter_mut()
             .enumerate()
@@ -327,7 +360,7 @@ impl ThreadRegistry {
             .ok_or(TaskError::TooManyThreads {
                 places: "the threads of the scheduler (`task.threads.per_place`)",
             })?;
-        *place = Some(Listed { record, opened });
+        *place = Some(listed);
         Ok(Enlisted {
             at,
             generation: self
@@ -448,11 +481,6 @@ impl ThreadRegistry {
     /// `cpu.occupied_units`).
     pub(crate) fn occupying(&self) -> u32 {
         self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
-    }
-
-    /// The dedicated threads listed now.
-    pub(crate) fn dedicated(&self) -> u32 {
-        self.count_where(|record| matches!(record.kind, ThreadKind::Dedicated(_)))
     }
 }
 
@@ -619,17 +647,12 @@ pub(crate) fn spawn_dedicated_for(
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
     let (owner, index) = owned;
-    if shared.threads.dedicated() >= shared.tunables.max_dedicated() {
-        return Err(TaskError::TooManyThreads {
-            places: "the dedicated threads (`task.max_dedicated_threads`)",
-        });
-    }
     let rules = *lock(&shared.creation);
     // The setting of its own role, never that of another (amendment 26 point 10).
     let role = spec.role.index();
     let class = spec.class.unwrap_or(rules.dedicated_classes[role]);
     let stack_bytes = spec.stack_bytes.unwrap_or(rules.dedicated_stacks[role]);
-    let enlisted = shared.threads.enlist_for(
+    let enlisted = shared.threads.enlist_dedicated(
         ThreadRecord {
             name: index.map_or_else(
                 || spec.name.to_owned(),
@@ -652,6 +675,7 @@ pub(crate) fn spawn_dedicated_for(
             owner,
             index,
         },
+        shared.tunables.max_dedicated(),
     )?;
     let place = enlisted.at;
     let context = DedicatedContext {
@@ -680,6 +704,67 @@ pub(crate) fn spawn_dedicated_for(
         place: enlisted,
         name: spec.name,
     })
+}
+
+#[cfg(test)]
+mod enlist_tests {
+    use t3dd_topology::{ReadBack, ThreadClass};
+
+    use super::{
+        CoreOccupancy, DedicatedRole, Opened, PinState, ThreadKind, ThreadRecord, ThreadRegistry,
+        ThreadState,
+    };
+    use crate::participant::{Family, TaskError};
+
+    /// A record of the kind `kind`.
+    fn record(kind: ThreadKind) -> ThreadRecord {
+        ThreadRecord {
+            name: String::from("test-thread"),
+            kind,
+            requested: ThreadClass::Standard,
+            read_back: ReadBack::NotReadable,
+            state: ThreadState::Ok,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+            participant: None,
+            pinned: PinState::NotAsked,
+            slack_refused: false,
+            refusal: None,
+            fallback: None,
+        }
+    }
+
+    /// Whether `taken` is the refusal of the bound of the dedicated threads.
+    fn past_the_bound(taken: Result<super::Enlisted, TaskError>) -> bool {
+        matches!(taken, Err(TaskError::TooManyThreads { places })
+            if places.contains("task.max_dedicated_threads"))
+    }
+
+    /// The bound of the dedicated threads is read where their place is taken: one taking past
+    /// it is refused, while a free place remains; a thread that is not dedicated does not
+    /// count; a place given back counts no more.
+    #[test]
+    fn a_dedicated_place_is_refused_past_its_bound_where_it_is_taken() {
+        let registry = ThreadRegistry::new(4);
+        let dedicated = || record(ThreadKind::Dedicated(DedicatedRole::Service));
+        let worker = registry.enlist(record(ThreadKind::Worker(Family::Service)));
+        assert!(worker.is_ok(), "a worker takes a place");
+        let first = match registry.enlist_dedicated(dedicated(), Opened::default(), 1) {
+            Ok(first) => first,
+            Err(error) => panic!("the first dedicated thread is refused: {error}"),
+        };
+        assert!(
+            past_the_bound(registry.enlist_dedicated(dedicated(), Opened::default(), 1)),
+            "a second dedicated thread passed a bound of one"
+        );
+        registry.release(first.at);
+        assert!(
+            registry
+                .enlist_dedicated(dedicated(), Opened::default(), 1)
+                .is_ok(),
+            "a place given back still counts"
+        );
+    }
 }
 
 #[cfg(test)]
