@@ -201,7 +201,8 @@ const WRITTEN_WIDTH: u64 = 12;
 fn a_first_set_change_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let mut service = settings_service(&[("tuned", TunedSettings::DECL)], FactSet::new(), &[])?;
+    let mut service =
+        settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
     let mut world = world()?;
     world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
     let mut host = prepared_host(&[&P_COUNTED], true, &scheduler, &commands)?;

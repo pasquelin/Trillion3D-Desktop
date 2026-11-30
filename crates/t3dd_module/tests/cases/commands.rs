@@ -3,13 +3,10 @@
 //! and their refusals.
 
 use super::common::{
-    Log, Outcome, Witness, command_settings, host_facts, present, values, witness,
+    Log, Outcome, Witness, call, command_settings, host_facts, present, result, values, witness,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Envelope, Grants, Registry, RegistryBuilder,
-    Status,
-};
+use t3dd_command::{CallRequest, Registry, RegistryBuilder};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
 use t3dd_module::{ModuleHost, PresentModule, Switch, codes};
@@ -52,38 +49,6 @@ fn registry() -> Outcome<(Registry, ModuleHost)> {
     builder.add_set(&t3dd_module::commands::SET)?;
     builder.publish(Box::new(host.board()))?;
     Ok((builder.freeze()?, host))
-}
-
-/// Makes `request` as a person granted every class; the envelope, at once.
-fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-    let mut source = CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    );
-    let name = request.name.to_owned();
-    registry
-        .call(&mut source, request)
-        .ready()
-        .ok_or_else(|| format!("{name} answers at once").into())
-}
-
-/// The result of `name` called with `args`, read as `T`.
-fn result<T: t3dd_reflect::Reflect + Clone>(
-    registry: &Registry,
-    name: &str,
-    args: &str,
-) -> Outcome<T> {
-    let envelope = call(registry, CallRequest::json(name, args))?;
-    if envelope.status != Status::Done {
-        return Err(format!("{name}: {:?}", envelope.error).into());
-    }
-    envelope
-        .result_as::<T>()
-        .cloned()
-        .ok_or_else(|| format!("{name} answers its result").into())
 }
 
 #[test]

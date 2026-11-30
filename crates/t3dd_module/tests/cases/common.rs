@@ -14,8 +14,9 @@ use t3dd_base::{
 };
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    CallSource, Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, EventSorter, HostFacts,
-    Registry, RegistryBuilder, ShippedOutput, SourceId, TopicId,
+    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues,
+    EVENT_PAYLOAD_WORDS, Envelope, EventSorter, Grants, HostFacts, Registry, RegistryBuilder,
+    ShippedOutput, SourceId, Status, TopicId,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
@@ -27,7 +28,7 @@ use t3dd_module::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
-    CommandLineSetting, DeclIndex, EntryValue, FactSet, SettingSetDecl, SettingTarget,
+    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingTarget,
     SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, ThreadProvider};
@@ -448,6 +449,38 @@ impl Heard {
     }
 }
 
+/// Makes `request` as a person granted every class; the envelope, at once.
+pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
+    let mut source = CallSource::new(
+        1,
+        CallOrigin::Local,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Person, 0),
+        true,
+    );
+    let name = request.name.to_owned();
+    registry
+        .call(&mut source, request)
+        .ready()
+        .ok_or_else(|| format!("{name} answers at once").into())
+}
+
+/// The result of `name` called with `args`, read as `T`.
+pub fn result<T: t3dd_reflect::Reflect + Clone>(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Outcome<T> {
+    let envelope = call(registry, CallRequest::json(name, args))?;
+    if envelope.status != Status::Done {
+        return Err(format!("{name}: {:?}", envelope.error).into());
+    }
+    envelope
+        .result_as::<T>()
+        .cloned()
+        .ok_or_else(|| format!("{name} answers its result").into())
+}
+
 /// The first eight bytes of the hash of `text`, as an event carries a name or a code.
 pub fn head_of(text: &str) -> u64 {
     let hash = ContentHash::of(text.as_bytes());
@@ -503,13 +536,19 @@ pub fn serve_with(
 const SAVES_SOURCE: u32 = 7;
 
 /// The settings service of the tests: a registry of the sets `sets`, each declared by its
-/// module, of the facts `facts` and of the values `given` on the command line, frozen.
+/// module, of the keys of its keyed sets `keys`, of the facts `facts` and of the values `given`
+/// on the command line, frozen.
 pub fn settings_service(
     sets: &[(&'static str, &'static SettingSetDecl)],
+    keys: &[(&'static str, &[DeclaredKey])],
     facts: FactSet,
     given: &[CommandLineSetting],
 ) -> Outcome<SettingsService> {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    // The keys first: a keyed set is refused before its keys.
+    for &(name, declared) in keys {
+        builder.declare_keys(name, declared);
+    }
     for &(module, set) in sets {
         builder.add_set(ModuleName(module), set)?;
     }

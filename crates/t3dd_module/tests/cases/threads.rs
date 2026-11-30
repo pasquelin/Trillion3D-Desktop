@@ -1,0 +1,521 @@
+//! The threads of a module after its stop (docs/design/core.md §3.7): every thread still alive
+//! is watched; one that ends within the time its module gives it — `stop_wait` plus the margin
+//! `module.thread_stop_grace_ms` — is never counted; one that outlives it is said once; a
+//! switch-on of the module waits for the threads of its earlier lives, and fails past that
+//! time. The host never waits for a thread, and a stop allocates nothing while its room
+//! suffices.
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::time::Duration;
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::common::{
+    Heard, Outcome, TRACK, commands, head_of, prepared_host, present, result, said_host, scheduler,
+    serve_with, settings_service, until, world,
+};
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::EngineError;
+use t3dd_command::Registry;
+use t3dd_module::commands::HostStatus;
+use t3dd_module::{
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
+    ModuleStateSettings, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport,
+    ServiceContext, StartOutput, StopContext, Switch, codes,
+};
+use t3dd_reflect::Reflect;
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{
+    CommandLineSetting, EntryValue, FactSet, SettingSetDecl, SettingValue, Settings,
+};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
+
+/// The settings of the lingering modules of the tests.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "linger.settings", version = 1, default)]
+#[settings(domain = "linger", group = none)]
+pub struct LingerSettings {
+    /// How long the threads of the module may take to end after its stop.
+    #[reflect(range(1..=600000), unit = "ms")]
+    #[setting(default = 600000, machine = none, origin = "reasoning: a test; far longer than a test",
+              sources = "project, session", writer = author, takes_effect = next_boundary)]
+    pub wait_ms: u32,
+}
+
+/// What one lingering module of the tests sees and is told.
+struct Lingers {
+    /// Its preparations.
+    prepared: AtomicUsize,
+    /// Whether the threads of its lives may end, once their channel closed.
+    release: AtomicBool,
+    /// The ends of its threads.
+    ended: AtomicUsize,
+}
+
+impl Lingers {
+    const fn new() -> Self {
+        Self {
+            prepared: AtomicUsize::new(0),
+            release: AtomicBool::new(false),
+            ended: AtomicUsize::new(0),
+        }
+    }
+
+    fn prepared(&self) -> usize {
+        self.prepared.load(Ordering::Relaxed)
+    }
+
+    fn release(&self) {
+        self.release.store(true, Ordering::Release);
+    }
+}
+
+/// A module whose preparation starts a thread that never reads its stop: it ends once the
+/// channel its module holds closed — as the module drops, at its stop — and the test released
+/// it. Its time to end
+/// is `linger.wait_ms` under `stop_wait`, the margin alone otherwise.
+struct Lingering {
+    seen: &'static Lingers,
+    stop_wait: bool,
+}
+
+impl ModuleDefinition for Lingering {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        if self.stop_wait {
+            declared.settings(LingerSettings::DECL);
+            declared.stop_wait("linger.wait_ms");
+        }
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let seen = self.seen;
+        seen.prepared.fetch_add(1, Ordering::Relaxed);
+        let closed = Arc::new(AtomicBool::new(false));
+        let watched = Arc::clone(&closed);
+        context
+            .opener()
+            .spawn_dedicated(
+                DedicatedSpec {
+                    name: "test-linger",
+                    role: DedicatedRole::Service,
+                    class: None,
+                    stack_bytes: None,
+                    occupancy: CoreOccupancy::Sleeping,
+                },
+                Box::new(move |_thread| {
+                    // Never its stop: the end of its channel, then the test.
+                    while !(watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire))
+                    {
+                        std::thread::yield_now();
+                    }
+                    seen.ended.fetch_add(1, Ordering::Relaxed);
+                }),
+            )
+            .map_err(|error| {
+                EngineError::new(
+                    t3dd_base::HasErrorCode::code(&error),
+                    t3dd_base::message!("the thread of the lingering module did not start"),
+                )
+            })?;
+        Ok(Box::new(Holding { closed }))
+    }
+}
+
+/// A lingering module prepared, then running: the channel of its thread, open while it
+/// lives, closed as it drops — a flag, so that closing it allocates nothing.
+struct Holding {
+    closed: Arc<AtomicBool>,
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+impl PreparedModule for Holding {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Holding {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The margin of the tests where a thread must outlive it: the least the setting admits.
+const SHORT_GRACE_MS: u64 = 1;
+/// The margin of the tests where no thread may outlive it: the most the setting admits.
+const LONG_GRACE_MS: u64 = 600_000;
+
+/// The settings service of the lingering modules: their set and the host's, the margin given
+/// on the command line as the launch gives it.
+fn service(grace_ms: u64) -> Outcome<SettingsService> {
+    let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+        ("linger", LingerSettings::DECL),
+        ("module", ModuleStateSettings::DECL),
+    ];
+    let grace = CommandLineSetting {
+        target: Box::from("module.thread_stop_grace_ms"),
+        value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
+        argument: 0,
+    };
+    // No module of the tests is switched on by its key: the keys of `module.*` are none.
+    settings_service(&sets, &[("modules", &[])], FactSet::new(), &[grace])
+}
+
+/// Asks `name` on or off for the invocation `invocation`.
+fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
+    let switch = Switch {
+        on,
+        cascade: false,
+        dry_run: false,
+        invocation,
+    };
+    host.board().request(name, switch)?;
+    Ok(())
+}
+
+/// Serves, lent `service`, until `name` is in `state`.
+fn serve_until(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    name: &str,
+    state: ModuleState,
+) -> bool {
+    until(|| {
+        serve_with(host, ctx, service);
+        host.state_of(name) == Some(state)
+    })
+}
+
+/// The threads of stopped modules the host watches, as `module.status` says.
+fn watched(commands: &Registry) -> Outcome<u32> {
+    let status: HostStatus = result(commands, "module.status", "{}")?;
+    Ok(status.threads_watched)
+}
+
+/// The threads said to outlive their stop, from the events `module.stop_left_over` heard.
+fn outlived(heard: &mut Heard, commands: &Registry) -> u64 {
+    heard
+        .said(commands)
+        .iter()
+        .filter(|(_, words)| words[2] == head_of("thread_outlived_stop"))
+        .map(|(_, words)| words[3])
+        .sum()
+}
+
+/// Waits until `margin` has passed since `since`.
+fn past(since: Instant, margin_ms: u64) -> bool {
+    until(|| since.elapsed() > Duration::from_millis(margin_ms))
+}
+
+static CLOSED_SEEN: Lingers = Lingers::new();
+static CLOSED: Lingering = Lingering {
+    seen: &CLOSED_SEEN,
+    stop_wait: false,
+};
+static P_CLOSED: PresentModule = present("closed", &[], &CLOSED);
+
+/// A thread that ends only after its stop, once its module closed its channel, is watched
+/// while it runs and leaves the watch when it ends, never counted.
+#[test]
+fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_CLOSED], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
+    let mut service = service(LONG_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "closed",
+        ModuleState::On
+    ));
+    ask(&host, "closed", false, 2)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    assert_eq!(watched(&commands)?, 1, "the thread outlives the stop");
+    CLOSED_SEEN.release();
+    assert!(until(|| {
+        serve_with(&mut host, &mut ctx, &mut service);
+        watched(&commands).is_ok_and(|count| count == 0)
+    }));
+    assert_eq!(CLOSED_SEEN.ended.load(Ordering::Relaxed), 1);
+    assert_eq!(outlived(&mut heard, &commands), 0);
+    scheduler.stop();
+    Ok(())
+}
+
+static EXTENDED_SEEN: Lingers = Lingers::new();
+static EXTENDED: Lingering = Lingering {
+    seen: &EXTENDED_SEEN,
+    stop_wait: true,
+};
+static P_EXTENDED: PresentModule = present("linger", &[], &EXTENDED);
+
+/// The service points the tests serve once a thread is past a time, to see it said or not.
+const SERVICE_POINTS_PAST: usize = 3;
+
+/// The time a module gives its threads by `stop_wait` adds to the margin: past the margin
+/// alone, a thread of a module whose own time has not passed is still watched, not counted.
+#[test]
+fn stop_wait_extends_the_grace() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_EXTENDED], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
+    let mut service = service(SHORT_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "linger",
+        ModuleState::On
+    ));
+    ask(&host, "linger", false, 3)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    let stopped = Instant::now();
+    assert!(past(stopped, SHORT_GRACE_MS));
+    for _ in 0..SERVICE_POINTS_PAST {
+        serve_with(&mut host, &mut ctx, &mut service);
+    }
+    assert_eq!(watched(&commands)?, 1);
+    assert_eq!(outlived(&mut heard, &commands), 0);
+    EXTENDED_SEEN.release();
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+static OUTLIVING_SEEN: Lingers = Lingers::new();
+static OUTLIVING: Lingering = Lingering {
+    seen: &OUTLIVING_SEEN,
+    stop_wait: false,
+};
+static P_OUTLIVING: PresentModule = present("outliving", &[], &OUTLIVING);
+
+/// A thread still alive past the margin the launch gave is said once, with its module, and
+/// leaves the watch: the next service points say nothing more.
+#[test]
+fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_OUTLIVING], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
+    let mut service = service(SHORT_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "outliving",
+        ModuleState::On
+    ));
+    ask(&host, "outliving", false, 4)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    let stopped = Instant::now();
+    assert!(past(stopped, SHORT_GRACE_MS));
+    for _ in 0..SERVICE_POINTS_PAST {
+        serve_with(&mut host, &mut ctx, &mut service);
+    }
+    let place = u64::try_from(host.board().place_of("outliving").ok_or("outliving")?)?;
+    let said: Vec<[u64; 2]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| [words[0], words[3]])
+        .collect();
+    assert_eq!(
+        said,
+        [[place, 1]],
+        "said once, with its module and its count"
+    );
+    assert_eq!(watched(&commands)?, 0);
+    OUTLIVING_SEEN.release();
+    scheduler.stop();
+    Ok(())
+}
+
+static RESTART_SEEN: Lingers = Lingers::new();
+static RESTART: Lingering = Lingering {
+    seen: &RESTART_SEEN,
+    stop_wait: false,
+};
+static P_RESTART: PresentModule = present("restart", &[], &RESTART);
+
+/// A module switched on again while a thread of its earlier life runs is not prepared, and
+/// keeps node S3 at work; the thread ends, and the module is prepared and runs.
+#[test]
+fn a_restart_sees_the_earlier_thread_end() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_RESTART], true, &scheduler)?;
+    let mut service = service(LONG_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "restart",
+        ModuleState::On
+    ));
+    ask(&host, "restart", false, 5)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    ask(&host, "restart", true, 6)?;
+    for _ in 0..SERVICE_POINTS_PAST {
+        serve_with(&mut host, &mut ctx, &mut service);
+        assert_eq!(host.state_of("restart"), Some(ModuleState::Starting));
+        assert!(
+            host.board().pending(),
+            "the wait for a thread is served again"
+        );
+    }
+    assert_eq!(
+        RESTART_SEEN.prepared(),
+        1,
+        "prepared while its earlier thread runs"
+    );
+    RESTART_SEEN.release();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "restart",
+        ModuleState::On
+    ));
+    assert_eq!(RESTART_SEEN.prepared(), 2);
+    assert_eq!(watched(&commands)?, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+static LATE_SEEN: Lingers = Lingers::new();
+static LATE: Lingering = Lingering {
+    seen: &LATE_SEEN,
+    stop_wait: false,
+};
+static P_LATE: PresentModule = present("late_restart", &[], &LATE);
+
+/// The invocation that asks the late module on again.
+const LATE_INVOCATION: u64 = 8;
+
+/// A module switched on again while a thread of its earlier life outlives its time fails its
+/// switch-on: `module.start_failed` says the invocation and `module.earlier_thread_alive`,
+/// and the module stays off, never prepared again.
+#[test]
+fn a_restart_past_its_delay_fails() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_LATE], true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut service = service(SHORT_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "late_restart",
+        ModuleState::On
+    ));
+    ask(&host, "late_restart", false, LATE_INVOCATION - 1)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    let stopped = Instant::now();
+    assert!(past(stopped, SHORT_GRACE_MS));
+    ask(&host, "late_restart", true, LATE_INVOCATION)?;
+    let report = serve_with(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(host.state_of("late_restart"), Some(ModuleState::Off));
+    assert_eq!(LATE_SEEN.prepared(), 1);
+    let place = u64::try_from(host.board().place_of("late_restart").ok_or("late")?)?;
+    let said: Vec<[u64; 4]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| [words[0], words[1], words[2], words[3]])
+        .collect();
+    assert_eq!(
+        said,
+        [[
+            place,
+            head_of("late_restart"),
+            LATE_INVOCATION,
+            head_of(codes::EARLIER_THREAD_ALIVE.as_str())
+        ]]
+    );
+    LATE_SEEN.release();
+    scheduler.stop();
+    Ok(())
+}
+
+static QUIET_SEEN: Lingers = Lingers::new();
+static QUIET: Lingering = Lingering {
+    seen: &QUIET_SEEN,
+    stop_wait: false,
+};
+static P_QUIET: PresentModule = present("quiet_stop", &[], &QUIET);
+
+/// A stop at node S3 whose thread outlives it allocates nothing: the watch of the thread goes
+/// in the room the host reserved.
+#[test]
+fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_QUIET], true, &scheduler, &commands)?;
+    let mut service = service(LONG_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "quiet_stop",
+        ModuleState::On
+    ));
+    ask(&host, "quiet_stop", false, 9)?;
+    let mut report = ServeReport::default();
+    let counted = allocation_counter::measure(|| {
+        report = serve_with(&mut host, &mut ctx, &mut service);
+    });
+    assert_eq!(report.stopped, 1, "{report:?}");
+    assert_eq!(
+        QUIET_SEEN.ended.load(Ordering::Relaxed),
+        0,
+        "the thread outlives the stop"
+    );
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    QUIET_SEEN.release();
+    scheduler.stop();
+    Ok(())
+}
