@@ -34,14 +34,31 @@ pub(crate) struct Tip<'a> {
     pub(crate) explains: &'a str,
 }
 
+/// Whether the system shows the bubbles of help itself (macOS, Windows): there the host gives it
+/// the words and the rectangle of each control (their `tip`), and the tooltip of the window opens
+/// nothing; elsewhere it is ours.
+pub(crate) const SYSTEM_TIPS: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
 /// The state of the tooltip of the window, kept by the caller.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tooltip {
     /// The control under the pointer that has a tooltip, by an identity of the caller, and since
     /// when.
     over: Option<(u64, u64)>,
     /// Whether it is shown.
     shown: bool,
+    /// Whether it is ours to show: not where the system shows its own.
+    pub(crate) drawn: bool,
+}
+
+impl Default for Tooltip {
+    fn default() -> Self {
+        Self {
+            over: None,
+            shown: false,
+            drawn: !SYSTEM_TIPS,
+        }
+    }
 }
 
 impl Tooltip {
@@ -79,13 +96,15 @@ impl Tooltip {
 
     /// When it opens, on the clock of the caller, if it waits to open: the caller wakes then.
     pub(crate) fn due(&self, look: &Look) -> Option<u64> {
-        let (_, since) = self.over.filter(|_| !self.shown)?;
+        let (_, since) = self.over.filter(|_| self.drawn && !self.shown)?;
         since.checked_add(look.tooltip_delay)
     }
 
-    /// Whether it is shown, and over which control.
+    /// Whether it is shown, and over which control: never where the system shows its own.
     pub(crate) fn shown(&self) -> Option<u64> {
-        self.over.filter(|_| self.shown).map(|(target, _)| target)
+        self.over
+            .filter(|_| self.drawn && self.shown)
+            .map(|(target, _)| target)
     }
 
     /// The size of the tooltip saying `tip`, and the width its lines wrap at.
@@ -137,25 +156,6 @@ impl Tooltip {
             pointer_through: true,
             closes: Closes::ALL,
         })
-    }
-
-    /// Draws the tooltip saying `tip` at `placement` of the control at `anchor`, within `bounds`
-    /// (the window), when it is shown.
-    pub(crate) fn draw(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        (anchor, placement): (Rect, Placement),
-        tip: &Tip<'_>,
-        bounds: Rect,
-    ) {
-        let Some(surface) = self.surface((text, look), (anchor, placement), tip) else {
-            return;
-        };
-        let rect = surface.place(bounds);
-        paint::floating(canvas, look, rect, look.radius_middle);
-        Self::draw_words(canvas, (text, look), tip, rect);
     }
 
     /// Draws the tooltip saying `tip` at (0, 0) of the canvas of its surface, `size` large, when

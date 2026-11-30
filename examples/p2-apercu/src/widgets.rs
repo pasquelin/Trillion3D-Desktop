@@ -12,9 +12,8 @@
 //!    a picker, a tooltip) is never drawn in its window: `surface()` describes it, the host opens
 //!    a window of the system without a frame placed by `Surface::place`, gives it its events in its
 //!    own pixels (`event_surface`) and has it drawn from (0, 0) (`draw_surface`); the window that
-//!    opened it gives its own events to `event_field` (`event_button`, `event_bar`). The forms that
-//!    draw what floats in the window (`event` with `bounds`, `draw_menu`, `draw_picker`,
-//!    `draw_list`, `Tooltip::draw`) are to retire once nothing calls them.
+//!    opened it gives its own events to `event_field` (`event_button`, `event_bar`, `event_form`).
+//!    Nothing is ever drawn floating in the window that opens it.
 //! 4. Take the look from `Look::chart(scale)` (the colors and measures of the chart at a density).
 //! 5. Keys and text go to the control that has the focus; the pointer goes to all.
 //!
@@ -36,22 +35,22 @@
 //! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
 //! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
-//! | `Menu` | the list of a menu, a submenu (`Level`) | `open(point)`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
+//! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker: `surface`, `event_surface`, `draw_surface` |
-//! | `AssetField` | a file of the project | `event` → `AssetIntent`; `draw`, then `draw_list` |
+//! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
 //! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
 //! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface` |
 //! | `Combo` | a field that proposes: free entry, search with suggestions | `event_field` → `ComboIntent`; its list: `surface`, `event_surface`, `draw_surface` |
-//! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event` → `ModelIntent`; `draw_list` last |
+//! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `MenuButton` | a button that opens a menu | `event_button` → `Opened`, `Chosen`; its menu: `surface`, `event_surface`, `draw_surface` |
-//! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window` |
+//! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window`; `buttons` where they are |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
-//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event` → `FormIntent`; `value`; `draw_floating` last |
+//! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw`; its list or picker: `surface`, `event_surface`, `draw_surface` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
@@ -65,7 +64,6 @@
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`, `due`; `surface`, `draw_surface` |
 //! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
-//! | `FloatingWindow` | a window drawn over the editor: to retire | `event` → `WindowIntent` |
 //! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
 //! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
@@ -169,13 +167,11 @@ pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabS
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
-pub(crate) use tooltip::{Placement, Tip, Tooltip};
+pub(crate) use tooltip::{Placement, SYSTEM_TIPS, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use waiting::Waiting;
-pub(crate) use window::{
-    FloatingWindow, Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowIntent, WindowPart,
-};
+pub(crate) use window::{Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -397,8 +393,6 @@ pub(crate) struct Look {
     pub(crate) accent_hover: Pixel,
     /// A selection of text, a chosen row.
     pub(crate) accent_soft: Pixel,
-    /// The shadow of what floats (a menu, a tooltip), its alpha its opacity.
-    pub(crate) shadow: Pixel,
     /// The opacity of a control that cannot be played, out of 255.
     pub(crate) disabled_opacity: u8,
     /// The height of a control.
@@ -470,8 +464,6 @@ pub(crate) struct Look {
     pub(crate) tooltip_padding: (i64, i64),
     /// The widest a tooltip grows, in widths of a digit of its text (42 characters).
     pub(crate) tooltip_chars: i64,
-    /// The blur and the drop of the shadow of what floats.
-    pub(crate) float_shadow: (i64, i64),
     /// The style of the text of a field.
     pub(crate) field_style: Style,
     /// The style of the value of a number.
@@ -537,18 +529,12 @@ pub(crate) struct Look {
     pub(crate) setting_share: i64,
     /// The diameter of the mark of a value changed from its default.
     pub(crate) modified_mark: i64,
-    /// The shadow of a window that floats: its color, blur and drop.
-    pub(crate) window_shadow: (Pixel, i64, i64),
-    /// The smallest a floating window gets.
-    pub(crate) window_min: (i64, i64),
     /// The space at each end of a chip.
     pub(crate) chip_padding: i64,
     /// The space across and down inside a tag, and inside a key of a shortcut.
     pub(crate) tag_padding: (i64, i64),
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
-    /// The veil over the editor under a dialog.
-    pub(crate) veil: Pixel,
     /// The widest the legend of a page runs before it wraps.
     pub(crate) legend_width: i64,
     /// The width of a dialog, and the space inside it.
@@ -576,14 +562,8 @@ pub(crate) struct Look {
     pub(crate) category_width: i64,
 }
 
-/// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
-const FLOAT_SHADOW: Pixel = [0, 0, 0, 140];
 /// Default (setting): the danger under the pointer, a little lighter.
 const DANGER_HOVER: Pixel = crate::canvas::rgb(0xff, 0x8a, 0x78);
-/// Default (setting): the veil under a dialog, black at 40 %.
-const VEIL: Pixel = [0, 0, 0, 102];
-/// Default (setting): the shadow of a window that floats, black at 25 %, wide and low.
-const WINDOW_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
 const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the accent under the pointer, as the chart gives it.
@@ -608,7 +588,6 @@ impl Look {
             accent_content: theme::ACCENT_CONTENT,
             accent_hover: ACCENT_HOVER,
             accent_soft: theme::ACCENT_SOFT,
-            shadow: FLOAT_SHADOW,
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),
             control_inline: px(theme::CONTROL_INLINE),
@@ -644,7 +623,6 @@ impl Look {
             tooltip_offset: px(8.0),
             tooltip_padding: (px(8.0), px(4.0)),
             tooltip_chars: 42,
-            float_shadow: (px(24.0), px(8.0)),
             field_style: Style::Row,
             value_style: Style::Value,
             button_style: Style::Button,
@@ -677,12 +655,9 @@ impl Look {
             setting_padding: px(12.0),
             setting_share: 400,
             modified_mark: px(6.0),
-            window_shadow: (WINDOW_SHADOW, px(50.0), px(25.0)),
-            window_min: (px(320.0), px(200.0)),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),
             danger_hover: DANGER_HOVER,
-            veil: VEIL,
             legend_width: px(512.0),
             dialog_width: px(420.0),
             dialog_padding: px(16.0),

@@ -3,13 +3,13 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, canvas, center, click, drag, text};
+use super::test_kit::{NONE, canvas, center, click, drag, drawn_tooltip, text};
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
     ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
     Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
-    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS, Select,
-    SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS,
+    SYSTEM_TIPS, Select, SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -111,23 +111,23 @@ fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened
 #[test]
 fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     let (text, look) = (text(1.0), Look::chart(1.0));
-    // A window too low for the list under or over its field: drawn in it, the list covers the
-    // field.
-    let bounds = Rect::new(0, 0, 300, look.control + 2 * look.menu_padding);
     let field = Rect::new(10, 0, 200, look.control);
     let options = (&OPTIONS[..], 1);
     let mut select = Select::default();
     let [down, up] = click(center(field));
-    assert_eq!(
-        select.event(down, field, (&text, &look), options, bounds),
-        Intent::Opened
-    );
-    let Some(list) = select.menu_rect(&text, &look, options, bounds) else {
+    assert_eq!(select.event_field(down, field, options), Intent::Opened);
+    assert_eq!(select.event_field(up, field, options), Intent::None);
+    assert!(select.is_open());
+    // A release over its first line, with no press nor move on the list before, chooses nothing.
+    let Some(size) = select
+        .surface((&text, &look), options)
+        .map(|surface| surface.size)
+    else {
         panic!("open");
     };
-    assert!(list.contains(center(field)), "the list covers its field");
+    let first = (20.0, (look.menu_padding + look.control / 2) as f32);
     assert_eq!(
-        select.event(up, field, (&text, &look), options, bounds),
+        select.event_surface(Event::Up(first, NONE), &look, options, size),
         Intent::None
     );
     assert!(select.is_open());
@@ -268,10 +268,28 @@ const TIP: Tip<'static> = Tip {
 };
 
 #[test]
+fn where_the_system_shows_the_bubbles_of_help_ours_opens_nothing_nor_wakes_the_host() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let mut tip = Tooltip::default();
+    tip.hover(Some(7), 1000);
+    tip.event(Event::Tick(1000 + look.tooltip_delay), &look);
+    let at = (Rect::new(300, 380, 24, 20), Placement::Bottom);
+    let opened = tip.surface((&text, &look), at, &TIP).is_some();
+    assert_eq!(opened, !SYSTEM_TIPS, "ours only where the system has none");
+    let mut systems = drawn_tooltip();
+    systems.drawn = false;
+    systems.hover(Some(7), 1000);
+    assert_eq!(systems.due(&look), None, "no wake for a bubble never shown");
+    systems.event(Event::Tick(1000 + look.tooltip_delay), &look);
+    assert_eq!(systems.shown(), None);
+    assert!(systems.surface((&text, &look), at, &TIP).is_none());
+}
+
+#[test]
 fn a_tooltip_opens_in_a_surface_the_pointer_goes_through_past_the_edge_of_its_window() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let control = Rect::new(300, 380, 24, 20);
-    let mut tip = Tooltip::default();
+    let mut tip = drawn_tooltip();
     tip.hover(Some(7), 1000);
     let at = (control, Placement::Bottom);
     assert!(tip.surface((&text, &look), at, &TIP).is_none(), "not yet");
@@ -301,7 +319,7 @@ fn a_tooltip_opens_in_a_surface_the_pointer_goes_through_past_the_edge_of_its_wi
 fn a_tooltip_closed_stays_closed_over_the_same_control_and_says_when_it_opens() {
     let look = Look::chart(1.0);
     let delay = look.tooltip_delay;
-    let mut tip = Tooltip::default();
+    let mut tip = drawn_tooltip();
     tip.hover(Some(7), 1000);
     assert_eq!(tip.due(&look), Some(1000 + delay));
     tip.event(Event::Tick(1000 + delay), &look);

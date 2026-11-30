@@ -1,12 +1,12 @@
-//! A dialog over the editor: a veil over everything, a floating window centred across and a third
-//! down, with its title, its message wrapped, a field for a prompt, its buttons at the bottom right
-//! (the default one filled, in danger for an action that destroys). Enter plays the default,
-//! Escape cancels.
+//! A dialog, the content of a window of the system of its own: the editor's head with its title,
+//! its message wrapped, a field for a prompt, its buttons at the bottom right (the default one
+//! filled, in danger for an action that destroys). Enter plays the default, never what loses
+//! work; Escape, and the window closed by the system, cancel.
 
 use super::empty::{Align, draw_lines, lines_height};
 use super::{
-    Button, ButtonKind, ButtonState, Event, FieldKind, FloatingWindow, Intent, Key, Look, Rect,
-    TextField, WindowButton, WindowHead, WindowIntent, paint,
+    Button, ButtonKind, ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField,
+    WindowButton, WindowHead,
 };
 use crate::canvas::Canvas;
 use crate::text::{Style, Text};
@@ -54,8 +54,6 @@ pub(crate) struct DialogWords<'a> {
 pub(crate) struct Dialog {
     /// What it asks.
     kind: DialogKind,
-    /// Its window.
-    window: FloatingWindow,
     /// Its buttons: the default, the one that cancels.
     buttons: [ButtonState; 2],
     /// The head of its window of the system.
@@ -65,36 +63,6 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
-    /// A dialog of `kind` with `words`, in the middle of `bounds`, its field holding `capacity`
-    /// bytes. Off the images.
-    pub(crate) fn new(
-        kind: DialogKind,
-        (text, look): (&Text, &Look),
-        bounds: Rect,
-        (words, capacity): (&DialogWords<'_>, usize),
-    ) -> Self {
-        let width = look.dialog_width.min(bounds.w);
-        let height = Self::height(kind, (text, look), words, width);
-        let rect = Rect::new(
-            bounds.x + (bounds.w - width) / 2,
-            bounds.y + (bounds.h - height) / 3,
-            width,
-            height,
-        );
-        let mut field = TextField::new(FieldKind::Text, "", capacity);
-        if kind == DialogKind::Prompt {
-            let inner = Self::field_rect(look, rect);
-            field.start(inner, look, text, inner.x as f32);
-        }
-        Self {
-            kind,
-            window: FloatingWindow::new(rect),
-            head: WindowHead::DIALOG,
-            buttons: [ButtonState::default(); 2],
-            field,
-        }
-    }
-
     /// The text typed in a prompt.
     pub(crate) fn typed(&self) -> &str {
         self.field.text()
@@ -111,9 +79,22 @@ impl Dialog {
         )
     }
 
+    /// Where its buttons are in its window `size` large: the default, and the one that cancels
+    /// (none for an alert, which has only the default). What a caller presses for it, without
+    /// measuring them again.
+    pub(crate) fn buttons(
+        &self,
+        (text, look): (&Text, &Look),
+        words: &DialogWords<'_>,
+        size: (i64, i64),
+    ) -> (Rect, Option<Rect>) {
+        let rect = Rect::new(0, 0, size.0, size.1);
+        let [confirm, cancel] = Self::button_rects((text, look), rect, words);
+        (confirm, (self.kind != DialogKind::Alert).then_some(cancel))
+    }
+
     /// Its buttons, the default at the end, in the dialog at `rect`.
     fn button_rects(
-        &self,
         (text, look): (&Text, &Look),
         rect: Rect,
         words: &DialogWords<'_>,
@@ -172,12 +153,17 @@ impl Dialog {
         (words, capacity): (&DialogWords<'_>, usize),
     ) -> Self {
         let (width, height) = Self::size(kind, (text, look), words);
-        Self::new(
+        let mut field = TextField::new(FieldKind::Text, "", capacity);
+        if kind == DialogKind::Prompt {
+            let inner = Self::field_rect(look, Rect::new(0, 0, width, height));
+            field.start(inner, look, text, inner.x as f32);
+        }
+        Self {
             kind,
-            (text, look),
-            Rect::new(0, 0, width, height),
-            (words, capacity),
-        )
+            head: WindowHead::DIALOG,
+            buttons: [ButtonState::default(); 2],
+            field,
+        }
     }
 
     /// What Enter plays: the default, never the button that loses work (a confirmation that
@@ -220,27 +206,6 @@ impl Dialog {
         self.draw_content(canvas, (text, look), words, Rect::new(0, 0, size.0, size.1));
     }
 
-    /// Takes `event` within `bounds`; every event goes to it while it is open.
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        bounds: Rect,
-        words: &DialogWords<'_>,
-    ) -> DialogIntent {
-        // Drawn in the window, Enter confirms whatever the question: the form to retire.
-        if matches!(event, Event::Key(Key::Enter, _)) {
-            return DialogIntent::Confirmed;
-        }
-        if matches!(event, Event::Key(Key::Escape, _)) {
-            return DialogIntent::Cancelled;
-        }
-        if self.window.event(event, look, bounds) == WindowIntent::Close {
-            return DialogIntent::Cancelled;
-        }
-        self.play(event, (text, look), words, self.window.rect())
-    }
-
     /// Takes `event` for the dialog at `rect`, its head the top of it.
     fn play(
         &mut self,
@@ -254,7 +219,7 @@ impl Dialog {
             Event::Key(Key::Enter, _) => return self.on_enter(),
             _ => {}
         }
-        let [confirm, cancel] = self.button_rects((text, look), rect, words);
+        let [confirm, cancel] = Self::button_rects((text, look), rect, words);
         if event.is_pointer() {
             if self.buttons[0].event(event, confirm) == Intent::Pressed {
                 return DialogIntent::Confirmed;
@@ -283,20 +248,6 @@ impl Dialog {
         DialogIntent::None
     }
 
-    /// Draws the veil over `bounds` and the dialog with `words`.
-    pub(crate) fn draw(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        bounds: Rect,
-        words: &DialogWords<'_>,
-    ) {
-        paint::veil(canvas, bounds, look.veil, look.veil[3]);
-        self.window.draw(canvas, text, look, words.title);
-        let rect = self.window.rect();
-        self.draw_content(canvas, (text, look), words, rect);
-    }
-
     /// Draws what the dialog at `rect` holds under its head: its message, its field, its buttons.
     fn draw_content(
         &mut self,
@@ -306,7 +257,7 @@ impl Dialog {
         rect: Rect,
     ) {
         let inner = rect.w - 2 * look.dialog_padding;
-        let y = rect.y + look.title_bar;
+        let y = rect.y + WindowHead::height(look);
         let at = ((rect.x + look.dialog_padding, y), inner);
         draw_lines(
             canvas,
@@ -319,7 +270,7 @@ impl Dialog {
             self.field
                 .draw(canvas, text, look, Self::field_rect(look, rect), "");
         }
-        let [confirm, cancel] = self.button_rects((text, look), rect, words);
+        let [confirm, cancel] = Self::button_rects((text, look), rect, words);
         let kind = match self.kind {
             DialogKind::Confirm { danger: true } => ButtonKind::Danger,
             _ => ButtonKind::Primary,

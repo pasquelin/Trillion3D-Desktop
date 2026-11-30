@@ -29,24 +29,6 @@ impl MenuButton {
         Button::width(text, look, label) + look.glyph_small + look.gap / 2
     }
 
-    /// Takes `event` for the button at `rect` and its menu of `lines` within `bounds`; gives
-    /// [`Intent::Opened`], [`Intent::Chosen`], [`Intent::ChosenIn`] or [`Intent::Closed`].
-    pub(crate) fn event<L: Lines + ?Sized>(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        lines: &L,
-        bounds: Rect,
-    ) -> Intent {
-        if self.menu.is_open() {
-            return self
-                .menu
-                .event_under(event, (text, look), rect, lines, bounds);
-        }
-        self.open(event, rect)
-    }
-
     /// Its button: what a bar of tools plays when the button acts instead of opening.
     pub(super) fn button_mut(&mut self) -> &mut ButtonState {
         &mut self.button
@@ -83,7 +65,8 @@ impl MenuButton {
 
     /// Takes `event` of the window the button at `rect` is in, its menu of `lines` in a surface
     /// of its own: closed, a click opens it; open, the keys go to the menu, and a press, the wheel
-    /// or the loss of the focus there close it.
+    /// or the loss of the focus there close it. Gives [`Intent::Opened`], [`Intent::Chosen`],
+    /// [`Intent::ChosenIn`] or [`Intent::Closed`].
     pub(crate) fn event_button<L: Lines + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -196,17 +179,5 @@ impl MenuButton {
             &self.button,
             (active, false, None),
         );
-    }
-
-    /// Draws its open menu of `lines` within `bounds`, after everything else.
-    pub(crate) fn draw_menu<L: Lines + ?Sized>(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        lines: &L,
-        bounds: Rect,
-    ) {
-        self.menu.draw(canvas, text, look, lines, bounds);
     }
 }

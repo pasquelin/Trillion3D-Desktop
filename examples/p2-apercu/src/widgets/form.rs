@@ -224,31 +224,6 @@ impl Form {
         (slider, number)
     }
 
-    /// Takes `event` for the form at `rect` scrolled by `offset` of `fields`, what floats within
-    /// `bounds`.
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        (rect, offset): (Rect, i64),
-        fields: &[FormField<'_>],
-        bounds: Rect,
-    ) -> FormIntent {
-        self.take(event, (text, look), (rect, offset), fields, Some(bounds))
-    }
-
-    /// Takes `event` of the window the form at `rect` (scrolled by `offset`) of `fields` is in,
-    /// what floats in a surface of its own.
-    pub(crate) fn event_form(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        (rect, offset): (Rect, i64),
-        fields: &[FormField<'_>],
-    ) -> FormIntent {
-        self.take(event, (text, look), (rect, offset), fields, None)
-    }
-
     /// What the list or the picker of the field with the focus opens over the content, if one is
     /// open: its anchor the control of its line in the form at `rect` scrolled by `offset`.
     pub(crate) fn surface(
@@ -326,15 +301,14 @@ impl Form {
         }
     }
 
-    /// Takes `event` for the form, what floats drawn in its window within `bounds`, or in a
-    /// surface of its own when `None`.
-    fn take(
+    /// Takes `event` of the window the form at `rect` (scrolled by `offset`) of `fields` is in,
+    /// what floats in a surface of its own.
+    pub(crate) fn event_form(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         (rect, offset): (Rect, i64),
         fields: &[FormField<'_>],
-        bounds: Option<Rect>,
     ) -> FormIntent {
         let rows = self.rows(look, (rect, offset), fields);
         // What the field left ends with (a text or a number typed is validated): given when the
@@ -347,17 +321,11 @@ impl Form {
             if self.focus != Some(index)
                 && let Some(left) = self.focus
             {
-                left_with = self.play(
-                    left,
-                    Event::FocusLost,
-                    (text, look),
-                    (&rows, fields),
-                    bounds,
-                );
+                left_with = self.play(left, Event::FocusLost, (text, look), (&rows, fields));
             }
             self.focus = Some(index);
         }
-        let meant = self.take_focused(event, (text, look), (&rows, fields), bounds);
+        let meant = self.take_focused(event, (text, look), (&rows, fields));
         if meant == FormIntent::None {
             left_with
         } else {
@@ -366,30 +334,29 @@ impl Form {
     }
 
     /// Takes `event` once the focus is where it goes: the keys to the field with the focus, the
-    /// pointer to what floats first, then to the lines in view.
+    /// pointer to the field whose list or picker is open first (a press away closes it), then to
+    /// the lines in view.
     fn take_focused(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         (rows, fields): (&Rows, &[FormField<'_>]),
-        bounds: Option<Rect>,
     ) -> FormIntent {
         let rows = *rows;
         if !event.is_pointer() {
             return match self.focus {
-                Some(index) => self.play(index, event, (text, look), (&rows, fields), bounds),
+                Some(index) => self.play(index, event, (text, look), (&rows, fields)),
                 None => FormIntent::None,
             };
         }
-        // A list or a picker open floats over the lines under it: it takes the pointer first.
         if let Some(index) = self.focus
             && self.floats(index)
         {
-            return self.play(index, event, (text, look), (&rows, fields), bounds);
+            return self.play(index, event, (text, look), (&rows, fields));
         }
         let mut found = FormIntent::None;
         for index in rows.seen() {
-            let intent = self.play(index, event, (text, look), (&rows, fields), bounds);
+            let intent = self.play(index, event, (text, look), (&rows, fields));
             if intent != FormIntent::None {
                 found = intent;
             }
@@ -413,7 +380,6 @@ impl Form {
         event: Event<'_>,
         (text, look): (&Text, &Look),
         (rows, fields): (&Rows, &[FormField<'_>]),
-        bounds: Option<Rect>,
     ) -> FormIntent {
         let Some(field) = fields.get(index) else {
             return FormIntent::None;
@@ -465,12 +431,7 @@ impl Form {
                 other => other,
             },
             (Control::Choice(select, chosen), FormKind::Choice(options)) => {
-                let choices = (options, *chosen);
-                let intent = match bounds {
-                    Some(bounds) => select.event(event, rect, (text, look), choices, bounds),
-                    None => select.event_field(event, rect, choices),
-                };
-                match intent {
+                match select.event_field(event, rect, (options, *chosen)) {
                     Intent::Chosen(value) => {
                         *chosen = value;
                         Intent::Committed(0.0)
@@ -478,10 +439,7 @@ impl Form {
                     other => other,
                 }
             }
-            (Control::Color(color), _) => match match bounds {
-                Some(bounds) => color.event(event, rect, look, text, bounds),
-                None => color.event_field(event, rect, look, text),
-            } {
+            (Control::Color(color), _) => match color.event_field(event, rect, look, text) {
                 ColorIntent::Changed(_) => Intent::Changed(0.0),
                 ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
                 ColorIntent::Committed(_) => Intent::Committed(0.0),
@@ -551,34 +509,5 @@ impl Form {
             }
         }
         canvas.restore(before);
-    }
-
-    /// Draws what floats of the field that has the focus (its list, its picker), after
-    /// everything else, within `bounds`.
-    pub(crate) fn draw_floating(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        (rect, offset): (Rect, i64),
-        fields: &[FormField<'_>],
-        bounds: Rect,
-    ) {
-        let Some(index) = self.focus else {
-            return;
-        };
-        let rows = self.rows(look, (rect, offset), fields);
-        let line = Self::line(look, &rows, index);
-        match (
-            self.controls.get_mut(index),
-            fields.get(index).map(|field| field.kind),
-        ) {
-            (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) => {
-                select.draw_menu(canvas, text, look, (options, *chosen), bounds);
-            }
-            (Some(Control::Color(color)), _) => {
-                color.draw_picker(canvas, text, look, line.control, bounds)
-            }
-            _ => {}
-        }
     }
 }
