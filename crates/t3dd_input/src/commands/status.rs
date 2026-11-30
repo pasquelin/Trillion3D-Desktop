@@ -129,7 +129,7 @@ pub(crate) struct DeviceEntry {
     /// Its name, as its system gives it.
     #[reflect(untrusted)]
     pub name: String,
-    /// The path it is read by: `window_events`, `raw_input`, `gilrs`, `xinput`,
+    /// The path it is read by: `window_events`, `raw_input`, `gilrs`, `xinput`, `game_input`,
     /// `game_controller`, `injection`, or the name the kit of a console gives its path.
     #[reflect(trusted)]
     pub path: String,
@@ -230,6 +230,7 @@ fn path_name(path: InputPath) -> Option<&'static str> {
         InputPath::RawInput => Some("raw_input"),
         InputPath::Gilrs => Some("gilrs"),
         InputPath::XInput => Some("xinput"),
+        InputPath::GameInput => Some("game_input"),
         InputPath::GameController => Some("game_controller"),
         InputPath::Injection => Some("injection"),
         InputPath::Platform => None,
@@ -372,5 +373,29 @@ impl InputState {
                 .collect(),
             newest_at_ns: board.newest_at(slot).0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_name;
+    use crate::devices::InputPath;
+
+    #[test]
+    fn every_path_of_the_engine_has_its_name() {
+        let named = [
+            (InputPath::WindowEvents, "window_events"),
+            (InputPath::RawInput, "raw_input"),
+            (InputPath::Gilrs, "gilrs"),
+            (InputPath::XInput, "xinput"),
+            (InputPath::GameInput, "game_input"),
+            (InputPath::GameController, "game_controller"),
+            (InputPath::Injection, "injection"),
+        ];
+        for (path, name) in named {
+            assert_eq!(path_name(path), Some(name));
+        }
+        // The kit of a console names its own path.
+        assert_eq!(path_name(InputPath::Platform), None);
     }
 }

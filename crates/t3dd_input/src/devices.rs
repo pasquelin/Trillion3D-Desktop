@@ -107,12 +107,14 @@ pub enum InputPath {
     Gilrs = 2,
     /// XInput, read by the thread of the raw input.
     XInput = 3,
+    /// GameInput, the gamepads of Windows, read by the thread of the raw input.
+    GameInput = 4,
     /// GameController, through its handlers on the main queue.
-    GameController = 4,
+    GameController = 5,
     /// The injection by command.
-    Injection = 5,
+    Injection = 6,
     /// The kit of a console: the name of its path is the one its producer's maker gives.
-    Platform = 6,
+    Platform = 7,
 }
 
 impl InputPath {
@@ -123,9 +125,10 @@ impl InputPath {
             1 => Some(Self::RawInput),
             2 => Some(Self::Gilrs),
             3 => Some(Self::XInput),
-            4 => Some(Self::GameController),
-            5 => Some(Self::Injection),
-            6 => Some(Self::Platform),
+            4 => Some(Self::GameInput),
+            5 => Some(Self::GameController),
+            6 => Some(Self::Injection),
+            7 => Some(Self::Platform),
             _ => None,
         }
     }
@@ -536,6 +539,33 @@ mod tests {
         assert!(!table.holds_compact(first.compact()));
         assert!(table.holds_compact(second.compact()));
         assert_eq!(table.mark_detached(first), Err(DeviceRefusal::Stale));
+        Ok(())
+    }
+
+    #[test]
+    fn every_path_keeps_its_number_in_a_description() -> Outcome {
+        // The order of the design (§4): the number of a path is its place in it.
+        let paths = [
+            InputPath::WindowEvents,
+            InputPath::RawInput,
+            InputPath::Gilrs,
+            InputPath::XInput,
+            InputPath::GameInput,
+            InputPath::GameController,
+            InputPath::Injection,
+            InputPath::Platform,
+        ];
+        for (number, path) in (0_u8..).zip(paths) {
+            assert_eq!(path as u8, number);
+            assert_eq!(InputPath::from_number(number), Some(path));
+            let description = DeviceDescription { path, ..pad()? };
+            assert_eq!(
+                DeviceDescription::from_word(description.to_word()),
+                Some(description)
+            );
+        }
+        let past = u8::try_from(paths.len())?;
+        assert_eq!(InputPath::from_number(past), None);
         Ok(())
     }
 
