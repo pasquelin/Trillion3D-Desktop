@@ -198,7 +198,12 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     serve(&mut host, &mut ctx);
     assert!(until(|| NEXT_GATE.prepared() == 1));
     NEXT_GATE.open();
-    assert!(serve_until(&mut host, &mut ctx, "next_service", ModuleState::On));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "next_service",
+        ModuleState::On
+    ));
     scheduler.stop();
     Ok(())
 }
@@ -449,7 +454,12 @@ fn an_undone_request_ends_its_waits() -> Outcome {
         world: &mut world,
     };
     ask(&host, "undone_on", true, 71)?;
-    assert!(serve_until(&mut host, &mut ctx, "undone_on", ModuleState::On));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "undone_on",
+        ModuleState::On
+    ));
     let mut heard = Heard::of(&commands, &["module.started", "module.stopped"])?;
     ask(&host, "undone_on", false, 72)?;
     ask(&host, "undone_on", true, 73)?;

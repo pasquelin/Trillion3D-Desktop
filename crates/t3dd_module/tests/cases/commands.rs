@@ -353,7 +353,12 @@ fn module_describe_says_the_last_cause() -> Outcome {
     serve(&mut host, &mut ctx);
     assert_eq!(cause(&commands)?, "host_start");
     ask(&host, "caused_part", false, 81)?;
-    assert!(serve_until(&mut host, &mut ctx, "caused_part", ModuleState::Off));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "caused_part",
+        ModuleState::Off
+    ));
     assert_eq!(cause(&commands)?, "command");
     scheduler.stop();
     Ok(())

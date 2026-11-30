@@ -438,7 +438,12 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
         invocation: 3,
     };
     host.board().request("dies_ring", off)?;
-    assert!(serve_until(&mut host, &mut ctx, "dies_ring", ModuleState::Off));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "dies_ring",
+        ModuleState::Off
+    ));
     assert_eq!(host.board().state_of("dies_window"), Some(ModuleState::Off));
     // The job of a preparation that took the offer may still hold its place a moment, until
     // its worker drops it: the value drops then.
