@@ -373,6 +373,9 @@ struct Smooth {
     capitals: String,
     /// The coverage of a text lighter than what is under it, by its coverage as rasterized.
     light: [u8; COVERAGE_LEVELS],
+    /// The bytes of the texts laid out so far.
+    #[cfg(test)]
+    shaped: usize,
 }
 
 /// The text: its fonts, the density and the scale it draws at, and its glyphs.
@@ -434,6 +437,8 @@ impl Text {
                 chars: Chars::new(CACHE_DIRECT),
                 capitals: String::new(),
                 light: coverage_curve(LIGHT_TEXT_GAMMA),
+                #[cfg(test)]
+                shaped: 0,
             })),
             ..Self::dots()
         })
@@ -470,6 +475,14 @@ impl Text {
     #[cfg(test)]
     pub(crate) fn icons_kept(&self) -> usize {
         self.icons.borrow().len()
+    }
+
+    /// The bytes of the texts laid out so far (none with the font of dots).
+    #[cfg(test)]
+    pub(crate) fn shaped(&self) -> usize {
+        self.smooth
+            .as_ref()
+            .map_or(0, |smooth| smooth.borrow().shaped)
     }
 
     /// Whether the font was read (else the font of dots draws).
@@ -1109,6 +1122,10 @@ impl Smooth {
         let style = place(look.style);
         if let Some(place) = self.layouts.find(style, text) {
             return place;
+        }
+        #[cfg(test)]
+        {
+            self.shaped += text.len();
         }
         let Self {
             fonts,

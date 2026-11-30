@@ -530,6 +530,35 @@ fn a_text_never_seen_is_clicked_and_selected_by_the_pointer_without_allocating()
 }
 
 #[test]
+fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lines() {
+    let text = text(2.0);
+    if !text.smooth() {
+        return;
+    }
+    let sentence = "Choisissez un dossier du projet pour voir ici les fichiers qu'il contient, \
+                    ou faites-y glisser des fichiers depuis le système pour les importer.";
+    let before = text.shaped();
+    assert_eq!(
+        empty::lines_of(&text, Style::Row, sentence, 10_000).count(),
+        1
+    );
+    assert!(
+        text.shaped() - before <= sentence.len(),
+        "{} bytes laid out for a sentence of {}",
+        text.shaped() - before,
+        sentence.len()
+    );
+    let width = 300;
+    let mut lines = 0;
+    for (start, end) in empty::lines_of(&text, Style::Row, sentence, width) {
+        let line = &sentence[start..end];
+        assert!(text.width(Style::Row, line) <= width, "{line:?}");
+        lines += 1;
+    }
+    assert!(lines > 2, "{lines} lines");
+}
+
+#[test]
 fn a_search_clears_by_escape_and_by_its_button() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Search, "", 64);

@@ -113,7 +113,8 @@ pub(crate) fn lines_height(text: &Text, style: Style, words: &str, width: i64) -
 }
 
 /// The lines of `words` wrapped at `width` pixels in `style`: each its start and end in bytes. A
-/// word wider than the width has a line of its own. No allocation.
+/// word wider than the width has a line of its own. Each word and each space between two is
+/// measured once, a line being as wide as its words and its spaces. No allocation.
 pub(crate) fn lines_of<'w>(
     text: &'w Text,
     style: Style,
@@ -128,13 +129,21 @@ pub(crate) fn lines_of<'w>(
             return None;
         }
         let mut end = start;
+        let mut used = 0;
         let mut at = start;
         while at < words.len() {
             let word_end = words[at..]
                 .find(char::is_whitespace)
                 .map_or(words.len(), |offset| at + offset);
-            if end > start && text.width(style, &words[start..word_end]) > width {
-                break;
+            let word = text.width(style, &words[at..word_end]);
+            if end > start {
+                let reach = used + text.width(style, &words[end..at]) + word;
+                if reach > width {
+                    break;
+                }
+                used = reach;
+            } else {
+                used = word;
             }
             end = word_end;
             let tail = &words[word_end..];
