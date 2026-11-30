@@ -281,6 +281,10 @@ impl Stream {
 /// One connection.
 struct Connection {
     stream: Stream,
+    /// Its token in the loop.
+    token: Token,
+    /// Whether the loop says when its socket takes more: while some of `outbox` waits.
+    writable_asked: bool,
     /// Its rank among the connections accepted: the lowest is the oldest.
     rank: u64,
     /// When it is closed if it has not greeted yet.
@@ -291,7 +295,8 @@ struct Connection {
     outbox: Vec<u8>,
     /// The bytes of `outbox` written.
     sent: usize,
-    /// Since when an answer waits unread, while one does.
+    /// Since when its client took no byte of what waits, while some does: nothing more is read
+    /// of it meanwhile, so that what it is sent never grows while it reads nothing.
     blocked_since: Option<Instant>,
     /// Its source of calls, once it greeted.
     source: Option<Box<CallSource>>,
@@ -310,9 +315,11 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(stream: Stream, rank: u64, greeting_due: Instant) -> Self {
+    fn new(stream: Stream, token: Token, rank: u64, greeting_due: Instant) -> Self {
         Self {
             stream,
+            token,
+            writable_asked: false,
             rank,
             greeting_due,
             inbox: Vec::new(),
@@ -329,8 +336,11 @@ impl Connection {
         }
     }
 
-    /// Writes what waits, as far as the socket takes it.
-    fn flush(&mut self, now: Instant) {
+    /// Writes what waits, as far as the socket takes it, at `now`: a client that takes a byte
+    /// is not blocked since before it. While some waits, the loop says when the socket takes
+    /// more; once nothing does, it says nothing more of it.
+    fn flush(&mut self, now: Instant, registry: &mio::Registry) {
+        let before = self.sent;
         while self.sent < self.outbox.len() {
             match self.stream.write(&self.outbox[self.sent..]) {
                 Ok(0) => {
@@ -350,8 +360,24 @@ impl Connection {
             self.outbox.clear();
             self.sent = 0;
             self.blocked_since = None;
-        } else if self.blocked_since.is_none() {
+        } else if self.sent > before || self.blocked_since.is_none() {
             self.blocked_since = Some(now);
+        }
+        let blocked = self.blocked_since.is_some();
+        if blocked != self.writable_asked {
+            let interest = if blocked {
+                Interest::READABLE | Interest::WRITABLE
+            } else {
+                Interest::READABLE
+            };
+            if registry
+                .reregister(&mut self.stream, self.token, interest)
+                .is_err()
+            {
+                self.gone = true;
+                return;
+            }
+            self.writable_asked = blocked;
         }
     }
 
@@ -560,8 +586,11 @@ impl Endpoint {
                 LISTENER => arrivals = true,
                 WAKE => {}
                 Token(token) => {
-                    if event.is_readable() || event.is_read_closed() || event.is_error() {
-                        self.read_from(token - FIRST_CONNECTION);
+                    let slot = token - FIRST_CONNECTION;
+                    let read = event.is_writable() && self.write_then_read(slot, now);
+                    if !read && (event.is_readable() || event.is_read_closed() || event.is_error())
+                    {
+                        self.read_from(slot, now);
                     }
                 }
             }
@@ -747,11 +776,11 @@ impl Endpoint {
             }
         };
         let token = Token(FIRST_CONNECTION + slot);
-        if let Err(error) = self.poll.registry().register(
-            &mut stream,
-            token,
-            Interest::READABLE | Interest::WRITABLE,
-        ) {
+        if let Err(error) = self
+            .poll
+            .registry()
+            .register(&mut stream, token, Interest::READABLE)
+        {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -764,8 +793,8 @@ impl Endpoint {
         let rank = counters.accepted.fetch_add(1, Ordering::Relaxed);
         counters.open.fetch_add(1, Ordering::Relaxed);
         let greeting = Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
-        self.connections[slot] = Some(Connection::new(stream, rank, now + greeting));
-        self.read_from(slot);
+        self.connections[slot] = Some(Connection::new(stream, token, rank, now + greeting));
+        self.read_from(slot, now);
     }
 
     /// The place of the oldest connection that has not greeted, when one has not.
@@ -790,6 +819,18 @@ impl Endpoint {
             .iter()
             .flatten()
             .map(|connection| connection.outbox.capacity())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The most bytes waiting to be written to one connection, for the tests that look at what
+    /// a client that reads nothing makes the endpoint hold.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_unsent(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.outbox.len() - connection.sent)
             .max()
             .unwrap_or(0)
     }
@@ -830,39 +871,43 @@ impl Endpoint {
     }
 
     /// Reads what the connection in `slot` sent, at most one whole message ahead — of the bound
-    /// of a greeting until it greeted —, and takes every whole message.
-    fn read_from(&mut self, slot: usize) {
+    /// of a greeting until it greeted —, and takes every whole message, at `now`. Nothing is
+    /// read while its client takes nothing of what it is sent: what waits to be read is read
+    /// once the socket takes more (`write_then_read`), the loop saying nothing more of it.
+    fn read_from(&mut self, slot: usize, now: Instant) {
         let bounds = self.message_bounds();
         let prefix = u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0);
         loop {
             let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
                 return;
             };
-            if connection.closing || connection.gone || connection.input_ended {
+            if connection.closing || connection.gone || connection.blocked_since.is_some() {
+                return;
+            }
+            if connection.input_ended {
+                // What its client sent before its last byte, left while its client took
+                // nothing.
+                self.take_messages(slot, now);
                 return;
             }
             let whole = bounds.of(connection).saturating_add(prefix);
             let held = u64::try_from(connection.inbox.len()).unwrap_or(u64::MAX);
             let budget = whole.saturating_sub(held);
             if budget == 0 {
-                // A message as long as the bound allows is held and not whole: the bound of a
-                // greeting was lowered under it. Judged by the bound now, it is refused; nothing
-                // more is read.
-                self.take_messages(slot);
-                return;
+                // A whole message is held, left while its client took nothing; or a message as
+                // long as the bound allows is held and not whole, the bound of a greeting lowered
+                // under it, which the bound now refuses.
+                self.take_messages(slot, now);
+                continue;
             }
             let read = (&mut connection.stream)
                 .take(budget)
                 .read_to_end(&mut connection.inbox);
             match read {
-                Ok(0) => {
-                    connection.input_ended = true;
-                    self.take_messages(slot);
-                    return;
-                }
-                Ok(_) => self.take_messages(slot),
+                Ok(0) => connection.input_ended = true,
+                Ok(_) => self.take_messages(slot, now),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.take_messages(slot);
+                    self.take_messages(slot, now);
                     return;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -872,6 +917,23 @@ impl Endpoint {
                 }
             }
         }
+    }
+
+    /// Writes what waits on the connection in `slot`, at `now`; once its client took all of it
+    /// after being blocked, reads what it sent meanwhile. Whether it read.
+    fn write_then_read(&mut self, slot: usize, now: Instant) -> bool {
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        let was_blocked = connection.blocked_since.is_some();
+        if !connection.outbox.is_empty() && !connection.gone {
+            connection.flush(now, self.poll.registry());
+        }
+        let unblocked = was_blocked && connection.blocked_since.is_none() && !connection.gone;
+        if unblocked {
+            self.read_from(slot, now);
+        }
+        unblocked
     }
 
     /// The bounds of a message read, before and after a greeting.
@@ -884,7 +946,10 @@ impl Endpoint {
 
     /// Takes every whole message of the connection in `slot`, each bounded as its connection
     /// stands when it comes: a call after a greeting of the same read has the bound of a call.
-    fn take_messages(&mut self, slot: usize) {
+    /// What each answers now is written at once, at `now`; once its client takes nothing more,
+    /// the messages left wait in its inbox, so that what it is sent holds about one answer past
+    /// what its socket took.
+    fn take_messages(&mut self, slot: usize, now: Instant) {
         let bounds = self.message_bounds();
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -904,8 +969,16 @@ impl Endpoint {
                     break;
                 }
             }
-            match self.connections.get(slot).and_then(Option::as_ref) {
-                Some(connection) if !connection.closing => most = bounds.of(connection),
+            match self.connections.get_mut(slot).and_then(Option::as_mut) {
+                Some(connection) if !connection.closing => {
+                    if connection.sent < connection.outbox.len() && !connection.gone {
+                        connection.flush(now, self.poll.registry());
+                    }
+                    if connection.blocked_since.is_some() || connection.gone {
+                        break;
+                    }
+                    most = bounds.of(connection);
+                }
                 _ => {
                     taken = inbox.len();
                     break;
@@ -1209,15 +1282,14 @@ impl Endpoint {
     fn flush_all(&mut self, now: Instant) {
         let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
         for slot in 0..self.connections.len() {
+            self.write_then_read(slot, now);
             let Some(connection) = self.connections[slot].as_mut() else {
                 continue;
             };
-            if !connection.outbox.is_empty() && !connection.gone {
-                connection.flush(now);
-            }
-            let slow = connection
-                .blocked_since
-                .is_some_and(|since| now.saturating_duration_since(since) >= unread);
+            let slow = !connection.gone
+                && connection
+                    .blocked_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= unread);
             if slow {
                 self.shared
                     .counters

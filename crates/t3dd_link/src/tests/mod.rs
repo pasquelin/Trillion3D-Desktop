@@ -27,6 +27,7 @@ mod greeting;
 mod loopback;
 mod probe;
 mod resume;
+mod slow;
 mod wire_fuzz;
 
 type Outcome = Result<(), Box<dyn Error>>;
