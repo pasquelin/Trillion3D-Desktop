@@ -277,7 +277,7 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
         serve(&mut host, &mut ctx);
         off(&host, "parent") && !host.board().pending()
     }));
-    // The preparation of the kid runs behind its gate: once open, its outcome comes and one
+    // The preparation of the kid runs behind its latch: once open, its outcome comes and one
     // pass takes it.
     assert!(until(|| KID_LATCH.prepared() == 1));
     KID_LATCH.open();
