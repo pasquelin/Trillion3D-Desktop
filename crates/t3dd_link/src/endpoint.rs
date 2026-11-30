@@ -762,6 +762,15 @@ impl Endpoint {
             .map(|(_, slot)| slot)
     }
 
+    /// The address the loopback of TCP listens on, for the tests that read it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn loopback_address(&self) -> Option<SocketAddr> {
+        match &self.listener {
+            Listener::Tcp(listener) => listener.local_addr().ok(),
+            Listener::Unix(_) => None,
+        }
+    }
+
     /// The connections that greeted, for the tests that look at the places.
     #[cfg(all(test, unix))]
     pub(crate) fn greeted(&self) -> usize {
@@ -1253,14 +1262,11 @@ fn listen(
             Err(why) if transport == LocalTransport::Unix => {
                 return Err(LinkError::LocalTransportUnavailable { why });
             }
-            Err(why) => t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "the socket of the Unix domain is not available, the loopback of TCP is taken: {}",
-                why.as_str()
-            ),
+            Err(why) => loopback_taken(&why),
         }
     }
+    // The literal address of the loopback, never one of every interface nor a name to
+    // resolve; a port the system chooses, written in the announcement.
     let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener =
         TcpListener::bind(loopback).map_err(LinkError::io("listening on the loopback"))?;
@@ -1269,6 +1275,29 @@ fn listen(
         .map_err(LinkError::io("reading the port of the loopback"))?
         .port();
     Ok((Listener::Tcp(listener), AnnouncedTransport::Tcp(port)))
+}
+
+/// Says that the loopback of TCP is taken in fallback: a failure where the system offers a
+/// socket of the Unix domain.
+#[cfg(unix)]
+fn loopback_taken(why: &str) {
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the socket of the Unix domain is not available, the loopback of TCP is taken: {}",
+        why
+    );
+}
+
+/// Says that the loopback of TCP is taken: the path this system serves, not a failure.
+#[cfg(not(unix))]
+fn loopback_taken(why: &str) {
+    t3dd_journal::journal!(
+        info,
+        crate::CHANNEL,
+        "this system serves the loopback of TCP, with the token: {}",
+        why
+    );
 }
 
 /// The socket of the Unix domain in the private folder, in 0600; a socket left by a process

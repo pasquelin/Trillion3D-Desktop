@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod greeting;
+mod loopback;
 mod wire_fuzz;
 
 type Outcome = Result<(), Box<dyn Error>>;
