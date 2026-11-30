@@ -27,7 +27,7 @@ use std::num::NonZeroUsize;
 use t3dd_base::ErrorMessage;
 use t3dd_collections::{FixedRecord, RingRead, RingReader, SequencedRing};
 
-use super::switch_queue::HELD_OUTCOME_WORDS;
+use super::switch_queue::{HELD_OUTCOME_WORDS, RANK_BITS};
 
 /// Fixed (format): the words of a record of the ring of the outcomes.
 const RECORD_WORDS: usize = 5;
@@ -159,6 +159,11 @@ const CAUSE_SHIFT: u32 = 24;
 const UNCHANGED: u64 = 1 << 32;
 /// Fixed (format): the bit « reason not kept » of the head of an outcome.
 const REASON_NOT_KEPT: u64 = 1 << 33;
+/// Fixed (format): where the rank of the module a request names sits in the head of an
+/// outcome, on `RANK_BITS` bits: a rank of a module is below the number of places.
+const NAMED_MODULE_SHIFT: u32 = 34;
+/// Fixed (format): the bits of the rank of the module named.
+const NAMED_MODULE_MASK: u64 = (1 << RANK_BITS) - 1;
 
 /// The head of an outcome and its three words besides the bits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -179,6 +184,8 @@ pub struct OutcomeHead {
     pub capability: u64,
     /// The rank of the reason of a block in the table of the reasons, plus one; 0 for none.
     pub reason: u64,
+    /// The place, in the order of the start, of the module the request names.
+    pub module: u32,
 }
 
 impl OutcomeHead {
@@ -188,6 +195,7 @@ impl OutcomeHead {
             | ((self.kind as u64) << OUTCOME_KIND_SHIFT)
             | ((self.decision as u64) << DECISION_SHIFT)
             | ((self.cause as u64) << CAUSE_SHIFT)
+            | (((self.module as u64) & NAMED_MODULE_MASK) << NAMED_MODULE_SHIFT)
             | if self.unchanged { UNCHANGED } else { 0 }
             | if self.reason_not_kept {
                 REASON_NOT_KEPT
@@ -218,6 +226,8 @@ impl OutcomeHead {
             code: words[1],
             capability: words[2],
             reason: words[3],
+            // The mask keeps sixteen bits: the cast is exact.
+            module: ((head >> NAMED_MODULE_SHIFT) & NAMED_MODULE_MASK) as u32,
         })
     }
 }
@@ -520,6 +530,7 @@ mod tests {
             code: 77,
             capability: 88,
             reason: 3,
+            module: 507,
         }
     }
 

@@ -932,6 +932,15 @@ fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
         ("failed", codes::REQUIRED.as_str())
     );
     assert_eq!(refused.required_by, ["pending_top"]);
+    // Nobody waited for it: its place was given back at the answer, and the outcome is read
+    // from the ring, which still names the module asked.
+    assert_eq!(refused.module, "pending_base");
+    assert!(
+        refused
+            .message
+            .contains("the module pending_base is required by"),
+        "{refused:?}"
+    );
     assert_eq!(outcome(&commands, 9_999)?.status, "not_found");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();

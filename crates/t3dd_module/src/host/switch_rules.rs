@@ -1381,6 +1381,8 @@ impl SwitchRules {
             code: 0,
             capability: 0,
             reason: 0,
+            // Written by the host with the answer, from the request of the place.
+            module: 0,
         }
     }
 

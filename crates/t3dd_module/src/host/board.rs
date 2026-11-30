@@ -22,7 +22,7 @@ use t3dd_settings::commands::SettingsService;
 use super::history::{ChangeCause, ModuleChange};
 use super::recipe::GraphRecipe;
 use super::switch_outcomes::{
-    OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
+    OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
 use super::switch_queue::{Deposit, Hardware, PlaceRead, PlaceUse, SwitchQueue};
 use crate::codes;
@@ -1101,7 +1101,7 @@ impl ModuleBoard {
         }
         match find_outcome(&self.outcomes, invocation, self.entries.len(), named) {
             RingFound::Whole(held) => SwitchFound::Answered {
-                module: u32::MAX,
+                module: OutcomeHead::of_held(held).map_or(u32::MAX, |head| head.module),
                 held,
             },
             RingFound::NotFound { lost } => SwitchFound::NotFound { lost },

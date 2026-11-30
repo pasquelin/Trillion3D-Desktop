@@ -24,7 +24,7 @@ use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
-use super::switch_outcomes::{Direction, SwitchDecision, SwitchRequest};
+use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::PlaceUse;
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, millis, sweep};
@@ -2187,7 +2187,11 @@ impl ModuleHost {
             rank: answered.place,
             count,
         };
-        let held = answered.head.held();
+        let head = OutcomeHead {
+            module: self.module_of(answered.place),
+            ..answered.head
+        };
+        let held = head.held();
         let named = self.rules.named(answered.place);
         switches.write_outcome(used, held, named);
         self.ring
