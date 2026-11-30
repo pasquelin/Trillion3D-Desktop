@@ -1011,7 +1011,10 @@ fn kept_answers_stay_within_their_bytes() -> Outcome {
         source.remember(envelope, bound * 3 / 5);
     }
     let id = registry.find("demo.set").ok_or("registered")?;
-    assert!(matches!(source.look_up_key("old", id), KeyLookup::Unknown(_)));
+    assert!(matches!(
+        source.look_up_key("old", id),
+        KeyLookup::Unknown(_)
+    ));
     assert!(matches!(source.look_up_key("new", id), KeyLookup::Kept(_)));
     assert!(matches!(
         source.look_up_key("flight", id),
