@@ -1269,7 +1269,7 @@ mod tests {
                     .find(BLOCK_COMMENT.1)
                     .map_or("", |end| &comment[end + BLOCK_COMMENT.1.len()..]);
             } else if rest.starts_with(INNER_ATTRIBUTE) {
-                let end = rest.find(']').map_or(rest.len(), |end| end + 1);
+                let end = attribute_end(rest);
                 attributes.push(&rest[..end]);
                 rest = &rest[end..];
             } else {
@@ -1278,6 +1278,38 @@ mod tests {
             rest = rest.trim_start();
         }
         attributes
+    }
+
+    /// The length of the attribute `text` starts with, to its closing `]`: brackets are counted,
+    /// and a string between quotes (an escaped quote in it included) is skipped. The whole text
+    /// when the attribute is not closed.
+    fn attribute_end(text: &str) -> usize {
+        let mut depth = 0_usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (index, character) in text.char_indices() {
+            if in_string {
+                match character {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match character {
+                '"' => in_string = true,
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return index + character.len_utf8();
+                    }
+                }
+                _ => {}
+            }
+        }
+        text.len()
     }
 
     /// Where `text` declares the module `module`: the start of each `mod <module>` that is a
@@ -1588,10 +1620,19 @@ mod tests {
         )?;
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
         let headed = format!("//! Phone.\n#![cfg(feature = \"phone\")]\n{phone}");
+        // A `]` in a string of an attribute before the condition does not end the head.
+        let documented = format!(
+            "#![doc = \"See [the phone] and \\\"[the tablet]\\\".\"]\n\
+             #![cfg(feature = \"phone\")]\n{phone}"
+        );
         let inline = format!(
             "mod inner {{\n    #![cfg(feature = \"phone\")]\n    pub fn inner() {{}}\n}}\n{phone}"
         );
-        let crates: [(&str, &[(&str, &str)]); 5] = [
+        let crates: [(&str, &[(&str, &str)]); 6] = [
+            (
+                "documented",
+                &[("lib.rs", "mod phone;\n"), ("phone.rs", &documented)],
+            ),
             (
                 "headed",
                 &[("lib.rs", "mod phone;\n"), ("phone.rs", &headed)],
@@ -1644,6 +1685,7 @@ mod tests {
         assert_eq!(
             behind,
             [
+                "crates/documented/src/phone.rs: phone",
                 "crates/headed/src/phone.rs: phone",
                 "crates/nested/src/outer/inner.rs: phone"
             ]
