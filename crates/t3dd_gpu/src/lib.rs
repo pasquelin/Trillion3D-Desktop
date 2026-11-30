@@ -19,6 +19,7 @@
 //! - **The reference backend** (option `reference-backend`): on the processor, for the tests.
 
 mod backend;
+mod commands;
 mod device;
 mod model {
     pub(crate) mod capability;
@@ -27,6 +28,7 @@ mod model {
     pub(crate) mod identity;
     pub(crate) mod path;
 }
+mod module;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
 mod settings {
@@ -34,7 +36,13 @@ mod settings {
 }
 mod system;
 
-pub use backend::{DeviceBackend, DeviceOptions, GpuBackend, RuntimeConstraints};
+pub use backend::{
+    BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization, RuntimeConstraints,
+};
+pub use commands::status::{
+    AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GPU_RESOURCES,
+    GpuState, GpuStatus, LimitsEntry,
+};
 pub use device::GpuDevice;
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
@@ -48,6 +56,7 @@ pub use model::identity::{
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
+pub use module::GpuModule;
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
     GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,

@@ -14,8 +14,10 @@ couche = 2
 design = "docs/design/gpu.md"
 # t3dd_base through the handles of the model and the codes of its refusals; t3dd_collections
 # through the interned names of an adapter and of the extensions a runtime asks;
-# t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect"]
+# t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares;
+# t3dd_module through the definition of the module `gpu`; t3dd_command through its commands
+# and their results; t3dd_ecs through the state its commands read, a resource of the world.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_command", "t3dd_ecs"]
 
 [features]
 # The reference backend: it runs on the processor, compiles everywhere and serves the tests
@@ -31,6 +33,24 @@ t3dd_collections = { path = "../t3dd_collections" }
 # The set of settings `gpu.*` of the module, and its reflection.
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
+# The contract of the modules: the module `gpu` declares, prepares, installs, serves and stops.
+t3dd_module = { path = "../t3dd_module" }
+# The commands `gpu.*` and their results.
+t3dd_command = { path = "../t3dd_command" }
+# The state the commands read, a resource of the world of the main track.
+t3dd_ecs = { path = "../t3dd_ecs" }
+# The channel `gpu` of the journal: what the preparation says it chose.
+t3dd_journal = { path = "../t3dd_journal" }
+# What a running module is lent at the trim.
+t3dd_alloc = { path = "../t3dd_alloc" }
+
+# For the tests only: the scheduler the preparations of the module run on, a machine given
+# rather than read, and the count of the allocations of one thread, for the test that proves
+# the module switched off costs nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]
 workspace = true

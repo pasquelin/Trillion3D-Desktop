@@ -12,7 +12,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
 use crate::model::path::PathForces;
-use crate::settings::base::{MetalApi, VulkanBinding};
+use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module
 /// `xr`: no type of the runtime's API enters this crate.
@@ -40,6 +40,21 @@ pub struct DeviceOptions {
     pub vulkan_binding: VulkanBinding,
     /// What a headset's runtime imposes, when the module `xr` opens the device.
     pub runtime: Option<RuntimeConstraints>,
+}
+
+/// What a realization reads before it lists any adapter: one field per part of the layer that
+/// needs one, each with its default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BackendOptions {}
+
+/// A realization the module may make its system on: which value of `gpu.backend` names it, and
+/// how it is made. A plain function, called off the frame when the module is prepared.
+#[derive(Clone, Copy, Debug)]
+pub struct Realization {
+    /// The value of `gpu.backend` that names it.
+    pub backend: BackendChoice,
+    /// Makes its backend.
+    pub make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
 }
 
 /// The system's side of a backend: lists the adapters and opens devices. Called at start,

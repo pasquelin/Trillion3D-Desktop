@@ -40,6 +40,12 @@ pub mod codes {
         /// The API refused to make an object. What to do: read the journal of the device.
         pub NATIVE_REFUSED = "gpu.native_refused"
     );
+    t3dd_base::error_code!(
+        /// The realization `gpu.backend` names is not in this binary, or the binary holds no
+        /// realization for `auto`. What to do: `auto`, or a binary of that realization's
+        /// platform.
+        pub BACKEND_ABSENT = "gpu.backend_absent"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -48,6 +54,7 @@ pub mod codes {
         &NO_USABLE_ADAPTER,
         &PATH_BLOCKED,
         &NATIVE_REFUSED,
+        &BACKEND_ABSENT,
     ];
 }
 
@@ -91,6 +98,11 @@ pub enum GpuError {
         /// What the API was asked to make.
         object: &'static str,
     },
+    /// `gpu.backend_absent`: the realization asked is not in this binary.
+    BackendAbsent {
+        /// The value of `gpu.backend` that named it.
+        asked: &'static str,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -101,6 +113,7 @@ impl HasErrorCode for GpuError {
             Self::NoUsableAdapter { .. } => codes::NO_USABLE_ADAPTER,
             Self::PathBlocked { .. } => codes::PATH_BLOCKED,
             Self::NativeRefused { .. } => codes::NATIVE_REFUSED,
+            Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
         }
     }
 }
@@ -135,6 +148,10 @@ impl fmt::Display for GpuError {
             Self::NativeRefused { object } => {
                 write!(f, "{code}: the API refused to make {object}")
             }
+            Self::BackendAbsent { asked } => write!(
+                f,
+                "{code}: the realization {asked} is not in this binary; choose auto, or a binary of its platform"
+            ),
         }
     }
 }
@@ -166,6 +183,7 @@ mod tests {
                 reason: "not_carried",
             },
             GpuError::NativeRefused { object: "device" },
+            GpuError::BackendAbsent { asked: "metal" },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
