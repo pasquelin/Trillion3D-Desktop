@@ -1,11 +1,15 @@
 //! The field of a vector: its values side by side in equal columns, a gap between them, each the
-//! field of a number with the band of its axis (x red, y green, z blue) and its letter kept for
-//! who does not see the color. A link, when asked, keeps the proportions: one value changed, the
-//! others follow by the same ratio. Tab validates a value and types the next.
+//! letter of its axis (muted, for who does not see the color) then the field of a number with the
+//! band of its axis on its start edge (x red, y green, z blue). A link, when asked, keeps the
+//! proportions: one value changed, the others follow by the same ratio. Tab validates a value and
+//! types the next.
 //!
-//! In a line of property ([`VectorField::event_line`], [`VectorField::draw_line`]) the values
-//! take the control and the column of actions at the end holds the link and the button that puts
-//! back the defaults, played only while a value differs from its default.
+//! In a line of property ([`VectorField::event_line`], [`VectorField::draw_line`]) the name of the
+//! line is a button with a chevron that unfolds it: the values leave the line and a line per axis
+//! comes under it, its letter for its name, its value the whole width, then its padlock (when the
+//! axes can be held: an axis held is faded and nothing moves it) and its own button of the
+//! default. The column of actions at the end of the line holds the link and the button that puts
+//! back the defaults, always drawn, played only while a value differs from its default.
 
 use super::property::{PropertyLine, ResetButton};
 use super::{
@@ -19,6 +23,9 @@ use crate::text::Text;
 /// Fixed (format): the letters of the axes.
 const LETTERS: [&str; 3] = ["X", "Y", "Z"];
 
+/// Fixed (format): the axes of a vector.
+const AXES: usize = 3;
+
 /// What a field of a vector means.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum VectorIntent {
@@ -29,32 +36,71 @@ pub(crate) enum VectorIntent {
     Axis(usize, Intent),
     /// The link turned: whether the proportions are kept.
     Locked(bool),
-    /// The values are put back to their defaults: read them from [`VectorField::values`].
+    /// Values are put back to their defaults (all of the line, or one axis): read them from
+    /// [`VectorField::values`]. One step of undo of its own.
     Reset,
+    /// The line unfolded into a line per axis, or folded back: its height changed
+    /// ([`VectorField::height`]).
+    Unfolded(bool),
+    /// The axis at the index is held (nothing moves it any more), or let go.
+    Held(usize, bool),
+}
+
+/// Where the parts of the field lie.
+#[derive(Clone, Copy, Debug)]
+struct Parts {
+    /// The name of the line, which folds it (in a line only).
+    fold: Option<Rect>,
+    /// The letter of each axis before its value (folded).
+    letters: [Option<Rect>; AXES],
+    /// The value of each axis.
+    fields: [Rect; AXES],
+    /// The link of the proportions, if the field has one.
+    lock: Option<Rect>,
+    /// The button that puts back the defaults of the line (in a line only).
+    reset: Option<Rect>,
+    /// The padlock of each axis, on its own line (unfolded, when the axes can be held).
+    holds: [Option<Rect>; AXES],
+    /// The button of the default of each axis, on its own line (unfolded).
+    resets: [Option<Rect>; AXES],
+    /// The host of the buttons: as large as a control in a line, smaller in a row.
+    host: ToolHost,
 }
 
 /// The state of the field of a vector of three values, kept by the caller.
 #[derive(Clone, Debug)]
 pub(crate) struct VectorField {
     /// The fields of the values.
-    fields: [NumberField; 3],
+    fields: [NumberField; AXES],
     /// Whether the proportions are kept.
     pub(crate) locked: bool,
     /// The link, if the field has one.
     lock: Option<ButtonState>,
     /// The values at the start of the gesture or the typing on an axis while the proportions
     /// are kept: what the other axes follow, until it ends.
-    base: Option<[f64; 3]>,
-    /// The defaults the button at the end of a line puts back, if any.
-    defaults: Option<[f64; 3]>,
-    /// The button that puts back the defaults, in a line.
+    base: Option<[f64; AXES]>,
+    /// The defaults the buttons of the defaults put back, if any.
+    defaults: Option<[f64; AXES]>,
+    /// The button that puts back the defaults of the line.
     reset: ResetButton,
+    /// Whether the line shows a line per axis.
+    unfolded: bool,
+    /// The press on the name of the line, which folds it.
+    fold: ButtonState,
+    /// The axes held: nothing moves them.
+    held: [bool; AXES],
+    /// The padlock of each axis, if the axes can be held.
+    holds: Option<[ButtonState; AXES]>,
+    /// The button of the default of each axis.
+    resets: [ResetButton; AXES],
+    /// Whether the whole field cannot be played.
+    disabled: bool,
 }
 
 impl VectorField {
     /// A field showing `values`, with a link if `with_lock`. Off the images: it allocates the
     /// storage of its fields.
-    pub(crate) fn new(values: [f64; 3], with_lock: bool) -> Self {
+    pub(crate) fn new(values: [f64; AXES], with_lock: bool) -> Self {
         Self {
             fields: values.map(NumberField::new),
             locked: false,
@@ -62,61 +108,194 @@ impl VectorField {
             base: None,
             defaults: None,
             reset: ResetButton::default(),
+            unfolded: false,
+            fold: ButtonState::default(),
+            held: [false; AXES],
+            holds: None,
+            resets: [ResetButton::default(); AXES],
+            disabled: false,
         }
     }
 
-    /// The same, `defaults` put back by the button at the end of its line.
-    pub(crate) fn with_defaults(self, defaults: [f64; 3]) -> Self {
+    /// The same, `defaults` put back by the buttons of the defaults.
+    pub(crate) fn with_defaults(self, defaults: [f64; AXES]) -> Self {
         Self {
             defaults: Some(defaults),
             ..self
         }
     }
 
-    /// Whether a value differs from its default (none without defaults), the field played.
+    /// The same, each axis with a padlock on its own line, once unfolded, that holds it.
+    pub(crate) fn with_holds(self) -> Self {
+        Self {
+            holds: Some([ButtonState::default(); AXES]),
+            ..self
+        }
+    }
+
+    /// The height of the field in a line of `row` pixels: the line, and when unfolded the line of
+    /// each axis under it, a gap between two.
+    pub(crate) fn height(&self, look: &Look, row: i64) -> i64 {
+        if self.unfolded {
+            let lines = AXES as i64 + 1;
+            lines * row + (lines - 1) * look.gap
+        } else {
+            row
+        }
+    }
+
+    /// The axes held.
+    pub(crate) fn held(&self) -> [bool; AXES] {
+        self.held
+    }
+
+    /// Holds the axis `axis` or lets it go (from the caller: an undo, another view).
+    pub(crate) fn set_held(&mut self, axis: usize, held: bool) {
+        if let Some(kept) = self.held.get_mut(axis) {
+            *kept = held;
+        }
+        self.sync();
+    }
+
+    /// Whether the value of `axis` differs from its default (none without defaults), the field
+    /// played.
+    fn moved(&self, axis: usize) -> bool {
+        !self.disabled
+            && self
+                .defaults
+                .is_some_and(|defaults| self.fields[axis].value() != defaults[axis])
+    }
+
+    /// Whether the button of the default of `axis` plays: its value moved and it is not held.
+    fn resettable(&self, axis: usize) -> bool {
+        self.moved(axis) && !self.held[axis]
+    }
+
+    /// Whether the button of the defaults of the line plays: an axis it can put back moved.
     fn differs(&self) -> bool {
-        let disabled = self.fields.iter().any(|field| field.disabled);
-        self.defaults
-            .is_some_and(|defaults| !disabled && self.values() != defaults)
+        (0..AXES).any(|axis| self.resettable(axis))
     }
 
-    /// The fields of the values side by side in `rect`, a gap between them.
-    fn columns(look: &Look, rect: Rect) -> [Rect; 3] {
+    /// Gives each part the state the field and its held axes make: an axis held or a field
+    /// disabled cannot be played.
+    fn sync(&mut self) {
+        for (field, held) in self.fields.iter_mut().zip(self.held) {
+            field.disabled = self.disabled || held;
+        }
+        if let Some(lock) = self.lock.as_mut() {
+            lock.disabled = self.disabled;
+        }
+        for hold in self.holds.iter_mut().flatten() {
+            hold.disabled = self.disabled;
+        }
+    }
+
+    /// The letter and the field of each value side by side in `rect`, a gap between two columns
+    /// and between a letter and its field.
+    fn columns(look: &Look, rect: Rect) -> [(Rect, Rect); AXES] {
         let width = (rect.w - 2 * look.gap) / 3;
-        let field =
-            |index: i64| Rect::new(rect.x + index * (width + look.gap), rect.y, width, rect.h);
-        [field(0), field(1), field(2)]
+        let letter = look.letter_slot.0;
+        let column = |index: i64| {
+            let x = rect.x + index * (width + look.gap);
+            (
+                Rect::new(x, rect.y, letter, rect.h),
+                Rect::new(
+                    x + letter + look.gap,
+                    rect.y,
+                    (width - letter - look.gap).max(0),
+                    rect.h,
+                ),
+            )
+        };
+        [column(0), column(1), column(2)]
     }
 
-    /// The fields, the link and the button of the defaults in the line `line`: the link in the
-    /// column of actions before the button, which is last.
-    fn line_parts(&self, look: &Look, line: &PropertyLine) -> ([Rect; 3], Option<Rect>, Rect) {
+    /// The parts folded in `rect`: the letters and the values, the link at `lock` if any.
+    fn folded(look: &Look, rect: Rect, lock: Option<Rect>, host: ToolHost) -> Parts {
+        let columns = Self::columns(look, rect);
+        Parts {
+            fold: None,
+            letters: columns.map(|(letter, _)| Some(letter)),
+            fields: columns.map(|(_, field)| field),
+            lock,
+            reset: None,
+            holds: [None; AXES],
+            resets: [None; AXES],
+            host,
+        }
+    }
+
+    /// The parts in the line `line`: its name folds it; the link in the column of actions before
+    /// the button of the defaults, which is last. Unfolded, the value of each axis takes the
+    /// control of its own line under it, its padlock and its button of the default at its end.
+    fn line_parts(&self, look: &Look, line: &PropertyLine) -> Parts {
         let last = (look.line_actions - 1).max(0);
         let lock = self.lock.map(|_| line.action(look, (last - 1).max(0)));
-        (
-            Self::columns(look, line.control),
+        let mut parts = Self::folded(look, line.control, lock, ToolHost::Header);
+        parts.fold = Some(line.label);
+        parts.reset = Some(line.action(look, last));
+        if self.unfolded {
+            for axis in 0..AXES {
+                let below = line.below(look, axis as i64 + 1);
+                parts.letters[axis] = None;
+                parts.fields[axis] = below.control;
+                parts.holds[axis] = self.holds.map(|_| below.action(look, (last - 1).max(0)));
+                parts.resets[axis] = Some(below.action(look, last));
+            }
+        }
+        parts
+    }
+
+    /// The parts in `rect`, out of a line: the values, and the link at the end.
+    fn parts(&self, look: &Look, rect: Rect) -> Parts {
+        let lock = self.lock.map(|_| {
+            let side = look.control_inline;
+            Rect::new(
+                rect.right() - side,
+                rect.y + (rect.h - side) / 2,
+                side,
+                side,
+            )
+        });
+        let room = lock.map_or(rect.w, |lock| rect.w - lock.w - look.gap);
+        Self::folded(
+            look,
+            Rect::new(rect.x, rect.y, room, rect.h),
             lock,
-            line.action(look, last),
+            ToolHost::Row,
         )
     }
 
-    /// What the pointer looks like over `point` in the line `line`: the hand over the link and
-    /// over the button of the defaults (not allowed while nothing differs), the arrow elsewhere;
-    /// over a value, ask its field.
+    /// What the pointer looks like over `point` in the line `line`: the hand over the name that
+    /// folds it, over the link, the padlocks and the buttons of the defaults (not allowed while
+    /// one cannot play), the arrow elsewhere; over a value, ask its field.
     pub(crate) fn cursor_line(
         &self,
         look: &Look,
         line: &PropertyLine,
         point: (f32, f32),
     ) -> Cursor {
-        let (fields, lock, reset) = self.line_parts(look, line);
-        if reset.contains(point) {
+        let parts = self.line_parts(look, line);
+        let over = |rect: Option<Rect>| rect.is_some_and(|rect| rect.contains(point));
+        if over(parts.reset) {
             return Cursor::hand(!self.differs());
         }
-        if lock.is_some_and(|lock| lock.contains(point)) {
-            return Cursor::hand(self.lock.is_some_and(|state| state.disabled));
+        if over(parts.lock) {
+            return Cursor::hand(self.disabled);
         }
-        fields
+        for axis in 0..AXES {
+            if over(parts.resets[axis]) {
+                return Cursor::hand(!self.resettable(axis));
+            }
+            if over(parts.holds[axis]) {
+                return Cursor::hand(self.disabled);
+            }
+        }
+        if over(parts.fold) {
+            return Cursor::Pointer;
+        }
+        parts
+            .fields
             .iter()
             .zip(&self.fields)
             .find(|(rect, _)| rect.contains(point))
@@ -124,7 +303,7 @@ impl VectorField {
     }
 
     /// The values shown.
-    pub(crate) fn values(&self) -> [f64; 3] {
+    pub(crate) fn values(&self) -> [f64; AXES] {
         [
             self.fields[0].value(),
             self.fields[1].value(),
@@ -133,7 +312,7 @@ impl VectorField {
     }
 
     /// Shows `values` (from the caller), in the fields not being used.
-    pub(crate) fn set(&mut self, values: [f64; 3]) {
+    pub(crate) fn set(&mut self, values: [f64; AXES]) {
         for (field, value) in self.fields.iter_mut().zip(values) {
             field.set(value);
         }
@@ -147,14 +326,10 @@ impl VectorField {
         }
     }
 
-    /// Makes the whole field playable or not: its three values and its padlock.
+    /// Makes the whole field playable or not: its three values, its link and its padlocks.
     pub(crate) fn set_disabled(&mut self, disabled: bool) {
-        for field in &mut self.fields {
-            field.disabled = disabled;
-        }
-        if let Some(lock) = self.lock.as_mut() {
-            lock.disabled = disabled;
-        }
+        self.disabled = disabled;
+        self.sync();
     }
 
     /// The axis whose value is being typed, if any.
@@ -162,27 +337,9 @@ impl VectorField {
         self.fields.iter().position(NumberField::is_editing)
     }
 
-    /// The field of each value and the padlock, in `rect`.
-    fn parts(&self, look: &Look, rect: Rect) -> ([Rect; 3], Option<Rect>) {
-        let lock = self.lock.map(|_| {
-            let side = look.control_inline;
-            Rect::new(
-                rect.right() - side,
-                rect.y + (rect.h - side) / 2,
-                side,
-                side,
-            )
-        });
-        let room = lock.map_or(rect.w, |lock| rect.w - lock.w - look.gap);
-        (
-            Self::columns(look, Rect::new(rect.x, rect.y, room, rect.h)),
-            lock,
-        )
-    }
-
-    /// `spec` as the value of the axis `axis`: its band and its letter.
+    /// `spec` as the value of the axis `axis`: the band of its color.
     fn axis_spec(spec: &NumberSpec, look: &Look, axis: usize) -> NumberSpec {
-        spec.axis(look.axes[axis]).letter(LETTERS[axis])
+        spec.axis(look.axes[axis])
     }
 
     /// Takes `event` for the field at `rect`, each value of `spec` (its axis set here).
@@ -194,13 +351,13 @@ impl VectorField {
         look: &Look,
         text: &Text,
     ) -> VectorIntent {
-        let (fields, lock_rect) = self.parts(look, rect);
-        self.play(event, (fields, lock_rect, None), spec, (look, text))
+        let parts = self.parts(look, rect);
+        self.play(event, &parts, spec, (look, text))
     }
 
     /// Takes `event` for the field in the line `line`, each value of `spec` (its axis set here):
-    /// the values in its control, the link and the button of the defaults in its column of
-    /// actions.
+    /// its name, its values, and the buttons of its column of actions and of the lines of its
+    /// axes once unfolded.
     pub(crate) fn event_line(
         &mut self,
         event: Event<'_>,
@@ -208,35 +365,78 @@ impl VectorField {
         spec: &NumberSpec,
         (look, text): (&Look, &Text),
     ) -> VectorIntent {
-        let (fields, lock, reset) = self.line_parts(look, line);
-        self.play(event, (fields, lock, Some(reset)), spec, (look, text))
+        let parts = self.line_parts(look, line);
+        self.play(event, &parts, spec, (look, text))
     }
 
-    /// Takes `event` for the values at `fields`, the link at `lock_rect` and the button of the
-    /// defaults at `reset_rect` if any.
-    fn play(
-        &mut self,
-        event: Event<'_>,
-        (fields, lock_rect, reset_rect): ([Rect; 3], Option<Rect>, Option<Rect>),
-        spec: &NumberSpec,
-        (look, text): (&Look, &Text),
-    ) -> VectorIntent {
+    /// Takes a pointer `event` for the buttons at `parts`: what a press on one means, if any.
+    fn press(&mut self, event: Event<'_>, parts: &Parts) -> Option<VectorIntent> {
         let differs = self.differs();
-        if let (Some(reset_rect), Some(defaults)) = (reset_rect, self.defaults)
-            && event.is_pointer()
-            && self.reset.event(event, reset_rect, differs) == Intent::Pressed
+        if let Some(rect) = parts.reset
+            && self.reset.event(event, rect, differs) == Intent::Pressed
         {
-            self.set(defaults);
+            if let Some(defaults) = self.defaults {
+                for (axis, field) in self.fields.iter_mut().enumerate() {
+                    if !self.held[axis] {
+                        field.set(defaults[axis]);
+                    }
+                }
+            }
             self.base = None;
-            return VectorIntent::Reset;
+            return Some(VectorIntent::Reset);
         }
-        if let (Some(state), Some(lock_rect)) = (self.lock.as_mut(), lock_rect)
-            && event.is_pointer()
-            && state.event(event, lock_rect) == Intent::Pressed
+        for axis in 0..AXES {
+            let resettable = self.resettable(axis);
+            if let (Some(rect), Some(defaults)) = (parts.resets[axis], self.defaults)
+                && self.resets[axis].event(event, rect, resettable) == Intent::Pressed
+            {
+                self.fields[axis].set(defaults[axis]);
+                self.base = None;
+                return Some(VectorIntent::Reset);
+            }
+            if let (Some(holds), Some(rect)) = (self.holds.as_mut(), parts.holds[axis])
+                && holds[axis].event(event, rect) == Intent::Pressed
+            {
+                self.held[axis] = !self.held[axis];
+                self.base = None;
+                self.sync();
+                return Some(VectorIntent::Held(axis, self.held[axis]));
+            }
+        }
+        if let (Some(state), Some(rect)) = (self.lock.as_mut(), parts.lock)
+            && state.event(event, rect) == Intent::Pressed
         {
             self.locked = !self.locked;
             self.base = None;
-            return VectorIntent::Locked(self.locked);
+            return Some(VectorIntent::Locked(self.locked));
+        }
+        if let Some(rect) = parts.fold
+            && self.fold.event(event, rect) == Intent::Pressed
+        {
+            self.unfolded = !self.unfolded;
+            // The buttons of the lines of the axes come and go: none stays lit from before.
+            self.holds = self
+                .holds
+                .map(|holds| holds.map(|_| ButtonState::default()));
+            self.resets = [ResetButton::default(); AXES];
+            self.sync();
+            return Some(VectorIntent::Unfolded(self.unfolded));
+        }
+        None
+    }
+
+    /// Takes `event` for the parts at `parts`.
+    fn play(
+        &mut self,
+        event: Event<'_>,
+        parts: &Parts,
+        spec: &NumberSpec,
+        (look, text): (&Look, &Text),
+    ) -> VectorIntent {
+        if event.is_pointer()
+            && let Some(intent) = self.press(event, parts)
+        {
+            return intent;
         }
         let before = self.values();
         // Tab goes from one axis to the next, Shift and Tab to the one before; past the ends, the
@@ -252,7 +452,7 @@ impl VectorField {
             _ => None,
         };
         let mut meant = VectorIntent::None;
-        for (axis, (field, field_rect)) in self.fields.iter_mut().zip(fields).enumerate() {
+        for (axis, (field, field_rect)) in self.fields.iter_mut().zip(parts.fields).enumerate() {
             let axis_spec = Self::axis_spec(spec, look, axis);
             let intent = field.event(event, field_rect, &axis_spec, look, text);
             if intent != Intent::None && meant == VectorIntent::None {
@@ -267,7 +467,7 @@ impl VectorField {
         if let (true, VectorIntent::Axis(axis, intent)) = (self.locked, meant) {
             // The others follow the values at the start of the gesture or of the typing, never
             // the last step: no rounding piles up, a value passing by zero loses nothing, and
-            // Escape puts them back.
+            // Escape puts them back. An axis held follows nothing.
             let base = *self.base.get_or_insert(before);
             let scaled = |other: usize, value: f64| {
                 if base[axis] == 0.0 {
@@ -281,8 +481,9 @@ impl VectorField {
                 Intent::Cancelled(_) => None,
                 _ => return meant,
             };
+            let held = self.held;
             for (other, field) in self.fields.iter_mut().enumerate() {
-                if other != axis {
+                if other != axis && !held[other] {
                     field.set(follow.map_or(base[other], |value| scaled(other, value)));
                 }
             }
@@ -302,46 +503,64 @@ impl VectorField {
         spec: &NumberSpec,
         rect: Rect,
     ) {
-        let (fields, lock_rect) = self.parts(look, rect);
-        self.paint(canvas, (text, look), spec, (fields, lock_rect));
+        let parts = self.parts(look, rect);
+        self.paint(canvas, (text, look), spec, &parts);
     }
 
-    /// Draws the field in the line `line`, each value of `spec` (its axis set here): the values
-    /// in its control, the link and the button of the defaults in its column of actions. The name
-    /// of the line is the caller's ([`PropertyLine::draw_label`]).
+    /// Draws the field in the line `line`, each value of `spec` (its axis set here): its name
+    /// `name` with the chevron that unfolds it, its values, the link and the button of the
+    /// defaults in its column of actions; unfolded, the line of each axis under it.
     pub(crate) fn draw_line(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        spec: &NumberSpec,
+        (name, spec): (&str, &NumberSpec),
         line: &PropertyLine,
     ) {
-        let (fields, lock, reset) = self.line_parts(look, line);
-        self.paint(canvas, (text, look), spec, (fields, lock));
-        if self.defaults.is_some() {
-            let differs = self.differs();
-            self.reset.draw_kept(canvas, (text, look), reset, differs);
+        line.draw_fold_label(canvas, (text, look), name, self.unfolded);
+        if self.unfolded {
+            for (rows, letter) in (1..).zip(LETTERS) {
+                line.below(look, rows)
+                    .draw_label(canvas, text, look, letter, None);
+            }
         }
+        let parts = self.line_parts(look, line);
+        self.paint(canvas, (text, look), spec, &parts);
     }
 
-    /// Draws the values at `fields` and the link at `lock_rect`, if any.
+    /// Draws the parts at `parts`.
     fn paint(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         spec: &NumberSpec,
-        (fields, lock_rect): ([Rect; 3], Option<Rect>),
+        parts: &Parts,
     ) {
-        for (axis, (field, field_rect)) in self.fields.iter_mut().zip(fields).enumerate() {
+        let style = look.menu_style;
+        for (axis, field) in self.fields.iter_mut().enumerate() {
+            if let Some(slot) = parts.letters[axis] {
+                let letter = LETTERS[axis];
+                let width = text.width(style, letter);
+                text.draw(
+                    canvas,
+                    (
+                        slot.x + (slot.w - width) / 2,
+                        text.centred(style, slot.y, slot.h),
+                    ),
+                    style,
+                    look.faded(look.muted, field.disabled),
+                    letter,
+                );
+            }
             field.draw(
                 canvas,
                 text,
                 look,
                 &Self::axis_spec(spec, look, axis),
-                field_rect,
+                parts.fields[axis],
             );
         }
-        if let (Some(state), Some(lock_rect)) = (self.lock.as_ref(), lock_rect) {
+        if let (Some(state), Some(rect)) = (self.lock.as_ref(), parts.lock) {
             let icon = if self.locked {
                 Icon::Link
             } else {
@@ -350,11 +569,36 @@ impl VectorField {
             ToolButton::draw_kept(
                 canvas,
                 (text, look),
-                (ToolHost::Row, icon),
-                (lock_rect.x, lock_rect.y),
+                (parts.host, icon),
+                (rect.x, rect.y),
                 state,
                 (self.locked, false, None),
             );
+        }
+        if let Some(rect) = parts.reset {
+            self.reset
+                .draw_kept(canvas, (text, look), rect, self.differs());
+        }
+        for axis in 0..AXES {
+            if let (Some(holds), Some(rect)) = (self.holds.as_ref(), parts.holds[axis]) {
+                let held = self.held[axis];
+                let icon = if held {
+                    Icon::Padlock
+                } else {
+                    Icon::PadlockOpen
+                };
+                ToolButton::draw_kept(
+                    canvas,
+                    (text, look),
+                    (parts.host, icon),
+                    (rect.x, rect.y),
+                    &holds[axis],
+                    (held, false, None),
+                );
+            }
+            if let Some(rect) = parts.resets[axis] {
+                self.resets[axis].draw_kept(canvas, (text, look), rect, self.resettable(axis));
+            }
         }
     }
 }

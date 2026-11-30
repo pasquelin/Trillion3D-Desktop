@@ -153,7 +153,7 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
     // The actions reach into the margin of the end: their glyphs end where the fields end.
     let bleed = (look.control - look.glyph_row) / 2;
     assert_eq!(line.actions.right(), 300 + bleed);
-    let glyph_end = line.action(&look, 1).right() - (look.control_inline - look.glyph_row) / 2;
+    let glyph_end = line.action(&look, 1).right() - (look.control - look.glyph_row) / 2;
     assert_eq!(
         glyph_end, 300,
         "the glyph of the last action ends with the row"
@@ -316,11 +316,12 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
     // The values take the control, the link and the button of the defaults the column at the end.
     let mut canvas = canvas(460, look.control as u32);
     canvas.fill(0, 0, 460, look.control, look.panel);
-    vector.draw_line(&mut canvas, (&text, &look), &spec, &line);
+    vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+    let first = line.control.x + look.letter_slot.0 + look.gap;
     assert_ne!(
-        canvas.pixel(line.control.x + look.edge, look.control / 2),
+        canvas.pixel(first + look.edge, look.control / 2),
         Some(look.panel),
-        "the first value starts the control"
+        "the first value starts after its letter"
     );
     assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::Pointer);
     assert_eq!(vector.cursor_line(&look, &line, link), Cursor::Pointer);
@@ -332,7 +333,7 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
     assert_eq!(play(&mut vector, reset), VectorIntent::None);
     let mut after = super::test_kit::canvas(460, look.control as u32);
     after.fill(0, 0, 460, look.control, look.panel);
-    vector.draw_line(&mut after, (&text, &look), &spec, &line);
+    vector.draw_line(&mut after, (&text, &look), ("Position", &spec), &line);
     let button = line.action(&look, 1);
     let seen = |canvas: &Canvas| {
         (button.x..button.right())

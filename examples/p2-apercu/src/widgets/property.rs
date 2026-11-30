@@ -1,8 +1,9 @@
 //! The line of a property and what goes with it: from its start, the column of its name (muted,
 //! 30 % of the line and 200 points at most, a rule at its end, the name cut with an ellipsis, a
-//! glyph before it if any), its control, and the column of its actions at its end, with room kept
-//! for two buttons so that every control of a panel ends at the same place. The button that puts
-//! back the default sits in it, played only while the value differs from its default. Under a
+//! glyph or the chevron of a fold before it if any), its control, and the column of its actions at
+//! its end, with room kept for two buttons of the height of a control so that every control of a
+//! panel ends at the same place. The button that puts back the default sits in it, always drawn,
+//! played only while the value differs from its default. Under a
 //! line, a line of help (muted) or of alert (in the color of danger); at the end of a line, a
 //! readout of 56 points with digits of one width. A block of fields groups lines on the surface.
 
@@ -50,28 +51,39 @@ impl PropertyLine {
     /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
     /// whole name is then for a tooltip.
     pub(crate) fn label_cut(&self, text: &Text, look: &Look, name: &str, icon: bool) -> bool {
-        text.width(look.menu_style, name) > self.label_room(look, icon)
+        let glyph = icon.then_some(look.glyph_row);
+        text.width(look.menu_style, name) > self.label_room(look, glyph)
     }
 
-    /// The room of the name in the column of the name, with a glyph before it if `icon`.
-    fn label_room(&self, look: &Look, icon: bool) -> i64 {
-        let glyph = if icon {
-            look.glyph_row + look.gap / 2
-        } else {
-            0
-        };
-        (self.label.w - look.edge - look.field_padding - glyph).max(0)
+    /// The room of the name in the column of the name, after a glyph of `glyph` pixels if any:
+    /// the space of a gap is kept before its rule.
+    fn label_room(&self, look: &Look, glyph: Option<i64>) -> i64 {
+        let glyph = glyph.map_or(0, |side| side + look.label_glyph_gap);
+        (self.label.w - look.edge - look.gap - glyph).max(0)
     }
 
-    /// The rectangle of the button at `slot` of the column of actions (0 the first).
+    /// The rectangle of the button at `slot` of the column of actions (0 the first): a button of
+    /// the height of a control, one to a slot.
     pub(crate) fn action(&self, look: &Look, slot: i64) -> Rect {
-        let side = look.control_inline;
+        let side = look.control;
         Rect::new(
-            self.actions.x + slot * look.control + (look.control - side) / 2,
+            self.actions.x + slot * side,
             self.actions.y + (self.actions.h - side) / 2,
             side,
             side,
         )
+    }
+
+    /// The same line moved down by `rows` lines of its height, a gap between two: the line of an
+    /// axis under a line unfolded.
+    pub(crate) fn below(&self, look: &Look, rows: i64) -> Self {
+        let down = rows * (self.label.h + look.gap);
+        let moved = |rect: Rect| Rect::new(rect.x, rect.y + down, rect.w, rect.h);
+        Self {
+            label: moved(self.label),
+            control: moved(self.control),
+            actions: moved(self.actions),
+        }
     }
 
     /// Draws the name of the line: muted, cut with an ellipsis, `icon` before it if any, the rule
@@ -84,12 +96,50 @@ impl PropertyLine {
         name: &str,
         icon: Option<Icon>,
     ) {
+        self.draw_name(
+            canvas,
+            (text, look),
+            name,
+            icon.map(|icon| (icon, look.glyph_row)),
+        );
+    }
+
+    /// Draws the name of a line that folds (a vector unfolded into a line per axis): the chevron
+    /// before it, down when `unfolded`, muted as the name.
+    pub(crate) fn draw_fold_label(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        name: &str,
+        unfolded: bool,
+    ) {
+        let chevron = if unfolded {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        self.draw_name(
+            canvas,
+            (text, look),
+            name,
+            Some((chevron, look.glyph_small)),
+        );
+    }
+
+    /// Draws `name` in the column of the name, after `glyph` (an icon and its side) if any, the
+    /// rule at the end of the column.
+    fn draw_name(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        name: &str,
+        glyph: Option<(Icon, i64)>,
+    ) {
         let style = look.menu_style;
         let rule_x = self.label.right() - look.edge;
         canvas.fill(rule_x, self.label.y, look.edge, self.label.h, look.border);
         let mut x = self.label.x;
-        if let Some(icon) = icon {
-            let side = look.glyph_row;
+        if let Some((icon, side)) = glyph {
             text.icon(
                 canvas,
                 icon,
@@ -98,9 +148,9 @@ impl PropertyLine {
                 side,
                 look.muted,
             );
-            x += side + look.gap / 2;
+            x += side + look.label_glyph_gap;
         }
-        let room = self.label_room(look, icon.is_some());
+        let room = self.label_room(look, glyph.map(|(_, side)| side));
         let top = text.centred(style, self.label.y, self.label.h);
         text.draw_within(canvas, (x, top), style, look.muted, name, room, Cut::End);
     }
@@ -140,7 +190,7 @@ impl ResetButton {
         ToolButton::draw_kept(
             canvas,
             (text, look),
-            (ToolHost::Row, Icon::Reset),
+            (ToolHost::Header, Icon::Reset),
             (rect.x, rect.y),
             &state,
             (false, false, None),

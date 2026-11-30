@@ -1,0 +1,251 @@
+//! The tests of the controls brought to what the web editor shows: each measure, each state and
+//! each gesture read in it gives the same here.
+
+use super::test_kit::*;
+use super::*;
+use crate::canvas::Canvas;
+
+/// The pixels of `rect` on `canvas`.
+fn seen(canvas: &Canvas, rect: Rect) -> Vec<Option<crate::canvas::Pixel>> {
+    (rect.x..rect.right())
+        .flat_map(|x| (rect.y..rect.bottom()).map(move |y| (x, y)))
+        .map(|(x, y)| canvas.pixel(x, y))
+        .collect()
+}
+
+/// Whether something else than `ground` is drawn in `rect` of `canvas`.
+fn drawn(canvas: &Canvas, rect: Rect, ground: crate::canvas::Pixel) -> bool {
+    seen(canvas, rect)
+        .into_iter()
+        .any(|pixel| pixel.is_some_and(|pixel| pixel != ground))
+}
+
+#[test]
+fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_theme() {
+    let look = Look::chart(2.0);
+    assert_eq!(look.tile_row, 96, "a line with a tile: 48 points");
+    assert_eq!(look.tile_mark, (64, 36), "its tile of 32, its glyph of 18");
+    assert_eq!((look.row_gap, look.row_clear), (8, 2));
+    assert_eq!((look.list_inset, look.section_foot), ((24, 8), 16));
+    assert_eq!(
+        look.rail_button,
+        (72, 44),
+        "a button of the rail: 36, its glyph 22"
+    );
+    assert_eq!((look.panel_head_inset, look.panel_head_gap), ((24, 12), 4));
+    assert_eq!(look.panel_head_rule, (32, 8));
+    assert_eq!(look.card, (64, 12, 16));
+    assert_eq!(look.label_glyph_gap, 12);
+    // The tile under a glyph takes 15 % of its color, as the web's `color-mix(… 15 %)`.
+    assert_eq!(look.tile_tint, (255.0_f64 * 0.15).round() as u8);
+}
+
+#[test]
+fn a_button_at_the_end_of_a_line_is_as_large_as_a_control() {
+    let look = Look::chart(1.0);
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let reset = line.action(&look, 1);
+    assert_eq!((reset.w, reset.h), (look.control, look.control), "28 × 28");
+    assert_eq!(
+        line.action(&look, 0).right(),
+        reset.x,
+        "two places side by side"
+    );
+}
+
+#[test]
+fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let reset = line.action(&look, 1);
+    let draw = |vector: &mut VectorField| {
+        let mut canvas = canvas(460, look.control as u32);
+        canvas.fill(0, 0, 460, look.control, look.panel);
+        vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+        canvas
+    };
+    // At its default, and without defaults at all: drawn, faded.
+    for mut vector in [
+        VectorField::new([0.0; 3], false).with_defaults([0.0; 3]),
+        VectorField::new([1.0; 3], false),
+    ] {
+        let canvas = draw(&mut vector);
+        assert!(drawn(&canvas, reset, look.panel), "always drawn");
+        assert!(
+            seen(&canvas, reset)
+                .into_iter()
+                .flatten()
+                .all(|pixel| pixel == look.panel || pixel != look.muted),
+            "never at its full color while it cannot play"
+        );
+        assert_eq!(
+            vector.cursor_line(&look, &line, center(reset)),
+            Cursor::NotAllowed
+        );
+    }
+}
+
+#[test]
+fn the_letter_of_an_axis_stands_before_its_field_whose_start_edge_takes_the_color_of_its_axis() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
+    let mut canvas = canvas(460, look.control as u32);
+    canvas.fill(0, 0, 460, look.control, look.panel);
+    vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+    let width = (line.control.w - 2 * look.gap) / 3;
+    for axis in 0..3 {
+        let column = line.control.x + axis as i64 * (width + look.gap);
+        let letter = Rect::new(column, 0, look.letter_slot.0, look.control);
+        assert!(
+            drawn(&canvas, letter, look.panel),
+            "the letter, out of the field"
+        );
+        let field = column + look.letter_slot.0 + look.gap;
+        assert_eq!(
+            canvas.pixel(field, look.control / 2),
+            Some(look.axes[axis]),
+            "the start edge of the field in the color of its axis"
+        );
+    }
+}
+
+/// A click at `point` on the vector in `line`: the first intent other than none.
+fn press(
+    vector: &mut VectorField,
+    line: &PropertyLine,
+    (look, text): (&Look, &crate::text::Text),
+    point: (f32, f32),
+) -> VectorIntent {
+    let spec = NumberSpec::new(0.01, 2);
+    click(point)
+        .into_iter()
+        .map(|event| vector.event_line(event, line, &spec, (look, text)))
+        .find(|intent| *intent != VectorIntent::None)
+        .unwrap_or(VectorIntent::None)
+}
+
+#[test]
+fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_reset() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
+        .with_defaults([0.0; 3])
+        .with_holds();
+    let name = center(line.label);
+    assert_eq!(vector.cursor_line(&look, &line, name), Cursor::Pointer);
+    assert_eq!(
+        press(&mut vector, &line, (&look, &text), name),
+        VectorIntent::Unfolded(true)
+    );
+    assert_eq!(
+        vector.height(&look, look.control),
+        4 * look.control + 3 * look.gap
+    );
+    let [x, y, _] = [1, 2, 3].map(|rows| line.below(&look, rows));
+    // The reset of X is inert (X is at its default); that of Y plays and puts Y back alone.
+    assert_eq!(
+        vector.cursor_line(&look, &line, center(x.action(&look, 1))),
+        Cursor::NotAllowed
+    );
+    assert_eq!(
+        press(
+            &mut vector,
+            &line,
+            (&look, &text),
+            center(y.action(&look, 1))
+        ),
+        VectorIntent::Reset
+    );
+    assert_eq!(vector.values(), [0.0, 0.0, 0.0]);
+    // The padlock of X holds X: its field is faded, nothing moves it.
+    assert_eq!(
+        vector.cursor_line(&look, &line, center(x.action(&look, 0))),
+        Cursor::Pointer
+    );
+    assert_eq!(
+        press(
+            &mut vector,
+            &line,
+            (&look, &text),
+            center(x.action(&look, 0))
+        ),
+        VectorIntent::Held(0, true)
+    );
+    assert_eq!(vector.held(), [true, false, false]);
+    let field = center(x.control);
+    assert_eq!(vector.cursor_line(&look, &line, field), Cursor::NotAllowed);
+    let spec = NumberSpec::new(0.01, 2);
+    for event in drag(field, (field.0 + 80.0, field.1), NONE) {
+        assert_eq!(
+            vector.event_line(event, &line, &spec, (&look, &text)),
+            VectorIntent::None
+        );
+    }
+    assert_eq!(
+        vector.values(),
+        [0.0, 0.0, 0.0],
+        "a held axis does not move"
+    );
+    let mut canvas = canvas(460, vector.height(&look, look.control) as u32);
+    canvas.fill(0, 0, 460, canvas.height() as i64, look.panel);
+    vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+    assert_eq!(
+        canvas.pixel(x.control.x + look.axis_band + look.edge, x.control.y + 2),
+        Some(look.faded(look.surface, true)),
+        "the field of a held axis is faded"
+    );
+    // A second press lets it go; a press on the name folds the line back.
+    assert_eq!(
+        press(
+            &mut vector,
+            &line,
+            (&look, &text),
+            center(x.action(&look, 0))
+        ),
+        VectorIntent::Held(0, false)
+    );
+    assert_eq!(
+        press(&mut vector, &line, (&look, &text), name),
+        VectorIntent::Unfolded(false)
+    );
+    assert_eq!(vector.height(&look, look.control), look.control);
+}
+
+#[test]
+fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true)
+        .with_defaults([1.0; 3])
+        .with_holds();
+    vector.locked = true;
+    vector.set_held(2, true);
+    let spec = NumberSpec::new(0.01, 2);
+    let width = (line.control.w - 2 * look.gap) / 3;
+    let first = (
+        (line.control.x + look.letter_slot.0 + look.gap + width / 4) as f32,
+        (look.control / 2) as f32,
+    );
+    for event in drag(first, (first.0 + 100.0, first.1), NONE) {
+        vector.event_line(event, &line, &spec, (&look, &text));
+    }
+    assert_eq!(vector.values(), [2.0, 4.0, 4.0], "Z held keeps its value");
+    assert_eq!(
+        press(
+            &mut vector,
+            &line,
+            (&look, &text),
+            center(line.action(&look, 1))
+        ),
+        VectorIntent::Reset
+    );
+    assert_eq!(vector.values(), [1.0, 1.0, 4.0], "the reset leaves Z held");
+    assert_eq!(
+        vector.cursor_line(&look, &line, center(line.action(&look, 1))),
+        Cursor::NotAllowed,
+        "only the held axis differs: nothing to put back"
+    );
+}

@@ -90,8 +90,8 @@ pub(crate) const TINT_CAMERA: Pixel = rgb(0xe0, 0x5a, 0x4f);
 pub(crate) const TINT_PLAYER: Pixel = rgb(0x5b, 0x8d, 0xef);
 pub(crate) const TINT_TRIGGER: Pixel = rgb(0x3f, 0xb9, 0x8a);
 pub(crate) const TINT_GROUP: Pixel = rgb(0xa0, 0xa4, 0xab);
-/// The tile under the icon of a row of the palette: the tint at this share over the panel.
-pub(crate) const TILE_SHARE: u8 = 40;
+/// The tile under the icon of a row of the palette: the tint at this share over the panel (15 %).
+pub(crate) const TILE_SHARE: u8 = 38;
 
 /// The sky of the view, at its top and at its horizon.
 pub(crate) const SKY_TOP: Pixel = rgb(0x3d, 0x55, 0x75);
@@ -216,3 +216,41 @@ pub(crate) const AXIS_BAND: f64 = 2.0;
 pub(crate) fn px(points: f64, scale: f64) -> i64 {
     (points * scale).round().max(1.0) as i64
 }
+
+// The lines of the lists, the head of a panel, the cards and the colours of the kinds of documents,
+// as measured in the web editor (its stylesheets, its components), in points.
+
+/// A line with a tile (a picture, a title, a sentence): its height (`--sc-row-media`).
+pub(crate) const TILE_ROW: f64 = 48.0;
+/// The tile of such a line and its glyph (`IconTile`).
+pub(crate) const TILE_MARK: (f64, f64) = (32.0, 18.0);
+/// The space between two lines of a list under a head (the list of a category).
+pub(crate) const ROW_GAP: f64 = 4.0;
+/// The space the ground of a row of a tree keeps clear above and under it (the item of a tree).
+pub(crate) const ROW_CLEAR: f64 = 1.0;
+/// The space a list under a head keeps at its start and at its end, besides the room of its bar.
+pub(crate) const LIST_INSET: (f64, f64) = (12.0, 4.0);
+/// The space under the last line of a section, above the rule of the next.
+pub(crate) const SECTION_FOOT: f64 = 8.0;
+/// The head of a panel: the space before its title and after its last button (`--pnl-*`).
+pub(crate) const PANEL_HEAD_INSET: (f64, f64) = (12.0, 6.0);
+/// The space between two buttons of the head of a panel.
+pub(crate) const PANEL_HEAD_GAP: f64 = 2.0;
+/// The rule before the button that closes a panel: its height and the space at each side.
+pub(crate) const PANEL_HEAD_RULE: (f64, f64) = (16.0, 4.0);
+/// A card of a template of a new document: its glyph, the space between two cards and between its
+/// glyph and its name, the space inside it.
+pub(crate) const CARD: (f64, f64, f64) = (32.0, 6.0, 8.0);
+/// The space between the chevron or the glyph of the name of a line of property and the name.
+pub(crate) const LABEL_GLYPH_GAP: f64 = 6.0;
+/// The colours of the kinds of documents (`--color-domain-*`): images, videos, code, skies,
+/// materials, models, interfaces, foliage, sequences.
+pub(crate) const TINT_IMAGE: Pixel = rgb(0xde, 0x8c, 0xbb);
+pub(crate) const TINT_VIDEO: Pixel = rgb(0xde, 0x92, 0x8a);
+pub(crate) const TINT_CODE: Pixel = rgb(0x88, 0xb3, 0x34);
+pub(crate) const TINT_SKYBOX: Pixel = rgb(0x36, 0xb9, 0x98);
+pub(crate) const TINT_MATERIAL: Pixel = rgb(0xcb, 0x8f, 0xde);
+pub(crate) const TINT_MODEL: Pixel = rgb(0xff, 0xb7, 0x76);
+pub(crate) const TINT_GUI: Pixel = rgb(0x6f, 0xec, 0xfa);
+pub(crate) const TINT_FOLIAGE: Pixel = rgb(0x42, 0xdb, 0xb1);
+pub(crate) const TINT_SEQUENCE: Pixel = rgb(0xd4, 0xb4, 0xfd);

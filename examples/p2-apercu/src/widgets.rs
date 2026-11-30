@@ -591,6 +591,8 @@ pub(crate) struct Look {
     pub(crate) label_share: (i64, i64),
     /// The buttons the end of a line of property keeps room for.
     pub(crate) line_actions: i64,
+    /// The space between the chevron or the glyph of the name of a line of property and the name.
+    pub(crate) label_glyph_gap: i64,
     /// The width of a readout at the end of a line.
     pub(crate) readout_width: i64,
     /// The width of the swatch of a color, and the space inside it.
@@ -712,11 +714,11 @@ impl Look {
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),
             control_inline: px(theme::CONTROL_INLINE),
-            rail_button: (px(36.0), px(22.0)),
-            panel_head_inset: (px(theme::HEADER_START), px(6.0)),
-            card: (px(32.0), px(6.0), px(8.0)),
-            panel_head_gap: px(2.0),
-            panel_head_rule: (px(16.0), px(4.0)),
+            rail_button: (px(theme::RAIL_BUTTON), px(theme::RAIL_ICON)),
+            panel_head_inset: (px(theme::PANEL_HEAD_INSET.0), px(theme::PANEL_HEAD_INSET.1)),
+            card: (px(theme::CARD.0), px(theme::CARD.1), px(theme::CARD.2)),
+            panel_head_gap: px(theme::PANEL_HEAD_GAP),
+            panel_head_rule: (px(theme::PANEL_HEAD_RULE.0), px(theme::PANEL_HEAD_RULE.1)),
             tick: px(16.0),
             toggle: (px(theme::TOGGLE_WIDTH), px(16.0)),
             radius_small: px(theme::RADIUS_SMALL),
@@ -772,6 +774,7 @@ impl Look {
             row_padding: px(4.0),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
             line_actions: 2,
+            label_glyph_gap: px(theme::LABEL_GLYPH_GAP),
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),
             picker: (px(224.0), px(140.0), px(12.0)),
@@ -799,12 +802,12 @@ impl Look {
             dialog_width: px(420.0),
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),
-            tile_row: px(48.0),
-            tile_mark: (px(32.0), px(18.0)),
-            row_gap: px(4.0),
-            row_clear: px(1.0),
-            list_inset: (px(12.0), px(4.0)),
-            section_foot: px(8.0),
+            tile_row: px(theme::TILE_ROW),
+            tile_mark: (px(theme::TILE_MARK.0), px(theme::TILE_MARK.1)),
+            row_gap: px(theme::ROW_GAP),
+            row_clear: px(theme::ROW_CLEAR),
+            list_inset: (px(theme::LIST_INSET.0), px(theme::LIST_INSET.1)),
+            section_foot: px(theme::SECTION_FOOT),
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
             ghost_hover: theme::GHOST_HOVER,
@@ -1063,3 +1066,5 @@ mod surface_tests;
 mod test_kit;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_tests;

@@ -202,11 +202,15 @@ pub(crate) enum Icon {
     Link,
     /// Proportions free: two links of a chain, struck through.
     LinkOff,
+    /// An axis held: a padlock shut.
+    Padlock,
+    /// An axis free: a padlock open, its shackle lifted.
+    PadlockOpen,
 }
 
 impl Icon {
     /// Every icon, in order.
-    pub(crate) const ALL: [Self; 88] = [
+    pub(crate) const ALL: [Self; 90] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -295,6 +299,8 @@ impl Icon {
         Self::Reset,
         Self::Link,
         Self::LinkOff,
+        Self::Padlock,
+        Self::PadlockOpen,
     ];
 }
 
@@ -976,6 +982,19 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Frame([2.5, 8.0, 11.5, 16.0], 4.0),
             Frame([12.5, 8.0, 21.5, 16.0], 4.0),
             Path(&[[3.0, 3.0], [21.0, 21.0]]),
+        ],
+        Icon::Padlock => &[
+            Block([5.0, 10.5, 19.0, 21.0], 2.0),
+            Path(&[[8.0, 10.5], [8.0, 7.0]]),
+            Path(&[[16.0, 10.5], [16.0, 7.0]]),
+            Arc([12.0, 7.0], 4.0, 180.0, 360.0),
+        ],
+        Icon::PadlockOpen => &[
+            Frame([5.0, 10.5, 19.0, 21.0], 2.0),
+            Dot([12.0, 15.75], 1.5),
+            Path(&[[16.0, 10.5], [16.0, 5.5]]),
+            Path(&[[8.0, 5.5], [8.0, 6.5]]),
+            Arc([12.0, 5.5], 4.0, 180.0, 360.0),
         ],
         Icon::Trash => &[
             Path(&[[4.0, 6.5], [20.0, 6.5]]),
