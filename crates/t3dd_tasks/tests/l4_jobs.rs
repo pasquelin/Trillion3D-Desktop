@@ -117,6 +117,19 @@ pub mod demo {
     ) -> Result<JobStep, CommandError> {
         panic!("a step of a job of a command of the test falls")
     }
+
+    /// Trip, at the default priority: each step panics.
+    ///
+    /// Its own name tells its lines in the journal from those of `demo.fall.run`.
+    #[command(name = "demo.trip.run", effect = observe, phase = background,
+              scope = global, example(args = "{}"))]
+    pub fn trip(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        panic!("a step of a job of a command of the test trips")
+    }
 }
 
 /// The steps the job of `demo.watch.run` ran.
@@ -1147,10 +1160,40 @@ fn a_panicking_job_step_keeps_its_worker() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// The messages of the journal that hold a text, counted.
+struct Counting<'a> {
+    text: &'a str,
+    count: usize,
+}
+
+impl t3dd_journal::JournalSink for Counting<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.count += 1;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// The messages of the channel `command` of the journal that hold `text`, once the records
+/// written so far are drained into its history.
+fn command_lines(text: &str) -> usize {
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some("command"),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let _ = t3dd_journal::drain();
+    let mut counting = Counting { text, count: 0 };
+    let _ = t3dd_journal::read_after(0, &filter, &mut counting);
+    counting.count
+}
+
 /// The handler of a job of a command that panics (docs/design/commandes.md §3.7.1): the
 /// registry closes the job in failure — its caller answered `command.internal`, `job.status`
-/// reading it failed —, and gives its place back: with `job.max_running` at one, a second job
-/// of the same command runs and answers too.
+/// reading it failed, the panic written once to the journal —, and gives its place back: with
+/// `job.max_running` at one, a second job of the same command runs and answers too.
 #[test]
 fn a_panicking_command_job_answers_its_caller() {
     within(|| {
@@ -1163,7 +1206,7 @@ fn a_panicking_command_job_answers_its_caller() {
         let mut source = source();
         for round in ["first", "second"] {
             let pending = registry
-                .call(&mut source, CallRequest::json("demo.fall.run", "{}"))
+                .call(&mut source, CallRequest::json("demo.trip.run", "{}"))
                 .ready()
                 .ok_or("the call answers at once")?;
             assert_eq!(
@@ -1208,6 +1251,18 @@ fn a_panicking_command_job_answers_its_caller() {
             assert!(
                 until(|| scheduler.status().jobs.in_use == 0),
                 "the {round} job kept its place in the scheduler"
+            );
+            // The registry wrote the panic to the journal, once.
+            let line =
+                format!("the handler of the command demo.trip.run panicked in the job {job}:");
+            assert!(
+                until(|| command_lines(&line) > 0),
+                "the panic of the {round} job is not in the journal"
+            );
+            assert_eq!(
+                command_lines(&line),
+                1,
+                "the panic of the {round} job in the journal"
             );
         }
         assert_eq!(scheduler.status().live_workers, 1);

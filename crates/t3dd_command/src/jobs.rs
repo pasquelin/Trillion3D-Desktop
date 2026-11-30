@@ -1417,14 +1417,23 @@ impl Registry {
         let outcome = match caught {
             Ok(outcome) => outcome,
             Err(payload) => {
-                // A defect of the engine, answered `internal` (§3.5.3), off every frame: once
-                // per job. The way of an error the handler gave, but the step is never run
-                // again, even with an operation of storage in flight: `close_job` settles it.
+                // A defect of the engine, answered `internal` (§3.5.3) and written once to the
+                // journal, off every frame: once per job. The way of an error the handler gave,
+                // but the step is never run again, even with an operation of storage in
+                // flight: `close_job` settles it.
                 let panic = payload
                     .downcast_ref::<&str>()
                     .copied()
                     .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                     .unwrap_or("a panic without a message");
+                t3dd_journal::journal!(
+                    error,
+                    "command",
+                    "the handler of the command {} panicked in the job {}: a defect of the engine; the job is closed in failure and its call answered command.internal: {}",
+                    task.decl.name,
+                    task.control.id.to_string(),
+                    panic
+                );
                 task.envelope.fail(built(
                     codes::INTERNAL,
                     format!(
