@@ -21,6 +21,7 @@ Each work package adds the pages for what it ships.
 | [Queries and changes](queries.md) | read and write the world by queries, write without marking what did not change, the rows changed since a version, the structure log |
 | [Deferred changes, batches, resources and events](deferred-changes.md) | change the structure of the world from a system, load entities in bulk under a budget, move entities between worlds, resources, random draws, events, commands sent by systems |
 | [Modules](modules.md) | the contract a module implements, the handles its preparation gives it, what a stop closes, keeping a handle out of the world |
+| [Input](input.md) | choose the module, read the devices from a terminal, inject keys, touches and texts, the focus of the process, the settings that matter |
 | [Following the engine from an AI agent](mcp.md) | the topics of events as MCP resources: list, read, subscribe at both revisions, be told when they change, the settings `mcp.*` of the subscriptions |
 | [The settings host](settings-host.md) | serve every setting of the engine to an MCP client from a program without a window: launch it, read and write a setting, what takes effect when |
 
