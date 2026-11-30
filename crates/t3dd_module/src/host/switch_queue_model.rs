@@ -542,8 +542,19 @@ impl Model {
             );
             free.push(used.rank);
         }
-        // The places kept apart for the reopening are never taken here: counted as free.
+        // The places kept apart for the reopening are never taken here: each counted as free
+        // once its word says it free.
         let kept_apart = self.queue.len() - self.queue.for_commands();
+        for rank in self.queue.for_commands()..self.queue.len() {
+            let free_word = u32::try_from(rank)
+                .ok()
+                .and_then(|rank| self.queue.peek_word(rank))
+                .is_some_and(|word| word.state() == PlaceState::Free);
+            assert!(
+                free_word,
+                "a place kept apart is free at rest: {rank} is not"
+            );
+        }
         assert_eq!(
             free.len() + held.len() + kept_apart,
             self.queue.len(),
