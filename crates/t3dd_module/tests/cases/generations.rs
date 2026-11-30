@@ -70,8 +70,8 @@ static LATE_LOG: Log = Log::new();
 static LATE: Witness = witness("late", &LATE_LOG);
 static P_LATE: PresentModule = present("late", &[], &LATE);
 
-/// A module asked on whose graphs come in force before its preparation is even posted is
-/// installed once its preparation ends.
+/// A module asked on whose graphs come in force as soon as the host applied its request —
+/// before its preparation ends — is installed once its preparation ends.
 #[test]
 fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     let scheduler = scheduler()?;
@@ -83,7 +83,9 @@ fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
         world: &mut world,
     };
     ask(&host, "late", true, 6)?;
-    // The graphs of its generation are in force before its preparation is even posted.
+    // The pass that applies the request marks its generation and posts its preparation; the
+    // graphs of that generation are in force at once.
+    serve_only(&mut host, &mut ctx);
     host.graphs_in_force(host.board().wanted_generation());
     assert!(serve_only_until_on(&mut host, &mut ctx, "late"));
     assert_eq!(LATE_LOG.of(Step::Install), ["late"]);
@@ -184,10 +186,11 @@ fn an_undone_request_restores_the_state() -> Outcome {
     let wanted = host.board().wanted_generation();
     ask(&host, "undone", true, 9)?;
     ask(&host, "undone", false, 10)?;
-    // Undone before node S3: each switch changed what is asked and raised the generation
-    // wanted, which node S3 settles without a recipe; nothing prepared.
-    assert_eq!(host.board().wanted_generation(), wanted + 2);
+    // Undone before node S3: applied by its pass in the order of the queue, each switch
+    // changed what is asked and raised the generation wanted, which node S3 settles without a
+    // recipe; nothing prepared.
     serve_only(&mut host, &mut ctx);
+    assert_eq!(host.board().wanted_generation(), wanted + 2);
     assert_eq!(host.board().state_of("undone"), Some(ModuleState::Off));
     // A preparation posted by that pass would have run before this job.
     assert!(behind(&scheduler)?);
@@ -547,11 +550,12 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     let without = compile_posted(&host)?;
     let wanted = host.board().wanted_generation();
     ask(&host, "held", true, 64)?;
+    let report = serve_only(&mut host, &mut ctx);
     assert!(
         host.board().wanted_generation() > wanted,
         "what is asked changed"
     );
-    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    assert!(report.recipe_built);
     let with = compile_posted(&host)?;
     assert!(with > without);
     held_latch.open();
@@ -645,9 +649,12 @@ fn a_newer_generation_still_installs() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
+    // Each request applied by its own pass, each marked with its own generation.
     ask(&host, "newer_first", true, 81)?;
+    serve_only(&mut host, &mut ctx);
     let first = host.board().wanted_generation();
     ask(&host, "newer_second", true, 82)?;
+    serve_only(&mut host, &mut ctx);
     let second = host.board().wanted_generation();
     assert!(second > first);
     host.graphs_in_force(second);

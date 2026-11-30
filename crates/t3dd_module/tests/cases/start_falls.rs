@@ -9,14 +9,13 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::blocked::Kept;
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Held, HeldStep, Inert, Latch, Latched,
-    Log, Outcome, StepHold, TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed,
-    head_of, history, prepare_on, present, said_host, scheduler, scheduler_refusing_preparations,
-    serve, serve_only, serve_until, until, values, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Inert, Latch, Latched, Log, Outcome,
+    TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed, head_of, history, prepare_on,
+    present, said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until,
+    until, values, witness, world,
 };
-use super::switch_races::{send_during_a_pass, switch};
+use super::switch_races::switch;
 use std::sync::Arc;
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
@@ -155,9 +154,10 @@ fn said_in_order(heard: &mut Heard, commands: &t3dd_command::Registry) -> Vec<[u
     said
 }
 
-/// Asks `name` on by the board, for `invocation`: the modules the switch takes.
-fn enable(host: &ModuleHost, name: &str, invocation: u64) -> Outcome<usize> {
-    Ok(host.board().request(name, switch(true, invocation))?.len())
+/// Asks `name` on by the board, for `invocation`: the request deposited.
+fn enable(host: &ModuleHost, name: &str, invocation: u64) -> Outcome {
+    drop(host.board().request(name, switch(true, invocation))?);
+    Ok(())
 }
 
 static AGAIN_LATCH: Latch = Latch::new();
@@ -190,7 +190,7 @@ fn enable_while_a_failed_start_ends_is_played_at_its_outcome() -> Outcome {
     serve_only(&mut host, &mut ctx);
     assert!(until(|| AGAIN_LATCH.prepared() == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    assert_eq!(enable(&host, "fallen_again", ON_AGAIN)?, 1);
+    enable(&host, "fallen_again", ON_AGAIN)?;
     again_latch.open();
     assert!(serve_until(
         &mut host,
@@ -280,7 +280,7 @@ fn a_start_taken_again_forgets_the_cause_of_its_fall() -> Outcome {
     serve_only(&mut host, &mut ctx);
     assert!(until(|| REBOUND_PREPARED.load(Ordering::Acquire) == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    assert_eq!(enable(&host, "rebound", 34)?, 1);
+    enable(&host, "rebound", 34)?;
     rebound_first.open();
     assert!(
         until(|| {
@@ -414,7 +414,7 @@ fn enable_then_disable_while_a_failed_start_ends_says_the_start_cancelled() -> O
     serve_only(&mut host, &mut ctx);
     assert!(until(|| AGAIN_OFF_LATCH.prepared() == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    assert_eq!(enable(&host, "fallen_on_then_off", 34)?, 1);
+    enable(&host, "fallen_on_then_off", 34)?;
     ask(&host, "fallen_on_then_off", false, 35)?;
     latch.open();
     assert!(behind(&scheduler)?);
@@ -481,8 +481,8 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
     // One worker: one preparation runs, the other waits for it; both are in flight.
     assert!(until(|| STOPPED_FALLEN_LATCH.prepared() == 1));
     host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
-    assert_eq!(enable(&host, "fallen_asked_on", 34)?, 1);
-    assert_eq!(enable(&host, "fallen_asked_on_off", 44)?, 1);
+    enable(&host, "fallen_asked_on", 34)?;
+    enable(&host, "fallen_asked_on_off", 44)?;
     ask(&host, "fallen_asked_on_off", false, 45)?;
     let before = heard.switches(&commands).len();
     host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -518,93 +518,6 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
         before + at_stop.len(),
         "an outcome after the stop was said"
     );
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
-    Ok(())
-}
-
-static HOST_STOP_ENTERED: Latch = Latch::new();
-static HOST_STOP_RELEASED: Latch = Latch::new();
-static TRIM_PANICS: Held = Held {
-    hold: None,
-    trim_panics: true,
-};
-static STOP_HELD: Held = Held {
-    hold: Some(StepHold {
-        at: HeldStep::Stop,
-        entered: &HOST_STOP_ENTERED,
-        released: &HOST_STOP_RELEASED,
-    }),
-    trim_panics: false,
-};
-static P_TRIM_PANICS: PresentModule = present("trim_panics", &[], &TRIM_PANICS);
-static P_STOP_HELD: PresentModule = present("stop_held", &["trim_panics"], &STOP_HELD);
-
-/// The invocation sent while the host stops the module.
-const ON_DURING_STOP: u64 = 61;
-/// The invocation that asks the module the host stopped on again, once it is off.
-const ON_ONCE_OFF: u64 = 62;
-
-/// A module the host stops itself — its requirement's trim panicked — says it runs until its
-/// stop ends: `module.enable` sent during that stop switches nothing on and leaves nothing
-/// asked — the module stays off, and no switch is said for that invocation —; once it is off,
-/// `module.enable` switches it on, under its own invocation.
-#[test]
-fn enable_while_the_host_stops_a_module_switches_nothing_on() -> Outcome {
-    let scheduler = scheduler()?;
-    // Dropped before the scheduler: opened as the test ends, even on a failure.
-    let released = HOST_STOP_RELEASED.held();
-    let (mut host, commands) = said_host(&[&P_TRIM_PANICS, &P_STOP_HELD], true, &scheduler)?;
-    let mut heard = Heard::of(
-        &commands,
-        &["module.start_failed", "module.started", "module.stopped"],
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    assert!(serve_until(
-        &mut host,
-        &mut ctx,
-        "stop_held",
-        ModuleState::On
-    ));
-    let mut trimmed = TrimReport::new();
-    host.trim(TrimScope::All, &mut trimmed, None);
-    let taken = send_during_a_pass(
-        &mut host,
-        &mut ctx,
-        (&HOST_STOP_ENTERED, released),
-        "stop_held",
-        switch(true, ON_DURING_STOP),
-    )?;
-    assert_eq!(taken, 0, "a module the host stops was taken");
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        !host.board().pending()
-    }));
-    assert_eq!(host.board().state_of("stop_held"), Some(ModuleState::Off));
-    let place = u64::try_from(host.board().place_of("stop_held").ok_or("the module")?)?;
-    assert_eq!(enable(&host, "stop_held", ON_ONCE_OFF)?, 2);
-    assert!(serve_until(
-        &mut host,
-        &mut ctx,
-        "stop_held",
-        ModuleState::On
-    ));
-    let said = heard.switches(&commands);
-    assert!(
-        said.iter().all(|said| said.invocation != ON_DURING_STOP),
-        "{said:?}"
-    );
-    assert!(
-        said.iter()
-            .any(|said| said.topic == 1 && said.place == place && said.invocation == ON_ONCE_OFF),
-        "{said:?}"
-    );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");

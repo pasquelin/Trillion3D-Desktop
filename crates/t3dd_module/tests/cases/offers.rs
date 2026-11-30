@@ -12,14 +12,13 @@ use super::common::{
     DIRECTORY, Heard, Inert, Outcome, TRACK, ask, behind, closed, commands, grace_service, head_of,
     install_launch, long_grace_ms, open_thread, past, points_with_work, prepared_host, present,
     said_host, scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms,
-    switch_and_serve, switch_and_serve_with, until, values, world,
+    switch_and_serve, switch_and_serve_with, switch_of, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
-    codes,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
 };
 use t3dd_tasks::DedicatedThread;
 
@@ -472,13 +471,10 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
-    let off = Switch {
-        on: false,
-        cascade: true,
-        dry_run: false,
-        invocation: 3,
-    };
-    host.board().request("dies_ring", off)?;
+    drop(
+        host.board()
+            .request("dies_ring", switch_of(false, true, 3))?,
+    );
     assert!(serve_until(
         &mut host,
         &mut ctx,

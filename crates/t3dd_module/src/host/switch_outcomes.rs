@@ -72,18 +72,18 @@ impl SwitchKind {
         }
     }
 
-    /// The sense of the switch.
-    pub const fn sense(self) -> SwitchSense {
+    /// The direction of the switch.
+    pub(crate) const fn sense(self) -> Direction {
         match self {
-            Self::Enable | Self::Reopen => SwitchSense::On,
-            Self::Disable | Self::DisableCascade => SwitchSense::Off,
+            Self::Enable | Self::Reopen => Direction::On,
+            Self::Disable | Self::DisableCascade => Direction::Off,
         }
     }
 }
 
-/// The sense of a switch.
+/// The direction of a switch: on or off, whatever its kind.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SwitchSense {
+pub(crate) enum Direction {
     /// On.
     On,
     /// Off.
@@ -222,9 +222,30 @@ impl OutcomeHead {
     }
 }
 
-/// One record of the ring of the outcomes: a head, or a slice of bits.
+/// An outcome as a reader builds it, from the place of its request or from the ring of the
+/// outcomes: what the host decided, the head of its code, of the capability and the rank of
+/// the reason of a block; the bits of the modules it names stay in the buffer the reader gave.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct OutcomeRecord([u64; RECORD_WORDS]);
+pub struct SwitchOutcome {
+    pub(crate) head: OutcomeHead,
+}
+
+impl SwitchOutcome {
+    /// The view of the four words a place holds, or of the four last words of a head record;
+    /// `None` when the first is not a head.
+    pub(crate) const fn of_held(words: [u64; HELD_OUTCOME_WORDS]) -> Option<Self> {
+        match OutcomeHead::of_held(words) {
+            Some(head) => Some(Self { head }),
+            None => None,
+        }
+    }
+}
+
+/// One record of the ring of the outcomes, five words: the head of an outcome, or a slice of
+/// the bits of the modules it names. Written by the host alone, at the answer; read by
+/// `module.get_switch_outcome`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OutcomeRecord([u64; RECORD_WORDS]);
 
 impl FixedRecord for OutcomeRecord {
     const WORDS: usize = RECORD_WORDS;
@@ -411,6 +432,16 @@ pub(crate) struct ReasonTable {
     not_kept: AtomicU64,
 }
 
+impl core::fmt::Debug for ReasonTable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReasonTable")
+            .field("kept", &self.reasons.count())
+            .field("most", &self.most)
+            .field("not_kept", &self.not_kept())
+            .finish()
+    }
+}
+
 impl ReasonTable {
     /// A table of at most `most` reasons, empty.
     pub(crate) fn new(most: usize) -> Self {
@@ -452,8 +483,9 @@ impl ReasonTable {
 #[cfg(test)]
 mod tests {
     use super::{
-        MODULES_PER_BITS_RECORD, OutcomeHead, OutcomeRing, ReasonTable, RingFound, SwitchDecision,
-        SwitchKind, SwitchRequest, SwitchSense, find_outcome, records_per_outcome, ring_capacity,
+        Direction, MODULES_PER_BITS_RECORD, OutcomeHead, OutcomeRing, ReasonTable, RingFound,
+        SwitchDecision, SwitchKind, SwitchRequest, find_outcome, records_per_outcome,
+        ring_capacity,
     };
 
     /// A head of an outcome, every field set.
@@ -479,8 +511,8 @@ mod tests {
             admin: true,
         };
         assert_eq!(SwitchRequest::of_word(request.word()), request);
-        assert_eq!(request.kind.sense(), SwitchSense::On);
-        assert_eq!(SwitchKind::DisableCascade.sense(), SwitchSense::Off);
+        assert_eq!(request.kind.sense(), Direction::On);
+        assert_eq!(SwitchKind::DisableCascade.sense(), Direction::Off);
         assert_eq!(OutcomeHead::of_held(head().held()), Some(head()));
         assert_eq!(OutcomeHead::of_held([0, 0, 0, 0]), None);
     }

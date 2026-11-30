@@ -380,8 +380,8 @@ static P_UNDONE_OFF: PresentModule = present("undone_off", &[], &UNDONE_OFF);
 
 /// A request undone before node S3 ends the waits of both: a module running, asked off then on,
 /// is said started, its state unchanged — it was running —; a module off, asked on then off, is
-/// said stopped, its state unchanged — it had not run —, with the code of the switch-on
-/// cancelled.
+/// said stopped, its state unchanged — it had not run —; the switch-on it undid is said
+/// cancelled by `module.start_failed`, which carries that code.
 #[test]
 fn an_undone_request_ends_its_waits() -> Outcome {
     let scheduler = scheduler()?;
@@ -414,14 +414,7 @@ fn an_undone_request_ends_its_waits() -> Outcome {
         said,
         [
             (0, [73, CAUSE_COMMAND | UNCHANGED, 0]),
-            (
-                1,
-                [
-                    75,
-                    CAUSE_COMMAND | UNCHANGED,
-                    head_of(codes::START_CANCELLED.as_str())
-                ]
-            ),
+            (1, [75, CAUSE_COMMAND | UNCHANGED, 0]),
         ]
     );
     assert_eq!(host.board().state_of("undone_on"), Some(ModuleState::On));

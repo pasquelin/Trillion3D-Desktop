@@ -1,9 +1,9 @@
 //! The commands `module.*` (`docs/design/core.md` §9): the state of each module of the
 //! directory, the description of a module, its history, and its switches. The board of the
 //! host is published with the registry of the commands (`RegistryBuilder::publish`); the reads
-//! run at once on the caller's thread, without a lock; a switch is accepted at the boundary of
-//! the main track and taken by node S3 at the service point that follows: `module.started` and
-//! `module.stopped` say when it is done.
+//! run at once on the caller's thread, without a lock; a switch is a request deposited in the
+//! queue of the host, which node S3 decides at the service point that follows: the event that
+//! answers it says its end, and `module.get_switch_outcome` reads that answer again.
 
 use std::sync::Arc;
 
@@ -11,13 +11,17 @@ use t3dd_base::{ModuleName, TickIndex};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
 
-use crate::host::{ChangeCause, ModuleBoard, ModuleChange, RecordedState};
+use crate::host::{
+    ChangeCause, Direction, ModuleBoard, ModuleChange, RecordedState, SwitchDecision, SwitchFound,
+    SwitchOutcome,
+};
 use crate::output::LeftOver;
 
 pub use set::{
     AccountEntry, BLOCKED, BlockedEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs,
-    HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET,
-    START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER, STOPPED, Switched, UNBLOCKED,
+    HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords, ModuleList, NameArgs,
+    OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER, STOPPED,
+    SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
 
 /// The board of the modules, published with the registry of the commands.
@@ -88,20 +92,21 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64]) {
 const UNCHANGED_BIT: u64 = 1 << u8::BITS;
 
 /// What the event of a change says beyond the history: whether the state did not change, and
-/// the code of the change, when it has one.
+/// the head of the hash of the code of the change, 0 for none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ChangeSaid {
     pub(crate) unchanged: bool,
-    pub(crate) code: Option<t3dd_base::ErrorCode>,
+    pub(crate) code: u64,
 }
 
 /// Says a change of state of the module `name` at `place`: `module.started` or
-/// `module.stopped`, with the invocation that asked it, the instant, the kind of its cause
-/// with the bit « unchanged », and the head of the hash of its code, 0 for none.
+/// `module.stopped`, with `invocation`, the instant, the kind of its cause with the bit
+/// « unchanged », and the head of the hash of its code, 0 for none.
 pub(crate) fn say_change(
     registry: &Registry,
     name: ModuleName,
     change: &ModuleChange,
+    invocation: u64,
     said: ChangeSaid,
 ) {
     let topic = match change.state {
@@ -109,19 +114,24 @@ pub(crate) fn say_change(
         RecordedState::Off => STOPPED.name,
     };
     let unchanged = if said.unchanged { UNCHANGED_BIT } else { 0 };
-    let code = said.code.map_or(0, |code| name_head(code.as_str()));
     emit_words(
         registry,
         topic,
         &[
             u64::from(change.place),
             name_head(name.0),
-            invocation_of(change.cause),
+            invocation,
             change.at.0,
             change.cause.kind_number() | unchanged,
-            code,
+            said.code,
         ],
     );
+}
+
+/// The number of the command that caused `change`, 0 for none: the invocation its event
+/// carries when no answer says it.
+pub(crate) fn change_invocation(change: &ModuleChange) -> u64 {
+    invocation_of(change.cause)
 }
 
 /// Says the module at `place` waits, blocked, missing the capability the head of whose name
@@ -136,37 +146,44 @@ pub(crate) fn say_unblocked(registry: &Registry, place: usize) {
 }
 
 /// Says the switch-on of the module `name` at `place`, asked by `invocation` (0 for the
-/// launch), failed with `code`: `module.start_failed`, with the head of the hash of the code.
+/// launch), failed with the code of head `code`: `module.start_failed`, with the head of the
+/// capability a blocked module misses, 0 for none.
 pub(crate) fn say_start_failed(
     registry: &Registry,
     place: usize,
     name: ModuleName,
     invocation: u64,
-    code: t3dd_base::ErrorCode,
+    (code, capability): (u64, u64),
 ) {
-    emit(
+    emit_words(
         registry,
         START_FAILED.name,
-        place_word(place),
-        name,
-        (invocation, name_head(code.as_str())),
+        &[
+            place_word(place),
+            name_head(name.0),
+            invocation,
+            code,
+            capability,
+        ],
     );
 }
 
-/// Says the switch-off of the module `name` at `place`, asked by `invocation`, was undone by a
-/// switch-on before it was done: `module.stop_cancelled`.
+/// Says the switch-off of the module `name` at `place`, asked by `invocation`, was refused or
+/// undone by a switch-on before it was done, with the code of head `code`:
+/// `module.stop_cancelled`.
 pub(crate) fn say_stop_cancelled(
     registry: &Registry,
     place: usize,
     name: ModuleName,
     invocation: u64,
+    code: u64,
 ) {
     emit(
         registry,
         STOP_CANCELLED.name,
         place_word(place),
         name,
-        (invocation, name_head(crate::codes::STOP_CANCELLED.as_str())),
+        (invocation, code),
     );
 }
 
@@ -238,6 +255,147 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
     }
 }
 
+/// What `module.get_switch_outcome` answers for the request of `invocation` on `board`, the
+/// codes named from `registry`: the places first, then the ring of the outcomes. At a command
+/// only.
+pub(crate) fn outcome_of(
+    board: &ModuleBoard,
+    registry: &Registry,
+    invocation: u64,
+) -> SwitchOutcomeEntry {
+    let modules = board.entries.len();
+    let mut named = vec![0_u64; modules.div_ceil(u64::BITS as usize)];
+    let name_at = |at: u32| -> String {
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| board.entries.get(at))
+            .map_or_else(String::new, |entry| entry.name.0.to_owned())
+    };
+    let (module, held) = match board.find_switch(invocation, &mut named) {
+        SwitchFound::NotApplied { module } => {
+            return SwitchOutcomeEntry {
+                status: "not_applied".to_owned(),
+                module: name_at(module),
+                ..SwitchOutcomeEntry::default()
+            };
+        }
+        SwitchFound::Waiting { module } => {
+            return SwitchOutcomeEntry {
+                status: "waiting".to_owned(),
+                module: name_at(module),
+                ..SwitchOutcomeEntry::default()
+            };
+        }
+        SwitchFound::NotFound { lost } => {
+            return SwitchOutcomeEntry {
+                status: "not_found".to_owned(),
+                lost,
+                ..SwitchOutcomeEntry::default()
+            };
+        }
+        SwitchFound::Answered { module, held } => (module, held),
+    };
+    let Some(outcome) = SwitchOutcome::of_held(held) else {
+        return SwitchOutcomeEntry {
+            status: "not_found".to_owned(),
+            ..SwitchOutcomeEntry::default()
+        };
+    };
+    outcome_entry(board, registry, (module, outcome), &named)
+}
+
+/// The answer of the outcome `outcome` of a request naming the module at `named_module`
+/// (`u32::MAX` when unknown), the modules it names in the bits `named`.
+fn outcome_entry(
+    board: &ModuleBoard,
+    registry: &Registry,
+    (named_module, outcome): (u32, SwitchOutcome),
+    named: &[u64],
+) -> SwitchOutcomeEntry {
+    let head = outcome.head;
+    let off = head.kind.sense() == Direction::Off;
+    let mut places: Vec<usize> = (0..board.entries.len())
+        .filter(|&at| {
+            named
+                .get(at / u64::BITS as usize)
+                .is_some_and(|word| word & (1 << (at % u64::BITS as usize)) != 0)
+        })
+        .collect();
+    if off {
+        places.reverse();
+    }
+    let names: Vec<String> = places
+        .iter()
+        .filter_map(|&at| board.entries.get(at).map(|entry| entry.name.0.to_owned()))
+        .collect();
+    let mut entry = SwitchOutcomeEntry {
+        sense: if off { "off" } else { "on" }.to_owned(),
+        module: usize::try_from(named_module)
+            .ok()
+            .and_then(|at| board.entries.get(at))
+            .map_or_else(String::new, |entry| entry.name.0.to_owned()),
+        ..SwitchOutcomeEntry::default()
+    };
+    match head.decision {
+        SwitchDecision::Done | SwitchDecision::Unchanged => {
+            entry.status = if head.decision == SwitchDecision::Done {
+                "done"
+            } else {
+                "unchanged"
+            }
+            .to_owned();
+            entry.states = places
+                .iter()
+                .filter_map(|&at| board.entries.get(at))
+                .map(|module| module.state().as_str().to_owned())
+                .collect();
+            entry.modules = names;
+        }
+        SwitchDecision::Failed => {
+            entry.status = "failed".to_owned();
+            let code = code_named(registry, head.code).unwrap_or_default();
+            entry.code = code.to_owned();
+            let first = names.first().cloned().unwrap_or_default();
+            let error = if code == crate::codes::REQUIRED.as_str() {
+                let by: Vec<&str> = names.iter().map(String::as_str).collect();
+                entry.required_by = names.clone();
+                Some(crate::host::required_refused(&entry.module, &by))
+            } else if code == crate::codes::BLOCKED.as_str() {
+                entry.capability_head = head.capability;
+                entry.capability = capability_named(board, head.capability).to_owned();
+                entry.reason_kept = !head.reason_not_kept;
+                entry.reason = board
+                    .reasons
+                    .get(head.reason)
+                    .map_or_else(String::new, ToString::to_string);
+                Some(crate::host::blocked_refused(&first, &entry.capability))
+            } else if code == t3dd_command::codes::PERMISSION_DENIED.as_str() {
+                entry.module.clone_from(&first);
+                Some(crate::host::admin_refused(&first))
+            } else if code == crate::codes::SWITCHES_BUSY.as_str() {
+                entry.module.clone_from(&first);
+                Some(crate::host::list_busy(&first, off))
+            } else {
+                None
+            };
+            entry.message = error.map_or_else(String::new, |error| error.to_string());
+        }
+    }
+    entry
+}
+
+/// The name of the capability the head of whose name is `head`, among those the modules
+/// blocked miss now; empty when none.
+fn capability_named(board: &ModuleBoard, head: u64) -> &'static str {
+    board
+        .entries
+        .iter()
+        .filter_map(|entry| entry.blocked_by())
+        .find(|by| by.head == head)
+        .and_then(|by| by.capability)
+        .unwrap_or_default()
+}
+
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
 pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName, left: LeftOver) {
     let place = place_word(place);
@@ -267,8 +425,9 @@ mod set {
     };
 
     use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_number, invocation_of};
-    use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
-    use crate::host::Switch;
+    use crate::codes::BLOCKED as MODULE_BLOCKED;
+    use crate::codes::{ABSENT, HOST_STOPPED, REQUIRED, SWITCHES_BUSY, UNKNOWN};
+    use crate::host::{Switch, SwitchSense};
     use crate::state::ModuleState;
 
     /// Fixed (format): the longest name of a module an argument gives, the longest name of the
@@ -618,8 +777,9 @@ mod set {
         })
     }
 
-    /// What a switch answers: the modules switched, in the order they will be, and the state of
-    /// each.
+    /// What a switch answers: the modules switched, in the order they were, and the state of
+    /// each read again; and the number of the invocation, which `module.get_switch_outcome`
+    /// takes.
     #[t3dd_command::command_result]
     #[reflect(name = "module.switched", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -627,9 +787,12 @@ mod set {
         /// The modules, in the order of the switch.
         #[reflect(trusted)]
         pub modules: Vec<String>,
-        /// The state of each, at its place: `starting` or `stopping`.
+        /// The state of each, at its place.
         #[reflect(trusted)]
         pub states: Vec<String>,
+        /// The number of the invocation, its source and rank packed: what
+        /// `module.get_switch_outcome` takes. A number of 64 bits, written as text.
+        pub invocation: u64,
     }
 
     /// The names of `modules`.
@@ -637,33 +800,55 @@ mod set {
         modules.iter().map(|name| name.0.to_owned()).collect()
     }
 
-    /// Writes in `result` the modules a switch asked: done when there are some.
-    fn answer(modules: &[ModuleName], on: bool, result: &mut Switched) -> Applied {
-        result.modules = texts_of(modules);
-        let state = if on {
-            ModuleState::Starting
-        } else {
-            ModuleState::Stopping
+    /// Deposits the switch `sense` of the module `name` for the invocation of `ctx`, the scope
+    /// `admin` not granted; nobody waits for its answer yet: the receipt drops at once, and
+    /// `module.get_switch_outcome` reads the answer by the invocation `result` carries.
+    fn deposit(
+        name: &str,
+        sense: SwitchSense,
+        result: &mut Switched,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let invocation = invocation_number(ctx.site().invocation());
+        let board = board_of(ctx.registry())?;
+        let switch = Switch {
+            sense,
+            admin: false,
+            invocation,
         };
-        result.states = vec![state.as_str().to_owned(); modules.len()];
-        if modules.is_empty() {
-            Applied::Unchanged
-        } else {
-            Applied::Done
-        }
+        drop(board.request(name, switch)?);
+        result.invocation = invocation;
+        Ok(Applied::Done)
+    }
+
+    /// The plan of the switch `sense` of the module `name`, on the state published last.
+    fn plan_of(
+        name: &str,
+        sense: SwitchSense,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Vec<ModuleName>, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let switch = Switch {
+            sense,
+            admin: false,
+            invocation: 0,
+        };
+        Ok(board.plan(name, switch)?)
     }
 
     /// Switch a module on, with the modules it requires that are off.
     ///
-    /// Accepted at the boundary of the main track: each module is prepared in the background,
-    /// then installed, in the order of the start, at the service point that follows the end of
-    /// its preparation; `module.started` says each. Answers the modules switched on, in order.
-    /// A module whose switch needs the scope `admin` is refused for now, dry run included.
+    /// The request is deposited, and the host decides it at its next service point, with the
+    /// view of every module: each module is prepared in the background, then installed, in the
+    /// order of the start; `module.started` says each. Answers done with the number of the
+    /// invocation; `module.get_switch_outcome` gives what the host decided — the modules
+    /// switched on, in order, or the refusal. A module whose switch needs the scope `admin` is
+    /// refused for now, dry run included.
     #[command(
         name = "module.enable",
         effect = control,
         scope = global,
-        errors(ABSENT, UNKNOWN, PERMISSION_DENIED),
+        errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
     )]
     fn module_enable(
@@ -671,32 +856,13 @@ mod set {
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let invocation = invocation_number(ctx.site().invocation());
-        let board = board_of(ctx.registry())?;
-        let switch = Switch {
-            on: true,
-            cascade: false,
-            dry_run: false,
-            invocation,
-        };
-        Ok(answer(
-            &board.request_by_command(&args.name, switch)?,
-            switch.on,
-            result,
-        ))
+        deposit(&args.name, SwitchSense::On, result, ctx)
     }
 
-    /// The modules `module.enable` would switch on, in order.
+    /// The modules `module.enable` would switch on, in order, on the state published last.
     #[plan]
     fn module_enable_plan(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let board = board_of(ctx.registry())?;
-        let switch = Switch {
-            on: true,
-            cascade: false,
-            dry_run: true,
-            invocation: 0,
-        };
-        let modules = board.request_by_command(&args.name, switch)?;
+        let modules = plan_of(&args.name, SwitchSense::On, ctx)?;
         Ok(Plan {
             summary: format!("{} modules would be switched on", modules.len()),
             changes: texts_of(&modules),
@@ -717,18 +883,20 @@ mod set {
         pub cascade: bool,
     }
 
-    /// Switch a module off; refused while a module switched on requires it, unless `cascade`.
+    /// Switch a module off; refused while a module asked on requires it, unless `cascade`.
     ///
-    /// Accepted at the boundary of the main track: each module stops, in the reverse order of
-    /// the start, at the service point that follows; what a stop leaves, the host removes and
-    /// says (`module.stop_left_over`); `module.stopped` says each. Answers the modules switched
-    /// off, in order. A module whose switch needs the scope `admin` is refused for now, dry run
-    /// included.
+    /// The request is deposited, and the host decides it at its next service point, with the
+    /// view of every module: each module stops, in the reverse order of the start; what a stop
+    /// leaves, the host removes and says (`module.stop_left_over`); `module.stopped` says each.
+    /// Answers done with the number of the invocation; `module.get_switch_outcome` gives what
+    /// the host decided — the modules switched off, in order, or the refusal, which names the
+    /// modules that require it. A module whose switch needs the scope `admin` is refused for
+    /// now, dry run included.
     #[command(
         name = "module.disable",
         effect = control,
         scope = global,
-        errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED),
+        errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
     )]
     fn module_disable(
@@ -736,37 +904,111 @@ mod set {
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let invocation = invocation_number(ctx.site().invocation());
-        let board = board_of(ctx.registry())?;
-        let switch = Switch {
-            on: false,
+        let sense = SwitchSense::Off {
             cascade: args.cascade,
-            dry_run: false,
-            invocation,
         };
-        Ok(answer(
-            &board.request_by_command(&args.name, switch)?,
-            switch.on,
-            result,
-        ))
+        deposit(&args.name, sense, result, ctx)
     }
 
-    /// The modules `module.disable` would switch off, in order.
+    /// The modules `module.disable` would switch off, in order, on the state published last.
     #[plan]
     fn module_disable_plan(args: &DisableArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let board = board_of(ctx.registry())?;
-        let switch = Switch {
-            on: false,
+        let sense = SwitchSense::Off {
             cascade: args.cascade,
-            dry_run: true,
-            invocation: 0,
         };
-        let modules = board.request_by_command(&args.name, switch)?;
+        let modules = plan_of(&args.name, sense, ctx)?;
         Ok(Plan {
             summary: format!("{} modules would be switched off", modules.len()),
             changes: texts_of(&modules),
             ..Plan::default()
         })
+    }
+
+    /// The arguments of `module.get_switch_outcome`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "module.outcome_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct OutcomeArgs {
+        /// The number of the invocation of the switch, as its answer gave it. A number of 64
+        /// bits, written as text.
+        pub invocation: u64,
+    }
+
+    /// What `module.get_switch_outcome` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.switch_outcome", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SwitchOutcomeEntry {
+        /// `done`, `unchanged`, `failed`; `not_applied` for a request the host has not taken
+        /// yet; `waiting` for one applied and not answered yet; `not_found` for one older than
+        /// what the ring of the outcomes keeps, or unknown.
+        #[reflect(trusted)]
+        pub status: String,
+        /// `on` or `off`, for a request found.
+        #[reflect(trusted)]
+        pub sense: String,
+        /// The module the request waits on, or names when it is not applied yet; for a
+        /// refusal, the module that needs the scope `admin`, or whose list is full.
+        #[reflect(trusted)]
+        pub module: String,
+        /// The modules switched, in the order they were, and the state of each read again.
+        #[reflect(trusted)]
+        pub modules: Vec<String>,
+        /// See `modules`.
+        #[reflect(trusted)]
+        pub states: Vec<String>,
+        /// The code of a refusal or a failure, empty otherwise; and its message.
+        #[reflect(trusted)]
+        pub code: String,
+        /// See `code`.
+        #[reflect(trusted)]
+        pub message: String,
+        /// The modules asked on that require the module, for `module.required`.
+        #[reflect(trusted)]
+        pub required_by: Vec<String>,
+        /// The capability a blocked module misses, for `module.blocked`, empty when its name is
+        /// not known any more; and the head of the hash of its name.
+        #[reflect(trusted)]
+        pub capability: String,
+        /// See `capability`.
+        pub capability_head: u64,
+        /// Why it is blocked, whole; and whether the reason was kept — not kept past
+        /// `module.blocked_reasons_kept` distinct reasons, it is in the journal, with the
+        /// invocation.
+        #[reflect(trusted)]
+        pub reason: String,
+        /// See `reason`.
+        pub reason_kept: bool,
+        /// For `not_found`: the records the ring of the outcomes lost.
+        pub lost: u64,
+    }
+
+    /// What the host decided for a switch, read by the number of its invocation.
+    ///
+    /// For a request of `module.enable` or `module.disable`: the answer it had — done, nothing
+    /// to do, or refused with its code and message, the modules switched in order with the
+    /// state of each, the modules that require it for `module.required`, the capability and
+    /// the reason for `module.blocked` —; `not_applied` while the host has not taken it;
+    /// `waiting` with the module while it waits; `not_found`, with the records lost, past what
+    /// the ring of the outcomes keeps. Read without a lock: the places, then the ring.
+    #[command(
+        name = "module.get_switch_outcome",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{\"invocation\":\"4294967297\"}"),
+    )]
+    fn module_get_switch_outcome(
+        args: &OutcomeArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<SwitchOutcomeEntry, CommandError> {
+        let registry = ctx.registry();
+        Ok(super::outcome_of(
+            board_of(registry)?,
+            registry,
+            args.invocation,
+        ))
     }
 
     /// A module waiting, blocked, as `module.status` says it.
@@ -910,17 +1152,20 @@ mod set {
     /// A switch-on of a module failed or was cancelled.
     ///
     /// Its preparation, its installation or its graphs failed, a module it requires failed, or
-    /// a switch-off came first. Its place, the head of the hash of its name, the number of the
-    /// command that asked the switch-on (0 for the launch) and the head of the hash of the code
-    /// of the failure.
+    /// a switch-off came first, or the host refused it. Its place, the head of the hash of its
+    /// name, the number of the command that asked the switch-on (0 for the launch), the head of
+    /// the hash of the code of the failure, and, for `module.blocked`, the head of the hash of
+    /// the capability the module misses (0 otherwise); the reason is in the answer.
     #[event_topic(name = "module.start_failed")]
     pub type StartFailed = ModuleEventWords;
 
-    /// A switch-off of a module was undone by a switch-on.
+    /// A switch-off of a module was undone by a switch-on, or refused by the host.
     ///
-    /// The switch-on came before the switch-off was done: the module runs on. Its place, the
-    /// head of the hash of its name, the number of the command that asked the switch-off and
-    /// the head of the hash of the code `module.stop_cancelled`.
+    /// A switch-on came before the switch-off was done, and the module runs on
+    /// (`module.stop_cancelled`); or the host refused it (`module.required`,
+    /// `command.permission_denied`, `module.switches_busy`, `module.host_stopped`). Its place,
+    /// the head of the hash of its name, the number of the command that asked the switch-off and
+    /// the head of the hash of its code.
     #[event_topic(name = "module.stop_cancelled")]
     pub type StopCancelled = ModuleEventWords;
 }

@@ -82,6 +82,32 @@ pub struct ModuleStateSettings {
               takes_effect = next_boundary)]
     pub thread_stop_grace_ms: u32,
 
+    /// The most switches of one sense that wait on one module; the reserve of the places holds
+    /// twice this many per module present, plus one per module
+    #[reflect(range(2..=64), unit = "count(items)")]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: the bound of the requests that wait on one module, one preparation at most, or without bound behind a module blocked; 4 cover a command, its retry and a round trip of both senses; past it the request is refused module.switches_busy by its answer, saying to try again once the module has switched; the reserve is twice this per module present, one half for the lists, the other for the requests between their deposit and their application and for the outcomes their wait has not read yet, plus one place per module for the reopening the host poses itself, so that a slow or blocked module never takes the places of the others; a place lives from the deposit of a request to the end of its wait",
+              sources = "project, session", writer = author, scope = global,
+              takes_effect = reload(host, reason = "the reserve of the places is made when the host is born"))]
+    pub switch_requests_per_module: u32,
+
+    /// The records the ring of the outcomes of the switches keeps, read again after a wait
+    /// that ended before its answer
+    #[reflect(range(64..=1048576), unit = "count(entries)")]
+    #[setting(default = 1024, machine = none,
+              origin = "reasoning: the ring serves only to read an outcome again after the end of its wait, as the history of the changes serves module.list_changes, with the same default; the final answer reads the outcome in its place and never depends on it; an outcome takes 1 + N/192 records of five words, so 1024 keep 512 up to 192 modules present; the capacity made is the larger of this and two whole outcomes, so that no combination cuts one; about 40 KiB",
+              sources = "project, session", writer = author, scope = global,
+              takes_effect = reload(host, reason = "the ring of the outcomes is made when the host is born"))]
+    pub switch_outcomes_kept: u32,
+
+    /// The distinct reasons of a block the host keeps whole for the life of the process
+    #[reflect(range(16..=65536), unit = "count(entries)")]
+    #[setting(default = 1024, machine = none,
+              origin = "reasoning: a process sees few distinct reasons of a block, a capability, a device, a fact that misses; 1024 hold far more; the bound plays only when a reason carries a measured value that changes at each block; past it a new reason is not kept, the answer says so and points to the journal, module.status counts them; at worst 1024 messages kept for the life of the process",
+              sources = "project, session", writer = author, scope = global,
+              takes_effect = reload(host, reason = "the table of the reasons is made when the host is born"))]
+    pub blocked_reasons_kept: u32,
+
     /// Whether each module present is switched on at the launch of the host
     #[setting(default = InitialChoice::On, machine = none,
               origin = "reasoning: a module present is one the project took; each module gives the default of its key from its manifest, for the profile of the launch",

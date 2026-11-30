@@ -184,6 +184,12 @@ t3dd_base::error_code!(
     /// is switched.
     pub HOST_STOPPED = "module.host_stopped"
 );
+t3dd_base::error_code!(
+    /// The host of the modules is not born: the reserve of the places of the switches, twice
+    /// `module.switch_requests_per_module` per module present plus one per module, passes what
+    /// the receipt of a request can name. The message gives the largest value admitted.
+    pub RESERVE_TOO_LARGE = "module.reserve_too_large"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -226,6 +232,7 @@ pub static ALL: &[&ErrorCode] = &[
     &RECIPE_NOT_MAIN,
     &SWITCHES_BUSY,
     &HOST_STOPPED,
+    &RESERVE_TOO_LARGE,
 ];
 
 #[cfg(test)]

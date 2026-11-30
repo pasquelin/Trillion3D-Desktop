@@ -39,7 +39,7 @@
 
 use super::board::StateByte;
 use super::history::ChangeCause;
-use super::switch_outcomes::{OutcomeHead, SwitchDecision, SwitchKind, SwitchRequest};
+use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchKind, SwitchRequest};
 
 /// Fixed (structure): no place, the end of a list.
 const NO_PLACE: u32 = u32::MAX;
@@ -146,11 +146,28 @@ pub(crate) struct Answered {
     pub(crate) head: OutcomeHead,
 }
 
+/// A switch-on that ended without the module running: its demand withdrawn while it was not
+/// on. Said once by the host (`module.start_failed`), unless a switch-on waiting on the module
+/// says it by its own answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct FailedStart {
+    pub(crate) module: usize,
+    /// The invocation that asked the module on, 0 for the host.
+    pub(crate) invocation: u64,
+    /// The cause of the end, and the head of its code.
+    pub(crate) cause: ChangeCause,
+    pub(crate) code: u64,
+    /// Whether a switch-on waiting on the module answers it.
+    pub(crate) answered: bool,
+}
+
 /// What one entry of the decider gives the host to carry out, in buffers made at its birth.
 #[derive(Clone)]
 pub(crate) struct Effects {
     /// The answers, in the order to say them.
     pub(crate) answers: Vec<Answered>,
+    /// The switch-ons that ended without the module running, in the order they ended.
+    pub(crate) failed_starts: Vec<FailedStart>,
     /// The modules whose demand changed: the generation wanted rises, and they are marked.
     pub(crate) wanted: Vec<usize>,
     /// The acts to do, in order; each, once done, is told back.
@@ -166,6 +183,8 @@ impl Effects {
     pub(crate) fn with_room(places: usize, modules: usize) -> Self {
         Self {
             answers: Vec::with_capacity(places),
+            // One entry ends the switch-on of each module once at most.
+            failed_starts: Vec::with_capacity(modules),
             wanted: Vec::with_capacity(modules),
             // One entry ends each module once at most.
             acts: Vec::with_capacity(modules),
@@ -177,6 +196,7 @@ impl Effects {
     /// Empties them, keeping their room.
     pub(crate) fn clear(&mut self) {
         self.answers.clear();
+        self.failed_starts.clear();
         self.wanted.clear();
         self.acts.clear();
         self.changed.clear();
@@ -187,6 +207,11 @@ impl Effects {
 /// An event of the host.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum HostEvent {
+    /// The host asks the module on itself, at the launch: what it requires is asked already.
+    AskedByHost(usize),
+    /// The launch failed: the switch-on of the module, prepared or blocked and not installed,
+    /// is cancelled, what it held dropped already.
+    LaunchCancelled(usize),
     /// The preparation of the module is posted.
     PreparationPosted(usize),
     /// The module asked on is prepared.
@@ -215,8 +240,8 @@ pub(crate) enum HostEvent {
     Panicked(usize),
     /// The module whose code panicked is dropped.
     TornDown(usize),
-    /// The host stops: every request deposited was applied.
-    HostStops,
+    /// The host stops, for the cause given: every request deposited was applied.
+    HostStops(ChangeCause),
     /// The host is dropped without its stop: the values of the module are dropped.
     ModuleDropped(usize),
 }
@@ -380,8 +405,17 @@ impl SwitchRules {
     // --- What the host reads.
 
     /// The modules.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.modules.len()
+    }
+
+    /// Whether a request waits on the module at `module`.
+    #[cfg(test)]
+    pub(crate) fn has_waiting(&self, module: usize) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|it| it.first != NO_PLACE)
     }
 
     /// Whether the module at `module` is asked on.
@@ -447,6 +481,45 @@ impl SwitchRules {
     /// The fall kept for the module at `module`, preparing: what the outcome records.
     pub(crate) fn fall(&self, module: usize) -> Option<Ending> {
         self.modules.get(module).and_then(|it| it.fall)
+    }
+
+    /// The end imposed on the module at `module` whose act is not done yet.
+    pub(crate) fn ending(&self, module: usize) -> Option<Ending> {
+        self.modules.get(module).and_then(|it| it.ending)
+    }
+
+    /// Whether a switch-on waits on the module at `module`.
+    fn enable_waits(&self, module: usize) -> bool {
+        let mut at = self.modules.get(module).map_or(NO_PLACE, |it| it.first);
+        while at != NO_PLACE {
+            let Some(decision) = self.place(at) else {
+                break;
+            };
+            if decision.kind.sense() == Direction::On {
+                return true;
+            }
+            at = decision.next;
+        }
+        false
+    }
+
+    /// Notes that the switch-on of the module at `module` ends without its running, for
+    /// `cause` and the code of head `code`, when it is asked on and not running: before its
+    /// demand is withdrawn and its list answered.
+    fn note_failed_start(&self, module: usize, cause: ChangeCause, code: u64, out: &mut Effects) {
+        let Some(it) = self.modules.get(module) else {
+            return;
+        };
+        if !it.asked || it.phase == RulePhase::On {
+            return;
+        }
+        out.failed_starts.push(FailedStart {
+            module,
+            invocation: it.asked_by,
+            cause,
+            code,
+            answered: self.enable_waits(module),
+        });
     }
 
     /// The next stop due, in the reverse order of the sort: a module not asked, running,
@@ -562,6 +635,23 @@ impl SwitchRules {
     pub(crate) fn event(&mut self, event: HostEvent, out: &mut Effects) {
         out.clear();
         match event {
+            HostEvent::AskedByHost(module) => {
+                if let Some(it) = self.modules.get_mut(module)
+                    && !it.asked
+                {
+                    it.asked = true;
+                    it.asked_by = 0;
+                    out.wanted.push(module);
+                }
+                self.touch(module, out);
+            }
+            HostEvent::LaunchCancelled(module) => {
+                let cancelled = Ending {
+                    cause: ChangeCause::HostStart,
+                    code: self.codes.start_cancelled,
+                };
+                self.fail_one(module, cancelled, out);
+            }
             HostEvent::PreparationPosted(module) | HostEvent::Unblocked(module) => {
                 self.set_phase(module, RulePhase::Preparing, out);
             }
@@ -598,7 +688,7 @@ impl SwitchRules {
                 self.ended(module, true, out);
             }
             HostEvent::Panicked(module) => self.panicked(module, out),
-            HostEvent::HostStops => self.host_stops(out),
+            HostEvent::HostStops(cause) => self.host_stops(cause, out),
             HostEvent::ModuleDropped(module) => self.dropped(module, out),
         }
         self.settle(out);
@@ -718,6 +808,8 @@ impl SwitchRules {
             if !self.reach[module] {
                 continue;
             }
+            let cancelled = ChangeCause::Command { invocation };
+            self.note_failed_start(module, cancelled, self.codes.start_cancelled, out);
             if self.modules[module].asked {
                 self.modules[module].asked = false;
                 self.modules[module].asked_by = invocation;
@@ -889,7 +981,7 @@ impl SwitchRules {
                 break;
             };
             let (kind, next) = (decision.kind, decision.next);
-            let head = if kind.sense() == super::switch_outcomes::SwitchSense::Off {
+            let head = if kind.sense() == Direction::Off {
                 OutcomeHead {
                     unchanged: unstarted,
                     ..self.done(kind, cause)
@@ -927,6 +1019,7 @@ impl SwitchRules {
             }
             match self.phase(dependent) {
                 RulePhase::Prepared | RulePhase::Blocked => {
+                    self.note_failed_start(dependent, required.cause, required.code, out);
                     self.withdraw(dependent, out);
                     if let Some(it) = self.modules.get_mut(dependent) {
                         it.ending = Some(required);
@@ -942,6 +1035,7 @@ impl SwitchRules {
     /// switch-ons said failed; preparing, it keeps the fall; else it is off, its switch-offs
     /// said done.
     fn fail_one(&mut self, module: usize, failure: Ending, out: &mut Effects) {
+        self.note_failed_start(module, failure.cause, failure.code, out);
         self.withdraw(module, out);
         let preparing = self.phase(module) == RulePhase::Preparing;
         if preparing {
@@ -1028,6 +1122,7 @@ impl SwitchRules {
                     out.acts.push(Act::Stop(dependent));
                 }
                 RulePhase::Prepared | RulePhase::Blocked => {
+                    self.note_failed_start(dependent, required.cause, required.code, out);
                     self.withdraw(dependent, out);
                     if let Some(it) = self.modules.get_mut(dependent) {
                         it.ending = Some(required);
@@ -1053,18 +1148,21 @@ impl SwitchRules {
     /// acts, in the reverse order: a module running stopped, one prepared or blocked ended, a
     /// preparation left; a module off has its list answered at once — switch-ons cancelled,
     /// switch-offs done, the first giving the cause.
-    fn host_stops(&mut self, out: &mut Effects) {
+    fn host_stops(&mut self, cause: ChangeCause, out: &mut Effects) {
         #[cfg(test)]
         {
             self.host_stopped = true;
         }
         let stop = Ending {
-            cause: ChangeCause::HostStop,
+            cause,
             code: self.codes.start_cancelled,
         };
         for module in (0..self.modules.len()).rev() {
+            let cause = self.end_cause(module, stop.cause);
+            self.note_failed_start(module, cause, stop.code, out);
             if self.modules[module].asked {
                 self.modules[module].asked = false;
+                self.modules[module].asked_by = 0;
                 out.wanted.push(module);
             }
             self.touch(module, out);
@@ -1077,6 +1175,11 @@ impl SwitchRules {
             match act {
                 Some(act) => {
                     let fall = self.modules[module].fall.take();
+                    if fall.is_some() {
+                        // A fall kept is the end recorded; a switch-on asked since the fall is
+                        // said cancelled, with its own code.
+                        self.undo(module, SwitchKind::Enable, stop.code, out);
+                    }
                     self.modules[module].ending = Some(fall.unwrap_or(Ending {
                         cause: self.end_cause(module, stop.cause),
                         code: stop.code,
@@ -1100,7 +1203,7 @@ impl SwitchRules {
             let Some(decision) = self.place(at) else {
                 break;
             };
-            if decision.kind.sense() == super::switch_outcomes::SwitchSense::Off {
+            if decision.kind.sense() == Direction::Off {
                 return ChangeCause::Command {
                     invocation: decision.invocation,
                 };
@@ -1115,8 +1218,10 @@ impl SwitchRules {
     /// giving the cause.
     fn dropped(&mut self, module: usize, out: &mut Effects) {
         let cause = self.end_cause(module, ChangeCause::HostStop);
+        self.note_failed_start(module, cause, self.codes.host_stopped, out);
         if let Some(it) = self.modules.get_mut(module) {
             it.asked = false;
+            it.asked_by = 0;
             it.phase = RulePhase::Off;
             it.fall = None;
             it.ending = None;
@@ -1329,13 +1434,6 @@ impl SwitchRules {
         self.modules
             .iter()
             .all(|it| !it.asked || it.requires.iter().all(|&required| self.asked(required)))
-    }
-
-    /// Whether a request waits on the module at `module`.
-    pub(crate) fn has_waiting(&self, module: usize) -> bool {
-        self.modules
-            .get(module)
-            .is_some_and(|it| it.first != NO_PLACE)
     }
 }
 

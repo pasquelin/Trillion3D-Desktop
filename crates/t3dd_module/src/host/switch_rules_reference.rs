@@ -14,8 +14,9 @@ use super::{
     Act, BlockedBy, Effects, HostEvent, RuleCodes, RuleFault, RulePhase, Start, SwitchRules,
 };
 use crate::host::board::StateByte;
+use crate::host::history::ChangeCause;
 use crate::host::switch_outcomes::{
-    OutcomeHead, SwitchDecision, SwitchKind, SwitchRequest, SwitchSense,
+    Direction, OutcomeHead, SwitchDecision, SwitchKind, SwitchRequest,
 };
 
 /// The codes of the test: their heads, distinct.
@@ -42,7 +43,7 @@ const REASON: u64 = 1;
 /// An answer, as both the decider and the reference say it: compared whole (I5).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Said {
-    sense: SwitchSense,
+    sense: Direction,
     decision: SwitchDecision,
     code: u64,
     unchanged: bool,
@@ -134,7 +135,7 @@ impl Reference {
     fn answer_waiting(
         &mut self,
         module: usize,
-        sense: SwitchSense,
+        sense: Direction,
         head: (SwitchDecision, u64, bool),
     ) {
         let (gone, kept): (Vec<Waiting>, Vec<Waiting>) = self
@@ -199,7 +200,7 @@ impl Reference {
             self.demand[at] = true;
             self.answer_waiting(
                 at,
-                SwitchSense::Off,
+                Direction::Off,
                 (SwitchDecision::Failed, CODES.stop_cancelled, false),
             );
         }
@@ -276,7 +277,7 @@ impl Reference {
         let disables = self
             .waiting
             .iter()
-            .filter(|it| it.target == x && it.kind.sense() == SwitchSense::Off)
+            .filter(|it| it.target == x && it.kind.sense() == Direction::Off)
             .count();
         if phases[x] != RulePhase::Off && disables >= self.bound {
             return self.say(
@@ -291,7 +292,7 @@ impl Reference {
             self.demand[at] = false;
             self.answer_waiting(
                 at,
-                SwitchSense::On,
+                Direction::On,
                 (SwitchDecision::Failed, CODES.start_cancelled, false),
             );
         }
@@ -321,21 +322,13 @@ impl Reference {
     /// done, switch-ons said failed with the end kept or a cancellation.
     fn ended(&mut self, module: usize, unstarted: bool) {
         let code = self.kept[module].take().unwrap_or(CODES.start_cancelled);
-        self.answer_waiting(
-            module,
-            SwitchSense::Off,
-            (SwitchDecision::Done, 0, unstarted),
-        );
-        self.answer_waiting(
-            module,
-            SwitchSense::On,
-            (SwitchDecision::Failed, code, false),
-        );
+        self.answer_waiting(module, Direction::Off, (SwitchDecision::Done, 0, unstarted));
+        self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
     }
 
     /// Rule 7: `module` installed: every switch-on waiting is done.
     fn installed(&mut self, module: usize) {
-        self.answer_waiting(module, SwitchSense::On, (SwitchDecision::Done, 0, false));
+        self.answer_waiting(module, Direction::On, (SwitchDecision::Done, 0, false));
     }
 
     /// Rule 8: the dependents a failure of `module` takes: asked on, or not off, at any depth.
@@ -356,11 +349,7 @@ impl Reference {
         self.demand[module] = false;
         if phases[module] == RulePhase::Preparing {
             self.kept[module] = Some(code);
-            self.answer_waiting(
-                module,
-                SwitchSense::On,
-                (SwitchDecision::Failed, code, false),
-            );
+            self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
         } else {
             self.kept[module] = Some(code);
             self.ended(module, true);
@@ -403,7 +392,8 @@ impl Reference {
     }
 
     /// Rule 12: the host stops: every demand withdrawn; a module off has its requests answered
-    /// now, the others by their act; a fall kept stays the end.
+    /// now, the others by their act; a fall kept stays the end, and a switch-on asked since the
+    /// fall is said cancelled now.
     fn host_stops(&mut self, phases: &[RulePhase]) {
         for module in (0..self.demand.len()).rev() {
             self.demand[module] = false;
@@ -412,6 +402,12 @@ impl Reference {
                 self.ended(module, true);
             } else if self.kept[module].is_none() {
                 self.kept[module] = Some(CODES.start_cancelled);
+            } else {
+                self.answer_waiting(
+                    module,
+                    Direction::On,
+                    (SwitchDecision::Failed, CODES.start_cancelled, false),
+                );
             }
         }
     }
@@ -688,7 +684,7 @@ impl TestHost {
                 self.reference.start_failed(module, code, &phases);
             }
             HostEvent::Panicked(module) => self.reference.panicked(module, &phases),
-            HostEvent::HostStops => self.reference.host_stops(&phases),
+            HostEvent::HostStops(_) => self.reference.host_stops(&phases),
             HostEvent::Blocked { module, by } => {
                 self.reference.blocked[module] = by.capability;
                 self.reference.kept[module] = None;
@@ -696,7 +692,9 @@ impl TestHost {
             HostEvent::Prepared(module) => self.reference.kept[module] = None,
             HostEvent::PreparationPosted(_)
             | HostEvent::Unblocked(_)
-            | HostEvent::ModuleDropped(_) => {}
+            | HostEvent::ModuleDropped(_)
+            | HostEvent::AskedByHost(_)
+            | HostEvent::LaunchCancelled(_) => {}
         }
         self.rules.event(event, &mut self.out);
         self.carry_out();
@@ -867,7 +865,7 @@ impl TestHost {
         }
         self.closed = true;
         self.take_queue();
-        self.tell(HostEvent::HostStops);
+        self.tell(HostEvent::HostStops(ChangeCause::HostStop));
     }
 
     /// Whether the host has work: a request, a panic, a stop or a start due, a service asked.

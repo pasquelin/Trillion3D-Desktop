@@ -9,7 +9,7 @@ use super::common::{
     DIRECTORY, Fault, Heard, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
     closed, commands, head_of, history, install_launch, prepared_host, present, present_now,
     said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
-    serve_with, settings_service, switch_and_serve, until, values, witness, world,
+    serve_with, settings_service, switch_and_serve, switch_of, until, values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -19,7 +19,7 @@ use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
-    StartOutput, StopContext, Switch, codes,
+    StartOutput, StopContext, codes,
 };
 use t3dd_tasks::{Band, JobTraits, LaneSpec, SteppedJob, TaskContext, TaskError, TaskOpener};
 
@@ -453,7 +453,11 @@ fn switches_follow_requirements() -> Outcome {
     switch_and_serve(&mut host, &mut ctx, "leaf", true)?;
     assert_eq!(host.board().state_of("root"), Some(ModuleState::On));
     assert_eq!(SWITCH_LOG.of(Step::Install), ["root", "leaf"]);
-    let text = ask(&host, "root", false, 8)
+    // The dry run refuses with the dependent named; the request itself is refused by the host
+    // at its pass, and nothing stops.
+    let text = host
+        .board()
+        .plan("root", switch_of(false, false, 8))
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -461,15 +465,9 @@ fn switches_follow_requirements() -> Outcome {
         text.contains("module.required") && text.contains("leaf"),
         "{text}"
     );
-    let planned = host.board().request(
-        "root",
-        Switch {
-            on: false,
-            cascade: true,
-            dry_run: true,
-            invocation: 9,
-        },
-    )?;
+    ask(&host, "root", false, 8)?;
+    assert_eq!(serve(&mut host, &mut ctx).stopped, 0);
+    let planned = host.board().plan("root", switch_of(false, true, 9))?;
     assert_eq!(
         planned.iter().map(|name| name.0).collect::<Vec<_>>(),
         ["leaf", "root"]
@@ -478,15 +476,7 @@ fn switches_follow_requirements() -> Outcome {
     let mut report = TrimReport::new();
     host.trim(TrimScope::All, &mut report, None);
     assert_eq!(SWITCH_LOG.of(Step::Trim), ["root", "leaf"]);
-    host.board().request(
-        "root",
-        Switch {
-            on: false,
-            cascade: true,
-            dry_run: false,
-            invocation: 10,
-        },
-    )?;
+    drop(host.board().request("root", switch_of(false, true, 10))?);
     let served = serve(&mut host, &mut ctx);
     assert_eq!(served.stopped, 2);
     assert_eq!(SWITCH_LOG.of(Step::Stop), ["leaf", "root"]);
@@ -776,5 +766,37 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Fixed (format): the places a receipt can name, the rank of a place on 16 bits.
+const PLACES_A_RECEIPT_NAMES: usize = 1 << 16;
+
+/// A reserve of places past what a receipt can name is refused at the birth of the host, with
+/// the largest value admitted said; at that largest value, the host is born. One module present:
+/// 2 × 1 × k + 1 places, at most `PLACES_A_RECEIPT_NAMES`.
+#[test]
+fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
+    let largest = (PLACES_A_RECEIPT_NAMES - 1) / 2;
+    let at = |bound: usize| -> Outcome<t3dd_module::ModuleHostValues> {
+        Ok(t3dd_module::ModuleHostValues {
+            switch_requests_per_module: u32::try_from(bound)?,
+            ..values()
+        })
+    };
+    let refused = ModuleHost::declare(
+        &[&P_ROOT],
+        DIRECTORY,
+        at(largest + 1)?,
+        MonotonicClock::start(),
+    )
+    .err()
+    .ok_or("a reserve past the receipt was made")?;
+    assert_eq!(refused.code, codes::RESERVE_TOO_LARGE);
+    let text = refused.to_string();
+    assert!(text.contains(&largest.to_string()), "{text}");
+    assert!(text.contains("module.switch_requests_per_module"), "{text}");
+    let born = ModuleHost::declare(&[&P_ROOT], DIRECTORY, at(largest)?, MonotonicClock::start())?;
+    assert!(closed(born), "the host kept its board");
     Ok(())
 }

@@ -30,6 +30,7 @@ use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues, ModuleOpener, ModuleState,
     ModuleStateSettings, PrepareContext, PrepareInputs, PreparedModule, PresentModule,
     RunningModule, ServeLent, ServeReport, ServiceContext, StartOutput, StopContext, Switch,
+    SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -533,21 +534,20 @@ impl RunningModule for Held {
     }
 }
 
-/// Sends, from a thread of `scope`, the switch `switch` of the module `name` on `board` once
-/// `entered` opens, then lets `released` go — at once if the wait or the switch fails, so that
-/// the step held never outlives the test —: the number of modules the switch took.
+/// Deposits, from a thread of `scope`, the switch `switch` of the module `name` on `board` once
+/// `entered` opens, then lets `released` go — at once if the wait or the deposit fails, so that
+/// the step held never outlives the test —: whether the request was deposited.
 pub fn switch_when_entered<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     board: Arc<ModuleBoard>,
     (entered, released): (&'static Latch, LatchHeld),
     name: &'static str,
     switch: Switch,
-) -> std::thread::ScopedJoinHandle<'scope, Result<usize, String>> {
+) -> std::thread::ScopedJoinHandle<'scope, Result<(), String>> {
     scope.spawn(move || {
         let taken = entered
             .pass()
-            .and_then(|()| board.request(name, switch))
-            .map(|took| took.len())
+            .and_then(|()| board.request(name, switch).map(drop))
             .map_err(|error| error.to_string());
         released.open();
         taken
@@ -618,6 +618,9 @@ pub fn values() -> ModuleHostValues {
         install_budget_fraction: 0.25,
         prepare_warn: NanoDuration(100_000_000),
         max_dedicated_threads: 8,
+        switch_requests_per_module: 4,
+        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(1023),
+        blocked_reasons_kept: 1024,
     }
 }
 
@@ -835,15 +838,27 @@ pub fn said_host(
     Ok((host, commands))
 }
 
-/// Asks `name` on or off by the board, without the cascade, for the invocation `invocation`.
-pub fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
+/// The switch on or off — under `cascade` too — of a test, for the invocation `invocation`, the
+/// scope `admin` held: a direct caller of the board.
+pub fn switch_of(on: bool, cascade: bool, invocation: u64) -> Switch {
+    Switch {
+        sense: if on {
+            SwitchSense::On
+        } else {
+            SwitchSense::Off { cascade }
+        },
+        admin: true,
         invocation,
-    };
-    host.board().request(name, switch)?;
+    }
+}
+
+/// Asks `name` on or off by the board, without the cascade, for the invocation `invocation`:
+/// the request deposited, nobody waiting for its answer.
+pub fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
+    drop(
+        host.board()
+            .request(name, switch_of(on, false, invocation))?,
+    );
     Ok(())
 }
 

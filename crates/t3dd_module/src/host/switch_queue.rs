@@ -358,6 +358,15 @@ pub(crate) struct SwitchQueue<A: QueueAtomics> {
     closed: A::Flag,
 }
 
+impl<A: QueueAtomics> core::fmt::Debug for SwitchQueue<A> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SwitchQueue")
+            .field("places", &self.places.len())
+            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
 impl<A: QueueAtomics> SwitchQueue<A> {
     /// A reserve of `places` places (at least one, at most `MOST_PLACES`), each holding
     /// `named_words` words of bits, every place free; the queue of the requests deposited has
@@ -563,6 +572,7 @@ impl<A: QueueAtomics> SwitchQueue<A> {
     }
 
     /// The invocation the place of `used` holds.
+    #[cfg(test)]
     pub(crate) fn invocation_of(&self, used: PlaceUse) -> u64 {
         self.place(used.rank)
             .map_or(0, |place| place.invocation.load(Ordering::Acquire))
@@ -635,6 +645,7 @@ impl<A: QueueAtomics> SwitchQueue<A> {
 
     /// The word of the place of `used`, read sequentially consistent: what the final answer
     /// reads after its own fence.
+    #[cfg(test)]
     pub(crate) fn word_of(&self, used: PlaceUse) -> Option<PlaceWord> {
         Some(self.place(used.rank)?.word(Ordering::SeqCst))
     }

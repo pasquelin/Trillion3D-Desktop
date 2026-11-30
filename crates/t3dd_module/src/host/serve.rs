@@ -8,7 +8,7 @@
 //! off — and, first, the modules that require it — never the engine. Without a panic, a call
 //! costs a call.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{Ordering, fence};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -20,14 +20,17 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
-use super::board::{BoardEntry, HostCounts, ModuleBoard, StateByte};
+use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
+use super::switch_outcomes::{Direction, SwitchDecision, SwitchRequest};
+use super::switch_queue::PlaceUse;
+use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, millis, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
-use crate::commands::ChangeSaid;
+use crate::commands::{ChangeSaid, name_head};
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
 use crate::offer::OfferPlace;
@@ -222,17 +225,18 @@ impl ModuleHost {
                     continue;
                 }
                 let name = self.modules[place].present.name;
-                self.ask(place, true);
                 if let Some(entry) = self.board.entries.get(place) {
                     entry.set_mark(generation);
                 }
+                self.tell(HostEvent::AskedByHost(place), None, None, None);
                 if let Err(error) = self.post(place, inputs(name), false) {
                     // Refused, it goes back off with the code of the refusal, said failed; those
                     // of its rank posted are awaited first.
-                    self.fail_start(place, ChangeCause::Failure, error.code, None);
+                    self.fail_start(place, error.code, None, None);
                     failure = Some(step_failed("prepare", name, &error));
                     break;
                 }
+                self.tell(HostEvent::PreparationPosted(place), None, None, None);
                 posted += 1;
             }
             // Only the outcome of a preparation under way counts: the « interrupted » a job
@@ -242,7 +246,7 @@ impl ModuleHost {
                     std::thread::park();
                     continue;
                 };
-                match self.take_outcome(outcome, None) {
+                match self.take_outcome(outcome, None, None) {
                     Ok(false) => {}
                     Ok(true) => posted -= 1,
                     Err(error) => {
@@ -401,7 +405,7 @@ impl ModuleHost {
                 .is_some_and(|entry| entry.mark() > in_force);
             if above && self.waits_for_graphs(place, generation) {
                 failed = true;
-                self.fail_start(place, ChangeCause::Failure, codes::GRAPHS_REFUSED, None);
+                self.fail_start(place, codes::GRAPHS_REFUSED, None, None);
             }
         }
         if failed {
@@ -461,6 +465,10 @@ impl ModuleHost {
         let mut share = Share::begin(now, budget, self.values.install_budget_fraction);
         self.keep_room();
         if had_work {
+            // The requests deposited first, in the order of the queue, each applied whole by
+            // the decider; one deposited from here waits for the next pass, which its wake
+            // plays.
+            self.apply_deposited();
             for place in 0..self.modules.len() {
                 if core::mem::take(&mut self.modules[place].trim_panicked) {
                     let registry = settings.as_deref().map(SettingsService::registry);
@@ -470,14 +478,14 @@ impl ModuleHost {
             }
             while let Some(outcome) = self.outcomes.results.pop() {
                 let facts = facts_of(settings.as_deref());
-                if self.take_outcome(outcome, facts).is_err() {
+                if self.take_outcome(outcome, Some(&mut *ctx), facts).is_err() {
                     report.failed += 1;
                 }
                 share.moved_on();
             }
-            if !self.switch_off(ctx, &mut settings, &mut share, &mut report)
+            if !self.stop_due(ctx, &mut settings, &mut share, &mut report)
                 || !self.build_recipe(settings.as_deref(), &mut share, &mut report)
-                || !self.switch_on(ctx, &mut settings, &mut share, &mut report)
+                || !self.start_due(ctx, &mut settings, &mut share, &mut report)
             {
                 report.unfinished = true;
                 self.board.wake();
@@ -557,69 +565,57 @@ impl ModuleHost {
         over
     }
 
-    /// The modules asked off stop, in the reverse order of the sort; a switch undone before
-    /// this pass is said undone. Whether the pass may go on.
-    fn switch_off(
+    /// The stops the decider says due, in the reverse order of the sort: a module running
+    /// stops, one prepared or blocked ends without having run. Whether the pass may go on.
+    fn stop_due(
         &mut self,
         ctx: &mut ServiceContext<'_>,
         settings: &mut Option<&mut SettingsService>,
         share: &mut Share,
         report: &mut ServeReport,
     ) -> bool {
-        for place in (0..self.modules.len()).rev() {
-            let Some(entry) = self.board.entries.get(place) else {
-                continue;
-            };
-            let asked_on = entry.asked_on();
-            match self.modules[place].phase {
-                Phase::On(_) if !asked_on => {
-                    let began = share.unit_start(&self.clock);
-                    if !share.may_go(began) {
-                        return false;
-                    }
-                    let cause = cause_of(entry.take_stop());
-                    if let Some(left) =
-                        self.stop_one(place, ctx, settings.as_deref_mut(), (cause, None))
-                    {
-                        report.stopped += 1;
-                        report.left_over = report.left_over.with(left);
-                    }
-                    let who = self.modules[place].present.name.0;
-                    if self.unit_done(began, who, "stop", share) {
-                        report.overran += 1;
-                    }
+        while let Some(place) = self.rules.next_stop() {
+            let cause = self.rules.cause_of_change(place);
+            if matches!(self.modules[place].phase, Phase::On(_)) {
+                let began = share.unit_start(&self.clock);
+                if !share.may_go(began) {
+                    return false;
                 }
-                Phase::Prepared(_) | Phase::Blocked(_) if !asked_on => {
-                    let cause = cause_of(entry.take_stop());
-                    if let Some(service) = settings.as_deref() {
-                        self.read_grace(service.registry());
-                    }
+                if let Some((left, said)) =
+                    self.stop_one(place, ctx, settings.as_deref_mut(), (cause, 0))
+                {
+                    report.stopped += 1;
+                    report.left_over = report.left_over.with(left);
                     let facts = facts_of(settings.as_deref());
-                    self.fail_start(place, cause, codes::START_CANCELLED, facts);
-                    share.moved_on();
+                    self.tell(
+                        HostEvent::Stopped(place),
+                        Some(&mut *ctx),
+                        facts,
+                        Some(said),
+                    );
                 }
-                Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
-                    // Asked on, then off, before this pass.
-                    self.answer_switches_of_off(place, cause_of(0));
+                let who = self.modules[place].present.name.0;
+                if self.unit_done(began, who, "stop", share) {
+                    report.overran += 1;
                 }
-                Phase::On(_) if asked_on && entry.stop_pending() => {
-                    // Asked off, then on, before this pass: the switch-off is said cancelled,
-                    // the switch-on said done, the module ran on.
-                    let stopped = entry.take_stop();
-                    let started = entry.take_start();
-                    entry.set_byte(StateByte::On);
-                    self.say_stop_cancelled(place, stopped);
-                    self.say_without_record(place, RecordedState::On, cause_of(started), None);
+            } else {
+                if let Some(service) = settings.as_deref() {
+                    self.read_grace(service.registry());
                 }
-                _ => {}
+                let facts = facts_of(settings.as_deref());
+                let ending = (cause, self.heads.start_cancelled);
+                self.end_unstarted(place, ending, Some(&mut *ctx), facts);
+                share.moved_on();
             }
         }
         true
     }
 
-    /// The modules asked on are prepared, or installed in the order of the sort. Whether the
-    /// pass may go on.
-    fn switch_on(
+    /// The starts the decider says due, in the order of the sort: a module asked on and off is
+    /// prepared, one prepared whose requirements run is installed once the graphs in force
+    /// reach its generation; then a module blocked whose service was asked is prepared again.
+    /// Whether the pass may go on.
+    fn start_due(
         &mut self,
         ctx: &mut ServiceContext<'_>,
         settings: &mut Option<&mut SettingsService>,
@@ -628,21 +624,16 @@ impl ModuleHost {
     ) -> bool {
         let in_force = self.board.generation_in_force();
         let mut keep_awake = false;
-        for place in 0..self.modules.len() {
-            let Some(entry) = self.board.entries.get(place) else {
-                continue;
-            };
-            if !entry.asked_on() {
-                continue;
-            }
-            let mark = entry.mark();
-            match self.modules[place].phase {
-                Phase::Off => {
+        let mut from = 0;
+        while let Some((place, start)) = self.rules.next_start(from) {
+            from = place.saturating_add(1);
+            match start {
+                Start::Prepare => {
                     let facts = facts_of(settings.as_deref());
                     match self.waits_to_start(place, share.last) {
                         Some(Ok(awake)) => keep_awake |= awake,
                         Some(Err(code)) => {
-                            self.fail_start(place, ChangeCause::Failure, code, facts);
+                            self.fail_start(place, code, Some(&mut *ctx), facts);
                             report.failed += 1;
                             share.moved_on();
                         }
@@ -653,21 +644,35 @@ impl ModuleHost {
                             let posted = self
                                 .inputs_now(place, ctx, facts)
                                 .and_then(|inputs| self.post(place, inputs, false));
-                            if let Err(error) = posted {
-                                t3dd_journal::journal!(
-                                    warn,
-                                    "module",
-                                    "the module {} could not be prepared ({}): it stays off",
-                                    self.modules[place].present.name.0,
-                                    error.code.as_str()
-                                );
-                                self.fail_start(place, ChangeCause::Failure, error.code, facts);
-                                report.failed += 1;
+                            match posted {
+                                Ok(()) => {
+                                    let event = HostEvent::PreparationPosted(place);
+                                    self.tell(event, Some(&mut *ctx), facts, None);
+                                }
+                                Err(error) => {
+                                    t3dd_journal::journal!(
+                                        warn,
+                                        "module",
+                                        "the module {} could not be prepared ({}): it stays off",
+                                        self.modules[place].present.name.0,
+                                        error.code.as_str()
+                                    );
+                                    self.fail_start(place, error.code, Some(&mut *ctx), facts);
+                                    report.failed += 1;
+                                }
                             }
                         }
                     }
                 }
-                Phase::Prepared(_) if self.requirements_run(place) && in_force >= mark => {
+                Start::Install => {
+                    let mark = self
+                        .board
+                        .entries
+                        .get(place)
+                        .map_or(0, |entry| entry.mark());
+                    if in_force < mark {
+                        continue;
+                    }
                     let began = share.unit_start(&self.clock);
                     if !share.may_go(began) {
                         return false;
@@ -681,22 +686,30 @@ impl ModuleHost {
                         report.overran += 1;
                     }
                 }
-                Phase::Blocked(_) if self.take_service(place) => {
-                    share.moved_on();
-                    let facts = facts_of(settings.as_deref());
-                    if let Err(error) = self.prepare_again(place, ctx, facts) {
-                        t3dd_journal::journal!(
-                            warn,
-                            "module",
-                            "the blocked module {} could not be prepared again ({}): it goes off",
-                            self.modules[place].present.name.0,
-                            error.code.as_str()
-                        );
-                        self.fail_start(place, ChangeCause::Failure, error.code, facts);
-                        report.failed += 1;
-                    }
+            }
+        }
+        for place in 0..self.modules.len() {
+            if !matches!(self.modules[place].phase, Phase::Blocked(_))
+                || !self.rules.asked(place)
+                || !self.take_service(place)
+            {
+                continue;
+            }
+            share.moved_on();
+            let facts = facts_of(settings.as_deref());
+            match self.prepare_again(place, ctx, facts) {
+                Ok(()) => self.tell(HostEvent::Unblocked(place), Some(&mut *ctx), facts, None),
+                Err(error) => {
+                    t3dd_journal::journal!(
+                        warn,
+                        "module",
+                        "the blocked module {} could not be prepared again ({}): it goes off",
+                        self.modules[place].present.name.0,
+                        error.code.as_str()
+                    );
+                    self.fail_start(place, error.code, Some(&mut *ctx), facts);
+                    report.failed += 1;
                 }
-                Phase::Prepared(_) | Phase::Preparing | Phase::On(_) | Phase::Blocked(_) => {}
             }
         }
         if keep_awake {
@@ -1013,97 +1026,29 @@ impl ModuleHost {
         true
     }
 
-    /// Stops every module running, in the reverse order of the sort, in the world of `ctx`, and
-    /// drops what was prepared and not installed: the stop of the host. Every switch a command
-    /// asked and the host had not played yet gets its answer, once: a switch-off asked is the
-    /// cause of the end it says, `cause` otherwise; a switch-on asked is said cancelled. A
-    /// module whose preparation runs ends as its outcome would have ended it, its life ended:
-    /// its handles refuse, what it opened is closed and its threads still running are watched;
-    /// the outcome of its preparation drops when it comes. Gives back what they left, which the
-    /// host removed itself.
+    /// The stop of the host, in the world of `ctx`: (1) the queue of the switches closes; (2)
+    /// each request deposited is applied, in order, as by a pass; (3) every module ends, in the
+    /// reverse order of the sort — running, it stops; prepared or blocked, what it holds drops;
+    /// preparing, its life ends and its outcome drops when it comes, a fall kept being the end
+    /// recorded —, each list answered by its act: a switch-off waiting gives the cause of the
+    /// end, `cause` otherwise, a switch-on waiting is said cancelled; (4) a request deposited
+    /// during the stop is refused `module.host_stopped`. Gives back what the modules stopped
+    /// left, which the host removed itself.
     pub fn stop_all(&mut self, ctx: &mut ServiceContext<'_>, cause: ChangeCause) -> LeftOver {
-        let mut left_over = LeftOver::default();
-        for place in (0..self.modules.len()).rev() {
-            let Some(entry) = self.board.entries.get(place) else {
-                continue;
-            };
-            match self.modules[place].phase {
-                Phase::On(_) => {
-                    // Asked off, then on again: the switch-on is cancelled by this stop.
-                    let started = entry.start_pending().then(|| entry.take_start());
-                    let ends = ended_by(entry.take_stop(), cause);
-                    self.ask(place, false);
-                    if let Some(started) = started {
-                        self.say_start_failed(place, started, codes::START_CANCELLED);
-                    }
-                    if let Some(left) = self.stop_one(place, ctx, None, (ends, None)) {
-                        left_over = left_over.with(left);
-                    }
-                }
-                Phase::Prepared(_) | Phase::Blocked(_) => {
-                    let ends = ended_by(entry.take_stop(), cause);
-                    self.fail_start(place, ends, codes::START_CANCELLED, None);
-                }
-                Phase::Preparing => {
-                    // No longer the preparation under way: its outcome drops when it comes, and
-                    // what it would have said is said here.
-                    self.end_unwanted_preparation(place, cause, None);
-                }
-                Phase::Off if entry.start_pending() || entry.stop_pending() => {
-                    // Asked and never played — waiting for a thread or an offer of an earlier
-                    // life, or asked since the last pass —: answered as a pass answers a switch
-                    // undone, the demand down after.
-                    self.answer_switches_of_off(place, cause);
-                    self.ask(place, false);
-                }
-                Phase::Off => {}
-            }
+        self.left_by_acts = LeftOver::default();
+        // (1) The queue closes, then the fence: a command that deposits after reads it closed.
+        if let Some(switches) = &self.board.switches {
+            switches.close();
         }
-        left_over
-    }
-
-    /// Answers the switches asked of the module at `place`, off, which it never played: a
-    /// switch-on asked is said cancelled, a switch-off asked said done — the module had not
-    /// run —, the end said with its cause, or `cause` for none. A switch-off alone — a module
-    /// that went off since it was asked — says no switch-on.
-    fn answer_switches_of_off(&mut self, place: usize, cause: ChangeCause) {
-        let Some(entry) = self.board.entries.get(place) else {
-            return;
-        };
-        let started = entry.start_pending().then(|| entry.take_start());
-        let stopped = entry.take_stop();
-        entry.set_byte(StateByte::Off);
-        self.modules[place].starting = false;
-        if let Some(started) = started {
-            self.say_start_failed(place, started, codes::START_CANCELLED);
-        }
-        self.say_without_record(
-            place,
-            RecordedState::Off,
-            ended_by(stopped, cause),
-            started.map(|_| codes::START_CANCELLED),
-        );
-    }
-
-    /// Asks the module at `place` on or off, as the host does itself.
-    fn ask(&self, place: usize, on: bool) {
-        if let Some(entry) = self.board.entries.get(place) {
-            entry.ask(on);
-            if on && entry.byte() == StateByte::Off {
-                entry.set_byte(StateByte::Starting);
-            }
-        }
-    }
-
-    /// Whether every module the module at `place` requires runs.
-    fn requirements_run(&self, place: usize) -> bool {
-        self.board.entries.get(place).is_some_and(|entry| {
-            entry.requires.iter().all(|&required| {
-                self.modules
-                    .get(required)
-                    .is_some_and(|module| matches!(module.phase, Phase::On(_)))
-            })
-        })
+        // (2) Each request deposited is applied, in order, as by a pass.
+        self.apply_deposited();
+        // (3) Every module ends, in the reverse order of the sort, each list answered by its
+        // act.
+        self.tell(HostEvent::HostStops(cause), Some(&mut *ctx), None, None);
+        // (4) A request deposited during the stop is refused; one its command refused itself is
+        // given back without an answer.
+        self.refuse_deposited(None);
+        core::mem::take(&mut self.left_by_acts)
     }
 
     /// The modules `wanted` says to start, with every module they require.
@@ -1208,8 +1153,6 @@ impl ModuleHost {
         again: bool,
     ) -> Result<(), EngineError> {
         let name = self.modules[place].present.name;
-        // A switch-on under way from here: refused or not, its end is said once.
-        self.modules[place].starting = true;
         if !again {
             // A new life of the module: its handles carry its number, never given before.
             let Some(next) = next_life(self.lives) else {
@@ -1218,7 +1161,6 @@ impl ModuleHost {
             };
             self.lives = next;
             self.modules[place].instance = next;
-            self.modules[place].cancelled = None;
         }
         let instance = self.modules[place].instance;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
@@ -1286,6 +1228,7 @@ impl ModuleHost {
     fn take_outcome(
         &mut self,
         outcome: Outcome,
+        mut ctx: Option<&mut ServiceContext<'_>>,
         facts: Option<&FactSet>,
     ) -> Result<bool, EngineError> {
         let Outcome {
@@ -1317,21 +1260,28 @@ impl ModuleHost {
                 took.0
             );
         }
-        let asked_on = self
-            .board
-            .entries
-            .get(place)
-            .is_some_and(BoardEntry::asked_on);
-        if !asked_on {
+        if !self.rules.asked(place) {
             // Asked off while it was prepared, or failed by the host meanwhile: what it
-            // prepared, offered or kept drops here, and that end is said and recorded.
+            // prepared, offered or kept drops here, and that end is said and recorded — a fall
+            // kept is the end recorded.
             drop_caught(&self.board.counts, name, (prepared, offered, blocked));
-            self.end_unwanted_preparation(place, cause_of(0), facts);
+            module.phase = Phase::Off;
+            self.end_life_if_living(place, facts);
+            let ending = self.rules.fall(place).map_or_else(
+                || {
+                    (
+                        self.rules.cause_of_change(place),
+                        self.heads.start_cancelled,
+                    )
+                },
+                |fall| (fall.cause, fall.code),
+            );
+            let said = self.record_unstarted(place, ending);
+            self.tell(HostEvent::PreparationEnded(place), ctx, facts, Some(said));
             return Ok(true);
         }
-        // Asked on again since a fall of this preparation: its switch-on is taken up again,
-        // and the cause of its fall forgotten.
-        module.cancelled = None;
+        // Asked on again since a fall of this preparation: the decider takes its switch-on up
+        // again, and forgets the fall.
         match prepared {
             Ok(prepared) => {
                 module.phase = Phase::Prepared(prepared);
@@ -1348,15 +1298,10 @@ impl ModuleHost {
                         *slot = Some(value);
                     }
                 }
-                if core::mem::take(&mut module.was_blocked) {
-                    // The state first, then the pair: a reader never sees it blocked by nothing.
-                    if let Some(entry) = self.board.entries.get(place) {
-                        entry.set_byte(StateByte::Starting);
-                        entry.clear_blocked();
-                    }
-                    if let Some(commands) = &self.commands {
-                        crate::commands::say_unblocked(commands, place);
-                    }
+                let unblocked = core::mem::take(&mut module.was_blocked);
+                self.tell(HostEvent::Prepared(place), ctx, facts, None);
+                if unblocked && let Some(commands) = &self.commands {
+                    crate::commands::say_unblocked(commands, place);
                 }
                 Ok(true)
             }
@@ -1365,11 +1310,21 @@ impl ModuleHost {
                 // Its life stays: its handles, its outbox and its threads live on.
                 module.phase = Phase::Blocked(blocked.keep);
                 module.was_blocked = true;
-                let mut invocation = 0;
+                // What it misses is written before its state says blocked; the reason is kept
+                // whole, once per distinct reason: a rare event, already in the journal.
                 if let Some(entry) = self.board.entries.get(place) {
                     entry.set_blocked(blocked.name, blocked.head);
-                    invocation = entry.start_invocation();
                 }
+                let kept = self.board.reasons.keep(&blocked.reason);
+                let by = BlockedBy {
+                    capability: blocked.head,
+                    reason: kept.unwrap_or(0),
+                    not_kept: kept.is_none(),
+                };
+                let invocation = match self.rules.cause_of_change(place) {
+                    ChangeCause::Command { invocation } => invocation,
+                    ChangeCause::HostStart | ChangeCause::Failure | ChangeCause::HostStop => 0,
+                };
                 let reason = blocked.reason.to_string();
                 t3dd_journal::journal!(
                     warn,
@@ -1379,6 +1334,12 @@ impl ModuleHost {
                     blocked.capability,
                     reason.as_str(),
                     invocation
+                );
+                self.tell(
+                    HostEvent::Blocked { module: place, by },
+                    ctx.as_deref_mut(),
+                    facts,
+                    None,
                 );
                 if let Some(commands) = &self.commands {
                     crate::commands::say_blocked(commands, place, blocked.head);
@@ -1396,148 +1357,96 @@ impl ModuleHost {
                     name.0,
                     error.code.as_str()
                 );
-                self.fail_start(place, ChangeCause::Failure, error.code, facts);
+                self.end_life_if_living(place, facts);
+                let code = name_head(error.code.as_str());
+                self.tell(
+                    HostEvent::Fell {
+                        module: place,
+                        code,
+                    },
+                    ctx,
+                    facts,
+                    None,
+                );
                 Err(failed)
             }
         }
     }
 
-    /// Ends the preparation of the module at `place`, no longer wanted — asked off, failed by
-    /// the host while it prepared, or the host stopping —: the module goes off, and what its
-    /// outcome would have said is said. A fall kept for it is the end recorded: a switch-on asked
-    /// since the fall — the fall took the one before — is said cancelled first, then the fall
-    /// is recorded with its cause and its code, then a switch-off asked since is said done, the
-    /// module never having run. Without a fall, the end is recorded with the cause of the
-    /// switch-off asked, or `cause` for none, and the code of a switch-on cancelled.
-    fn end_unwanted_preparation(
-        &mut self,
-        place: usize,
-        cause: ChangeCause,
-        facts: Option<&FactSet>,
-    ) {
-        let module = &mut self.modules[place];
-        module.phase = Phase::Off;
-        let fall = module.cancelled.take();
-        let Some(entry) = self.board.entries.get(place) else {
-            return;
-        };
-        let stopped = entry.take_stop();
-        let Some((fall_cause, fall_code)) = fall else {
-            self.fail_start(
-                place,
-                ended_by(stopped, cause),
-                codes::START_CANCELLED,
-                facts,
-            );
-            return;
-        };
-        if entry.start_pending() {
-            let started = entry.take_start();
-            self.say_start_failed(place, started, codes::START_CANCELLED);
-        }
-        self.fail_start(place, fall_cause, fall_code, facts);
-        if stopped != 0 {
-            self.say_without_record(place, RecordedState::Off, cause_of(stopped), None);
+    /// Ends the living life of the module at `place`, when it has one: its handles refuse,
+    /// what it opened is closed, its facts go absent.
+    fn end_life_if_living(&mut self, place: usize, facts: Option<&FactSet>) {
+        let alive = self
+            .board
+            .entries
+            .get(place)
+            .is_some_and(|entry| entry.lives(self.modules[place].instance));
+        if alive {
+            self.end_life(place, facts);
         }
     }
 
-    /// The switch-on of the module at `place` fails, or is cancelled, with `code`: what it
-    /// prepared or kept drops, its life ends — its handles refuse, what it opened is closed,
-    /// its facts go absent —, it goes back off with `cause`, never left starting; its
-    /// switch-on is said failed (`module.start_failed`) unless already said; and the modules
-    /// that require it and wait go off with it (`module.requirement_failed`).
+    /// Records the end of the switch-on of the module at `place`, which never ran, for the
+    /// cause and the code of head `ending`: off, the state unchanged.
+    fn record_unstarted(&mut self, place: usize, ending: (ChangeCause, u64)) -> Said {
+        let (cause, code) = ending;
+        let said = ChangeSaid {
+            unchanged: true,
+            code,
+        };
+        self.record_change(place, RecordedState::Off, cause, said)
+    }
+
+    /// Ends the module at `place`, prepared or blocked, which never ran, for the cause and the
+    /// code of head `ending`: what it prepared or kept drops, its life ends, the end is
+    /// recorded, and the decider told.
+    fn end_unstarted(
+        &mut self,
+        place: usize,
+        ending: (ChangeCause, u64),
+        ctx: Option<&mut ServiceContext<'_>>,
+        facts: Option<&FactSet>,
+    ) {
+        let module = &mut self.modules[place];
+        drop_caught(
+            &self.board.counts,
+            module.present.name,
+            core::mem::replace(&mut module.phase, Phase::Off),
+        );
+        self.end_life_if_living(place, facts);
+        let said = self.record_unstarted(place, ending);
+        self.tell(HostEvent::EndedUnstarted(place), ctx, facts, Some(said));
+    }
+
+    /// The switch-on of the module at `place`, not running, fails with `code`: what it prepared
+    /// or kept drops, its life ends — its handles refuse, what it opened is closed, its facts go
+    /// absent —; a preparation running keeps the fall for its outcome. The decider is told: it
+    /// withdraws the demand of the module and of its dependents, says each switch-on failed
+    /// (`module.start_failed`, `module.requirement_failed` for the dependents) and asks the
+    /// acts that end those prepared or blocked.
     pub(super) fn fail_start(
         &mut self,
         place: usize,
-        cause: ChangeCause,
         code: ErrorCode,
+        ctx: Option<&mut ServiceContext<'_>>,
         facts: Option<&FactSet>,
     ) {
-        // The modules still to fail, in the room the declaration reserved: nothing allocated, at
-        // a panic too. Each is there once at most: the dependents of a module come after it in
-        // the order of the start and are pushed in that order, so the last pushed, taken first,
-        // is never a requirement of one still waiting below it.
-        let mut stack = core::mem::take(&mut self.failing);
-        stack.clear();
-        stack.push((place, code));
-        while let Some((at, code)) = stack.pop() {
-            let Some(module) = self.modules.get_mut(at) else {
-                continue;
-            };
-            let preparing = matches!(module.phase, Phase::Preparing);
-            let alive = !preparing
-                && self
-                    .board
-                    .entries
-                    .get(at)
-                    .is_some_and(|entry| entry.lives(module.instance));
-            if !preparing {
-                // What it prepared or kept drops before its life ends.
-                drop_caught(
-                    &self.board.counts,
-                    module.present.name,
-                    core::mem::replace(&mut module.phase, Phase::Off),
-                );
-            }
-            if preparing {
-                // Its outcome, which comes later, is recorded with this cause and this code.
-                module.cancelled = Some((cause, code));
-            }
-            // Said once: a switch-on posted, or asked by a command and not posted yet — one
-            // that waits for a thread or an offer of an earlier life.
-            let said = core::mem::take(&mut module.starting)
-                || self
-                    .board
-                    .entries
-                    .get(at)
-                    .is_some_and(BoardEntry::start_pending);
-            // Its switch-on asked is taken before the byte and the demand a command reads: a
-            // command takes a module still asked on only once it reads the byte off or the
-            // demand down, both written after this take and published by their release, so
-            // what it writes comes after the take, which never takes its invocation. A module
-            // a command switched off already may be taken at any time: its new switch-on may
-            // be taken here and said failed while its demand comes back — a race of the
-            // protocol of the switches, left to a word that holds the demand and the switches.
-            let invocation = if said {
-                self.board.entries.get(at).map_or(0, BoardEntry::take_start)
-            } else {
-                0
-            };
-            if !preparing && let Some(entry) = self.board.entries.get(at) {
-                // Off before its life ends, which forgets what a blocked module missed: a
-                // reader never sees it blocked by nothing.
-                entry.set_byte(StateByte::Off);
-            }
-            self.ask(at, false);
-            if !preparing && alive {
-                self.end_life(at, facts);
-            }
-            if said {
-                self.say_start_failed(at, invocation, code);
-            }
-            if !preparing {
-                // It had not run: the state did not change.
-                let said = ChangeSaid {
-                    unchanged: true,
-                    code: Some(code),
-                };
-                self.record_change(at, RecordedState::Off, cause, said);
-            }
-            if let Some(entry) = self.board.entries.get(at) {
-                for &dependent in &entry.required_by {
-                    let waits = self
-                        .board
-                        .entries
-                        .get(dependent)
-                        .is_some_and(BoardEntry::asked_on)
-                        && !matches!(self.modules[dependent].phase, Phase::On(_));
-                    if waits {
-                        stack.push((dependent, codes::REQUIREMENT_FAILED));
-                    }
-                }
-            }
+        let module = &mut self.modules[place];
+        if !matches!(module.phase, Phase::Preparing) {
+            // What it prepared or kept drops before its life ends; a preparation running keeps
+            // the fall, which its outcome records.
+            drop_caught(
+                &self.board.counts,
+                module.present.name,
+                core::mem::replace(&mut module.phase, Phase::Off),
+            );
+            self.end_life_if_living(place, facts);
         }
-        self.failing = stack;
+        let event = HostEvent::StartFailed {
+            module: place,
+            code: name_head(code.as_str()),
+        };
+        self.tell(event, ctx, facts, None);
     }
 
     /// The code of a module running at `place` panicked in `step`: the modules running that
@@ -1572,68 +1481,24 @@ impl ModuleHost {
             step,
             name.0
         );
-        self.mark_dependents(place);
-        let mut torn = 1;
-        for dependent in (place + 1..self.modules.len()).rev() {
-            if !self.dependents.get(dependent).copied().unwrap_or(false) {
-                continue;
-            }
-            if matches!(self.modules[dependent].phase, Phase::On(_))
-                && core::mem::take(&mut self.modules[dependent].trim_panicked)
-            {
-                // Its trim panicked in the same trim: never stopped on what the panic left.
-                t3dd_journal::journal!(
-                    error,
-                    "module",
-                    "module.panicked: the trim of the module {} panicked: it goes off, its requirement {} failed too",
-                    self.modules[dependent].present.name.0,
-                    name.0
-                );
-                self.drop_panicked(dependent, ctx, facts);
-                torn += 1;
-            } else if matches!(self.modules[dependent].phase, Phase::On(_)) {
-                t3dd_journal::journal!(
-                    warn,
-                    "module",
-                    "module.requirement_failed: the module {} stops, its requirement {} failed",
-                    self.modules[dependent].present.name.0,
-                    name.0
-                );
-                self.ask(dependent, false);
-                self.stop_one(
-                    dependent,
-                    ctx,
-                    None,
-                    (ChangeCause::Failure, Some(codes::REQUIREMENT_FAILED)),
-                );
-            } else if self
-                .board
-                .entries
-                .get(dependent)
-                .is_some_and(BoardEntry::asked_on)
-            {
-                self.fail_start(
-                    dependent,
-                    ChangeCause::Failure,
-                    codes::REQUIREMENT_FAILED,
-                    facts,
-                );
-            }
-        }
-        self.drop_panicked(place, ctx, facts);
-        torn
+        self.torn_by_acts = 0;
+        // The decider withdraws every dependent first, then asks the acts in the reverse order
+        // of the sort: the dependents running stopped, those prepared or blocked ended, then the
+        // module torn down.
+        self.tell(HostEvent::Panicked(place), Some(ctx), facts, None);
+        core::mem::take(&mut self.torn_by_acts)
     }
 
     /// Drops the module running at `place`, whose code panicked, without its `stop`: its fields
     /// drop — a lease gives its offer back, a thread kept is asked by the close —, its
-    /// resources are removed, its life ends, its facts go absent, and its stop is said with the
-    /// cause `failure` and the code of a panic.
+    /// resources are removed, its life ends, its facts go absent, and its stop is recorded with
+    /// the cause `failure` and the code of a panic.
     fn drop_panicked(
         &mut self,
         place: usize,
-        ctx: &mut ServiceContext<'_>,
+        ctx: Option<&mut ServiceContext<'_>>,
         facts: Option<&FactSet>,
-    ) {
+    ) -> Said {
         let module = &mut self.modules[place];
         module.presence.set_absent();
         module.trim_panicked = false;
@@ -1643,17 +1508,19 @@ impl ModuleHost {
             module.present.name,
             core::mem::replace(&mut module.phase, Phase::Off),
         );
-        let _ = self.modules[place].record.clear_left_over(ctx.world);
-        self.ask(place, false);
+        if let Some(ctx) = ctx {
+            let _ = self.modules[place].record.clear_left_over(ctx.world);
+        }
         self.end_life(place, facts);
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
         self.want_another_set();
+        self.torn_by_acts = self.torn_by_acts.saturating_add(1);
         let said = ChangeSaid {
             unchanged: false,
-            code: Some(codes::PANICKED),
+            code: self.heads.panicked,
         };
-        self.record_change(place, RecordedState::Off, ChangeCause::Failure, said);
+        self.record_change(place, RecordedState::Off, ChangeCause::Failure, said)
     }
 
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
@@ -1664,40 +1531,23 @@ impl ModuleHost {
         self.board.wake();
     }
 
-    /// Marks in `dependents` each module that requires the module at `place`, at any depth: one
-    /// walk of the links `required_by`, each module visited once, in the room the declaration
-    /// reserved for every module. Nothing allocated, at a panic only.
-    pub(super) fn mark_dependents(&mut self, place: usize) {
-        self.dependents.fill(false);
-        self.to_visit.clear();
-        self.to_visit.push(place);
-        while let Some(at) = self.to_visit.pop() {
-            let Some(entry) = self.board.entries.get(at) else {
-                continue;
-            };
-            for &dependent in &entry.required_by {
-                if let Some(seen) = self.dependents.get_mut(dependent)
-                    && !*seen
-                {
-                    *seen = true;
-                    self.to_visit.push(dependent);
-                }
-            }
-        }
-    }
-
     /// Cancels every switch-on the failed launch began, in the reverse order of the sort, as
     /// stops go: each module prepared and not installed, or blocked, says its own cancellation
     /// (`module.start_failed`, `module.start_cancelled`, the cause « start of the host »), what
     /// it prepared or kept drops caught, its life ends; never a requirement that fell before it.
     fn drop_prepared(&mut self) {
         for place in (0..self.modules.len()).rev() {
-            if matches!(
-                self.modules[place].phase,
-                Phase::Prepared(_) | Phase::Blocked(_)
-            ) {
-                self.fail_start(place, ChangeCause::HostStart, codes::START_CANCELLED, None);
+            let module = &mut self.modules[place];
+            if !matches!(module.phase, Phase::Prepared(_) | Phase::Blocked(_)) {
+                continue;
             }
+            drop_caught(
+                &self.board.counts,
+                module.present.name,
+                core::mem::replace(&mut module.phase, Phase::Off),
+            );
+            self.end_life_if_living(place, None);
+            self.tell(HostEvent::LaunchCancelled(place), None, None, None);
         }
     }
 
@@ -1746,7 +1596,7 @@ impl ModuleHost {
                     error.code.as_str()
                 );
                 // The prepared value is gone; its life ends with the failure.
-                self.fail_start(place, ChangeCause::Failure, error.code, facts);
+                self.fail_start(place, error.code, Some(&mut *ctx), facts);
                 self.want_another_set();
                 return Err(failed);
             }
@@ -1755,30 +1605,18 @@ impl ModuleHost {
         module.record = output;
         module.presence.set_present();
         module.phase = Phase::On(running);
-        module.starting = false;
         if let Some(service) = settings.as_deref_mut() {
             service.registry_mut().set_module_on(name, true);
         }
-        let started = self
-            .board
-            .entries
-            .get(place)
-            .map_or(0, BoardEntry::take_start);
-        let cancelled_stop = self
-            .board
-            .entries
-            .get(place)
-            .filter(|entry| entry.stop_pending())
-            .map(BoardEntry::take_stop);
-        self.record_change(
-            place,
-            RecordedState::On,
-            cause_of(started),
-            ChangeSaid::default(),
+        let cause = self.rules.cause_of_change(place);
+        let said = self.record_change(place, RecordedState::On, cause, ChangeSaid::default());
+        let facts = facts_of(settings.as_deref());
+        self.tell(
+            HostEvent::Installed(place),
+            Some(&mut *ctx),
+            facts,
+            Some(said),
         );
-        if let Some(stopped) = cancelled_stop {
-            self.say_stop_cancelled(place, stopped);
-        }
         if let Some(service) = settings.as_deref() {
             self.read_stop_wait(place, service.registry());
         }
@@ -1868,8 +1706,8 @@ impl ModuleHost {
         place: usize,
         ctx: &mut ServiceContext<'_>,
         settings: Option<&mut SettingsService>,
-        (cause, code): (ChangeCause, Option<ErrorCode>),
-    ) -> Option<LeftOver> {
+        (cause, code): (ChangeCause, u64),
+    ) -> Option<(LeftOver, Said)> {
         let module = &mut self.modules[place];
         let name = module.present.name;
         module.presence.set_absent();
@@ -1908,7 +1746,7 @@ impl ModuleHost {
             crate::commands::say_left_over(commands, place, name, left);
         }
         let (cause, code) = if panicked {
-            (ChangeCause::Failure, Some(codes::PANICKED))
+            (ChangeCause::Failure, self.heads.panicked)
         } else {
             (cause, code)
         };
@@ -1916,8 +1754,8 @@ impl ModuleHost {
             unchanged: false,
             code,
         };
-        self.record_change(place, RecordedState::Off, cause, said);
-        Some(left)
+        let said = self.record_change(place, RecordedState::Off, cause, said);
+        Some((left, said))
     }
 }
 
@@ -1976,10 +1814,7 @@ impl ModuleHost {
 
     /// Whether the module at `place` is in the set wanted and shapes the graphs.
     fn in_set(&self, place: usize) -> bool {
-        self.board
-            .entries
-            .get(place)
-            .is_some_and(BoardEntry::asked_on)
+        self.rules.asked(place)
             && self
                 .parts
                 .get(place)
@@ -2160,51 +1995,383 @@ impl ModuleHost {
             Ordering::Release,
         );
     }
+}
 
-    /// Says the switch-on of the module at `place`, by `invocation`, failed with `code`:
-    /// `module.start_failed`.
-    fn say_start_failed(&self, place: usize, invocation: u64, code: ErrorCode) {
+/// A change of state the host recorded, which its event says: by itself, or by the answer of
+/// the request that caused it, which then carries it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Said {
+    pub(crate) change: ModuleChange,
+    pub(crate) said: ChangeSaid,
+}
+
+impl ModuleHost {
+    /// Applies each request deposited, in the order of the queue: the decider decides it whole,
+    /// and what it gives is carried out. A change of the demand raises the generation wanted
+    /// once, and marks each module whose demand changed with it.
+    pub(super) fn apply_deposited(&mut self) {
+        loop {
+            let Some(taken) = self.board.switches.as_ref().and_then(|q| q.take_request()) else {
+                return;
+            };
+            let rank = taken.place.rank;
+            if let Some(slot) = usize::try_from(rank)
+                .ok()
+                .and_then(|at| self.taken.get_mut(at))
+            {
+                *slot = (taken.place.count, taken.request);
+            }
+            self.rules
+                .apply(rank, taken.invocation, taken.request, &mut self.effects);
+            if !self.effects.wanted.is_empty() {
+                let generation = self.board.raise_wanted();
+                for &module in &self.effects.wanted {
+                    if let Some(entry) = self.board.entries.get(module) {
+                        entry.set_mark(generation);
+                    }
+                }
+            }
+            self.carry_out(None, None, None);
+        }
+    }
+
+    /// Refuses each request deposited, the host stopped or dropped: answered
+    /// `module.host_stopped`, nothing applied; a place its command refused itself is given back
+    /// without an answer.
+    pub(super) fn refuse_deposited(&mut self, ctx: Option<&mut ServiceContext<'_>>) {
+        let mut ctx = ctx;
+        loop {
+            let Some(taken) = self.board.switches.as_ref().and_then(|q| q.take_request()) else {
+                return;
+            };
+            let rank = taken.place.rank;
+            if let Some(slot) = usize::try_from(rank)
+                .ok()
+                .and_then(|at| self.taken.get_mut(at))
+            {
+                *slot = (taken.place.count, taken.request);
+            }
+            self.rules
+                .refuse_stopped(rank, taken.invocation, taken.request, &mut self.effects);
+            self.carry_out(ctx.as_deref_mut(), None, None);
+        }
+    }
+
+    /// Tells the decider `event`, then carries out what it gives; `said` is the change the
+    /// host recorded for that event, which its event says.
+    pub(super) fn tell(
+        &mut self,
+        event: HostEvent,
+        ctx: Option<&mut ServiceContext<'_>>,
+        facts: Option<&FactSet>,
+        said: Option<Said>,
+    ) {
+        self.rules.event(event, &mut self.effects);
+        self.carry_out(ctx, facts, said);
+    }
+
+    /// Carries out what one entry of the decider gave, in this order: the demands and the
+    /// states it changed are published; each switch-on ended without a request to answer it is
+    /// said; the change `said` is said, by the answer of the request that caused it when the
+    /// entry answers that request, by itself otherwise; each answer is written in its place,
+    /// copied in the ring, its place marked answered, then said; then the acts, each done and
+    /// told back. Nothing allocated: the buffers were made at birth.
+    fn carry_out(
+        &mut self,
+        mut ctx: Option<&mut ServiceContext<'_>>,
+        facts: Option<&FactSet>,
+        said: Option<Said>,
+    ) {
+        for &module in &self.effects.wanted {
+            if let Some(entry) = self.board.entries.get(module) {
+                entry.ask(self.rules.asked(module));
+            }
+        }
+        for &module in &self.effects.changed {
+            if let Some(entry) = self.board.entries.get(module) {
+                entry.publish(self.rules.published(module));
+            }
+        }
+        let failed_starts = self.effects.failed_starts.len();
+        for at in 0..failed_starts {
+            let Some(&failed) = self.effects.failed_starts.get(at) else {
+                break;
+            };
+            if !failed.answered {
+                self.say_failed_start(failed.module, failed.invocation, (failed.code, 0));
+            }
+            // A switch-on that never posted its preparation, failed by an error or cancelled by
+            // the launch, is recorded; one cancelled by a command or by the stop changed nothing.
+            let recorded = matches!(failed.cause, ChangeCause::Failure | ChangeCause::HostStart)
+                && matches!(self.modules[failed.module].phase, Phase::Off);
+            if recorded {
+                let said = self.record_unstarted(failed.module, (failed.cause, failed.code));
+                self.say_change(&said, crate::commands::change_invocation(&said.change));
+            }
+        }
+        let carried = said.and_then(|said| self.answer_carrying(&said));
+        if carried.is_none()
+            && let Some(said) = &said
+        {
+            self.say_change(said, crate::commands::change_invocation(&said.change));
+        }
+        let answers = self.effects.answers.len();
+        for at in 0..answers {
+            let Some(&answered) = self.effects.answers.get(at) else {
+                break;
+            };
+            self.write_answer(answered);
+            match (carried, said) {
+                (Some(carrier), Some(said)) if carrier == at => {
+                    self.say_change(&said, answered.invocation);
+                }
+                _ => self.say_answer(answered),
+            }
+        }
+        let mut acts = core::mem::take(&mut self.acts);
+        acts.clear();
+        acts.extend_from_slice(&self.effects.acts);
+        for &act in &acts {
+            self.act(act, ctx.as_deref_mut(), facts);
+        }
+        self.acts = acts;
+    }
+
+    /// The rank, among the answers of the entry, of the one that carries the change `said`: the
+    /// answer of a request on the same module, of the same sense and the same end, and of the
+    /// invocation that caused the change.
+    fn answer_carrying(&self, said: &Said) -> Option<usize> {
+        let ChangeCause::Command { invocation } = said.change.cause else {
+            return None;
+        };
+        let module = said.change.place;
+        let sense = match said.change.state {
+            RecordedState::On => Direction::On,
+            RecordedState::Off => Direction::Off,
+        };
+        self.effects.answers.iter().position(|answered| {
+            answered.invocation == invocation
+                && answered.head.kind.sense() == sense
+                && answered.head.decision != SwitchDecision::Failed
+                && self.module_of(answered.place) == module
+        })
+    }
+
+    /// The module the request at `place` names, by its place in the order of the start.
+    fn module_of(&self, place: u32) -> u32 {
+        usize::try_from(place)
+            .ok()
+            .and_then(|at| self.taken.get(at))
+            .map_or(u32::MAX, |&(_, request)| {
+                SwitchRequest::of_word(request).module
+            })
+    }
+
+    /// Writes the outcome of `answered` in its place, then its copy in the ring of the
+    /// outcomes, then marks the place answered by a sequentially consistent exchange — the
+    /// place given back when the wait of its command ended already —, then passes a fence,
+    /// so that a wait that counted itself before sees the place answered, or the event that
+    /// follows sees the wait counted.
+    fn write_answer(&mut self, answered: Answered) {
+        let Some(switches) = &self.board.switches else {
+            return;
+        };
+        let count = usize::try_from(answered.place)
+            .ok()
+            .and_then(|at| self.taken.get(at))
+            .map_or(0, |&(count, _)| count);
+        let used = PlaceUse {
+            rank: answered.place,
+            count,
+        };
+        let held = answered.head.held();
+        let named = self.rules.named(answered.place);
+        switches.write_outcome(used, held, named);
+        self.ring
+            .copy(answered.invocation, held, named, self.modules.len());
+        switches.answer(used);
+        fence(Ordering::SeqCst);
+    }
+
+    /// Says `answered` by the event of its end: `module.started` or `module.stopped` for a
+    /// switch done or with nothing to do, `module.start_failed` or `module.stop_cancelled` for
+    /// one refused, failed or undone.
+    fn say_answer(&self, answered: Answered) {
+        let module = self.module_of(answered.place);
+        let Some(commands) = &self.commands else {
+            return;
+        };
+        let Some(hosted) = usize::try_from(module)
+            .ok()
+            .and_then(|at| self.modules.get(at))
+        else {
+            return;
+        };
+        let place = usize::try_from(module).unwrap_or(usize::MAX);
+        let name = hosted.present.name;
+        let head = answered.head;
+        match (head.kind.sense(), head.decision) {
+            (Direction::On, SwitchDecision::Failed) => crate::commands::say_start_failed(
+                commands,
+                place,
+                name,
+                answered.invocation,
+                (head.code, head.capability),
+            ),
+            (Direction::Off, SwitchDecision::Failed) => crate::commands::say_stop_cancelled(
+                commands,
+                place,
+                name,
+                answered.invocation,
+                head.code,
+            ),
+            (sense, SwitchDecision::Done | SwitchDecision::Unchanged) => {
+                let change = ModuleChange {
+                    place: module,
+                    state: match sense {
+                        Direction::On => RecordedState::On,
+                        Direction::Off => RecordedState::Off,
+                    },
+                    // The answer of a command says its own command: the cause of the end
+                    // that answered it is the change's, said by the change.
+                    cause: match answered.invocation {
+                        0 => ChangeCause::HostStart,
+                        invocation => ChangeCause::Command { invocation },
+                    },
+                    at: self.clock.now(),
+                };
+                let said = ChangeSaid {
+                    unchanged: head.unchanged,
+                    code: 0,
+                };
+                crate::commands::say_change(commands, name, &change, answered.invocation, said);
+            }
+        }
+    }
+
+    /// Says the change `said` with `invocation`: `module.started` or `module.stopped`.
+    fn say_change(&self, said: &Said, invocation: u64) {
+        let place = usize::try_from(said.change.place).unwrap_or(usize::MAX);
+        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
+            crate::commands::say_change(
+                commands,
+                module.present.name,
+                &said.change,
+                invocation,
+                said.said,
+            );
+        }
+    }
+
+    /// Says the switch-on of the module at `place`, by `invocation`, failed with the code and
+    /// the capability of heads `heads`: `module.start_failed`.
+    fn say_failed_start(&self, place: usize, invocation: u64, heads: (u64, u64)) {
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             crate::commands::say_start_failed(
                 commands,
                 place,
                 module.present.name,
                 invocation,
-                code,
+                heads,
             );
         }
     }
 
-    /// Says the switch-off of the module at `place`, by `invocation`, was cancelled:
-    /// `module.stop_cancelled`.
-    fn say_stop_cancelled(&self, place: usize, invocation: u64) {
-        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
-            crate::commands::say_stop_cancelled(commands, place, module.present.name, invocation);
+    /// Does `act`, which the decider asked, and tells it back: a module running stopped (torn
+    /// down when its own trim panicked), one prepared or blocked ended, a preparation left, a
+    /// module whose code panicked torn down. What a stop left is added to `left_by_acts`.
+    fn act(&mut self, act: Act, ctx: Option<&mut ServiceContext<'_>>, facts: Option<&FactSet>) {
+        match act {
+            Act::Stop(place) => {
+                let Some(ctx) = ctx else {
+                    // A stop is asked only where the world is lent: a panic, the stop of the
+                    // host. Without it the module is torn down.
+                    let said = self.drop_panicked(place, None, facts);
+                    self.tell(HostEvent::TornDown(place), None, facts, Some(said));
+                    return;
+                };
+                if core::mem::take(&mut self.modules[place].trim_panicked) {
+                    // Its trim panicked in the same trim: never stopped on what the panic left.
+                    t3dd_journal::journal!(
+                        error,
+                        "module",
+                        "module.panicked: the trim of the module {} panicked: it goes off, its requirement failed too",
+                        self.modules[place].present.name.0
+                    );
+                    let said = self.drop_panicked(place, Some(&mut *ctx), facts);
+                    self.tell(HostEvent::TornDown(place), Some(ctx), facts, Some(said));
+                    return;
+                }
+                let ending = self.rules.ending(place);
+                let cause = ending.map_or(ChangeCause::HostStop, |end| end.cause);
+                // A stop imposed by a failure says its code; one of the stop of the host does not.
+                let code = ending
+                    .filter(|end| end.cause == ChangeCause::Failure)
+                    .map_or(0, |end| end.code);
+                if code == self.heads.requirement_failed {
+                    t3dd_journal::journal!(
+                        warn,
+                        "module",
+                        "module.requirement_failed: the module {} stops, a module it requires failed",
+                        self.modules[place].present.name.0
+                    );
+                }
+                match self.stop_one(place, ctx, None, (cause, code)) {
+                    Some((left, said)) => {
+                        self.left_by_acts = self.left_by_acts.with(left);
+                        self.tell(HostEvent::Stopped(place), Some(ctx), facts, Some(said));
+                    }
+                    None => self.tell(HostEvent::Stopped(place), Some(ctx), facts, None),
+                }
+            }
+            Act::EndUnstarted(place) => {
+                let ending = self
+                    .rules
+                    .ending(place)
+                    .map_or((ChangeCause::HostStop, self.heads.start_cancelled), |end| {
+                        (end.cause, end.code)
+                    });
+                self.end_unstarted(place, ending, ctx, facts);
+            }
+            Act::LeavePreparation(place) => {
+                let ending = self
+                    .rules
+                    .ending(place)
+                    .map_or((ChangeCause::HostStop, self.heads.start_cancelled), |end| {
+                        (end.cause, end.code)
+                    });
+                // No longer the preparation under way: its outcome drops when it comes.
+                self.modules[place].phase = Phase::Off;
+                self.end_life_if_living(place, facts);
+                let said = self.record_unstarted(place, ending);
+                self.tell(HostEvent::PreparationLeft(place), ctx, facts, Some(said));
+            }
+            Act::TearDown(place) => {
+                let said = self.drop_panicked(place, ctx.map(|ctx| &mut *ctx), facts);
+                self.tell(HostEvent::TornDown(place), None, facts, Some(said));
+            }
         }
     }
 
-    /// Says `state` of the module at `place` for `cause` — the invocation it carries —, with
-    /// `code`, without a change recorded: the end of a switch undone, the module as it was, its
-    /// state unchanged.
-    fn say_without_record(
-        &self,
-        place: usize,
-        state: RecordedState,
-        cause: ChangeCause,
-        code: Option<ErrorCode>,
-    ) {
-        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
-            let change = ModuleChange {
-                place: u32::try_from(place).unwrap_or(u32::MAX),
-                state,
-                cause,
-                at: self.clock.now(),
-            };
-            let said = ChangeSaid {
-                unchanged: true,
-                code,
-            };
-            crate::commands::say_change(commands, module.present.name, &change, said);
+    /// The drop of the host without its stop, in one order: the queue closes and each request
+    /// deposited is refused, nothing applied; then, module by module in the reverse order of
+    /// the sort, what it made drops caught, its state is published off and its list answered.
+    pub(super) fn drop_all(&mut self) {
+        if let Some(switches) = &self.board.switches {
+            switches.close();
+        }
+        self.refuse_deposited(None);
+        for place in (0..self.modules.len()).rev() {
+            let module = &mut self.modules[place];
+            let name = module.present.name;
+            let counts = &self.board.counts;
+            drop_caught(
+                counts,
+                name,
+                core::mem::replace(&mut module.phase, Phase::Off),
+            );
+            drop_offers(counts, name, &mut module.offered);
+            self.tell(HostEvent::ModuleDropped(place), None, None, None);
         }
     }
 }
@@ -2258,22 +2425,6 @@ fn panicked(module: ModuleName) -> EngineError {
             module = module.0
         ),
     )
-}
-
-/// The cause of a change asked by `invocation`: a command, or the start of the host for none.
-fn cause_of(invocation: u64) -> ChangeCause {
-    ended_by(invocation, ChangeCause::HostStart)
-}
-
-/// The cause of an end: the switch-off `stopped` asked, or `otherwise` when none was.
-fn ended_by(stopped: u64, otherwise: ChangeCause) -> ChangeCause {
-    if stopped == 0 {
-        otherwise
-    } else {
-        ChangeCause::Command {
-            invocation: stopped,
-        }
-    }
 }
 
 /// A copy of the values of `set` in the world of `ctx`; `None` when the world does not read it.

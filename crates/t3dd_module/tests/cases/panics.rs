@@ -7,10 +7,10 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, UNCHANGED,
-    Witness, ask, closed, commands, head_of, history, install_launch, open_thread, prepared_host,
-    present, present_now, remove_nothing, said_host, scheduler, serve, serve_with,
-    settings_service, until, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, Witness,
+    ask, closed, commands, head_of, history, install_launch, open_thread, prepared_host, present,
+    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service, until,
+    witness, world,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -581,11 +581,7 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
         .filter(|(_, words)| words[0] == child && words[2] == TRIM_CHILD_OFF)
         .map(|(_, words)| [words[2], words[4], words[5]])
         .collect();
-    assert_eq!(
-        asked,
-        [[TRIM_CHILD_OFF, CAUSE_COMMAND | UNCHANGED, 0]],
-        "{said:?}"
-    );
+    assert_eq!(asked, [[TRIM_CHILD_OFF, CAUSE_COMMAND, 0]], "{said:?}");
     // The child torn down for its panic, its stop said before the one of what it requires.
     let panicked = head_of(codes::PANICKED.as_str());
     let torn: Vec<[u64; 3]> = said

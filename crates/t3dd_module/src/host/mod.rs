@@ -22,29 +22,8 @@ mod prepare_job;
 mod reads;
 mod recipe;
 mod serve;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host writes the outcomes in the step of the lot that wires it"
-    )
-)]
 mod switch_outcomes;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host takes the queue in the step of the lot that wires it"
-    )
-)]
 mod switch_queue;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host applies the requests in the step of the lot that wires it"
-    )
-)]
 mod switch_rules;
 mod waiting;
 
@@ -59,35 +38,36 @@ use t3dd_frame::step::{OwnedStepTarget, StepSystem};
 use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
-pub(crate) use board::authority_name;
-pub use board::{ModuleBoard, ModuleDemand, Switch};
+pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
+pub(crate) use board::{
+    SwitchFound, admin_refused, authority_name, blocked_refused, list_busy, required_refused,
+};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
 pub use recipe::GraphRecipe;
 pub use serve::{ServeLent, ServeReport};
+pub(crate) use switch_outcomes::{Direction, SwitchDecision};
+pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
 
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
 use crate::declarations::{ModuleDeclarations, declared_twice};
 use crate::offer::OfferPlace;
 use crate::order::place;
-use crate::output::StartOutput;
-use board::{BoardEntry, DeclaredNames, StateByte};
+use crate::output::{LeftOver, StartOutput};
+use board::{BoardEntry, DeclaredNames, SwitchBoard};
 use prepare_job::Outcomes;
 use reads::FactReads;
 use recipe::RecipePart;
+use switch_outcomes::{OutcomeRing, ReasonTable, ring_capacity};
+use switch_queue::{Hardware, MOST_PLACES, SwitchQueue};
+use switch_rules::{Act, Effects, RuleCodes, SwitchRules};
 use waiting::Waiting;
-
-/// Fixed (structure): the states the byte of a module stopped is written off from — running,
-/// or switched off by a command —; any other was written by a command during the stop.
-const STOP_ENDS_FROM: [StateByte; 2] = [StateByte::On, StateByte::Stopping];
-
-/// Fixed (structure): the state the byte of a module installed is written on from; any other
-/// was written by a command during the installation.
-const INSTALL_ENDS_FROM: [StateByte; 1] = [StateByte::Starting];
 
 /// The values the host runs with, resolved by the registry of the settings and handed by the
 /// facade: `module.history_records`, `module.install_budget_fraction`,
-/// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`.
+/// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`,
+/// `module.switch_requests_per_module`, `module.switch_outcomes_kept`,
+/// `module.blocked_reasons_kept`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ModuleHostValues {
     /// The changes of state the history keeps.
@@ -99,6 +79,15 @@ pub struct ModuleHostValues {
     /// The dedicated threads the scheduler may hold at once: the most threads of stopped
     /// modules the host watches, for which it reserves its room.
     pub max_dedicated_threads: usize,
+    /// The most switches of one sense that wait on one module: the reserve of the places holds
+    /// twice this many per module present, plus one per module. Read when the host is born.
+    pub switch_requests_per_module: u32,
+    /// The records the ring of the outcomes keeps, at least two whole outcomes. Read when the
+    /// host is born.
+    pub switch_outcomes_kept: NonZeroUsize,
+    /// The distinct reasons of a block the table keeps for the life of the process. Read when
+    /// the host is born.
+    pub blocked_reasons_kept: usize,
 }
 
 /// Where the settings of the core of the engine are applied when the host has tracks: node S3
@@ -139,9 +128,6 @@ struct Hosted {
     stop_wait_key: Option<SettingKey>,
     /// Since when its preparation waits for an offer a lease of an earlier life still holds.
     held_since: Option<Nanos>,
-    /// Whether a switch-on of it is under way whose end is not said yet: `module.started` or
-    /// `module.start_failed` says it once.
-    starting: bool,
     /// Whether its trim panicked: node S3, which has the world, takes it off at its next pass.
     trim_panicked: bool,
     /// The number of its current or last life: 0 before its first switch-on.
@@ -152,9 +138,6 @@ struct Hosted {
     offered: Vec<Option<Arc<OfferPlace>>>,
     /// Whether its living life was blocked: its next success is said unblocked.
     was_blocked: bool,
-    /// The cause and the code its switch-on was failed with by the host while it prepared:
-    /// what the outcome of that preparation records when it comes.
-    cancelled: Option<(ChangeCause, t3dd_base::ErrorCode)>,
     /// The module that makes each offer it takes, and the rank of that offer among those it
     /// declares, in the order of `ModuleDeclarations::taken`, resolved at the declaration:
     /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
@@ -225,14 +208,24 @@ pub struct ModuleHost {
     /// the time their module gives them; and the vector the scheduler fills at a stop.
     waiting: Vec<Waiting>,
     still_running: Vec<ThreadWatch>,
-    /// The modules that require the one whose code panicked, at any depth, and the places still
-    /// to visit to find them: one flag per module and one place per module and one more,
-    /// reserved at the declaration.
-    dependents: Vec<bool>,
-    to_visit: Vec<usize>,
-    /// The switch-ons still to fail after one failed, each with its code: one place per module,
-    /// reserved at the declaration.
-    failing: Vec<(usize, t3dd_base::ErrorCode)>,
+    /// The decider of the switches, and the buffers each of its entries fills, made at birth.
+    rules: SwitchRules,
+    effects: Effects,
+    /// The acts one entry of the decider asks, copied out of its buffers before they are done:
+    /// one place per module, made at birth.
+    acts: Vec<Act>,
+    /// The use and the word of the request each place of the reserve holds, as the host took
+    /// it: one pair per place, made at birth.
+    taken: Vec<(u64, u64)>,
+    /// The writing end of the ring of the outcomes.
+    ring: OutcomeRing,
+    /// The heads of the codes the host says, hashed once at birth.
+    heads: RuleCodes,
+    /// What the stops an entry of the decider asks left, which `stop_all` gives back.
+    left_by_acts: LeftOver,
+    /// The modules torn down for a panic by the acts of the decider, which `fail_running`
+    /// counts.
+    torn_by_acts: u32,
     /// `module.thread_stop_grace_ms` in force.
     grace: NanoDuration,
     /// Where the trim of the modules goes on: the place of the next module to trim.
@@ -256,22 +249,16 @@ impl core::fmt::Debug for ModuleHost {
 
 impl Drop for ModuleHost {
     /// The recipes of the graphs the board holds drop with the host: each holds the board, which
-    /// would otherwise hold itself alive. What the modules made — prepared, running, kept or
-    /// offered values — drops caught, in the reverse order of the sort as every teardown goes,
-    /// a module before what it requires: a drop that panics never leaves the host as it goes,
-    /// during another panic too; the outcomes not taken drop caught with their queue.
+    /// would otherwise hold itself alive. Then, in one order: the queue of the switches closes,
+    /// and each request deposited is answered `module.host_stopped`, nothing applied; then,
+    /// module by module in the reverse order of the sort, as every teardown goes, what it made
+    /// — prepared, running, kept or offered values — drops caught, a module before what it
+    /// requires: a drop that panics never leaves the host as it goes, during another panic too;
+    /// its state is published off and the switches waiting on it answered. The outcomes not
+    /// taken drop caught with their queue.
     fn drop(&mut self) {
         self.board.close_recipes();
-        for module in self.modules.iter_mut().rev() {
-            let name = module.present.name;
-            let counts = &self.board.counts;
-            serve::drop_caught(
-                counts,
-                name,
-                core::mem::replace(&mut module.phase, Phase::Off),
-            );
-            serve::drop_offers(counts, name, &mut module.offered);
-        }
+        self.drop_all();
     }
 }
 
@@ -309,12 +296,10 @@ impl ModuleHost {
                 stop_wait: NanoDuration(0),
                 stop_wait_key: None,
                 held_since: None,
-                starting: false,
                 trim_panicked: false,
                 instance: 0,
                 offered,
                 was_blocked: false,
-                cancelled: None,
                 suppliers: Vec::new(),
             });
         }
@@ -367,27 +352,73 @@ impl ModuleHost {
                 .map(|module| module.declarations.read_facts()),
         );
         let history = SequencedRing::new(values.history_records);
-        let entries = placed
+        let links: Vec<(Vec<usize>, Vec<usize>)> = placed
             .iter()
-            .zip(&modules)
             .enumerate()
-            .map(|(at, (module, hosted))| {
+            .map(|(at, module)| {
                 let required_by = placed
                     .iter()
                     .enumerate()
                     .filter(|(_, other)| other.requires.contains(&at))
                     .map(|(other, _)| other)
                     .collect();
+                (module.requires.clone(), required_by)
+            })
+            .collect();
+        let needs_admin: Vec<bool> = placed
+            .iter()
+            .map(|module| module.present.switch_needs_admin)
+            .collect();
+        let entries = placed
+            .iter()
+            .zip(&modules)
+            .zip(&links)
+            .map(|((module, hosted), links)| {
                 BoardEntry::new(
                     module.present,
                     module.rank,
-                    (module.requires.clone(), required_by),
+                    links.clone(),
                     DeclaredNames::of(&hosted.declarations),
                     hosted.declarations.facts().to_vec(),
                 )
             })
             .collect();
-        let board = Arc::new(ModuleBoard::new(directory, entries, history.reader()));
+        let count = modules.len();
+        // The reserve: twice the bound per module present, plus one place per module for the
+        // reopening the host poses itself; none without a module.
+        let bound = values.switch_requests_per_module;
+        let places = count
+            .saturating_mul(RESERVE_HALVES)
+            .saturating_mul(usize::try_from(bound).unwrap_or(usize::MAX))
+            .saturating_add(count);
+        if places > MOST_PLACES {
+            return Err(reserve_too_large(count, bound));
+        }
+        let switches = NonZeroUsize::new(places)
+            .map(|places| SwitchQueue::<Hardware>::new(places, words_for(count)));
+        let reserve = switches.as_ref().map_or(0, SwitchQueue::len);
+        let ring = OutcomeRing::new(ring_capacity(values.switch_outcomes_kept.get(), count));
+        if ring.capacity() > values.switch_outcomes_kept.get() {
+            t3dd_journal::journal!(
+                info,
+                "module",
+                "the ring of the outcomes of the switches holds {} records, above module.switch_outcomes_kept ({}): two whole outcomes of {} modules",
+                ring.capacity(),
+                values.switch_outcomes_kept.get(),
+                count
+            );
+        }
+        let switch = SwitchBoard {
+            switches,
+            outcomes: ring.reader(),
+            reasons: ReasonTable::new(values.blocked_reasons_kept),
+        };
+        let board = Arc::new(ModuleBoard::new(
+            directory,
+            entries,
+            history.reader(),
+            switch,
+        ));
         // One place per module present: a module has one preparation at most in flight.
         let capacity = NonZeroUsize::new(modules.len()).unwrap_or(NonZeroUsize::MIN);
         let outcomes = Arc::new(Outcomes {
@@ -395,7 +426,8 @@ impl ModuleHost {
             waiter: OnceLock::new(),
             board: Arc::clone(&board),
         });
-        let count = modules.len();
+        let heads = rule_codes();
+        let rules = SwitchRules::new(&links, &needs_admin, reserve, bound, heads);
         let grace = crate::settings::ModuleStateSettings::default().thread_stop_grace_ms;
         Ok(Self {
             modules,
@@ -424,9 +456,14 @@ impl ModuleHost {
             reads,
             waiting: Vec::with_capacity(values.max_dedicated_threads),
             still_running: Vec::with_capacity(values.max_dedicated_threads),
-            dependents: vec![false; count],
-            to_visit: Vec::with_capacity(count.saturating_add(1)),
-            failing: Vec::with_capacity(count),
+            rules,
+            effects: Effects::with_room(reserve, count),
+            acts: Vec::with_capacity(count),
+            taken: vec![(0, 0); reserve],
+            ring,
+            heads,
+            left_by_acts: LeftOver::default(),
+            torn_by_acts: 0,
             grace: waiting::millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,
@@ -536,24 +573,17 @@ impl ModuleHost {
     }
 
     /// Writes a change of state of the module at `place` in the history, at the instant read
-    /// now, and says it with what `said` adds: off the steady state, only when a state changes.
-    /// The byte of its state is written for a real change only — a switch-on that never ran
-    /// leaves it to whoever ended it —, and only from the state the host left it in: a byte a
-    /// command wrote while the switch ran stays.
+    /// now, with what `said` adds: off the steady state, only when a state changes. The state
+    /// the commands read is the decider's, published by the host: the history does not write
+    /// it. Gives back the change, which its event says (`serve::Said`).
     fn record_change(
         &mut self,
         place: usize,
         state: RecordedState,
         cause: ChangeCause,
         said: crate::commands::ChangeSaid,
-    ) {
+    ) -> serve::Said {
         if let Some(entry) = self.board.entries.get(place) {
-            if !said.unchanged {
-                match state {
-                    RecordedState::Off => entry.settle_byte(StateByte::Off, &STOP_ENDS_FROM),
-                    RecordedState::On => entry.settle_byte(StateByte::On, &INSTALL_ENDS_FROM),
-                }
-            }
             entry.note_cause(cause);
         }
         let change = ModuleChange {
@@ -563,9 +593,52 @@ impl ModuleHost {
             at: self.clock.now(),
         };
         self.history.push(change);
-        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
-            crate::commands::say_change(commands, module.present.name, &change, said);
-        }
+        serve::Said { change, said }
+    }
+}
+
+/// Fixed (structure): the halves of the reserve, each `module.switch_requests_per_module` places
+/// per module present: one for the lists of the modules, the other for the requests between
+/// their deposit and their application and for the outcomes their wait has not read yet.
+const RESERVE_HALVES: usize = 2;
+
+/// The refusal of a host whose reserve of places, for `modules` modules present and `bound`
+/// switches of one sense per module, passes what a receipt can name: the largest bound admitted
+/// said, and the setting to lower.
+fn reserve_too_large(modules: usize, bound: u32) -> EngineError {
+    let most = MOST_PLACES.saturating_sub(modules) / modules.saturating_mul(RESERVE_HALVES).max(1);
+    EngineError::new(
+        codes::RESERVE_TOO_LARGE,
+        t3dd_base::message!(
+            "the host of the modules is not born: {modules} modules present with module.switch_requests_per_module = {bound} make a reserve of switches past the {places} places a receipt can name; the largest value admitted for {modules} modules is {most}",
+            modules = modules,
+            bound = bound,
+            places = MOST_PLACES,
+            most = most;
+            hint = "lower module.switch_requests_per_module to {most} or less"
+        ),
+    )
+}
+
+/// The words of bits a place holds for the modules an outcome names: one bit per module.
+fn words_for(modules: usize) -> usize {
+    modules.div_ceil(u64::BITS as usize)
+}
+
+/// The heads of the codes the decider answers with, hashed once when a host is born.
+fn rule_codes() -> RuleCodes {
+    let head = |code: &t3dd_base::ErrorCode| crate::commands::name_head(code.as_str());
+    RuleCodes {
+        start_cancelled: head(&codes::START_CANCELLED),
+        stop_cancelled: head(&codes::STOP_CANCELLED),
+        required: head(&codes::REQUIRED),
+        permission_denied: head(&t3dd_command::codes::PERMISSION_DENIED),
+        switches_busy: head(&codes::SWITCHES_BUSY),
+        host_stopped: head(&codes::HOST_STOPPED),
+        blocked: head(&codes::BLOCKED),
+        requirement_failed: head(&codes::REQUIREMENT_FAILED),
+        panicked: head(&codes::PANICKED),
+        unavailable: head(&t3dd_command::codes::UNAVAILABLE),
     }
 }
 

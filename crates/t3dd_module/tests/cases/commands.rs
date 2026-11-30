@@ -3,8 +3,8 @@
 //! and their refusals.
 
 use super::common::{
-    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, closed, present, result,
-    said_host, scheduler, serve, serve_until, values, witness, world,
+    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, closed, prepare_and_attach,
+    present, result, said_host, scheduler, serve, serve_until, values, witness, world,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::{CallRequest, Plan, Registry};
@@ -154,6 +154,14 @@ fn module_status_reads_the_host() -> Outcome {
     let before: HostStatus = result(&registry, "module.status", "{}")?;
     assert_eq!(before, HostStatus::default());
     ask(&host, "top_part", true, 4)?;
+    // The pass applies the request: the generation wanted rises once; no scheduler is given,
+    // so the switch-on fails there, which asks no other generation.
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    serve(&mut host, &mut ctx);
     host.graphs_in_force(1);
     host.graphs_refused(2, codes::GRAPHS_REFUSED);
     host.board().authority_waits(AuthorityCheck::Remote);
@@ -168,16 +176,18 @@ fn module_status_reads_the_host() -> Outcome {
             status.authority_refused,
             status.in_flight,
         ),
-        (3, 1, 2, "module.graphs_refused", "remote", false, false)
+        (1, 1, 2, "module.graphs_refused", "remote", false, false)
     );
     drop(registry);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
-/// A switch of a module whose switch needs the scope `admin` is refused, by `module.enable`,
-/// by `module.disable`, by the cascade of a switch-off and by their dry runs: the refusal names
-/// the module, and nothing is asked.
+/// A switch of a module whose switch needs the scope `admin` is refused on the thread of the
+/// command, by `module.enable`, by `module.disable` and by their dry runs: the refusal names the
+/// module, and nothing is deposited. A module that needs no scope is deposited, answered done
+/// with its invocation. (The cascade over a dependent that needs `admin` is refused by the host
+/// at its pass: `a_cascade_without_admin_never_stops_an_admin_dependent`.)
 #[test]
 fn switching_an_admin_module_is_refused_for_now() -> Outcome {
     let host = ModuleHost::declare(
@@ -214,8 +224,8 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
             dry_run,
         )?;
     }
-    assert_eq!(host.board().wanted_generation(), 0, "nothing asked");
-    // A module that needs no scope is switched, the answer saying the state of each.
+    // A module that needs no scope is deposited: done at once, with the number of its
+    // invocation, which `module.get_switch_outcome` takes; the host decides it at its pass.
     let switched = gate.answer(CallRequest::json(
         "module.enable",
         r#"{"name":"core_part"}"#,
@@ -223,16 +233,8 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
     let answer = switched
         .result_as::<Switched>()
         .ok_or("the answer of a switch")?;
-    assert_eq!(
-        (answer.modules.as_slice(), answer.states.as_slice()),
-        (
-            ["core_part".to_owned()].as_slice(),
-            ["starting".to_owned()].as_slice()
-        )
-    );
-    // Asked on by the host itself, as the launch does by its initial state: not refused.
-    ask(&host, "guard_part", true, 2)?;
-    let asked = host.board().wanted_generation();
+    assert!(answer.modules.is_empty(), "{answer:?}");
+    assert_ne!(answer.invocation, 0, "{answer:?}");
     for dry_run in [true, false] {
         refused(
             &mut gate,
@@ -240,14 +242,7 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
             r#"{"name":"guard_part","cascade":false}"#,
             dry_run,
         )?;
-        refused(
-            &mut gate,
-            "module.disable",
-            r#"{"name":"core_part","cascade":true}"#,
-            dry_run,
-        )?;
     }
-    assert_eq!(host.board().wanted_generation(), asked, "nothing asked");
     drop(gate);
     assert!(closed(host), "the host kept its board");
     Ok(())
@@ -296,7 +291,17 @@ fn plan(gate: &mut Gate, name: &str, args: &str) -> Outcome<Plan> {
 /// refused, naming it, unless the cascade is asked, which plans both, in the reverse order.
 #[test]
 fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
-    let (registry, host) = registry()?;
+    let scheduler = scheduler()?;
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_TOP, &P_CORE], DIRECTORY, values(), clock)?;
+    let registry = board_registry(&host, DIRECTORY)?;
+    prepare_and_attach(
+        &mut host,
+        false,
+        &scheduler,
+        &super::common::commands()?,
+        clock,
+    )?;
     let mut gate = Gate::open(registry)?;
     let enable = plan(&mut gate, "module.enable", r#"{"name":"top_part"}"#)?;
     assert_eq!(enable.changes, ["core_part", "top_part"]);
@@ -307,6 +312,13 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
         "a dry run asks nothing"
     );
     ask(&host, "top_part", true, 6)?;
+    // The dry run reads the state the host published: its pass applies the request first.
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    serve(&mut host, &mut ctx);
     let refused = gate.answer(
         CallRequest::json("module.disable", r#"{"name":"core_part","cascade":false}"#).dry_run(),
     )?;
@@ -323,6 +335,8 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
         r#"{"name":"core_part","cascade":true}"#,
     )?;
     assert_eq!(cascade.changes, ["top_part", "core_part"]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
     drop(gate);
     assert!(closed(host), "the host kept its board");
     Ok(())
