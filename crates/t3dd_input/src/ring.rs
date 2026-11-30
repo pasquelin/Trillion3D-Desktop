@@ -8,7 +8,7 @@
 //! is lost; what may be lost, and is counted, is a press shorter than the overflow.
 
 use core::num::{NonZeroU16, NonZeroUsize};
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_alloc::CacheAligned;
@@ -93,8 +93,8 @@ pub struct Released {
     /// The synthetic releases of buttons and cancels of fingers pushed.
     pub released: u32,
     /// The synthetic releases and cancels that did not fit, counted as overflows: the next
-    /// boundary writes the releases of the buttons by its resynchronisation; the place of a
-    /// finger is given back all the same.
+    /// boundary writes the releases of the buttons by its resynchronisation, and the cancels
+    /// of the fingers in their place.
     pub overflowed: u32,
     /// Whether the producers write presses, axes, motions, touches and texts while the
     /// process has not the focus (`input.background = keep`); a release always passes. The
@@ -332,16 +332,123 @@ struct FingerPlace {
     finger: u64,
 }
 
+/// A place of a finger, as its ring knows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    /// No finger: a start may take it.
+    Free,
+    /// A finger down.
+    Down(FingerPlace),
+    /// The end of its finger did not fit the ring: the boundary gives it back, then clears its
+    /// bit of « end due », and the place is free again.
+    EndDue,
+}
+
+/// The ends of fingers lost on a full ring, shared by the ring and the boundary: a bit
+/// « end due » per place and the device of each place, reserved when the ring opens. Written
+/// by the ring only when an end does not fit, read by the boundary only when the ring
+/// overflowed: nothing on the path of an event.
+struct FingerEnds {
+    due: Box<[AtomicU64]>,
+    devices: Box<[AtomicU32]>,
+}
+
+impl FingerEnds {
+    /// The words of `places` places.
+    fn new(places: usize) -> Self {
+        Self {
+            due: (0..places.div_ceil(BITS_PER_WORD))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+            devices: (0..places).map(|_| AtomicU32::new(0)).collect(),
+        }
+    }
+
+    /// The word of `place` and its bit.
+    fn bit_of(&self, place: usize) -> (Option<&AtomicU64>, u64) {
+        (
+            self.due.get(place / BITS_PER_WORD),
+            1_u64 << (place % BITS_PER_WORD),
+        )
+    }
+
+    /// The end of the finger of `place`, of `device`, did not fit: its device written, then
+    /// its bit set (release), before the overflow is counted.
+    fn note(&self, place: usize, device: u32) {
+        if let Some(kept) = self.devices.get(place) {
+            kept.store(device, Ordering::Relaxed);
+        }
+        if let (Some(word), bit) = self.bit_of(place) {
+            word.fetch_or(bit, Ordering::Release);
+        }
+    }
+
+    /// Whether the boundary gave the end of `place` back (acquire): read by the ring only for
+    /// a place it knows due.
+    fn given_back(&self, place: usize) -> bool {
+        match self.bit_of(place) {
+            (Some(word), bit) => word.load(Ordering::Acquire) & bit == 0,
+            (None, _) => true,
+        }
+    }
+
+    /// Hands over a synthetic cancel for each end due, at `now`, for no window; one of a
+    /// device no longer in its slot is dropped, its detach having ended its fingers. Then
+    /// clears their bits (release), which gives the places back to the ring. A scan of
+    /// ⌈`input.touch.max_points` ÷ 64⌉ words.
+    fn give_back(
+        &self,
+        devices: &DeviceTable,
+        now: Nanos,
+        report: &mut DrainReport,
+        visit: &mut dyn FnMut(&InputRecord),
+    ) {
+        for (word_at, word) in self.due.iter().enumerate() {
+            let bits = word.load(Ordering::Acquire);
+            if bits == 0 {
+                continue;
+            }
+            for bit in set_bits(bits) {
+                let place = word_at * BITS_PER_WORD + bit;
+                let device = self
+                    .devices
+                    .get(place)
+                    .map_or(0, |kept| kept.load(Ordering::Relaxed));
+                match u16::try_from(place) {
+                    Ok(code) if devices.holds_compact(device) => {
+                        let mut record = InputRecord::touch(
+                            device,
+                            NO_WINDOW,
+                            code,
+                            TouchPhase::Cancel,
+                            [0.0; PAIR],
+                            None,
+                        );
+                        record.at_ns = now.0;
+                        record.flags = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
+                        report.records += 1;
+                        visit(&record);
+                    }
+                    _ => report.dropped += 1,
+                }
+            }
+            word.fetch_and(!bits, Ordering::Release);
+        }
+    }
+}
+
 /// The ring of one producer, and its one writer: made by `InputRings::open_producer`, handed
 /// to the producer's thread. Every write dates the event, advances the slot of the device,
 /// then pushes the record; none allocates, none waits, none takes a lock. It keeps the slots
-/// of the devices it attached, read only at a loss of focus; the places of the fingers; and
-/// the time of its last record, which the next one never goes before.
+/// of the devices it attached, read only at a loss of focus; the places of the fingers, and
+/// the ends of fingers it could not push, shared with the boundary; and the time of its last
+/// record, which the next one never goes before.
 pub struct ProducerRing {
     kind: ProducerKind,
     records: SpscRing<InputRecord>,
     attached: BitSet,
-    fingers: Box<[Option<FingerPlace>]>,
+    fingers: Box<[Place]>,
+    ends: Arc<FingerEnds>,
     last_at: Nanos,
     pushed: u64,
     overflowed: u64,
@@ -476,11 +583,12 @@ impl ProducerRing {
 
     /// A finger of a touch surface: `finger` is the system's id, which a new finger may take
     /// again once the one before it ended. The ring gives it a place, from 0 to
-    /// `input.touch.max_points` − 1, at its start, and takes it back when it receives its end
-    /// or its cancel, whether the record fits the ring or not: the place is the code of the
-    /// record. A start more than the places is refused and counted, and so, apart, is the
-    /// rest of a finger the ring does not follow. At most
-    /// `input.touch.max_points` comparisons, in lines of this ring.
+    /// `input.touch.max_points` − 1, at its start, and takes it back when its end or its
+    /// cancel fits the ring: the place is the code of the record. An end that does not fit is
+    /// given back by the next boundary, and its place is taken again only then. A start more
+    /// than the places is refused and counted, and so, apart, is the rest of a finger the ring
+    /// does not follow. At most `input.touch.max_points` comparisons, in lines of this ring;
+    /// a start also reads the bit of a place it knows due.
     #[inline]
     #[expect(
         clippy::too_many_arguments,
@@ -500,19 +608,25 @@ impl ProducerRing {
             return refused;
         }
         let compact = device.compact();
-        let wanted = Some(FingerPlace {
+        let wanted = FingerPlace {
             device: compact,
             finger,
-        });
+        };
+        let starts = phase == TouchPhase::Start;
         let mut held = None;
         let mut free = None;
-        for (at, place) in self.fingers.iter().enumerate() {
-            if *place == wanted {
-                held = Some(at);
-                break;
-            }
-            if free.is_none() && place.is_none() {
-                free = Some(at);
+        for at in 0..self.fingers.len() {
+            match self.fingers[at] {
+                Place::Down(down) if down == wanted => {
+                    held = Some(at);
+                    break;
+                }
+                Place::Free if free.is_none() => free = Some(at),
+                Place::EndDue if starts && free.is_none() && self.ends.given_back(at) => {
+                    self.fingers[at] = Place::Free;
+                    free = Some(at);
+                }
+                _ => {}
             }
         }
         let place = match (held, phase) {
@@ -528,13 +642,34 @@ impl ProducerRing {
         let (Ok(code), Some(kept)) = (u16::try_from(place), self.fingers.get_mut(place)) else {
             return self.refused(Written::TouchPointsFull);
         };
-        *kept = if matches!(phase, TouchPhase::End | TouchPhase::Cancel) {
-            None
-        } else {
-            wanted
-        };
         let record = InputRecord::touch(compact, window, code, phase, position, pressure);
+        if matches!(phase, TouchPhase::End | TouchPhase::Cancel) {
+            let (at, stamped) = self.stamp(time);
+            return self.end_finger(place, record, at, stamped);
+        }
+        *kept = Place::Down(wanted);
         self.push(record, time, RecordFlags::NONE)
+    }
+
+    /// Pushes the end or the cancel of the finger of `place`: when it fits, the place is free;
+    /// when it does not, the ring notes the end due for the boundary, keeps the place, then
+    /// counts the overflow.
+    fn end_finger(
+        &mut self,
+        place: usize,
+        record: InputRecord,
+        at: Nanos,
+        flags: RecordFlags,
+    ) -> Written {
+        let fits = self.try_push(record, at, flags);
+        if let Some(kept) = self.fingers.get_mut(place) {
+            *kept = if fits { Place::Free } else { Place::EndDue };
+        }
+        if fits {
+            return Written::Pushed;
+        }
+        self.ends.note(place, record.device);
+        self.overflow()
     }
 
     /// A text: cut at the bounds of its characters into pieces of at most `TEXT_PIECE_BYTES`
@@ -604,7 +739,7 @@ impl ProducerRing {
         }
         self.attached.remove(slot);
         let record = InputRecord::new(InputKind::Detach, device.compact(), NO_WINDOW, 0, Nanos(0));
-        if self.place(record, at, stamped) {
+        if self.try_push(record, at, stamped) {
             return Written::Pushed;
         }
         // The mark is set before the overflow is counted, so the boundary that sees the count
@@ -684,9 +819,10 @@ impl ProducerRing {
     }
 
     /// A cancel of every finger still down, of the device `compact` or, `None`, of every
-    /// device of this ring, for `window` at `at` with `flags`; its place is given back
-    /// whether its record fits or not. A scan of the `input.touch.max_points` places of this
-    /// ring. The system gives no position with the cancel: the record carries the origin.
+    /// device of this ring, for `window` at `at` with `flags`; a cancel that does not fit is
+    /// given back by the next boundary (`end_finger`). A scan of the `input.touch.max_points`
+    /// places of this ring. The system gives no position with the cancel: the record carries
+    /// the origin.
     fn cancel_fingers(
         &mut self,
         compact: Option<u32>,
@@ -696,16 +832,15 @@ impl ProducerRing {
     ) -> Released {
         let mut cancelled = Released::default();
         for place in 0..self.fingers.len() {
-            let Some(Some(down)) = self.fingers.get(place).copied() else {
+            let Some(Place::Down(down)) = self.fingers.get(place).copied() else {
                 continue;
             };
             if compact.is_some_and(|device| device != down.device) {
                 continue;
             }
-            let (Ok(code), Some(kept)) = (u16::try_from(place), self.fingers.get_mut(place)) else {
+            let Ok(code) = u16::try_from(place) else {
                 continue;
             };
-            *kept = None;
             let record = InputRecord::touch(
                 down.device,
                 window,
@@ -714,7 +849,7 @@ impl ProducerRing {
                 [0.0; PAIR],
                 None,
             );
-            cancelled.note(self.push_at(record, at, flags));
+            cancelled.note(self.end_finger(place, record, at, flags));
         }
         cancelled
     }
@@ -807,7 +942,7 @@ impl ProducerRing {
     /// full.
     #[inline]
     fn push_at(&mut self, record: InputRecord, at: Nanos, flags: RecordFlags) -> Written {
-        if self.place(record, at, flags) {
+        if self.try_push(record, at, flags) {
             Written::Pushed
         } else {
             self.overflow()
@@ -818,7 +953,7 @@ impl ProducerRing {
     /// that did not fit is the caller's to count (`overflow`), once what the boundary must see
     /// with the count is written.
     #[inline]
-    fn place(&mut self, mut record: InputRecord, at: Nanos, flags: RecordFlags) -> bool {
+    fn try_push(&mut self, mut record: InputRecord, at: Nanos, flags: RecordFlags) -> bool {
         record.at_ns = at.0;
         record.flags = flags;
         record.seq = self.seq;
@@ -861,6 +996,7 @@ impl Drop for ProducerRing {
 struct Feed {
     kind: ProducerKind,
     records: SpscConsumer<InputRecord>,
+    ends: Arc<FingerEnds>,
     overflow_seen: u64,
     consumed: u64,
     consumed_said: u64,
@@ -925,9 +1061,12 @@ impl InputRings {
             .store(as_count(records.capacity()), Ordering::Relaxed);
         let consumed = counters.consumed.load(Ordering::Relaxed);
         let overflowed = counters.overflowed.load(Ordering::Acquire);
+        let places = usize::from(self.sizes.touch_points.get());
+        let ends = Arc::new(FingerEnds::new(places));
         self.feeds.push(Feed {
             kind,
             records: consumer,
+            ends: Arc::clone(&ends),
             overflow_seen: overflowed,
             consumed,
             consumed_said: consumed,
@@ -936,7 +1075,8 @@ impl InputRings {
             kind,
             records,
             attached: BitSet::with_capacity(self.shared.devices.capacity()),
-            fingers: vec![None; usize::from(self.sizes.touch_points.get())].into_boxed_slice(),
+            fingers: vec![Place::Free; places].into_boxed_slice(),
+            ends,
             last_at: Nanos(0),
             pushed: counters.pushed.load(Ordering::Relaxed),
             overflowed,
@@ -1081,8 +1221,9 @@ impl InputRings {
         }
     }
 
-    /// For each producer whose ring overflowed since the last call: each of its devices gets
-    /// a synthetic front for each button the board and the records disagree on; a device
+    /// For each producer whose ring overflowed since the last call: the ends of its fingers
+    /// that did not fit are given back; each of its devices gets a synthetic front for each
+    /// button the board and the records disagree on; a device
     /// whose detach record was lost is confirmed, and a synthetic detach is handed over in
     /// place of its record. The board already holds the writes still in the ring: a front
     /// dated after `now` comes out up to a step early, at `now`, and its own record is then
@@ -1104,6 +1245,9 @@ impl InputRings {
                 continue;
             }
             self.feeds[at].overflow_seen = overflowed;
+            self.feeds[at]
+                .ends
+                .give_back(&self.shared.devices, now, report, visit);
             for slot in 0..self.shared.devices.capacity() {
                 let Some(view) = self.shared.devices.view_slot(slot) else {
                     continue;
@@ -1482,13 +1626,10 @@ mod tests {
         );
         let status = rings.shared().producer_status(ProducerKind::Window);
         assert_eq!(status.touch_points_full, 1);
-        // An end that does not fit the ring gives its place back all the same.
-        for _ in 0..8 {
-            touch(&mut ring, second, 2000, TouchPhase::Move, 4);
-        }
+        // An end gives its place back.
         assert_eq!(
             touch(&mut ring, first, 1000, TouchPhase::End, 4),
-            Written::Overflowed
+            Written::Pushed
         );
         drained(&mut rings, 4);
         assert_eq!(
@@ -1527,6 +1668,53 @@ mod tests {
             touch(&mut ring, second, 6000, TouchPhase::Start, 9),
             Written::Pushed
         );
+        Ok(())
+    }
+
+    #[test]
+    fn finger_end_never_lost_on_full_ring() -> Outcome {
+        let mut rings = rings(4, 50)?;
+        let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let screen = device(&mut ring, DeviceKind::Touch, InputPath::WindowEvents)?;
+        drained(&mut rings, 1);
+        let touch = |ring: &mut ProducerRing, finger: u64, phase| {
+            ring.touch(screen, 1, finger, phase, [1.0, 2.0], None, at(2))
+        };
+        let fingers =
+            |records: &[InputRecord]| -> Vec<(u16, Option<TouchPhase>, u32, RecordFlags)> {
+                records
+                    .iter()
+                    .filter(|record| record.kind == InputKind::Touch)
+                    .map(|record| {
+                        let phase = record.touch_value().map(|(phase, _, _)| phase);
+                        (record.code, phase, record.window, record.flags)
+                    })
+                    .collect()
+            };
+        // Two fingers down and two moves fill the ring: the end of the first does not fit.
+        touch(&mut ring, 1, TouchPhase::Start);
+        touch(&mut ring, 2, TouchPhase::Start);
+        touch(&mut ring, 2, TouchPhase::Move);
+        touch(&mut ring, 2, TouchPhase::Move);
+        assert_eq!(touch(&mut ring, 1, TouchPhase::End), Written::Overflowed);
+        // Its place is not given to a new finger before the boundary gives the end back.
+        assert_eq!(
+            touch(&mut ring, 3, TouchPhase::Start),
+            Written::TouchPointsFull
+        );
+        // Nothing more is written: the next boundary gives the end back, after what it
+        // handed over, for no window.
+        let seen = fingers(&drained(&mut rings, 5));
+        let lost = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
+        assert_eq!(seen.len(), 5);
+        assert_eq!(
+            seen.last(),
+            Some(&(0, Some(TouchPhase::Cancel), NO_WINDOW, lost))
+        );
+        // The place opens again.
+        assert_eq!(touch(&mut ring, 3, TouchPhase::Start), Written::Pushed);
+        let seen = fingers(&drained(&mut rings, 5));
+        assert_eq!(seen, [(0, Some(TouchPhase::Start), 1, RecordFlags::NONE)]);
         Ok(())
     }
 
