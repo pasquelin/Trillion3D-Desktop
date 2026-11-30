@@ -8,7 +8,7 @@
 //! is lost; what may be lost, and is counted, is a press shorter than the overflow.
 
 use core::num::{NonZeroU16, NonZeroUsize};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_alloc::CacheAligned;
@@ -223,6 +223,14 @@ pub struct FocusRules {
     pub background: Background,
 }
 
+/// Fixed (format): the bit of the focus in the word « presses are accepted »: one window of
+/// the process at least has the focus. Only the ring of the window writes it.
+const FOCUS_BIT: u8 = 1;
+
+/// Fixed (format): the bit of `input.background = keep` in the word « presses are accepted »:
+/// the producers write presses without the focus. Only the module writes it.
+const KEEP_BIT: u8 = 1 << 1;
+
 /// What the producers, the boundary and the commands share: the board, the table of the
 /// devices, the rules of the time and of the focus, whether presses are written now, the
 /// counts of each producer and the injection queue. Infrastructure of the module, one per
@@ -233,11 +241,11 @@ pub struct InputShared {
     pub(crate) stamps: StampRules,
     /// `input.focus_loss.release`.
     focus_loss_release: AtomicBool,
-    /// `input.background = keep`.
-    keep_in_background: AtomicBool,
-    /// Whether the producers write presses now: the focus, or `keep`. Written only when the
-    /// focus changes; read by a producer off the main thread once per event.
-    accepts_presses: AtomicBool,
+    /// Whether the producers write presses now: two bits, the focus (`FOCUS_BIT`) and
+    /// `input.background = keep` (`KEEP_BIT`), each written alone by its one writer, only
+    /// when it changes; presses are accepted when either is set. Read by a producer off the
+    /// main thread once per event.
+    presses: AtomicU8,
     producers: [CacheAligned<ProducerCounters>; ProducerKind::COUNT],
     pub(crate) injection: BoundedQueue<InputRecord>,
     pub(crate) injection_seq: CacheAligned<AtomicU64>,
@@ -245,15 +253,19 @@ pub struct InputShared {
 
 impl InputShared {
     /// The board and the table of `shape`, the rules of the time and of the focus, and an
-    /// injection queue of `sizes.records` records; presses are written until a loss of focus.
+    /// injection queue of `sizes.records` records. The process starts with the focus: a host
+    /// without a window (a tool with gamepads) accepts presses.
     pub fn new(shape: BoardShape, stamps: StampRules, focus: FocusRules, sizes: RingSizes) -> Self {
         Self {
             board: InputStateBoard::new(shape),
             devices: DeviceTable::new(shape.slots),
             stamps,
             focus_loss_release: AtomicBool::new(focus.release),
-            keep_in_background: AtomicBool::new(focus.background == Background::Keep),
-            accepts_presses: AtomicBool::new(true),
+            presses: AtomicU8::new(if focus.background == Background::Keep {
+                FOCUS_BIT | KEEP_BIT
+            } else {
+                FOCUS_BIT
+            }),
             producers: core::array::from_fn(|_| CacheAligned(ProducerCounters::default())),
             injection: BoundedQueue::new(sizes.records),
             injection_seq: CacheAligned(AtomicU64::new(0)),
@@ -596,27 +608,35 @@ impl ProducerRing {
     /// rest; and a synthetic cancel of every finger down on this ring, its place given back.
     /// None of it when `input.focus_loss.release` is false. The system gives the keyboard to
     /// one window at a time, so what the devices of this ring hold is what that window held.
-    /// Called before any other record of that window, by every producer; costs nothing on
-    /// the path of an event. It sets whether the producers write presses now (only with
-    /// `input.background = keep`): one atomic store, said back in the result.
+    /// The main thread calls it on its rings after `set_process_focus`; a producer on its own
+    /// thread calls it, with `NO_WINDOW`, when it sees `accepts_presses` fall. Never writes
+    /// the word « presses are accepted »: it says it back in the result, one relaxed load.
+    /// Costs nothing on the path of an event.
     pub fn focus_lost(&mut self, window: u32, time: EventTime) -> Released {
-        let accepts_presses = self.shared.keep_in_background.load(Ordering::Relaxed);
-        self.shared
-            .accepts_presses
-            .store(accepts_presses, Ordering::Relaxed);
         let mut released = if self.shared.focus_loss_release.load(Ordering::Relaxed) {
             self.release_held(window, time)
         } else {
             Released::default()
         };
-        released.accepts_presses = accepts_presses;
+        released.accepts_presses = self.accepts_presses();
         released
     }
 
-    /// The process has the focus again, through the window `_window`: the producers write
-    /// presses again. One atomic store; the ring needs not know the window.
-    pub fn focus_gained(&mut self, _window: u32) {
-        self.shared.accepts_presses.store(true, Ordering::Relaxed);
+    /// Whether at least one window of the process has the focus, as the main thread's table
+    /// of the windows says at each notice of focus: the one writer of the bit of the focus,
+    /// one atomic « or » or « and » on it alone, on the ring of the window only; on any other
+    /// ring, it writes nothing. Returns whether presses are accepted now.
+    pub fn set_process_focus(&mut self, focused: bool) -> bool {
+        if self.kind != ProducerKind::Window {
+            return self.accepts_presses();
+        }
+        let word = &self.shared.presses;
+        let after = if focused {
+            word.fetch_or(FOCUS_BIT, Ordering::Relaxed) | FOCUS_BIT
+        } else {
+            word.fetch_and(!FOCUS_BIT, Ordering::Relaxed) & !FOCUS_BIT
+        };
+        after != 0
     }
 
     /// Whether the producers write presses, axes, motions, touches and texts now: the focus,
@@ -624,7 +644,7 @@ impl ProducerRing {
     /// written only when the focus changes: for a producer off the main thread (gilrs, a kit).
     #[inline]
     pub fn accepts_presses(&self) -> bool {
-        self.shared.accepts_presses.load(Ordering::Relaxed)
+        self.shared.presses.load(Ordering::Relaxed) != 0
     }
 
     /// A synthetic release of every button a device of this ring holds, its axes at rest, and
@@ -1188,6 +1208,7 @@ mod tests {
         window.axis(mouse, 1, 0, 0.5, at(2));
         pads.front(pad, NO_WINDOW, InputKind::Button, 4, true, at(2));
         drained(&mut rings, 2);
+        assert!(!window.set_process_focus(false));
         let released = window.focus_lost(7, at(3));
         assert_eq!(
             released,
@@ -1225,7 +1246,7 @@ mod tests {
         let mut axes = AxisSnapshot::new(board.shape().axes);
         board.read_axes(mouse.slot(), &mut axes, 0);
         assert_eq!(axes.values()[0], 0.0);
-        window.focus_gained(7);
+        assert!(window.set_process_focus(true));
         assert!(window.accepts_presses() && pads.accepts_presses());
         // `input.focus_loss.release` false: nothing is written, but whether presses are
         // written is still said; with `input.background = keep`, they are.
@@ -1243,6 +1264,7 @@ mod tests {
         let keys = device(&mut window, DeviceKind::Keyboard, InputPath::WindowEvents)?;
         key(&mut window, keys, 3, true, 2);
         drained(&mut rings, 2);
+        assert!(window.set_process_focus(false));
         assert_eq!(
             window.focus_lost(7, at(3)),
             Released {
@@ -1253,6 +1275,30 @@ mod tests {
         );
         assert!(drained(&mut rings, 3).is_empty());
         assert!(rings.shared().board().is_held(keys.slot(), 3));
+        Ok(())
+    }
+
+    #[test]
+    fn focus_bit_follows_the_windows_not_the_last_caller() -> Outcome {
+        let mut rings = rings(16, 50)?;
+        let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let mut pads = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
+        // The process starts with the focus.
+        assert!(window.accepts_presses() && pads.accepts_presses());
+        // Only the ring of the window writes the bit of the focus.
+        assert!(pads.set_process_focus(false));
+        assert!(pads.accepts_presses());
+        // The focus falls, the pads see it; it comes back before their loss of focus runs:
+        // that late call leaves the presses accepted.
+        assert!(!window.set_process_focus(false));
+        assert!(!pads.accepts_presses());
+        assert!(window.set_process_focus(true));
+        let late = pads.focus_lost(NO_WINDOW, at(2));
+        assert!(late.accepts_presses);
+        assert!(window.accepts_presses() && pads.accepts_presses());
+        // A loss of focus of the window's own ring writes no word either.
+        assert!(window.focus_lost(1, at(3)).accepts_presses);
+        assert!(pads.accepts_presses());
         Ok(())
     }
 
@@ -1803,8 +1849,9 @@ mod tests {
                 // A finger down, a key held, then the focus lost: a cancel and a release.
                 written.push(ring.touch(keys, 1, 9, TouchPhase::Start, [0.0; 2], None, at(now)));
                 written.push(key(&mut ring, keys, 8, true, now));
+                ring.set_process_focus(false);
                 released.push(ring.focus_lost(1, at(now)));
-                ring.focus_gained(1);
+                ring.set_process_focus(true);
                 let injected = port.push(&InjectedEvent {
                     kind: InputKind::Relative,
                     code: 0,

@@ -23,10 +23,8 @@ use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, 
 use crate::board::BoardShape;
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, ProducerKind};
-use crate::record::{InputKind, InputRecord, NO_WINDOW};
-use crate::ring::{
-    EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules,
-};
+use crate::record::{InputKind, InputRecord};
+use crate::ring::{FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules};
 use crate::settings::Background;
 
 /// What the suite asks the device of a realisation to do.
@@ -125,15 +123,10 @@ pub fn check_producer(
     let mut ring = rings
         .open_producer(setup.producer)
         .ok_or_else(|| failed("the ring of the producer opens", setup.producer))?;
-    // The ring of the main thread, which hears the focus of the process: another producer's.
-    let main = if setup.producer == ProducerKind::Window {
-        ProducerKind::GameController
-    } else {
-        ProducerKind::Window
-    };
+    // The ring of the window, the one writer of the bit of the focus of the process.
     let mut focus = rings
-        .open_producer(main)
-        .ok_or_else(|| failed("the ring of the main thread opens", main))?;
+        .open_producer(ProducerKind::Window)
+        .ok_or_else(|| failed("the ring of the window opens", setup.producer))?;
     let mut producer = harness.producer();
     let spec = DedicatedSpec {
         name: "t3dd-input-trial",
@@ -238,9 +231,8 @@ fn trial(
     written += 1;
     settle(harness, shared, setup, played, written)?;
     drain_into(rings, &mut seen, report);
-    let lost = focus.focus_lost(NO_WINDOW, EventTime::received(Nanos(0)));
-    if lost.accepts_presses {
-        return Err(failed("a loss of focus stops the presses", lost));
+    if focus.set_process_focus(false) {
+        return Err(failed("a loss of focus stops the presses", setup.producer));
     }
     play(harness, &mut played, HarnessStep::Press(codes[1]));
     play(harness, &mut played, HarnessStep::Release(codes[0]));
@@ -256,7 +248,7 @@ fn trial(
         ));
     }
     settle(harness, shared, setup, played, written)?;
-    focus.focus_gained(NO_WINDOW);
+    focus.set_process_focus(true);
     play(harness, &mut played, HarnessStep::Press(codes[1]));
     written += 1;
     play(harness, &mut played, HarnessStep::Release(codes[1]));
