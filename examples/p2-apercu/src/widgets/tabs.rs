@@ -10,11 +10,10 @@
 //! Tabs of a window: the chosen one filled with the accent, its ink the color on it; the others
 //! take the surface under the pointer.
 //!
-//! A click on a tab chooses it; on its button, closes it; a right click asks for its menu.
+//! A press on a tab chooses it; a click on its button closes it; a right click asks for its menu.
 
 use super::choice::{Answer, Choice};
 use super::name::draw_unsaved_mark;
-use super::pointer::Pointer;
 use super::scroll::{Rows, Scroller};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -66,8 +65,6 @@ pub(crate) struct TabStrip {
     hover: Option<(usize, bool)>,
     /// The tab the main button went down on, and whether on its button.
     down: Option<(usize, bool)>,
-    /// The pointer over the band.
-    pointer: Pointer,
 }
 
 /// Where a tab lies, and its button.
@@ -137,7 +134,6 @@ impl TabStrip {
         band: Rect,
         tabs: &[Tab<'_>],
     ) -> TabIntent {
-        self.pointer.click(event, band);
         match event {
             Event::Move(point, _) => {
                 self.hover = Self::under(text, look, band, tabs, point);

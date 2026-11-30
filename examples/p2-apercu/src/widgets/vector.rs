@@ -81,6 +81,11 @@ impl VectorField {
         ([field(0), field(1), field(2)], lock)
     }
 
+    /// `spec` as the value of the axis `axis`: its band and its letter.
+    fn axis_spec(spec: &NumberSpec, look: &Look, axis: usize) -> NumberSpec {
+        spec.axis(look.axes[axis]).letter(LETTERS[axis])
+    }
+
     /// Takes `event` for the field at `rect`, each value of `spec` (its axis set here).
     pub(crate) fn event(
         &mut self,
@@ -101,7 +106,7 @@ impl VectorField {
         let before = self.values();
         let mut meant = VectorIntent::None;
         for (axis, (field, field_rect)) in self.fields.iter_mut().zip(fields).enumerate() {
-            let axis_spec = spec.axis(look.axes[axis]).letter(LETTERS[axis]);
+            let axis_spec = Self::axis_spec(spec, look, axis);
             let intent = field.event(event, field_rect, &axis_spec, look, text);
             if intent != Intent::None && meant == VectorIntent::None {
                 meant = VectorIntent::Axis(axis, intent);
@@ -137,7 +142,7 @@ impl VectorField {
                 canvas,
                 text,
                 look,
-                &spec.axis(look.axes[axis]).letter(LETTERS[axis]),
+                &Self::axis_spec(spec, look, axis),
                 field_rect,
             );
         }

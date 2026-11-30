@@ -246,31 +246,38 @@ fn list_rect<L: Lines + ?Sized>(
     )
 }
 
-/// The rectangle of the entry at `index` of a list of `lines` at `menu`.
-fn row_rect<L: Lines + ?Sized>(look: &Look, lines: &L, menu: Rect, index: usize) -> Rect {
+/// The entries of a list of `lines` at `menu` from the top, each with its index and its
+/// rectangle: each entry read once.
+fn rows<'l, L: Lines + ?Sized>(
+    look: &Look,
+    lines: &'l L,
+    menu: Rect,
+) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
+    let (x, w) = (menu.x + look.menu_padding, menu.w - 2 * look.menu_padding);
+    let gap = look.menu_gap;
     let mut y = menu.y + look.menu_padding;
-    for before in 0..index {
-        y += entry_height(look, &lines.entry(before)) + look.menu_gap;
-    }
-    Rect::new(
-        menu.x + look.menu_padding,
-        y,
-        menu.w - 2 * look.menu_padding,
-        entry_height(look, &lines.entry(index)),
-    )
+    (0..lines.count()).map(move |index| {
+        let entry = lines.entry(index);
+        let height = entry_height(look, &entry);
+        let row = Rect::new(x, y, w, height);
+        y += height + gap;
+        (index, entry, row)
+    })
 }
 
-/// The entry of a list of `lines` at `menu` under `point`.
-fn entry_at<L: Lines + ?Sized>(
+/// The entry of a list of `lines` at `menu` under `point`, and its index.
+fn entry_at<'l, L: Lines + ?Sized>(
     look: &Look,
-    lines: &L,
+    lines: &'l L,
     menu: Rect,
     point: (f32, f32),
-) -> Option<usize> {
+) -> Option<(usize, MenuEntry<'l>)> {
     if !menu.contains(point) {
         return None;
     }
-    (0..lines.count()).find(|index| row_rect(look, lines, menu, *index).contains(point))
+    rows(look, lines, menu)
+        .find(|(.., row)| row.contains(point))
+        .map(|(index, entry, _)| (index, entry))
 }
 
 /// The next playable entry of `lines` after `from` (before it when not `down`), turning round.
@@ -335,13 +342,9 @@ impl Menu {
         menu: Rect,
         bounds: Rect,
     ) -> Option<(Rect, &'e [MenuEntry<'e>])> {
-        if line >= lines.count() {
-            return None;
-        }
-        let MenuEntry::Submenu(_, items) = lines.entry(line) else {
+        let (_, MenuEntry::Submenu(_, items), row) = rows(look, lines, menu).nth(line)? else {
             return None;
         };
-        let row = row_rect(look, lines, menu, line);
         let at = Anchor::Point(menu.right(), row.y - look.menu_padding);
         let rect = list_rect(text, look, items, at, bounds);
         let rect = if rect.x < menu.right() {
@@ -374,19 +377,19 @@ impl Menu {
                 if let Some((line, _, rect, items)) = sub
                     && rect.contains(point)
                 {
-                    let lit =
-                        entry_at(look, items, rect, point).filter(|index| items[*index].playable());
+                    let lit = entry_at(look, items, rect, point)
+                        .filter(|(_, entry)| entry.playable())
+                        .map(|(index, _)| index);
                     self.sub = Some((line, lit));
                     self.in_sub = true;
                     return Intent::None;
                 }
-                let lit = entry_at(look, lines, menu, point)
-                    .filter(|index| lines.entry(*index).playable());
-                if let Some(lit) = lit {
+                if let Some((lit, entry)) =
+                    entry_at(look, lines, menu, point).filter(|(_, entry)| entry.playable())
+                {
                     self.lit = Some(lit);
                     self.in_sub = false;
-                    self.sub =
-                        matches!(lines.entry(lit), MenuEntry::Submenu(..)).then_some((lit, None));
+                    self.sub = matches!(entry, MenuEntry::Submenu(..)).then_some((lit, None));
                 }
                 Intent::None
             }
@@ -403,7 +406,7 @@ impl Menu {
                     && rect.contains(point)
                 {
                     return match entry_at(look, items, rect, point) {
-                        Some(index) if items[index].chooses() => {
+                        Some((index, entry)) if entry.chooses() => {
                             self.close();
                             Intent::ChosenIn(line, index)
                         }
@@ -411,7 +414,7 @@ impl Menu {
                     };
                 }
                 match entry_at(look, lines, menu, point) {
-                    Some(index) if lines.entry(index).chooses() => {
+                    Some((index, entry)) if entry.chooses() => {
                         self.close();
                         Intent::Chosen(index)
                     }
@@ -425,6 +428,25 @@ impl Menu {
             Event::FocusLost | Event::Wheel(..) => self.close(),
             _ => Intent::None,
         }
+    }
+
+    /// Takes `event` for the open list of `lines` under the control at `field` (a select, a
+    /// button with a menu), within `bounds`: a press on the control closes the list; the list
+    /// takes the rest.
+    pub(crate) fn event_under<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        field: Rect,
+        lines: &L,
+        bounds: Rect,
+    ) -> Intent {
+        if let Event::Down(point, _) = event
+            && field.contains(point)
+        {
+            return self.close();
+        }
+        self.event(event, text, look, lines, bounds)
     }
 
     /// Takes `key`; `sub` is the submenu open, its line lit and its entries.
@@ -524,9 +546,8 @@ fn draw_list<L: Lines + ?Sized>(
 ) {
     paint::floating(canvas, look, menu, look.radius_large);
     let columns = columns(lines);
-    for index in 0..lines.count() {
-        let row = row_rect(look, lines, menu, index);
-        match lines.entry(index) {
+    for (index, entry, row) in rows(look, lines, menu) {
+        match entry {
             MenuEntry::Separator => {
                 let width = row.w * 4 / 5;
                 canvas.fill(
@@ -549,13 +570,10 @@ fn draw_list<L: Lines + ?Sized>(
                     Cut::End,
                 );
             }
-            MenuEntry::Item(item) => {
+            MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {
                 let is_lit = lit == Some(index) && !item.disabled;
-                draw_line(canvas, text, look, (row, columns), &item, (is_lit, false));
-            }
-            MenuEntry::Submenu(item, _) => {
-                let is_lit = lit == Some(index) && !item.disabled;
-                draw_line(canvas, text, look, (row, columns), &item, (is_lit, true));
+                let opens = matches!(entry, MenuEntry::Submenu(..));
+                draw_line(canvas, text, look, (row, columns), &item, (is_lit, opens));
             }
         }
     }

@@ -96,7 +96,7 @@ impl KeyCapture {
 }
 
 /// Draws the combination `key` with `mods`, named by `words`, from `x` in the middle of `row`:
-/// the keys held, then the key; gives where it ends.
+/// the keys held, then the key; gives the width drawn.
 pub(crate) fn draw_combination(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),

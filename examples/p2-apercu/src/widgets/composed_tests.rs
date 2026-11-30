@@ -37,10 +37,25 @@ fn a_span_takes_the_nearer_thumb_and_its_thumbs_meet_without_crossing() {
         },
         "kept in order"
     );
+    // Between them, the nearer thumb.
+    assert_eq!(
+        play(&mut slider, Event::Down(on_rail(30.0), NONE), span),
+        SpanIntent::Changed(Span::new(30.0, 60.0)),
+        "the start is nearer"
+    );
+    let moved = Span::new(30.0, 60.0);
+    play(&mut slider, Event::Up(on_rail(30.0), NONE), moved);
+    assert_eq!(
+        play(&mut slider, Event::Down(on_rail(50.0), NONE), span),
+        SpanIntent::Changed(Span::new(20.0, 50.0)),
+        "the end is nearer"
+    );
+    let moved = Span::new(20.0, 50.0);
+    play(&mut slider, Event::Up(on_rail(50.0), NONE), moved);
     assert_eq!(
         play(&mut slider, Event::Down(on_rail(70.0), NONE), span),
         SpanIntent::Changed(Span::new(20.0, 70.0)),
-        "the end is nearer"
+        "past the end, the end"
     );
     let span = Span::new(20.0, 70.0);
     assert_eq!(
@@ -53,15 +68,29 @@ fn a_span_takes_the_nearer_thumb_and_its_thumbs_meet_without_crossing() {
         play(&mut slider, Event::Up(on_rail(10.0), NONE), span),
         SpanIntent::Committed(span)
     );
+    // Met below the top, a press on them takes the end.
+    assert_eq!(
+        play(&mut slider, Event::Down(on_rail(20.0), NONE), span),
+        SpanIntent::None
+    );
+    assert_eq!(
+        play(&mut slider, Event::Move(on_rail(30.0), NONE), span),
+        SpanIntent::Changed(Span::new(20.0, 30.0)),
+        "the end moves"
+    );
+    let moved = Span::new(20.0, 30.0);
+    play(&mut slider, Event::Up(on_rail(30.0), NONE), moved);
     // Met, a press below them takes the start; the arrows then move it.
     assert_eq!(
         play(&mut slider, Event::Down(on_rail(10.0), NONE), span),
         SpanIntent::Changed(Span::new(10.0, 20.0))
     );
-    let span = Span::new(10.0, 20.0);
-    play(&mut slider, Event::Up(on_rail(10.0), NONE), span);
+    let moved = Span::new(10.0, 20.0);
+    play(&mut slider, Event::Up(on_rail(10.0), NONE), moved);
+    // Five steps from the end, ten steps stop on it.
+    let near = Span::new(15.0, 20.0);
     assert_eq!(
-        play(&mut slider, Event::Key(Key::Right, SHIFT), span),
+        play(&mut slider, Event::Key(Key::Right, SHIFT), near),
         SpanIntent::Committed(Span::new(20.0, 20.0)),
         "ten steps, stopped on the end"
     );
@@ -199,8 +228,8 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     );
     assert_eq!(key(&mut tree, Key::Down, SHIFT), Some((2, true)), "extends");
     assert_eq!(
-        key(&mut tree, Key::Right, NONE),
-        None,
+        tree.event(Event::Key(Key::Right, NONE), &look, rect, &forest),
+        TreeIntent::None,
         "a leaf has nothing inside"
     );
     assert_eq!(
@@ -601,10 +630,7 @@ fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
 fn an_empty_panel_or_a_tiny_one_takes_every_event_without_harm() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut canvas = canvas(300, 600);
-    let empty = Shelf {
-        many: 0,
-        reads: Cell::new(0),
-    };
+    let empty = shelf(0);
     for (rect, categories) in [
         (Rect::new(0, 0, 300, 600), 0),
         (Rect::new(0, 0, 0, 0), 3),
@@ -647,24 +673,15 @@ const HEADS: [Column<'static>; 3] = [
 ];
 
 #[test]
-fn a_head_of_columns_sorts_up_down_and_back_and_lets_go_of_columns_when_narrow() {
+fn a_head_of_columns_sorts_only_on_the_title_released_and_gives_the_room_of_each_column() {
+    // The cycle of the orders is played through the table, in chart_tests.rs.
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 300, look.control);
     let mut head = ColumnHead::default();
-    head.back_to_data = true;
     let size = (150.0, 10.0);
-    let press = |head: &mut ColumnHead, at| {
-        let [down, up] = click(at);
-        head.event(down, rect, &HEADS);
-        head.event(up, rect, &HEADS)
-    };
-    assert_eq!(press(&mut head, size), Some(Some((1, Order::Up))));
-    assert_eq!(press(&mut head, size), Some(Some((1, Order::Down))));
-    assert_eq!(
-        press(&mut head, size),
-        Some(None),
-        "back to the order of the data"
-    );
+    let [down, up] = click(size);
+    head.event(down, rect, &HEADS);
+    assert_eq!(head.event(up, rect, &HEADS), Some(Some((1, Order::Up))));
     // Pressed on one title, let go on another: nothing.
     head.event(Event::Down(size, NONE), rect, &HEADS);
     assert_eq!(
@@ -771,8 +788,8 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
         BarIntent::View(false)
     );
     // The search.
-    let mut typed = click((20.0, 10.0)).to_vec();
-    typed.push(Event::Text("sol"));
+    let [down, up] = click((20.0, 10.0));
+    let typed = [down, up, Event::Text("sol")];
     assert_eq!(
         play_bar(&mut bar, both, lay, &view, &typed),
         BarIntent::Searched
@@ -859,8 +876,8 @@ fn in_a_title_the_search_keeps_its_width_and_inline_it_takes_the_room_left() {
     let rect = Rect::new(0, 0, 900, look.control);
     let (wide, _) = look.header_search;
     let past = ((wide + 10) as f32, 10.0);
-    let mut typed = click(past).to_vec();
-    typed.push(Event::Text("sol"));
+    let [down, up] = click(past);
+    let typed = [down, up, Event::Text("sol")];
     let mut bar = BrowserBar::new(64);
     let view = bar_view(true, 96);
     assert_eq!(
@@ -903,6 +920,17 @@ fn a_group_that_waits_is_deaf_greyed_says_why_and_ends_a_gesture_held() {
     assert!(waiting.says_why(true));
     assert_eq!(waiting.cursor(true), Some(Cursor::NotAllowed));
     assert!(!waiting.says_why(false));
+    assert_eq!(
+        play(&mut waiting, &mut state, Event::Key(Key::Enter, NONE), true),
+        Intent::None,
+        "deaf to the keys"
+    );
+    let away = Event::Move((300.0, 5.0), NONE);
+    play(&mut waiting, &mut state, away, true);
+    assert!(!waiting.says_why(true), "the pointer left it");
+    // Pressed while it waits, released once it acts: nothing.
+    play(&mut waiting, &mut state, down, true);
+    assert_eq!(play(&mut waiting, &mut state, up, false), Intent::None);
     play(&mut waiting, &mut state, down, false);
     assert_eq!(play(&mut waiting, &mut state, up, false), Intent::Pressed);
     // Pressed while it acts, released once it waits: nothing, and nothing after either.
@@ -959,12 +987,19 @@ fn a_place_takes_a_drop_released_on_it_opens_after_a_rest_and_refuses_in_danger(
         DropIntent::Dropped
     );
     assert!(!zone.is_over());
-    // Released away, or with no drag, or where it is refused: nothing.
+    // Released away (with or without a move there first), or with no drag, or where it is
+    // refused: nothing.
     zone.event(Event::Move(inside, NONE), &look, rect, takes);
     zone.event(Event::Move(away, NONE), &look, rect, takes);
     assert_eq!(
         zone.event(Event::Up(away, NONE), &look, rect, takes),
         DropIntent::None
+    );
+    zone.event(Event::Move(inside, NONE), &look, rect, takes);
+    assert_eq!(
+        zone.event(Event::Up(away, NONE), &look, rect, takes),
+        DropIntent::None,
+        "released away straight from over it"
     );
     zone.event(Event::Move(inside, NONE), &look, rect, None);
     assert!(!zone.is_over(), "no drag");
@@ -980,10 +1015,13 @@ fn a_place_takes_a_drop_released_on_it_opens_after_a_rest_and_refuses_in_danger(
         .pixel(rect.x + rect.w / 2, rect.y)
         .unwrap_or_default();
     assert_eq!(edge, look.danger, "the outline in danger");
-    assert_eq!(
-        zone.event(Event::Tick(5_000), &look, rect, refuses),
-        DropIntent::None
-    );
+    // Rested there the whole delay, it still does not open.
+    for now in [5_000, 5_000 + look.drop_open_delay] {
+        assert_eq!(
+            zone.event(Event::Tick(now), &look, rect, refuses),
+            DropIntent::None
+        );
+    }
     assert_eq!(
         zone.event(Event::Up(inside, NONE), &look, rect, refuses),
         DropIntent::None
@@ -1092,8 +1130,11 @@ fn a_name_not_saved_keeps_the_room_of_its_mark_and_gives_way_itself() {
         (name, true, look.text),
     );
     assert!(end <= room, "{end} over {room}");
-    let marked = (0..400).any(|x| (0..40).any(|y| canvas.pixel(x, y) == Some(look.warning)));
-    assert!(marked, "the mark is drawn");
+    let marked = |mut columns: std::ops::Range<i64>| {
+        columns.any(|x| (0..40).any(|y| canvas.pixel(x, y) == Some(look.warning)))
+    };
+    assert!(marked(0..room), "the mark is drawn within the room");
+    assert!(!marked(room..400), "nothing of the mark past the room");
 }
 
 const QUALITIES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
@@ -1190,7 +1231,7 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     assert!((value - 5.0).abs() <= 0.1, "{value}");
     // An unbounded number has none: its whole control is typed.
     let seed = form_line(&look, 2).control;
-    let start = ((seed.x + 6) as f32, (seed.y + seed.h / 2) as f32);
+    let start = ((seed.x + 6) as f32, center(seed).1);
     clicked(&mut form, start);
     play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
     play(&mut form, Event::Text("42"));
@@ -1220,17 +1261,18 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
 }
 
 #[test]
-fn a_form_draws_again_without_allocating_and_only_its_lines_in_view() {
+fn a_form_draws_again_without_allocating_and_nothing_out_of_its_rect() {
     let (look, text) = (Look::chart(2.0), text(2.0));
     let rect = (Rect::new(0, 0, 800, 3 * (look.control + look.gap)), 0);
     let values = [FormValue::On(false), FormValue::Number(3.5)];
     let mut form = Form::new(&FIELDS, &values, &look);
     let mut canvas = canvas(800, 900);
     form.draw(&mut canvas, (&text, &look), rect, &FIELDS);
-    // The fourth line lies out of view: nothing of it is drawn.
-    let below = 4 * (look.control + look.gap);
+    // The fourth line lies out of view: nothing of it shows (the clip hides it; that the lines out
+    // of view are not even drawn is not seen here).
+    let below = 3 * (look.control + look.gap);
     let drawn = (0..800).any(|x| canvas.pixel(x, below + look.control / 2) != Some([0, 0, 0, 0]));
-    assert!(!drawn, "a line out of view is drawn");
+    assert!(!drawn, "a line out of view shows");
     let counted =
         allocation_counter::measure(|| form.draw(&mut canvas, (&text, &look), rect, &FIELDS));
     assert_eq!(counted.count_total, 0, "{counted:?}");
@@ -1532,7 +1574,8 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let words = "Ces réglages valent pour tout le projet : chaque scène les lit à son ouverture, \
                  et une scène peut en reprendre certains pour elle seule.";
-    let line = text.line_height(crate::text::Style::Row);
+    let line = text.line_height(Style::Row);
+    let mut wide = canvas(2_000, 200);
     let mut canvas = canvas(800, 200);
     let bottom = draw_legend(&mut canvas, &text, &look, ((10, 20), 300), words);
     let height = legend_height(&text, &look, 300, words);
@@ -1543,14 +1586,13 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
         legend_height(&text, &look, 5_000, words),
         legend_height(&text, &look, look.legend_width, words)
     );
-    let mut wide = super::test_kit::canvas(2_000, 200);
     assert_eq!(
         draw_legend(&mut wide, &text, &look, ((0, 0), 5_000), words),
         legend_height(&text, &look, look.legend_width, words),
         "drawn no wider than the look allows"
     );
     let ink = |x: i64| (0..200).any(|y| canvas.pixel(x, y).is_some_and(|pixel| pixel[3] > 0));
-    assert!(!ink(311 + look.gap), "nothing past its width");
+    assert!(!(311 + look.gap..800).any(ink), "nothing past its width");
     let counted = allocation_counter::measure(|| {
         draw_legend(&mut canvas, &text, &look, ((10, 20), 300), words);
     });
@@ -1636,6 +1678,7 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         CaptureIntent::Cancelled
     );
     // Drawn as every shortcut is: the keys held, then the key, its letter in capitals.
+    let mut other = canvas(400, 60);
     let mut canvas = canvas(400, 60);
     let row = Rect::new(0, 0, 400, 40);
     let shift_k = Mods {
@@ -1649,7 +1692,6 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         (Key::Letter('k'), shift_k),
         &KEY_WORDS,
     );
-    let mut other = super::test_kit::canvas(400, 60);
     let same = draw_keys(&mut other, (&text, &look), (0, row), &["⇧", "⌘", "K"]);
     assert_eq!(end, same);
     assert!(
@@ -1709,7 +1751,7 @@ fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
     let rect = Rect::new(0, 0, 300, 3 * look.control + look.control / 2);
     let band = 2 * look.tile_row;
     let fresh = || {
-        let mut canvas = super::test_kit::canvas(400, 600);
+        let mut canvas = canvas(400, 600);
         canvas.fill(0, 0, 400, 600, ground);
         canvas
     };
@@ -1744,7 +1786,7 @@ fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
     text.draw(
         &mut canvas,
         (0, 10),
-        crate::text::Style::Row,
+        Style::Row,
         look.text,
         "Lumière du soleil",
     );
@@ -1762,9 +1804,15 @@ fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 
+/// The whole sheet: the bounds of what floats on it.
+fn sheet_rect() -> Rect {
+    Rect::new(0, 0, i64::from(SHEET.0), i64::from(SHEET.1))
+}
+
 /// The components drawn: once seen, drawn again with no allocation.
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
     let unit = look.control;
+    let bounds = sheet_rect();
     let rail = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
     state
         .slider
@@ -1785,7 +1833,6 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         &state.shelf,
         "Chercher un acteur",
     );
-    let bounds = Rect::new(0, 0, 1400, 1400);
     let mut y = panel.bottom() + unit;
     for (width, lay) in [
         (20 * unit, BarLay::Header),
@@ -1852,13 +1899,9 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         0,
     );
     state.form.draw(canvas, (text, look), rect, &FIELDS);
-    state.form.draw_floating(
-        canvas,
-        (text, look),
-        rect,
-        &FIELDS,
-        Rect::new(0, 0, 1400, 1700),
-    );
+    state
+        .form
+        .draw_floating(canvas, (text, look), rect, &FIELDS, bounds);
     // The choice of a model, its list open.
     let model = Rect::new(unit / 2, 11 * unit, 8 * unit, unit);
     state.model.draw(
@@ -1868,7 +1911,6 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         (&state.studio, Some(0)),
         "Aucun",
     );
-    let bounds = Rect::new(0, 0, 1400, 1700);
     state.model.draw_list(
         canvas,
         (text, look),
@@ -1893,7 +1935,15 @@ struct ComposedState {
 }
 
 impl ComposedState {
-    fn new() -> Self {
+    /// The state drawn with `text` and `look`: a form with two values given, a model walked to.
+    fn new(text: &Text, look: &Look) -> Self {
+        let studio = studio(0);
+        let mut model = ModelChoice::new(64);
+        let rect = Rect::new(0, 0, 400, look.control);
+        for _ in 0..2 {
+            let down = Event::Key(Key::Down, NONE);
+            model.event(down, (text, look), rect, &studio, sheet_rect());
+        }
         Self {
             slider: Slider::default(),
             tree: ScrolledTree::default(),
@@ -1905,21 +1955,10 @@ impl ComposedState {
             form: Form::new(
                 &FIELDS,
                 &[FormValue::On(false), FormValue::Number(3.5)],
-                &Look::chart(2.0),
+                look,
             ),
-            model: {
-                let mut model = ModelChoice::new(64);
-                let (look, text) = (Look::chart(2.0), text(2.0));
-                let rect = Rect::new(0, 0, 400, look.control);
-                let bounds = Rect::new(0, 0, 1400, 1700);
-                let shown = studio(0);
-                for _ in 0..2 {
-                    let down = Event::Key(Key::Down, NONE);
-                    model.event(down, (&text, &look), rect, &shown, bounds);
-                }
-                model
-            },
-            studio: studio(0),
+            model,
+            studio,
         }
     }
 }
@@ -1928,7 +1967,7 @@ impl ComposedState {
 fn the_composed_components_draw_again_without_allocating() {
     let (look, text) = (Look::chart(2.0), text(2.0));
     let mut canvas = canvas(SHEET.0, SHEET.1);
-    let mut state = ComposedState::new();
+    let mut state = ComposedState::new(&text, &look);
     draw_composed(&mut canvas, &text, &look, &mut state);
     let counted =
         allocation_counter::measure(|| draw_composed(&mut canvas, &text, &look, &mut state));
@@ -1939,14 +1978,9 @@ fn the_composed_components_draw_again_without_allocating() {
 fn the_sheet_of_the_composed_components() {
     let (look, text) = (Look::chart(2.0), text(2.0));
     let mut canvas = canvas(SHEET.0, SHEET.1);
-    canvas.fill(
-        0,
-        0,
-        i64::from(SHEET.0),
-        i64::from(SHEET.1),
-        crate::theme::PANEL,
-    );
-    let mut state = ComposedState::new();
+    let whole = sheet_rect();
+    canvas.fill(whole.x, whole.y, whole.w, whole.h, crate::theme::PANEL);
+    let mut state = ComposedState::new(&text, &look);
     draw_composed(&mut canvas, &text, &look, &mut state);
     keep_sheet(&canvas, "P2_APERCU_COMPOSED_SHEET");
 }

@@ -110,7 +110,32 @@ enum Fold {
     View(bool),
 }
 
-impl Folded<'_> {
+impl<'a> BarView<'a> {
+    /// The name of the order in force.
+    fn order_label(&self) -> &'a str {
+        self.orders.get(self.order).copied().unwrap_or("")
+    }
+
+    /// The orders as the menu of the order lists them.
+    fn choices(&self) -> Choices<'a> {
+        Choices {
+            options: self.orders,
+            chosen: self.order,
+        }
+    }
+}
+
+impl<'a> Folded<'a> {
+    /// The lines of the menu « ⋯ » when `folds` folded, for `view` with `words`.
+    fn new(view: &'a BarView<'a>, words: &'a BarWords<'a>, folds: Folds, look: &Look) -> Self {
+        Self {
+            view,
+            words,
+            folds,
+            bounds: (look.tile.1, look.tile.2),
+        }
+    }
+
     /// The count of orders, sizes and views folded.
     fn counts(&self) -> (usize, usize, usize) {
         let orders = if self.folds.first {
@@ -243,8 +268,7 @@ impl BrowserBar {
         let (wide, least) = look.header_search;
         let side = look.control;
         let gap = look.gap / 2;
-        let label = view.orders.get(view.order).copied().unwrap_or("");
-        let order = MenuButton::width(text, look, label);
+        let order = MenuButton::width(text, look, view.order_label());
         let switch = Segmented::total(text, look, &VIEWS);
         let sizes = if view.grid { 2 * side } else { 0 };
         let room = |folds: Folds| {
@@ -317,10 +341,7 @@ impl BrowserBar {
         bounds: Rect,
     ) -> BarIntent {
         let parts = Self::parts(text, look, (rect, lay), view);
-        let choices = Choices {
-            options: view.orders,
-            chosen: view.order,
-        };
+        let choices = view.choices();
         if let Some(at) = parts.order
             && (self.order.is_open() || event.is_pointer())
         {
@@ -336,12 +357,7 @@ impl BrowserBar {
         if let Some(at) = parts.more
             && (self.more.is_open() || event.is_pointer())
         {
-            let folded = Folded {
-                view,
-                words,
-                folds: parts.folds,
-                bounds: (look.tile.1, look.tile.2),
-            };
+            let folded = Folded::new(view, words, parts.folds, look);
             match self.more.event(event, (text, look), at, &folded, bounds) {
                 Intent::Chosen(index) => {
                     return match folded.at(index) {
@@ -402,8 +418,7 @@ impl BrowserBar {
         self.search
             .draw(canvas, text, look, parts.search, words.search);
         if let Some(at) = parts.order {
-            let label = view.orders.get(view.order).copied().unwrap_or("");
-            self.order.draw(canvas, text, look, at, label);
+            self.order.draw(canvas, text, look, at, view.order_label());
         }
         if let Some(at) = parts.view {
             let chosen = usize::from(!view.grid);
@@ -438,17 +453,9 @@ impl BrowserBar {
         bounds: Rect,
     ) {
         let parts = Self::parts(text, look, (rect, lay), view);
-        let choices = Choices {
-            options: view.orders,
-            chosen: view.order,
-        };
+        let choices = view.choices();
         self.order.draw_menu(canvas, text, look, &choices, bounds);
-        let folded = Folded {
-            view,
-            words,
-            folds: parts.folds,
-            bounds: (look.tile.1, look.tile.2),
-        };
+        let folded = Folded::new(view, words, parts.folds, look);
         self.more.draw_menu(canvas, text, look, &folded, bounds);
     }
 }

@@ -4,7 +4,6 @@
 //! is drawn by [`Select::draw_menu`], after everything else, so that it lies over it.
 
 use super::menu::{Choices, Menu};
-use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -13,8 +12,6 @@ use crate::text::{Cut, Text};
 /// The state of a select, kept by the caller with the index chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Select {
-    /// The pointer over the field.
-    pointer: Pointer,
     /// The list, when open.
     list: Menu,
     /// Whether it cannot be played.
@@ -61,23 +58,16 @@ impl Select {
         if self.disabled {
             return self.list.close();
         }
-        let choices = Choices { options, chosen };
         if self.list.is_open() {
-            // A press on the field closes the open list; the list takes the rest.
-            if let Event::Down(point, _) = event
-                && rect.contains(point)
-            {
-                return self.list.close();
-            }
-            return self.list.event(event, text, look, &choices, bounds);
+            let choices = Choices { options, chosen };
+            return self
+                .list
+                .event_under(event, (text, look), rect, &choices, bounds);
         }
         let opens = match event {
             Event::Key(Key::Enter | Key::Space | Key::Down | Key::Up, _) => true,
-            _ => {
-                let down = matches!(event, Event::Down(point, _) if rect.contains(point));
-                self.pointer.click(event, rect);
-                down
-            }
+            Event::Down(point, _) => rect.contains(point),
+            _ => false,
         };
         if opens {
             self.list.open_under(rect, Some(chosen));

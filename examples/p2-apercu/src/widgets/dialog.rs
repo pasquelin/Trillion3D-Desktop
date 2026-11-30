@@ -1,6 +1,7 @@
-//! A dialog over the editor: a veil over everything, a floating window in the middle with its
-//! title, its message wrapped, a field for a prompt, its buttons at the bottom right (the default
-//! one filled, in danger for an action that destroys). Enter plays the default, Escape cancels.
+//! A dialog over the editor: a veil over everything, a floating window centred across and a third
+//! down, with its title, its message wrapped, a field for a prompt, its buttons at the bottom right
+//! (the default one filled, in danger for an action that destroys). Enter plays the default,
+//! Escape cancels.
 
 use super::empty::{Align, draw_lines, lines_height};
 use super::{

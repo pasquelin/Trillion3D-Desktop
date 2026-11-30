@@ -120,16 +120,10 @@ pub(crate) fn draw_keys(
         if index > 0 {
             left += look.gap / 2;
         }
-        let width = (text.width(style, key) + 2 * look.tag_padding.1).max(height);
-        let cap = Rect::new(left, top, width, height);
-        paint::rounded(
-            canvas,
-            cap,
-            look.radius_small,
-            Some(look.surface),
-            Some((look.border, look.edge)),
-        );
         let inner = text.width(style, key);
+        let width = (inner + 2 * look.tag_padding.1).max(height);
+        let cap = Rect::new(left, top, width, height);
+        paint::field_frame(canvas, look, cap, false, None);
         text.draw(
             canvas,
             (left + (width - inner) / 2, top + look.edge),

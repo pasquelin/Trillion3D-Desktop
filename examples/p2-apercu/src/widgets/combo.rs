@@ -28,7 +28,7 @@ pub(super) fn searches(query: &str) -> bool {
 /// held by every name.
 pub(super) fn holds(name: &str, query: &str) -> bool {
     let query = query.trim();
-    !searches(query)
+    query.is_empty()
         || name
             .char_indices()
             .any(|(at, _)| starts_alike(&name[at..], query))

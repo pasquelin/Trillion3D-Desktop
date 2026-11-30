@@ -213,50 +213,32 @@ impl AssetField {
         );
         let room = (chevron_x - look.gap - x).max(0);
         let top = text.centred(look.field_style, field.y, field.h);
-        match spec.name {
-            Some(name) if spec.missing => {
-                let end = text.draw_within(
-                    canvas,
-                    (x, top),
-                    look.field_style,
-                    look.faded(look.danger, disabled),
-                    name,
-                    room,
-                    Cut::End,
-                );
-                let left = (chevron_x - look.gap - end - look.gap / 2).max(0);
-                text.draw_within(
-                    canvas,
-                    (end + look.gap / 2, top),
-                    look.field_style,
-                    look.faded(look.muted, disabled),
-                    spec.missing_word,
-                    left,
-                    Cut::End,
-                );
-            }
-            Some(name) => {
-                text.draw_within(
-                    canvas,
-                    (x, top),
-                    look.field_style,
-                    look.faded(look.text, disabled),
-                    name,
-                    room,
-                    Cut::End,
-                );
-            }
-            None => {
-                text.draw_within(
-                    canvas,
-                    (x, top),
-                    look.field_style,
-                    look.faded(look.muted, disabled),
-                    spec.empty,
-                    room,
-                    Cut::End,
-                );
-            }
+        let gone = spec.missing && spec.name.is_some();
+        let (words, color) = match spec.name {
+            Some(name) if gone => (name, look.danger),
+            Some(name) => (name, look.text),
+            None => (spec.empty, look.muted),
+        };
+        let end = text.draw_within(
+            canvas,
+            (x, top),
+            look.field_style,
+            look.faded(color, disabled),
+            words,
+            room,
+            Cut::End,
+        );
+        if gone {
+            let left = (chevron_x - look.gap - end - look.gap / 2).max(0);
+            text.draw_within(
+                canvas,
+                (end + look.gap / 2, top),
+                look.field_style,
+                look.faded(look.muted, disabled),
+                spec.missing_word,
+                left,
+                Cut::End,
+            );
         }
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;

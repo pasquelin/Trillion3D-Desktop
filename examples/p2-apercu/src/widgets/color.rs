@@ -335,9 +335,7 @@ impl ColorField {
         let mut channels = [red, green, blue];
         channels[index] = byte;
         let color = rgb(channels[0], channels[1], channels[2]);
-        self.color = color;
-        self.keep_hue(to_hsv(color));
-        self.hex.set(hex(color).as_str());
+        self.take(color);
         if ends {
             ColorIntent::Committed(color)
         } else {

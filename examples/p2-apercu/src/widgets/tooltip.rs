@@ -4,10 +4,10 @@
 //! shadow of what floats, never translucent: the name of the control, its shortcut at the end of
 //! that line, and under it the words that explain, wrapped at a width of 42 characters.
 
-use super::empty::lines_of;
+use super::empty::{Align, draw_lines, lines_of};
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::text::Text;
+use crate::text::{Cut, Text};
 
 /// The side of a control a tooltip sits at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +87,7 @@ impl Tooltip {
             };
         let mut width = head.min(widest);
         let mut lines = 1;
-        for (start, end) in lines_of(text, look.menu_style, tip.explains, widest) {
+        for (start, end) in lines_of(text, style, tip.explains, widest) {
             width = width.max(text.width(style, &tip.explains[start..end]));
             lines += 1;
         }
@@ -149,7 +149,7 @@ impl Tooltip {
         tip: &Tip<'_>,
         bounds: Rect,
     ) {
-        if !self.shown || self.over.is_none() {
+        if self.shown().is_none() {
             return;
         }
         let (width, height, widest) = Self::size(text, look, tip);
@@ -158,8 +158,7 @@ impl Tooltip {
         let style = look.menu_style;
         let (across, down) = look.tooltip_padding;
         let left = rect.x + across;
-        let line = text.line_height(style);
-        let mut top = rect.y + down;
+        let top = rect.y + down;
         let shortcut = if tip.shortcut.is_empty() {
             0
         } else {
@@ -172,7 +171,7 @@ impl Tooltip {
             look.text,
             tip.name,
             (rect.w - 2 * across - shortcut).max(0),
-            crate::text::Cut::End,
+            Cut::End,
         );
         if !tip.shortcut.is_empty() {
             let shortcut_top = top + text.ascent(style) - text.ascent(look.value_style);
@@ -184,15 +183,12 @@ impl Tooltip {
                 tip.shortcut,
             );
         }
-        for (start, end) in lines_of(text, look.menu_style, tip.explains, widest) {
-            top += line;
-            text.draw(
-                canvas,
-                (left, top),
-                style,
-                look.muted,
-                &tip.explains[start..end],
-            );
-        }
+        draw_lines(
+            canvas,
+            text,
+            ((left, top + text.line_height(style)), widest),
+            (style, look.muted, Align::Start),
+            tip.explains,
+        );
     }
 }

@@ -80,12 +80,14 @@ impl FloatingWindow {
 
     /// The button that closes it.
     fn close_rect(&self, look: &Look) -> Rect {
-        let side = look.control;
-        Rect::new(
-            self.rect.right() - look.gap / 2 - side,
-            self.rect.y + (look.title_bar - side) / 2,
-            side,
-            side,
+        let (side, _) = ToolButton::sizes(look, ToolHost::Header);
+        ToolButton::rect(
+            look,
+            ToolHost::Header,
+            (
+                self.rect.right() - look.gap / 2 - side,
+                self.rect.y + (look.title_bar - side) / 2,
+            ),
         )
     }
 

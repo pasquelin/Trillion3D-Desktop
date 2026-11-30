@@ -114,7 +114,7 @@ impl Toolbar {
         None
     }
 
-    /// Draws the bar of `items` from `at`, a button tinted `tone` if given.
+    /// Draws the bar of `items` from `at`, the glyph of every button tinted `tone` if given.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,

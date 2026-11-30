@@ -313,7 +313,6 @@ impl NumberField {
                 None => Intent::None,
             },
             Intent::Submitted => {
-                self.press = None;
                 if let Some(value) = self.typed(spec) {
                     self.value = value;
                 }

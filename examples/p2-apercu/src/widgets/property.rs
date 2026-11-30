@@ -8,7 +8,7 @@
 
 use super::empty::{Align, draw_lines, lines_height};
 use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, ToolHost, paint};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::{self, Icon};
 use crate::text::{Cut, Style, Text};
 
@@ -119,24 +119,28 @@ impl ResetButton {
     }
 }
 
-/// Draws a line of help under a line of property, from `x`, `y` within `width`: muted.
+/// Draws a line of help under a line of property, from `at` within `width`: muted.
 pub(crate) fn draw_help(
     canvas: &mut Canvas,
     text: &Text,
     look: &Look,
-    (x, y): (i64, i64),
+    at: (i64, i64),
     width: i64,
     words: &str,
 ) {
-    text.draw_within(
-        canvas,
-        (x, y),
-        look.menu_style,
-        look.muted,
-        words,
-        width,
-        Cut::End,
-    );
+    draw_under(canvas, text, look, (at, width), (words, look.muted));
+}
+
+/// Draws a line under a line of property, from `at` within `width`, in `color`: one line,
+/// cut with an ellipsis.
+fn draw_under(
+    canvas: &mut Canvas,
+    text: &Text,
+    look: &Look,
+    (at, width): ((i64, i64), i64),
+    (words, color): (&str, Pixel),
+) {
+    text.draw_within(canvas, at, look.menu_style, color, words, width, Cut::End);
 }
 
 /// Draws the legend of a page of a window from `x`, `y` within `width` (and no wider than the
@@ -163,25 +167,17 @@ pub(crate) fn legend_height(text: &Text, look: &Look, width: i64, words: &str) -
     lines_height(text, Style::Row, words, width.min(look.legend_width))
 }
 
-/// Draws a line of alert under a line of property, from `x`, `y` within `width`: in the color of
+/// Draws a line of alert under a line of property, from `at` within `width`: in the color of
 /// danger.
 pub(crate) fn draw_alert(
     canvas: &mut Canvas,
     text: &Text,
     look: &Look,
-    (x, y): (i64, i64),
+    at: (i64, i64),
     width: i64,
     words: &str,
 ) {
-    text.draw_within(
-        canvas,
-        (x, y),
-        look.menu_style,
-        look.danger,
-        words,
-        width,
-        Cut::End,
-    );
+    draw_under(canvas, text, look, (at, width), (words, look.danger));
 }
 
 /// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the

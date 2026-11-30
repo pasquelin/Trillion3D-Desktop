@@ -39,12 +39,9 @@ impl MenuButton {
         bounds: Rect,
     ) -> Intent {
         if self.menu.is_open() {
-            if let Event::Down(point, _) = event
-                && rect.contains(point)
-            {
-                return self.menu.close();
-            }
-            return self.menu.event(event, text, look, lines, bounds);
+            return self
+                .menu
+                .event_under(event, (text, look), rect, lines, bounds);
         }
         if self.button.event(event, rect) == Intent::Pressed {
             self.menu.open_under(rect, None);

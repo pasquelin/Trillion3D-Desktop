@@ -10,7 +10,7 @@
 //!
 //! Drawing an icon allocates nothing; its cost is its pixels times its shapes.
 
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::{Canvas, Pixel, mix};
 
 /// Fixed (format): the side of the square the icons are drawn on, in units.
 const GRID: f32 = 24.0;
@@ -312,7 +312,8 @@ enum Shape {
     Block([f32; 4], f32),
     /// A filled disc: center and radius.
     Dot([f32; 2], f32),
-    /// A filled convex polygon, its points in order.
+    /// A filled convex polygon, its points in order, the first not repeated: it closes by itself
+    /// (an edge of no length would leave its inside half covered).
     Fill(&'static [[f32; 2]]),
     /// The outline of the union of solid parts.
     Union(&'static [Part]),
@@ -331,6 +332,17 @@ enum Part {
 
 use Part::{Bar, Disc, Slab};
 use Shape::{Arc, Block, Dot, Fill, Frame, Path, Ring, Union};
+
+/// A folder, drawn alone or under a mark.
+const FOLDER: Shape = Path(&[
+    [3.0, 5.0],
+    [9.0, 5.0],
+    [11.0, 7.5],
+    [21.0, 7.5],
+    [21.0, 19.0],
+    [3.0, 19.0],
+    [3.0, 5.0],
+]);
 
 /// The shapes of `icon`.
 fn shapes(icon: Icon) -> &'static [Shape] {
@@ -418,15 +430,7 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Frame([3.0, 7.0, 15.0, 17.0], 2.0),
             Path(&[[15.0, 10.5], [21.0, 7.5], [21.0, 16.5], [15.0, 13.5]]),
         ],
-        Icon::Folder => &[Path(&[
-            [3.0, 5.0],
-            [9.0, 5.0],
-            [11.0, 7.5],
-            [21.0, 7.5],
-            [21.0, 19.0],
-            [3.0, 19.0],
-            [3.0, 5.0],
-        ])],
+        Icon::Folder => &[FOLDER],
         Icon::File => &[
             Path(&[
                 [6.0, 3.0],
@@ -787,15 +791,7 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             ]),
         ],
         Icon::FolderPlus => &[
-            Path(&[
-                [3.0, 5.0],
-                [9.0, 5.0],
-                [11.0, 7.5],
-                [21.0, 7.5],
-                [21.0, 19.0],
-                [3.0, 19.0],
-                [3.0, 5.0],
-            ]),
+            FOLDER,
             Path(&[[12.0, 10.5], [12.0, 16.5]]),
             Path(&[[9.0, 13.5], [15.0, 13.5]]),
         ],
@@ -994,7 +990,8 @@ fn shapes(icon: Icon) -> &'static [Shape] {
 }
 
 /// Draws `icon` in `color` on `canvas`, in the square of `size` pixels whose top left is at `x`,
-/// `y`. What falls outside the canvas is not drawn. No allocation.
+/// `y`. Only the pixels inside the clip of the canvas are measured and drawn. The alpha of
+/// `color` is not read: the icon is laid as much as it covers, opaque. No allocation.
 pub(crate) fn draw(canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, color: Pixel) {
     if size <= 0 {
         return;
@@ -1004,10 +1001,12 @@ pub(crate) fn draw(canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, c
     let scale = size as f32 / GRID;
     let half_stroke = STROKE * scale / 2.0;
     let rows = (y.max(0)..(y + size).min(i64::from(canvas.height()))).map(|row| row - y);
-    let columns = x.max(0)..(x + size).min(i64::from(canvas.width()));
     for row in rows {
+        let Some((left, pixels)) = canvas.span_mut(y + row, x, size) else {
+            continue;
+        };
         let unit_y = (row as f32 + HALF) / scale;
-        for column in columns.clone().map(|column| column - x) {
+        for (column, pixel) in (left - x..).zip(pixels) {
             let point = [(column as f32 + HALF) / scale, unit_y];
             let coverage = shapes
                 .iter()
@@ -1015,7 +1014,7 @@ pub(crate) fn draw(canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, c
                 .fold(0.0, f32::max);
             if coverage > 0.0 {
                 let amount = (coverage * f32::from(u8::MAX)).round() as u8;
-                canvas.blend(x + column, y + row, color, amount);
+                *pixel = mix(*pixel, color, amount);
             }
         }
     }
@@ -1181,8 +1180,34 @@ mod tests {
             draw(&mut canvas, icon, -100, -100, 32, theme::TEXT);
             draw(&mut canvas, icon, 100, 100, 32, theme::TEXT);
             draw(&mut canvas, icon, 0, 0, 0, theme::TEXT);
+        }
+        assert!(
+            (0..8).all(|y| (0..8).all(|x| canvas.pixel(x, y) == Some(theme::PANEL))),
+            "nothing drawn"
+        );
+        for icon in Icon::ALL {
             draw(&mut canvas, icon, -4, -4, 16, theme::TEXT);
         }
+    }
+
+    #[test]
+    fn an_icon_draws_only_inside_the_clip() {
+        let mut canvas = canvas(32, 32, theme::PANEL);
+        let before = canvas.clip_to((8, 8, 8, 8));
+        // The cross runs through the clip and past it on every side.
+        draw(&mut canvas, Icon::Plus, 0, 0, 32, theme::TEXT);
+        canvas.restore(before);
+        for y in 0..32 {
+            for x in 0..32 {
+                let inside = (8..16).contains(&x) && (8..16).contains(&y);
+                let pixel = canvas.pixel(x, y);
+                assert!(inside || pixel == Some(theme::PANEL), "drew at {x}, {y}");
+            }
+        }
+        assert!(
+            (8..16).any(|y| (8..16).any(|x| canvas.pixel(x, y) != Some(theme::PANEL))),
+            "drew inside"
+        );
     }
 
     #[test]
