@@ -885,11 +885,34 @@ manifest only, for the name of an iOS target (`-apple-ios`, in a table
 `[target.<target>.…]`); a condition between escaped quotes in a key of a manifest is read
 too. A crate that names one and is not in the list fails it, and so does a crate of the list
 that names none: the list is exactly the crates of the engine with such code. A marked file
-whose module is declared behind an option the list does not turn on (`#[cfg(feature = "…")]`
-before its `mod`, or `#![cfg(feature = "…")]` at its head) fails it too, and so does an
-option of the list that is none of its crate's. A condition on an option written elsewhere in
-a file is not read. The crates of the tools are left out: they never run on a phone. Apple TV
-and Apple Vision Pro are not compiled by this selection for now.
+whose module is declared behind an option the list does not turn on fails it too, and so does
+an option of the list that is none of its crate's. The options of a module are read in the
+condition written before each `mod <name>` of it, or of a module that holds it (back to the
+item before), and in the inner attributes at the head of the file (`#![cfg(feature = "…")]`);
+an option inside a `not(…)`, at any depth, must be off and gates nothing. The crates of the
+tools are left out: they never run on a phone. Apple TV and Apple Vision Pro are not compiled
+by this selection for now.
+
+The test reads the code as text, not as the compiler does. What it does not see:
+
+- a condition on an option written elsewhere in a file, around an item rather than a module;
+- a module whose file is named by `#[path = "…"]`: the condition before its `mod` is not
+  linked to that file;
+- a test, an example or a benchmark that `required-features` keeps out of a build: the
+  selection skips it unless its options are on, and the test does not read that key;
+- a build script (`build.rs`) that tests the target by its environment
+  (`CARGO_CFG_TARGET_OS`, `TARGET`): it is no mark;
+- an option on by default (`default = ["x"]`) under which a module sits behind `not(feature =
+  "x")`: neither pass compiles that module, and the test does not read the default options;
+- an option that turns on another one: only the option written in the condition is asked for;
+- a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
+  there and lost;
+- two modules of the same name in one crate: each lends its condition to the other's file.
+
+What it refuses that the compiler would accept: a condition such as `any(test, feature =
+"x")` or `any(target_os = "ios", feature = "x")` before a marked module asks for `x`, though
+the pass with the default options compiles that module already. Add the option to the crate
+in the list to lift the refusal.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
