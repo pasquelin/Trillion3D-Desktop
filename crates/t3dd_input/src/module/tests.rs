@@ -57,6 +57,11 @@ fn values() -> ModuleHostValues {
         install_budget_fraction: 0.25,
         prepare_warn: NanoDuration(100_000_000),
         max_dedicated_threads: DEDICATED_THREADS,
+        // The defaults of `module.switch_requests_per_module`, `module.switch_outcomes_kept`
+        // and `module.blocked_reasons_kept`.
+        switch_requests_per_module: 4,
+        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(1023),
+        blocked_reasons_kept: 1024,
     }
 }
 
@@ -311,8 +316,8 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
     // `Window`.
-    assert_eq!(host.state_of("input"), Some(ModuleState::On));
-    assert_eq!(host.state_of("window"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("input"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("window"), Some(ModuleState::On));
     // The ring offered is open: `input.status` says so.
     assert!(
         ctx.world
@@ -324,7 +329,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     );
     host.serve(&mut ctx, unbounded());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    assert_eq!(host.state_of("input"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("input"), Some(ModuleState::Off));
     // Nothing stays: no state in the world, no thread of the module.
     assert!(ctx.world.resource::<InputState>().is_err());
     assert_eq!(scheduler.thread_list().len(), threads);
@@ -1156,7 +1161,7 @@ fn input_off_costs_nothing() -> Outcome {
     // Not chosen: the module is not in the game; neither its state nor its commands exist.
     let clock = MonotonicClock::start();
     let mut absent = ModuleHost::declare(&[&P_WINDOW_ALONE], DIRECTORY, values(), clock)?;
-    assert_eq!(absent.state_of("input"), None);
+    assert_eq!(absent.board().state_of("input"), None);
     let commands = commands_of(&absent)?;
     prepare(&mut absent, &scheduler, &commands, &[], false)?;
     assert!(commands.find("input.status").is_none());
@@ -1179,7 +1184,7 @@ fn input_off_costs_nothing() -> Outcome {
     // No allocation at its service points, no producer made, no thread, no ring nor state in
     // the world, no fact.
     assert_eq!(counted.count_total, 0);
-    assert_eq!(host.state_of("input"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("input"), Some(ModuleState::Off));
     assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<InputState>().is_err());
