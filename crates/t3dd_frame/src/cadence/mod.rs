@@ -27,6 +27,11 @@ use crate::ring::FrameSlot;
 use crate::settings::{FrameCadenceSettings, FrameInterpolationSettings};
 use crate::track::FrameError;
 
+/// Fixed (structure): the shortest length of a step, in nanoseconds, that the cadence and the
+/// interpolation divide by: a step without length, which no rate gives, still divides. Not a
+/// behaviour, so not a setting.
+pub(crate) const LEAST_STEP_NS: u64 = 1;
+
 /// The blend under way from the instants of a former case to those of the new one: what the
 /// former rule placed ahead of the new one when the case changed, taken back evenly over the
 /// span.
@@ -252,7 +257,11 @@ const fn interpolating(mode: InterpolationMode) -> InterpolationMode {
 /// `newest`.
 #[inline]
 fn fraction_in(newest: SimClock, tau: SimInstant) -> f32 {
-    let span = newest.end.0.saturating_sub(newest.start.0).max(1);
+    let span = newest
+        .end
+        .0
+        .saturating_sub(newest.start.0)
+        .max(LEAST_STEP_NS);
     if tau >= newest.end {
         return 1.0;
     }

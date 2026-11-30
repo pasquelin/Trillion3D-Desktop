@@ -20,6 +20,7 @@ use t3dd_settings::SettingSetValue;
 
 use super::errors;
 use super::mode::{DisplayInstant, InterpolationMode};
+use crate::cadence::LEAST_STEP_NS;
 use crate::clock::{SimClock, SimInstant};
 use crate::publish::{TransformRecord, flags};
 use crate::ring::FrameSlot;
@@ -504,7 +505,7 @@ const PAIR: usize = 2;
 /// steps past it; none at or past its end when nothing goes past it: the last state itself.
 #[inline]
 fn fraction_of(step: SimClock, tau: SimInstant, ahead: u32) -> Option<f64> {
-    let span = step.end.0.saturating_sub(step.start.0).max(1);
+    let span = step.end.0.saturating_sub(step.start.0).max(LEAST_STEP_NS);
     let since = tau.0.saturating_sub(step.start.0);
     if ahead == 0 && since >= span {
         return None;
