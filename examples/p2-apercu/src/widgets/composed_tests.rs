@@ -206,6 +206,72 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
 }
 
 #[test]
+fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_it_go() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    // The eye of the second row (shown: it is not a fifth).
+    let eye = |row: i64| {
+        let end = rect.w - look.scroll_room - look.tab_padding - look.control_inline / 2;
+        (end as f32, on_row(&look, rect, row).1)
+    };
+    let mut play = |event| tree.event(event, &look, rect, &forest);
+    play(Event::Down(eye(1), NONE));
+    play(Event::Move(eye(2), NONE));
+    play(Event::Move(eye(1), NONE));
+    assert_eq!(
+        play(Event::Up(eye(1), NONE)),
+        TreeIntent::Row(1, RowIntent::Show(false)),
+        "out and back over the eye pressed, released on it: it toggles"
+    );
+    play(Event::Down(eye(1), NONE));
+    play(Event::Move(eye(2), NONE));
+    assert_eq!(
+        play(Event::Up(eye(2), NONE)),
+        TreeIntent::None,
+        "pressed on one eye, released on another: neither toggles"
+    );
+    // The chevron of the first row (a branch open), pressed, out to the next row and back.
+    let chevron = (
+        (rect.x + look.tab_padding + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 0).1,
+    );
+    play(Event::Down(chevron, NONE));
+    play(Event::Move(on_row(&look, rect, 1), NONE));
+    play(Event::Move(chevron, NONE));
+    assert_eq!(
+        play(Event::Up(chevron, NONE)),
+        TreeIntent::Row(0, RowIntent::Fold(false))
+    );
+    play(Event::Down(eye(1), NONE));
+    play(Event::FocusLost);
+    assert_eq!(
+        play(Event::Up(eye(1), NONE)),
+        TreeIntent::None,
+        "a release with no press since the focus was lost plays on nothing"
+    );
+}
+
+#[test]
+fn the_empty_room_of_the_chevron_of_a_leaf_chooses_its_row() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    // The third row is a leaf two deep.
+    let start = rect.x + look.tab_padding + 2 * look.indent;
+    let chevron_room = (
+        (start + look.glyph_small / 2) as f32,
+        on_row(&look, rect, 2).1,
+    );
+    assert!(matches!(
+        tree.event(Event::Down(chevron_room, NONE), &look, rect, &forest),
+        TreeIntent::Row(2, RowIntent::Choose { .. })
+    ));
+}
+
+#[test]
 fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);

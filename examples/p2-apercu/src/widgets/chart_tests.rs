@@ -750,6 +750,11 @@ fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into
         ),
         TableIntent::Choose(0)
     );
+    // A first column given a rank by mistake is kept all the same.
+    let mut ranked = COLUMNS;
+    ranked[0].drops = 3;
+    let spans = ColumnHead::spans(&ranked, Rect::new(0, 0, 60, 200));
+    assert!(spans[0].is_some(), "the column of the names stays");
 }
 
 #[test]

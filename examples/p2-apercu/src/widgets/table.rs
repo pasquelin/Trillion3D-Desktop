@@ -99,7 +99,8 @@ impl ColumnHead {
             if others(&shown) + first_least <= width {
                 break;
             }
-            for (index, column) in columns.iter().enumerate() {
+            // The first column, that of the names, is never let go, whatever its rank.
+            for (index, column) in columns.iter().enumerate().skip(1) {
                 if column.drops == rank {
                     shown[index] = false;
                 }
