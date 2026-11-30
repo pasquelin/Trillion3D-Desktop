@@ -150,12 +150,12 @@ impl InputState {
                 .copied()
                 .find(|kind| kind_name(*kind) == asked.kind)
                 .ok_or_else(|| refused(InputError::UnknownCode, at))?;
-            let device = match &asked.device {
-                Some(id) => Some(
-                    InputDeviceId::parse(id).map_err(|_| refused(InputError::UnknownDevice, at))?,
-                ),
-                None => None,
-            };
+            let device = asked
+                .device
+                .as_deref()
+                .map(InputDeviceId::parse)
+                .transpose()
+                .map_err(|_| refused(InputError::UnknownDevice, at))?;
             let event = InjectedEvent {
                 kind,
                 code: asked.code,
@@ -214,8 +214,11 @@ impl InputState {
         args: &SimulateArgs,
         result: &mut SimulateResult,
     ) -> Result<bool, CommandError> {
-        for checked in self.check(args)? {
-            match self.port.write(&checked, || {}) {
+        let checked = self.check(args)?;
+        // One reservation for the numbers of the call, never one per event.
+        result.injections.reserve(checked.len());
+        for event in &checked {
+            match self.port.write(event, || {}) {
                 Ok(number) => {
                     result.injections.push(number.0);
                     result.accepted += 1;

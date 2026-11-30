@@ -17,12 +17,7 @@ use crate::producer::ProducerKind;
 use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::Background;
-
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// Fixed (structure): the looks a writer of the tests gives the other before it fails. Only
-/// a writer that never comes reaches it: a slow machine does not change the result.
-const LOOKS: usize = 100_000_000;
+use crate::test_support::{LOOKS, Outcome};
 
 /// Rings of `records` records over a board of four slots, two places of fingers, and a door
 /// of `injected` injected devices.
@@ -66,6 +61,12 @@ fn key(code: u16, down: bool, at: u64) -> InjectedEvent<'static> {
         [f64::from(u8::from(down)), 0.0],
         Nanos(at),
     )
+}
+
+/// Pushes `event`, which the door must take: a refusal is said by its message.
+fn push_ok(port: &InjectionPort, event: &InjectedEvent<'_>) -> Outcome {
+    port.push(event).map_err(|error| format!("{error:?}"))?;
+    Ok(())
 }
 
 /// The records a boundary at `now` hands over.
@@ -129,8 +130,7 @@ fn injection_refuses_without_writing() -> Outcome {
     assert!(shared.injection.is_empty());
     // The queue full: refused, and the slot is not written.
     for code in 0..2 {
-        port.push(&key(code, true, 1))
-            .map_err(|error| format!("{error:?}"))?;
+        push_ok(&port, &key(code, true, 1))?;
     }
     assert_eq!(port.push(&key(2, true, 1)), Err(PushRefusal::QueueFull));
     assert!(shared.board.is_held(slot, 1));
@@ -195,9 +195,8 @@ fn unknown_device_refused_by_name() -> Outcome {
         device: Some(second),
         ..key(3, true, 2)
     };
-    port.push(&event).map_err(|error| format!("{error:?}"))?;
-    port.push(&key(4, true, 2))
-        .map_err(|error| format!("{error:?}"))?;
+    push_ok(&port, &event)?;
+    push_ok(&port, &key(4, true, 2))?;
     assert!(shared.board.is_held(second.slot(), 3));
     assert!(!shared.board.is_held(second.slot(), 4));
     assert!(shared.board.is_held(first.slot(), 4));
@@ -223,8 +222,8 @@ fn injected_touch_and_text_take_the_real_path() -> Outcome {
         text: Some("hé"),
         ..InjectedEvent::bare(InputKind::Text, 0, [0.0, 0.0], Nanos(3))
     };
-    port.push(&touch).map_err(|error| format!("{error:?}"))?;
-    port.push(&text).map_err(|error| format!("{error:?}"))?;
+    push_ok(&port, &touch)?;
+    push_ok(&port, &text)?;
     let seen = drained(&mut rings, 4);
     let [touched, typed] = seen.as_slice() else {
         return Err(format!("two records: {seen:?}").into());
@@ -341,12 +340,9 @@ fn injected_time_never_goes_back() -> Outcome {
     let (mut rings, port) = injection(8, 1)?;
     // Two writers: the later in the queue dated earlier. The boundary raises it as it takes
     // it, before it compares the heads, so that a gesture never lasts less than nothing.
-    port.push(&key(1, true, 10))
-        .map_err(|error| format!("{error:?}"))?;
-    port.push(&key(1, false, 5))
-        .map_err(|error| format!("{error:?}"))?;
-    port.push(&key(2, true, 12))
-        .map_err(|error| format!("{error:?}"))?;
+    push_ok(&port, &key(1, true, 10))?;
+    push_ok(&port, &key(1, false, 5))?;
+    push_ok(&port, &key(2, true, 12))?;
     let seen: Vec<(u16, u64)> = drained(&mut rings, 20)
         .iter()
         .map(|record| (record.code, record.at_ns))
@@ -359,8 +355,7 @@ fn injected_time_never_goes_back() -> Outcome {
 fn finished_injection_is_never_undone() -> Outcome {
     let (mut rings, port) = injection(8, 1)?;
     let slot = port.devices().first().ok_or("a device")?.slot();
-    port.push(&key(1, true, 1))
-        .map_err(|error| format!("{error:?}"))?;
+    push_ok(&port, &key(1, true, 1))?;
     // An injection that finishes between the take of the queue and the read of the counts:
     // the boundary hands the first record over, and the second is written meanwhile.
     let mut pushed = None;
@@ -384,8 +379,7 @@ fn finished_injection_is_never_undone() -> Outcome {
     // An injection dated after the instant of the boundary (a replay by `at_ns`): its slot is
     // written at once; the boundary takes its record from the queue but does not hand it
     // over, so it is not counted, and the correction waits for it.
-    port.push(&key(7, true, 100))
-        .map_err(|error| format!("{error:?}"))?;
+    push_ok(&port, &key(7, true, 100))?;
     assert!(drained(&mut rings, 4).is_empty());
     assert!(
         rings.shared().board.is_held(slot, 7),

@@ -262,8 +262,8 @@ impl InjectionPort {
         self.shared.injection.push(record).map_err(|_| QueueFull)?;
         counts.accepted.fetch_add(1, Ordering::Release);
         queued();
-        let CheckedInjection { event, slot, .. } = checked;
-        let slot = *slot;
+        let event = &checked.event;
+        let slot = checked.slot;
         let board = &self.shared.board;
         match event.kind {
             InputKind::Key | InputKind::Button => {

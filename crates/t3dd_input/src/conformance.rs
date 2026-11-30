@@ -273,9 +273,7 @@ fn trial(
         return Err(failed("a loss of focus stops the presses", setup.producer));
     }
     play(harness, &mut played, HarnessStep::Press(codes[2]));
-    for _ in held {
-        written += 1;
-    }
+    written += count(held.len());
     // What was written is read before it is counted: a press written is named.
     taken(harness, setup, played)?;
     drain_into(rings, &mut seen, report);
@@ -366,7 +364,6 @@ fn trial(
     // Release all keys but two, a ring's worth at a time; then detach: a release for each
     // key still held, then the detach record; the boundary frees the slot.
     let (to_release, kept) = codes[..presses].split_at(presses - KEPT_AT_DETACH);
-
     for chunk in to_release.chunks(capacity) {
         for code in chunk {
             play(harness, &mut played, HarnessStep::Release(*code));
@@ -487,7 +484,7 @@ mod tests {
     use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
-    use crate::test_support::threads_only_scheduler;
+    use crate::test_support::{Outcome, threads_only_scheduler};
 
     /// A fault a producer of trial is made with.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -591,7 +588,7 @@ mod tests {
         }
     }
 
-    fn setup() -> Result<ConformanceSetup, Box<dyn std::error::Error>> {
+    fn setup() -> Outcome<ConformanceSetup> {
         Ok(ConformanceSetup {
             producer: ProducerKind::Pads,
             ring_records: NonZeroUsize::new(8).ok_or("records")?,
@@ -605,7 +602,7 @@ mod tests {
         })
     }
 
-    fn harness(fault: Fault) -> Result<StepHarness, Box<dyn std::error::Error>> {
+    fn harness(fault: Fault) -> Outcome<StepHarness> {
         Ok(StepHarness {
             steps: Arc::new(BoundedQueue::new(NonZeroUsize::new(64).ok_or("steps")?)),
             taken: Arc::new(AtomicU64::new(0)),
@@ -614,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn input_conformance() -> Result<(), Box<dyn std::error::Error>> {
+    fn input_conformance() -> Outcome {
         let scheduler = threads_only_scheduler()?;
         let report = check_producer(&mut harness(Fault::None)?, setup()?, &scheduler)
             .map_err(|failure| format!("{failure:?}"))?;
@@ -649,8 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn platform_producer_plugs_in_without_engine_change() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn platform_producer_plugs_in_without_engine_change() -> Outcome {
         let scheduler = threads_only_scheduler()?;
         // The first producer of the kit of a console plays the same suite, through the same
         // ring and the same boundary: its devices carry its number.
@@ -673,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn producer_releases_when_focus_falls() -> Result<(), Box<dyn std::error::Error>> {
+    fn producer_releases_when_focus_falls() -> Outcome {
         let scheduler = threads_only_scheduler()?;
         // The producer that keeps the rule passes `input_conformance`; one that keeps its
         // keys held and its axes away when the focus falls is caught, by name.
@@ -688,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn background_presses_dropped_releases_kept() -> Result<(), Box<dyn std::error::Error>> {
+    fn background_presses_dropped_releases_kept() -> Outcome {
         let scheduler = threads_only_scheduler()?;
         // The producer that keeps the rule passes `input_conformance`; one that writes a
         // press while the process has not the focus is caught, by name.
