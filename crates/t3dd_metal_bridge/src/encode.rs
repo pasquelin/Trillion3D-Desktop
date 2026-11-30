@@ -551,11 +551,14 @@ impl Parts {
                 buffer,
                 wait_buffer,
                 ..
-            } => [buffer, wait_buffer]
-                .into_iter()
-                .flatten()
-                .inspect(|kept| keep_forever(kept))
-                .count(),
+            } => {
+                let mut kept = 0;
+                for held in [buffer, wait_buffer].into_iter().flatten() {
+                    keep_forever(held);
+                    kept += 1;
+                }
+                kept
+            }
         }
     }
 }
@@ -1985,8 +1988,8 @@ impl BridgeDevice {
     /// pool's, which its parts hold even past their pool), a pool has one batch open at a time, and
     /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: a
     /// command buffer of them, committed first and kept by the first batch); each batch ended;
-    /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs (the
-    /// batches before it; the wait for its drawable, its own call, the signal of the drawable and
+    /// Metal 4: the batches committed by one call per run, a batch that presents cutting the runs
+    /// (the batches before it; the wait for its drawable, its own call, the signal of the drawable and
     /// its presentation; the batches after it), each call with the options of the parts of its
     /// run's first batch, whose mark is armed and whose block is set just before it, each batch of
     /// the run noting that mark (§3.10), then the queue signals the value the boundary gives;

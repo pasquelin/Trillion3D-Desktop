@@ -169,8 +169,8 @@ impl InFlightCount {
         if objects == 0 {
             return;
         }
-        // `Acquire`: pairs with the `Release` of `close`.
-        if self.closing.load(Ordering::Acquire) {
+        // `Relaxed`: the flag publishes nothing; it only says which count the objects go to.
+        if self.closing.load(Ordering::Relaxed) {
             crate::device::count_kept(objects);
         } else {
             // Read by `gpu.status` alone: `Relaxed`.
@@ -181,7 +181,7 @@ impl InFlightCount {
     /// The destruction of the device begins: from now, what parts keep is counted among the
     /// objects kept at close. One store.
     pub(crate) fn close(&self) {
-        self.closing.store(true, Ordering::Release);
+        self.closing.store(true, Ordering::Relaxed);
     }
 
     /// The sets of parts let go in flight, in play.
