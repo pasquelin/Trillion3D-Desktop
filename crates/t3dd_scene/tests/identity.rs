@@ -1,7 +1,8 @@
 //! The tests of the document, the identities and the index (docs/design/scene.md §3.6, §3.8,
 //! §3.10, §3.20, §3.22.2, §12; lot scene-L2): a document read then written gives its bytes
-//! back; what the code does not know is kept, written back, and read again when its module
-//! returns; identities drawn, derived, duplicated, dangling, copied; paths, names and order
+//! back; every field is written, so a default the code changes moves no document; what the
+//! code does not know is kept, written back, and read again when its module returns;
+//! identities drawn, derived, duplicated, dangling, copied; paths, names and order
 //! keys; assets by identity, never by path; keys of source; screens without literal text,
 //! their elements named by a stable path; the index of the documents of a project; nothing
 //! removed is lost.
@@ -371,6 +372,109 @@ fn golden_files_open_into_a_document_and_stay_put() -> Outcome {
         assert_eq!(written(&again)?, first, "{}", path.display());
         assert!(!document.is_empty(), "{}", path.display());
     }
+    Ok(())
+}
+
+// ---- values graved, not inherited ----
+
+/// A glow, as the code first declares it: each default the derived one.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.glow")]
+struct Glow {
+    level: f32,
+    pulses: u32,
+    tint: String,
+}
+
+impl Component for Glow {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Glow>().with_role(Role::Authored);
+}
+
+/// The same glow, of the same name and version, once the code changed every default.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "test.glow")]
+struct GlowOfNewDefaults {
+    level: f32,
+    pulses: u32,
+    tint: String,
+}
+
+impl Default for GlowOfNewDefaults {
+    fn default() -> Self {
+        Self {
+            level: 0.5,
+            pulses: 3,
+            tint: "amber".to_owned(),
+        }
+    }
+}
+
+impl Component for GlowOfNewDefaults {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<GlowOfNewDefaults>().with_role(Role::Authored);
+}
+
+static GLOW_TYPES: ComponentSet = ComponentSet {
+    module: "test",
+    components: &[Glow::DECL],
+};
+
+static GLOW_OF_NEW_DEFAULTS_TYPES: ComponentSet = ComponentSet {
+    module: "test",
+    components: &[GlowOfNewDefaults::DECL],
+};
+
+/// The types of a build that declares `set` alone.
+fn types_of(set: &'static ComponentSet) -> Result<FrozenTypes, t3dd_ecs::EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(set);
+    registry.freeze()
+}
+
+#[test]
+fn default_change_does_not_change_documents() -> Outcome {
+    let before = types_of(&GLOW_TYPES)?;
+    let (mut document, mut ids) = drawn(31)?;
+    // A glow added without a value takes the defaults of the code of the day; an author's
+    // choice equals them on two fields of three.
+    let (added_id, chosen_id) = (ids.next(), ids.next());
+    let added = put(&mut document, added_id, None, Some("Added"), "a0")?;
+    document.set_component(added, &before, &Glow::default(), &mut Replaced::default())?;
+    let chosen = put(&mut document, chosen_id, None, Some("Chosen"), "a1")?;
+    let choice = Glow {
+        level: 2.0,
+        ..Glow::default()
+    };
+    document.set_component(chosen, &before, &choice, &mut Replaced::default())?;
+    let text = written(&document)?;
+    // Every field is written, even equal to the default.
+    for line in ["\nlevel = 0.0\n", "\nlevel = 2.0\n"] {
+        assert_eq!(text.matches(line).count(), 1, "{line:?} in\n{text}");
+    }
+    for line in ["\npulses = 0\n", "\ntint = \"\"\n"] {
+        assert_eq!(text.matches(line).count(), 2, "{line:?} in\n{text}");
+    }
+    // The code changes every default. The document reads what it wrote, not the new defaults,
+    // with nothing filled; written again, it does not move by a byte.
+    let after = types_of(&GLOW_OF_NEW_DEFAULTS_TYPES)?;
+    let (reopened, report) = open_with(&text, &after)?;
+    assert!(report.filled.is_empty(), "{:?}", report.filled);
+    let key = after
+        .key_of::<GlowOfNewDefaults>()
+        .ok_or("the key of a glow")?;
+    let glow_of = |id: StableId| -> Option<GlowOfNewDefaults> {
+        let slot = reopened.find(id)?;
+        value_as::<GlowOfNewDefaults>(reopened.component(slot, key)?).cloned()
+    };
+    let as_written = |level: f32| GlowOfNewDefaults {
+        level,
+        pulses: 0,
+        tint: String::new(),
+    };
+    assert_eq!(glow_of(added_id), Some(as_written(0.0)));
+    assert_eq!(glow_of(chosen_id), Some(as_written(2.0)));
+    assert_eq!(written(&reopened)?, text);
     Ok(())
 }
 
