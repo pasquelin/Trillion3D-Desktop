@@ -14,7 +14,7 @@ mod set {
     use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
 
     use super::super::board::{
-        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord,
+        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
@@ -115,11 +115,6 @@ mod set {
             ClockSourceKind::XrRuntime => "xr_runtime",
             ClockSourceKind::Audio => "audio",
         }
-    }
-
-    /// The count of the kind `kind` in `counts`.
-    fn of_kind(counts: &[u64; LotKind::ALL.len()], kind: LotKind) -> u64 {
-        counts.get(kind.rank()).copied().unwrap_or_default()
     }
 
     /// One track, as `frame.status` and `frame.track.describe` give it.
@@ -390,12 +385,12 @@ mod set {
                 wakes_woken: cycle.wakes_woken,
                 sleeps_skipped: cycle.sleeps_skipped,
                 in_flight: cycle.in_flight,
-                step_lots_refused: of_kind(&record.run_refused, LotKind::Step),
-                service_lots_refused: of_kind(&record.run_refused, LotKind::Service),
-                image_lots_refused: of_kind(&record.run_refused, LotKind::Image),
-                step_lots_failed: of_kind(&record.stage_failed, LotKind::Step),
-                service_lots_failed: of_kind(&record.stage_failed, LotKind::Service),
-                image_lots_failed: of_kind(&record.stage_failed, LotKind::Image),
+                step_lots_refused: count_of(&record.run_refused, LotKind::Step),
+                service_lots_refused: count_of(&record.run_refused, LotKind::Service),
+                image_lots_refused: count_of(&record.run_refused, LotKind::Image),
+                step_lots_failed: count_of(&record.stage_failed, LotKind::Step),
+                service_lots_failed: count_of(&record.stage_failed, LotKind::Service),
+                image_lots_failed: count_of(&record.stage_failed, LotKind::Image),
                 settings_held_back: record.settings_held_back,
                 settings_only_lots: record.settings_only_lots,
                 woken_by_settings: record.woken_by_settings,

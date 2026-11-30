@@ -269,14 +269,6 @@ impl Scene {
         }
     }
 
-    /// The track `track` of the table, to change by hand, as a host or a command does.
-    fn track_mut(&mut self, track: TrackId) -> &mut SimTrack {
-        match self.rig.conductor.tracks_mut().get_mut(track) {
-            Some(sim) => sim,
-            None => panic!("the track {}", track.to_raw()),
-        }
-    }
-
     /// Plays `steps` steps from the conductor's start; the instant after them.
     fn play(&mut self, steps: u64) -> Nanos {
         let start = self.rig.conductor.time();
@@ -325,10 +317,7 @@ fn status_says_role_group_and_state() {
         let after = scene.play(STEPS);
         // The second track of the group paused by hand, as a command will.
         let [first, second] = scene.grouped;
-        let paused_at = match scene.rig.conductor.tracks_mut().get_mut(second) {
-            Some(track) => track.pause(after),
-            None => panic!("the second track"),
-        };
+        let paused_at = scene.rig.sim_mut(second).pause(after);
         scene.rig.settle(after);
         let registry = registry(Some(scene.reader.clone()));
         let status: FrameStatus = result(&registry, "frame.status", "{}");
@@ -690,7 +679,7 @@ fn status_board_sees_every_change() {
         ));
         says_what_the_conductor_holds(&scene, &registry, &stages, "asleep");
         // Asleep until two steps ahead, set by hand: the conductor wakes it when they come.
-        let track = scene.track_mut(first);
+        let track = scene.rig.sim_mut(first);
         let since = track.clock.next_tick();
         track.state = TrackState::Asleep {
             since,
@@ -706,7 +695,7 @@ fn status_board_sees_every_change() {
         );
         says_what_the_conductor_holds(&scene, &registry, &stages, "woken");
         // Paused by hand, as a command will.
-        scene.track_mut(second).pause(now);
+        scene.rig.sim_mut(second).pause(now);
         scene.rig.settle(now);
         says_what_the_conductor_holds(&scene, &registry, &stages, "paused");
         // A stage added, held: it is said before its first image.

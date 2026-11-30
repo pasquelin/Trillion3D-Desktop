@@ -84,6 +84,16 @@ impl WordsIn<'_> {
     fn small(&mut self) -> u32 {
         u32::try_from(self.take()).unwrap_or(u32::MAX)
     }
+
+    /// The number of a track or a stage.
+    fn number(&mut self) -> u16 {
+        u16::try_from(self.take()).unwrap_or(u16::MAX)
+    }
+
+    /// The number of a track or a stage, unless it is absent.
+    fn opt_number(&mut self) -> Option<u16> {
+        read_opt(self.take()).and_then(|word| u16::try_from(word).ok())
+    }
 }
 
 /// What a track is to the others, as the board keeps it.
@@ -194,7 +204,7 @@ const CLOCK_MODES: [ClockMode; 4] = [
 const STEP_MODES: [StepMode; 2] = [StepMode::Fixed, StepMode::Variable];
 
 /// Fixed (structure): every way the conductor waits, in the order of their words.
-pub(crate) const WAIT_METHODS: [WaitMethod; 4] = [
+const WAIT_METHODS: [WaitMethod; 4] = [
     WaitMethod::Park,
     WaitMethod::ParkThenSpin,
     WaitMethod::HelperSleep,
@@ -202,7 +212,7 @@ pub(crate) const WAIT_METHODS: [WaitMethod; 4] = [
 ];
 
 /// Fixed (structure): every kind of external source, in the order of their words.
-pub(crate) const SOURCE_KINDS: [ClockSourceKind; 6] = [
+const SOURCE_KINDS: [ClockSourceKind; 6] = [
     ClockSourceKind::Test,
     ClockSourceKind::Genlock,
     ClockSourceKind::Timecode,
@@ -404,14 +414,13 @@ impl FixedRecord for TrackRecord {
 
     fn from_words(words: &[u64]) -> Self {
         let mut words = WordsIn { words, at: 0 };
-        let narrow = |word: Option<u64>| word.and_then(|word| u16::try_from(word).ok());
         Self {
             live: words.flag(),
-            track: u16::try_from(words.take()).unwrap_or(u16::MAX),
+            track: words.number(),
             name: words.small(),
             role: variant(RoleWord::ALL, words.take(), RoleWord::Authority),
-            authority: narrow(read_opt(words.take())),
-            group: narrow(read_opt(words.take())),
+            authority: words.opt_number(),
+            group: words.opt_number(),
             state: variant(StateWord::ALL, words.take(), StateWord::Awake),
             state_tick: read_opt(words.take()),
             wakes_at: read_opt(words.take()),
@@ -488,7 +497,7 @@ impl FixedRecord for OutputRecord {
     fn from_words(words: &[u64]) -> Self {
         let mut words = WordsIn { words, at: 0 };
         Self {
-            output: u16::try_from(words.take()).unwrap_or(u16::MAX),
+            output: words.number(),
             master: words.flag(),
             images: words.take(),
             images_refused: words.take(),
@@ -624,7 +633,6 @@ impl FixedRecord for ConductorRecord {
 
     fn from_words(words: &[u64]) -> Self {
         let mut words = WordsIn { words, at: 0 };
-        let narrow = |word: Option<u64>| word.and_then(|word| u16::try_from(word).ok());
         let mut run_refused = [0; LotKind::ALL.len()];
         for count in &mut run_refused {
             *count = words.take();
@@ -642,8 +650,8 @@ impl FixedRecord for ConductorRecord {
             slot_blocked: words.take(),
             pending_blocked: words.take(),
             service_graphs_refused: words.take(),
-            main_track: narrow(read_opt(words.take())),
-            phase_master: narrow(read_opt(words.take())),
+            main_track: words.opt_number(),
+            phase_master: words.opt_number(),
             master_fell_back: words.flag(),
             wait_method: variant(WAIT_METHODS, words.take(), WaitMethod::Park),
             frame_period_ns: read_opt(words.take()),
@@ -1079,6 +1087,11 @@ fn write_at<R: FixedRecord + PartialEq>(
     }
 }
 
+/// The count of the kind `kind` in `counts`, kept in the order of `LotKind::rank`.
+pub(super) fn count_of(counts: &[u64], kind: LotKind) -> u64 {
+    counts.get(kind.rank()).copied().unwrap_or_default()
+}
+
 /// The record of the track `id`, `track` in the table of `conductor`.
 fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> TrackRecord {
     let clock = &track.clock;
@@ -1108,9 +1121,6 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
     let dropped = clock.dropped();
     let (slots_asked, slots) = conductor.pipeline_slots(id).unwrap_or_default();
     let (lots, refused) = conductor.track_lots(id).unwrap_or_default();
-    let count = |counts: [u64; LotKind::TRACK_KINDS], kind: LotKind| {
-        counts.get(kind.rank()).copied().unwrap_or_default()
-    };
     let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     TrackRecord {
         live: true,
@@ -1142,10 +1152,10 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         slots_asked: narrow(slots_asked),
         slots: narrow(slots),
         in_flight: conductor.in_flight_of(id),
-        step_lots: count(lots, LotKind::Step),
-        service_lots: count(lots, LotKind::Service),
-        step_lots_refused: count(refused, LotKind::Step),
-        service_lots_refused: count(refused, LotKind::Service),
+        step_lots: count_of(&lots, LotKind::Step),
+        service_lots: count_of(&lots, LotKind::Service),
+        step_lots_refused: count_of(&refused, LotKind::Step),
+        service_lots_refused: count_of(&refused, LotKind::Service),
         dated: narrow(track.queue.len()),
         due,
         due_at,
