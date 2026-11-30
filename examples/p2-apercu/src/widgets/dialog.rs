@@ -2,7 +2,7 @@
 //! title, its message wrapped, a field for a prompt, its buttons at the bottom right (the default
 //! one filled, in danger for an action that destroys). Enter plays the default, Escape cancels.
 
-use super::empty::lines_of;
+use super::empty::{Align, draw_lines, lines_height};
 use super::{
     Button, ButtonKind, ButtonState, Event, FieldKind, FloatingWindow, Intent, Key, Look, Rect,
     TextField, WindowIntent, paint,
@@ -72,19 +72,14 @@ impl Dialog {
     ) -> Self {
         let width = look.dialog_width.min(bounds.w);
         let inner = width - 2 * look.dialog_padding;
-        let lines = lines_of(text, Style::Body, words.message, inner).count();
-        let lines = i64::try_from(lines).unwrap_or(0);
+        let message = lines_height(text, Style::Body, words.message, inner);
         let field = if kind == DialogKind::Prompt {
             look.control + look.gap
         } else {
             0
         };
-        let height = look.title_bar
-            + lines * text.line_height(Style::Body)
-            + look.gap
-            + field
-            + look.control
-            + 2 * look.dialog_padding;
+        let height =
+            look.title_bar + message + look.gap + field + look.control + 2 * look.dialog_padding;
         let rect = Rect::new(
             bounds.x + (bounds.w - width) / 2,
             bounds.y + (bounds.h - height) / 3,
@@ -187,17 +182,15 @@ impl Dialog {
         self.window.draw(canvas, text, look, words.title);
         let rect = self.window.rect();
         let inner = rect.w - 2 * look.dialog_padding;
-        let mut y = rect.y + look.title_bar;
-        for (start, end) in lines_of(text, Style::Body, words.message, inner) {
-            text.draw(
-                canvas,
-                (rect.x + look.dialog_padding, y),
-                Style::Body,
-                look.text,
-                &words.message[start..end],
-            );
-            y += text.line_height(Style::Body);
-        }
+        let y = rect.y + look.title_bar;
+        let at = ((rect.x + look.dialog_padding, y), inner);
+        draw_lines(
+            canvas,
+            text,
+            at,
+            (Style::Body, look.text, Align::Start),
+            words.message,
+        );
         if self.kind == DialogKind::Prompt {
             self.field
                 .draw(canvas, text, look, Self::field_rect(look, rect), "");

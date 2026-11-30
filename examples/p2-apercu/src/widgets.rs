@@ -66,6 +66,7 @@
 //! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
+//! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //!
 //! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
 //! of text, which the number, the value of a color and a renamed name use bare); the pointer over
@@ -145,7 +146,8 @@ pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
 pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
 pub(crate) use property::{
-    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_readout,
+    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend, draw_readout,
+    legend_height,
 };
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::ScrollBar;
@@ -522,6 +524,8 @@ pub(crate) struct Look {
     pub(crate) danger_hover: Pixel,
     /// The veil over the editor under a dialog.
     pub(crate) veil: Pixel,
+    /// The widest the legend of a page runs before it wraps.
+    pub(crate) legend_width: i64,
     /// The width of a dialog, and the space inside it.
     pub(crate) dialog_width: i64,
     /// The space inside a dialog.
@@ -651,6 +655,7 @@ impl Look {
             toast: (px(360.0), 6000),
             danger_hover: DANGER_HOVER,
             veil: VEIL,
+            legend_width: px(512.0),
             dialog_width: px(420.0),
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),

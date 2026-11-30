@@ -6,6 +6,7 @@
 //! line, a line of help (muted) or of alert (in the color of danger); at the end of a line, a
 //! readout of 56 points with digits of one width. A block of fields groups lines on the surface.
 
+use super::empty::{Align, draw_lines, lines_height};
 use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -136,6 +137,30 @@ pub(crate) fn draw_help(
         width,
         Cut::End,
     );
+}
+
+/// Draws the legend of a page of a window from `x`, `y` within `width` (and no wider than the
+/// look allows): muted, wrapped on as many lines as it needs; gives the top under it.
+pub(crate) fn draw_legend(
+    canvas: &mut Canvas,
+    text: &Text,
+    look: &Look,
+    ((x, y), width): ((i64, i64), i64),
+    words: &str,
+) -> i64 {
+    let width = width.min(look.legend_width);
+    draw_lines(
+        canvas,
+        text,
+        ((x, y), width),
+        (Style::Row, look.muted, Align::Start),
+        words,
+    )
+}
+
+/// The height of the legend `words` within `width`, as [`draw_legend`] draws it.
+pub(crate) fn legend_height(text: &Text, look: &Look, width: i64, words: &str) -> i64 {
+    lines_height(text, Style::Row, words, width.min(look.legend_width))
 }
 
 /// Draws a line of alert under a line of property, from `x`, `y` within `width`: in the color of

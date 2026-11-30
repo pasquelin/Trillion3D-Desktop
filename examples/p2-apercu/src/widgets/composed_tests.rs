@@ -1527,6 +1527,36 @@ fn a_list_of_pages_folds_by_its_chevron_and_its_keys_scrolls_and_keeps_the_page_
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+#[test]
+fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let words = "Ces réglages valent pour tout le projet : chaque scène les lit à son ouverture, \
+                 et une scène peut en reprendre certains pour elle seule.";
+    let line = text.line_height(crate::text::Style::Row);
+    let mut canvas = canvas(800, 200);
+    let bottom = draw_legend(&mut canvas, &text, &look, ((10, 20), 300), words);
+    let height = legend_height(&text, &look, 300, words);
+    assert_eq!(bottom, 20 + height);
+    assert!(height >= 3 * line, "{height} for lines of {line}");
+    // Wide room: no wider than the look allows.
+    assert_eq!(
+        legend_height(&text, &look, 5_000, words),
+        legend_height(&text, &look, look.legend_width, words)
+    );
+    let mut wide = super::test_kit::canvas(2_000, 200);
+    assert_eq!(
+        draw_legend(&mut wide, &text, &look, ((0, 0), 5_000), words),
+        legend_height(&text, &look, look.legend_width, words),
+        "drawn no wider than the look allows"
+    );
+    let ink = |x: i64| (0..200).any(|y| canvas.pixel(x, y).is_some_and(|pixel| pixel[3] > 0));
+    assert!(!ink(311 + look.gap), "nothing past its width");
+    let counted = allocation_counter::measure(|| {
+        draw_legend(&mut canvas, &text, &look, ((10, 20), 300), words);
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 
