@@ -26,7 +26,7 @@ use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
 use crate::board::BoardShape;
 use crate::codes;
 use crate::commands::status::STATE_RESOURCE;
-use crate::commands::{self, InputState};
+use crate::commands::{self, INPUT_RESOURCES, InputState};
 use crate::producer::{InputProducerMaker, LentRing, PLATFORM_PRODUCERS_MOST, ProducerKind};
 use crate::record::{AXIS_CODES, BUTTON_CODES};
 use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
@@ -203,6 +203,7 @@ impl ModuleDefinition for InputModule {
             declared.settings(set);
         }
         declared.error_codes(codes::ALL);
+        declared.resources(&INPUT_RESOURCES);
         declared.commands(&commands::SET);
         declared.offers(WINDOW_RING);
         Ok(declared)

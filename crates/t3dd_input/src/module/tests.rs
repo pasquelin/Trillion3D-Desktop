@@ -270,11 +270,15 @@ impl RunningModule for Holding {
 static WITNESS: WindowWitness = WindowWitness;
 static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
-/// The types of the world of the tests: the state of the module, which the facade declares
-/// once the contract lets a module declare its resources.
-pub(super) fn input_types() -> TypeRegistry {
+/// The types of the world of the tests, as the facade declares them at the launch: the
+/// resources each module of `host` declares, before the types are frozen.
+pub(super) fn types_of(host: &ModuleHost) -> TypeRegistry {
     let mut types = TypeRegistry::new();
-    types.declare_resources(&INPUT_RESOURCES);
+    for (_, declared) in host.declarations() {
+        for set in declared.resource_sets() {
+            types.declare_resources(set);
+        }
+    }
     types
 }
 
@@ -286,7 +290,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_INPUT, &P_WINDOW], DIRECTORY, values(), clock)?;
     prepare(&mut host, &scheduler, &commands, &[], true)?;
-    let mut world = new_world(input_types())?;
+    let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -493,7 +497,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = new_world(input_types())?;
+    let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -578,6 +582,13 @@ fn the_module_declares_its_settings_codes_and_offer() -> Outcome {
             .any(|code| **code == codes::RING_FULL)
     );
     assert_eq!(declared.offered(), [WINDOW_RING]);
+    // Its state, a resource of the world, declared for the facade to declare its type.
+    assert!(
+        declared
+            .resource_sets()
+            .iter()
+            .any(|set| core::ptr::eq(*set, &INPUT_RESOURCES))
+    );
     // Pure: a second call declares the same.
     assert!(declared.same_as(&MODULE.declare()?));
     Ok(())
@@ -591,7 +602,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         ..InputInjectSettings::default()
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
-    let mut world = new_world(input_types())?;
+    let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -835,7 +846,7 @@ fn input_off_costs_nothing() -> Outcome {
     // Chosen and switched off.
     let mut host = ModuleHost::declare(&[&P_STAYS_OFF], DIRECTORY, values(), clock)?;
     prepare(&mut host, &scheduler, &commands, &[], false)?;
-    let mut world = new_world(input_types())?;
+    let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -925,7 +936,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let scheduler = scheduler()?;
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
-    let mut world = new_world(input_types())?;
+    let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
