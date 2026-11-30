@@ -427,3 +427,635 @@ fn the_sheet_of_the_controls_of_the_chart() {
         panic!("{error}");
     }
 }
+
+const SHIFT: Mods = Mods {
+    shift: true,
+    command: false,
+    alt: false,
+};
+
+const TABS: [Tab<'static>; 3] = [
+    Tab {
+        label: "Scène",
+        icon: Some(Icon::Cube),
+        unsaved: true,
+        closable: true,
+    },
+    Tab {
+        label: "Matière du sol",
+        icon: None,
+        unsaved: false,
+        closable: true,
+    },
+    Tab {
+        label: "Accueil",
+        icon: None,
+        unsaved: false,
+        closable: false,
+    },
+];
+
+#[test]
+fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let band = Rect::new(0, 0, 600, look.title_bar);
+    let mut strip = TabStrip::default();
+    let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, &TABS);
+    // The second tab: past the gutter and the first tab; its button at its end.
+    let second = (look.gutter as f32 + 140.0, 20.0);
+    assert_eq!(
+        play(&mut strip, Event::Down(second, NONE)),
+        TabIntent::Choose(1)
+    );
+    assert_eq!(play(&mut strip, Event::Up(second, NONE)), TabIntent::None);
+    let mut close = None;
+    for x in 0..600 {
+        let point = (x as f32, 20.0);
+        play(&mut strip, Event::Move(point, NONE));
+        if strip == TabStrip::default() {
+            continue;
+        }
+        if play(&mut strip, Event::Down(point, NONE)) == TabIntent::None
+            && play(&mut strip, Event::Up(point, NONE)) != TabIntent::None
+        {
+            close = Some(x);
+            break;
+        }
+    }
+    let Some(x) = close else {
+        panic!("no button closes a tab");
+    };
+    let point = (x as f32, 20.0);
+    play(&mut strip, Event::Down(point, NONE));
+    assert_eq!(
+        play(&mut strip, Event::Up(point, NONE)),
+        TabIntent::Close(0)
+    );
+    // A press on the button let go away from it closes nothing.
+    play(&mut strip, Event::Down(point, NONE));
+    assert_eq!(
+        play(&mut strip, Event::Up((590.0, 20.0), NONE)),
+        TabIntent::None
+    );
+    assert_eq!(
+        play(&mut strip, Event::Secondary(second, NONE)),
+        TabIntent::Menu(1, (second.0 as i64, 20))
+    );
+    // The third tab cannot be closed: a press anywhere on it chooses it.
+    let mut chosen_third = false;
+    for x in 0..600 {
+        if play(&mut strip, Event::Down((x as f32, 20.0), NONE)) == TabIntent::Choose(2) {
+            chosen_third = true;
+        }
+        play(&mut strip, Event::Up((x as f32, 20.0), NONE));
+    }
+    assert!(chosen_third);
+}
+
+#[test]
+fn a_category_is_chosen_by_click_and_by_arrows() {
+    let look = Look::chart(1.0);
+    let rect = Rect::new(0, 0, look.nav.0, 400);
+    let items: [(Option<Icon>, &str); 3] = [
+        (Some(Icon::Settings), "Apparence"),
+        (None, "Clavier"),
+        (None, "Modules"),
+    ];
+    let mut nav = NavList::default();
+    let third = (
+        40.0,
+        (look.nav.1 + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
+    );
+    nav.event(Event::Down(third, NONE), &look, rect, (&items, 0));
+    assert_eq!(
+        nav.event(Event::Up(third, NONE), &look, rect, (&items, 0)),
+        Intent::Chosen(2)
+    );
+    let down = Event::Key(Key::Down, NONE);
+    assert_eq!(nav.event(down, &look, rect, (&items, 1)), Intent::Chosen(2));
+    assert_eq!(
+        nav.event(down, &look, rect, (&items, 2)),
+        Intent::None,
+        "the last stays"
+    );
+    let up = Event::Key(Key::Up, NONE);
+    assert_eq!(
+        nav.event(up, &look, rect, (&items, 0)),
+        Intent::None,
+        "the first stays"
+    );
+}
+
+#[test]
+fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let plain = SettingLine::height(&text, &look, false);
+    let explained = SettingLine::height(&text, &look, true);
+    assert!(explained >= plain);
+    assert!(plain >= look.control + 2 * look.setting_padding);
+    let row = Rect::new(0, 0, 600, explained);
+    let line = SettingLine::at(&text, &look, row);
+    assert!(line.label.right() <= line.control.x);
+    assert!(line.control.right() <= line.reset.x);
+    assert_eq!(line.reset.right(), row.right());
+    assert!(line.help.y >= line.label.bottom());
+    // Its reset is the one of a line of property: played only while the value differs.
+    let mut reset = ResetButton::default();
+    let point = center(line.reset);
+    reset.event(Event::Down(point, NONE), line.reset, false);
+    assert_eq!(
+        reset.event(Event::Up(point, NONE), line.reset, false),
+        Intent::None
+    );
+    reset.event(Event::Down(point, NONE), line.reset, true);
+    assert_eq!(
+        reset.event(Event::Up(point, NONE), line.reset, true),
+        Intent::Pressed
+    );
+}
+
+/// The cells of a table of files.
+struct Files;
+
+const FILES: [[&str; 3]; 3] = [
+    ["sol.png", "2,4 Mo", "Image"],
+    ["ciel.hdr", "16 Mo", "Ciel"],
+    ["arbre.glb", "880 ko", "Modèle"],
+];
+
+impl Cells for Files {
+    fn rows(&self) -> usize {
+        FILES.len()
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        FILES[row][column]
+    }
+}
+
+const COLUMNS: [Column<'static>; 3] = [
+    Column {
+        title: "Nom",
+        width: 100,
+        drops: 0,
+        numeric: false,
+    },
+    Column {
+        title: "Taille",
+        width: 80,
+        drops: 2,
+        numeric: true,
+    },
+    Column {
+        title: "Genre",
+        width: 80,
+        drops: 1,
+        numeric: false,
+    },
+];
+
+#[test]
+fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow() {
+    let look = Look::chart(1.0);
+    let mut table = Table::default();
+    table.back_to_data = true;
+    let wide = Rect::new(0, 0, 400, 200);
+    let play = |table: &mut Table, rect: Rect, event| {
+        table.event(event, &look, (rect, 0), (&COLUMNS, &Files))
+    };
+    let size_head = (280.0, 10.0);
+    let mut sorts = Vec::new();
+    for _ in 0..3 {
+        play(&mut table, wide, Event::Down(size_head, NONE));
+        sorts.push(play(&mut table, wide, Event::Up(size_head, NONE)));
+    }
+    assert_eq!(
+        sorts,
+        [
+            TableIntent::Sort(Some((1, Order::Up))),
+            TableIntent::Sort(Some((1, Order::Down))),
+            TableIntent::Sort(None),
+        ]
+    );
+    // The second row, then a second press on it opens it; the arrows move the choice.
+    let second = (
+        50.0,
+        (look.control + look.control + look.control / 2) as f32,
+    );
+    assert_eq!(
+        play(&mut table, wide, Event::Down(second, NONE)),
+        TableIntent::Choose(1)
+    );
+    assert_eq!(
+        play(&mut table, wide, Event::Down(second, NONE)),
+        TableIntent::Open(1)
+    );
+    assert_eq!(
+        play(&mut table, wide, Event::Key(Key::Down, NONE)),
+        TableIntent::Choose(2)
+    );
+    assert_eq!(
+        play(&mut table, wide, Event::Key(Key::Down, NONE)),
+        TableIntent::Choose(2)
+    );
+    assert_eq!(
+        play(&mut table, wide, Event::Key(Key::Enter, NONE)),
+        TableIntent::Open(2)
+    );
+    // Narrow: the kind goes first; the size then lies at the end.
+    let narrow = Rect::new(0, 0, 230, 200);
+    let end = (200.0, 10.0);
+    play(&mut table, narrow, Event::Down(end, NONE));
+    assert_eq!(
+        play(&mut table, narrow, Event::Up(end, NONE)),
+        TableIntent::Sort(Some((1, Order::Up)))
+    );
+}
+
+#[test]
+fn a_window_moves_by_its_bar_resizes_by_its_corner_within_the_editor_and_closes() {
+    let look = Look::chart(1.0);
+    let bounds = Rect::new(0, 0, 1200, 800);
+    let mut window = FloatingWindow::new(Rect::new(100, 100, 600, 400));
+    window.event(Event::Down((300.0, 120.0), NONE), &look, bounds);
+    assert_eq!(
+        window.event(Event::Move((350.0, 170.0), NONE), &look, bounds),
+        WindowIntent::Moved
+    );
+    assert_eq!(window.rect(), Rect::new(150, 150, 600, 400));
+    window.event(Event::Move((5000.0, 5000.0), NONE), &look, bounds);
+    assert_eq!(
+        window.rect(),
+        Rect::new(600, 400, 600, 400),
+        "kept in the editor"
+    );
+    window.event(Event::Up((5000.0, 5000.0), NONE), &look, bounds);
+    // The corner: never under the least size.
+    let corner = (1198.0, 798.0);
+    window.event(Event::Down(corner, NONE), &look, bounds);
+    window.event(Event::Move((0.0, 0.0), NONE), &look, bounds);
+    assert_eq!((window.rect().w, window.rect().h), look.window_min);
+    window.event(Event::Up((0.0, 0.0), NONE), &look, bounds);
+    // The button that closes, and Escape.
+    let bar = window.rect();
+    let close = (
+        (bar.right() - look.gap / 2 - look.control / 2) as f32,
+        (bar.y + look.title_bar / 2) as f32,
+    );
+    window.event(Event::Down(close, NONE), &look, bounds);
+    assert_eq!(
+        window.event(Event::Up(close, NONE), &look, bounds),
+        WindowIntent::Close
+    );
+    assert_eq!(window.rect(), bar, "a press on the button does not move it");
+    assert_eq!(
+        window.event(Event::Key(Key::Escape, NONE), &look, bounds),
+        WindowIntent::Close
+    );
+}
+
+#[test]
+fn a_sash_moves_within_the_least_sizes_and_steps_by_the_keys_when_focused() {
+    let look = Look::chart(1.0);
+    let spec = SashSpec {
+        axis: SashAxis::Columns,
+        span: (0, 1000),
+        least: (200, 300),
+    };
+    let rect = Rect::new(397, 0, 6, 600);
+    let mut sash = Sash::default();
+    sash.event(
+        Event::Down((400.0, 50.0), NONE),
+        &look,
+        (rect, &spec),
+        400.0,
+    );
+    assert_eq!(
+        sash.event(
+            Event::Move((450.0, 50.0), NONE),
+            &look,
+            (rect, &spec),
+            400.0
+        ),
+        Intent::Changed(450.0)
+    );
+    assert_eq!(
+        sash.event(Event::Move((10.0, 50.0), NONE), &look, (rect, &spec), 450.0),
+        Intent::Changed(200.0)
+    );
+    assert_eq!(
+        sash.event(
+            Event::Move((990.0, 50.0), NONE),
+            &look,
+            (rect, &spec),
+            200.0
+        ),
+        Intent::Changed(700.0)
+    );
+    assert_eq!(
+        sash.event(Event::Up((990.0, 50.0), NONE), &look, (rect, &spec), 700.0),
+        Intent::Committed(700.0)
+    );
+    let right = Event::Key(Key::Right, NONE);
+    assert_eq!(
+        sash.event(right, &look, (rect, &spec), 400.0),
+        Intent::None,
+        "no focus"
+    );
+    sash.focused = true;
+    assert_eq!(
+        sash.event(right, &look, (rect, &spec), 400.0),
+        Intent::Committed(400.0 + look.sash_step as f64)
+    );
+    assert_eq!(
+        sash.event(Event::Key(Key::Left, SHIFT), &look, (rect, &spec), 400.0),
+        Intent::Committed(400.0 - look.shift_factor * look.sash_step as f64)
+    );
+}
+
+const ROW: TreeSpec<'static> = TreeSpec {
+    depth: 1,
+    branch: Some(false),
+    icon: Some((Icon::Cube, None)),
+    name: "Arbre",
+    suffix: ".glb",
+    chosen: true,
+    shown: Some(true),
+};
+
+#[test]
+fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
+    let look = Look::chart(1.0);
+    let rect = Rect::new(0, 0, 300, look.control);
+    let mut row = TreeRow::default();
+    let chevron = (
+        (look.tab_padding + look.indent + look.glyph_small / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    row.event(Event::Down(chevron, NONE), &look, rect, &ROW);
+    assert_eq!(
+        row.event(Event::Up(chevron, NONE), &look, rect, &ROW),
+        RowIntent::Fold(true)
+    );
+    let eye = (
+        (rect.right() - look.tab_padding - look.control_inline / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    row.event(Event::Down(eye, NONE), &look, rect, &ROW);
+    assert_eq!(
+        row.event(Event::Up(eye, NONE), &look, rect, &ROW),
+        RowIntent::Show(false)
+    );
+    let name = center(TreeRow::name_rect(&look, rect, &ROW));
+    assert_eq!(
+        row.event(Event::Down(name, SHIFT), &look, rect, &ROW),
+        RowIntent::Choose {
+            extend: true,
+            add: false
+        }
+    );
+    assert_eq!(
+        row.event(Event::Key(Key::Rename, NONE), &look, rect, &ROW),
+        RowIntent::Rename
+    );
+    assert_eq!(
+        row.event(Event::Key(Key::Right, NONE), &look, rect, &ROW),
+        RowIntent::Fold(true)
+    );
+    assert_eq!(
+        row.event(Event::Key(Key::Enter, NONE), &look, rect, &ROW),
+        RowIntent::Open
+    );
+}
+
+#[test]
+fn a_tree_row_is_renamed_in_place_by_the_one_field_of_text() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let room = TreeRow::name_rect(&look, rect, &ROW);
+    let mut name = TextField::new(FieldKind::Bare, ROW.name, 64);
+    name.start(room, &look, &text, room.right() as f32);
+    name.event(Event::Key(Key::Backspace, NONE), room, &look, &text);
+    name.event(Event::Text("e grand"), room, &look, &text);
+    assert_eq!(
+        name.event(Event::Key(Key::Enter, NONE), room, &look, &text),
+        Intent::Submitted
+    );
+    assert_eq!(name.text(), "Arbre grand");
+    let mut canvas = canvas(300, 40);
+    TreeRow::default().draw(&mut canvas, (&text, &look), rect, &ROW, Some(&mut name));
+}
+
+const ASSET: AssetSpec<'static> = AssetSpec {
+    kind: (Icon::File, [0, 160, 255, 255]),
+    name: Some("ciel.hdr"),
+    missing: false,
+    empty: "Aucun",
+    missing_word: "(introuvable)",
+    playable: [false, true, true],
+};
+
+const ASSETS: [&str; 4] = ["sol.png", "ciel.hdr", "Ciel du soir.hdr", "arbre.glb"];
+
+#[test]
+fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 800, 600);
+    let rect = Rect::new(10, 10, 300, look.control);
+    let mut field = AssetField::new();
+    let play = |field: &mut AssetField, event| {
+        field.event(event, (&text, &look), (rect, &ASSET), &ASSETS, bounds)
+    };
+    // The three buttons at the end: the first cannot play, the second shows the file.
+    let side = look.control_inline;
+    let button = |index: i64| {
+        (
+            (rect.right() - (3 - index) * (side + look.gap / 2) + look.gap / 2 + side / 2) as f32,
+            (rect.y + rect.h / 2) as f32,
+        )
+    };
+    let [down, up] = click(button(0));
+    play(&mut field, down);
+    assert_eq!(
+        play(&mut field, up),
+        AssetIntent::None,
+        "it cannot take now"
+    );
+    let [down, up] = click(button(1));
+    play(&mut field, down);
+    assert_eq!(play(&mut field, up), AssetIntent::Show);
+    // A click on the field opens the list; typing searches; the arrows and Enter choose among
+    // what is found, given as its index among all the files.
+    let [down, up] = click((40.0, 20.0));
+    play(&mut field, down);
+    assert_eq!(play(&mut field, up), AssetIntent::Opened);
+    assert!(field.is_open());
+    play(&mut field, Event::Text("CIEL"));
+    play(&mut field, Event::Key(Key::Down, NONE));
+    play(&mut field, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut field, Event::Key(Key::Enter, NONE)),
+        AssetIntent::Chosen(2)
+    );
+    assert!(!field.is_open());
+    // Escape closes the list without choosing.
+    let [down, up] = click((40.0, 20.0));
+    play(&mut field, down);
+    play(&mut field, up);
+    assert_eq!(
+        play(&mut field, Event::Key(Key::Escape, NONE)),
+        AssetIntent::Closed
+    );
+}
+
+#[test]
+fn an_empty_panel_wraps_its_sentence_within_its_width() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let sentence = "Aucun objet dans la scène : glissez un fichier ici ou choisissez Ajouter.";
+    let lines: Vec<_> =
+        super::empty::lines_of(&text, crate::text::Style::Row, sentence, look.empty_width)
+            .collect();
+    assert!(lines.len() > 1);
+    for (start, end) in &lines {
+        assert!(text.width(crate::text::Style::Row, &sentence[*start..*end]) <= look.empty_width);
+    }
+    let mut canvas = canvas(400, 400);
+    let room = Rect::new(0, 0, 400, 400);
+    let under = EmptyState::draw(
+        &mut canvas,
+        &text,
+        &look,
+        room,
+        (Icon::Cube, sentence, Some(0.42)),
+    );
+    assert!(under > 200 && under < 400, "under the middle");
+}
+
+/// The columns of `COLUMNS` measured for `look`.
+fn columns_for(look: &Look) -> [Column<'static>; 3] {
+    COLUMNS.map(|column| Column {
+        width: column.width * look.control / 28,
+        ..column
+    })
+}
+
+/// The panels drawn with the components of the windows: once seen, drawn again with no
+/// allocation. The measures follow the height of a control, so the sheet holds at any density.
+fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelState) {
+    let unit = look.control;
+    let band = Rect::new(0, 0, 24 * unit, look.title_bar);
+    let documents = TabKind::Documents { focused: true };
+    state
+        .tabs
+        .draw(canvas, text, look, (band, documents), (&TABS, 0));
+    let window_tabs = Rect::new(0, band.bottom() + unit / 2, 24 * unit, look.title_bar);
+    state.tabs.draw(
+        canvas,
+        text,
+        look,
+        (window_tabs, TabKind::Window),
+        (&TABS, 1),
+    );
+    let nav = Rect::new(0, window_tabs.bottom() + unit / 2, look.nav.0, 10 * unit);
+    let items: [(Option<Icon>, &str); 3] = [
+        (Some(Icon::Settings), "Apparence"),
+        (Some(Icon::Controls), "Clavier"),
+        (Some(Icon::Cube), "Modules"),
+    ];
+    state.nav.draw(canvas, text, look, nav, (&items, 0));
+    state.sash.draw(
+        canvas,
+        look,
+        Rect::new(nav.right(), nav.y, look.gutter, nav.h),
+    );
+    let left = nav.right() + look.gutter + unit / 2;
+    let height = SettingLine::height(text, look, true);
+    let row = Rect::new(left, nav.y, 16 * unit, height);
+    let line = SettingLine::at(text, look, row);
+    line.draw(
+        canvas,
+        text,
+        look,
+        ("Densité", "L'espace entre les lignes"),
+        true,
+    );
+    state.reset.draw(canvas, look, line.reset, true);
+    let table = Rect::new(left, row.bottom() + unit / 2, 14 * unit, 4 * unit);
+    let columns = columns_for(look);
+    state
+        .table
+        .draw(canvas, text, look, (table, 0), (&columns, &Files));
+    let tree = Rect::new(left, table.bottom() + unit / 2, 10 * unit, unit);
+    state.row.draw(canvas, (text, look), tree, &ROW, None);
+    let asset = Rect::new(left, tree.bottom() + unit / 2, 14 * unit, unit);
+    state.asset.draw(canvas, text, look, asset, &ASSET);
+    state.window.draw(canvas, text, look, "Réglages");
+    let empty = state.window.content(look);
+    let waiting = (Icon::Cube, "Aucun module dans ce projet.", Some(0.42));
+    EmptyState::draw(canvas, text, look, empty, waiting);
+}
+
+/// The state of the panels drawn.
+struct PanelState {
+    tabs: TabStrip,
+    nav: NavList,
+    reset: ResetButton,
+    table: Table,
+    row: TreeRow,
+    asset: AssetField,
+    window: FloatingWindow,
+    sash: Sash,
+}
+
+impl PanelState {
+    fn new() -> Self {
+        let mut table = Table::default();
+        table.sort = Some((1, Order::Down));
+        table.chosen = Some(1);
+        let mut sash = Sash::default();
+        sash.focused = true;
+        Self {
+            tabs: TabStrip::default(),
+            nav: NavList::default(),
+            reset: ResetButton::default(),
+            table,
+            row: TreeRow::default(),
+            asset: AssetField::new(),
+            window: FloatingWindow::new(Rect::new(1500, 120, 560, 440)),
+            sash,
+        }
+    }
+}
+
+#[test]
+fn the_components_of_the_windows_draw_again_without_allocating() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(2100, 860);
+    let mut state = PanelState::new();
+    draw_panels(&mut canvas, &text, &look, &mut state);
+    let counted =
+        allocation_counter::measure(|| draw_panels(&mut canvas, &text, &look, &mut state));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn the_sheet_of_the_components_of_the_windows() {
+    let mut canvas = canvas(2100, 860);
+    canvas.fill(0, 0, 2100, 860, crate::theme::CHASSIS);
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut state = PanelState::new();
+    // The tab under the pointer shows its button; the line of the tree is hovered.
+    let first = (look.gutter as f32 + 40.0, 20.0);
+    state.tabs.event(
+        Event::Move(first, NONE),
+        (&text, &look),
+        Rect::new(0, 0, 800, look.title_bar),
+        &TABS,
+    );
+    draw_panels(&mut canvas, &text, &look, &mut state);
+    if let Some(path) = std::env::var_os("P2_APERCU_PANELS_SHEET")
+        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
+    {
+        panic!("{error}");
+    }
+}

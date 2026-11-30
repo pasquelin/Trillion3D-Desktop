@@ -32,38 +32,54 @@
 //! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
 //! shows its caret and its selection.
 
+mod asset;
 mod button;
 mod color;
 mod edit;
+mod empty;
 mod field;
 mod menu;
 mod number;
 mod paint;
 mod pointer;
 mod property;
+mod sash;
 mod scroll;
 mod section;
 mod select;
+mod setting;
 mod slider;
+mod table;
+mod tabs;
 mod tick;
 mod tooltip;
+mod tree;
 mod vector;
+mod window;
 
+pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use color::{ColorField, ColorIntent};
+pub(crate) use empty::{EmptyState, draw_progress};
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use menu::{Menu, MenuEntry, MenuItem};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use property::{
     PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_readout,
 };
+pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::ScrollBar;
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
+pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec};
+pub(crate) use table::{Cells, Column, Order, Table, TableIntent};
+pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
+pub(crate) use tree::{RowIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
+pub(crate) use window::{FloatingWindow, WindowIntent};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -250,6 +266,8 @@ pub(crate) enum Cursor {
 pub(crate) struct Look {
     /// The pixels to the point it is made for.
     pub(crate) scale: f64,
+    /// The frame of the window, the ground of a floating window.
+    pub(crate) chassis: Pixel,
     /// The surface the controls sit on.
     pub(crate) panel: Pixel,
     /// A control: a field, a button at rest, a menu, a tooltip.
@@ -390,10 +408,26 @@ pub(crate) struct Look {
     pub(crate) sash_step: i64,
     /// The milliseconds of one turn of a spinner.
     pub(crate) spinner_period: u64,
+    /// The height of the bar of the title of a window, of a header of a panel.
+    pub(crate) title_bar: i64,
+    /// The width of the list of categories of a window, and the space inside it.
+    pub(crate) nav: (i64, i64),
+    /// The space above and under a line of a setting.
+    pub(crate) setting_padding: i64,
+    /// The share of a line of a setting its name takes, in thousandths.
+    pub(crate) setting_share: i64,
+    /// The diameter of the mark of a value changed from its default.
+    pub(crate) modified_mark: i64,
+    /// The shadow of a window that floats: its color, blur and drop.
+    pub(crate) window_shadow: (Pixel, i64, i64),
+    /// The smallest a floating window gets.
+    pub(crate) window_min: (i64, i64),
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
 const FLOAT_SHADOW: Pixel = [0, 0, 0, 140];
+/// Default (setting): the shadow of a window that floats, black at 25 %, wide and low.
+const WINDOW_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
 const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the accent under the pointer, as the chart gives it.
@@ -407,6 +441,7 @@ impl Look {
         let px = |points: f64| theme::px(points, scale);
         Self {
             scale,
+            chassis: theme::CHASSIS,
             panel: theme::PANEL,
             surface: theme::SURFACE,
             elevated: theme::ELEVATED,
@@ -477,6 +512,13 @@ impl Look {
             empty_width: px(224.0),
             sash_step: px(8.0),
             spinner_period: 900,
+            title_bar: px(theme::TITLE_BAR),
+            nav: (px(224.0), px(8.0)),
+            setting_padding: px(12.0),
+            setting_share: 400,
+            modified_mark: px(6.0),
+            window_shadow: (WINDOW_SHADOW, px(50.0), px(25.0)),
+            window_min: (px(320.0), px(200.0)),
         }
     }
 

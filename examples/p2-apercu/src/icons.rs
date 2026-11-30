@@ -36,6 +36,8 @@ pub(crate) enum Icon {
     ChevronRight,
     /// An open branch.
     ChevronDown,
+    /// Sorted up; a branch to fold up.
+    ChevronUp,
     /// Shown.
     Eye,
     /// Hidden.
@@ -184,13 +186,14 @@ pub(crate) enum Icon {
 
 impl Icon {
     /// Every icon, in order.
-    pub(crate) const ALL: [Self; 78] = [
+    pub(crate) const ALL: [Self; 79] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
         Self::Search,
         Self::ChevronRight,
         Self::ChevronDown,
+        Self::ChevronUp,
         Self::Eye,
         Self::EyeOff,
         Self::Scene,
@@ -320,6 +323,7 @@ fn shapes(icon: Icon) -> &'static [Shape] {
         Icon::Search => &[Ring([10.5, 10.5], 6.0), Path(&[[15.0, 15.0], [20.0, 20.0]])],
         Icon::ChevronRight => &[Path(&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]])],
         Icon::ChevronDown => &[Path(&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]])],
+        Icon::ChevronUp => &[Path(&[[6.0, 14.5], [12.0, 8.5], [18.0, 14.5]])],
         Icon::Eye => &[
             Arc([12.0, 15.75], 9.75, 202.6, 337.4),
             Arc([12.0, 8.25], 9.75, 22.6, 157.4),
