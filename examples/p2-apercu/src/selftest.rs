@@ -106,6 +106,10 @@ pub(crate) enum Gesture {
     ChooseNearest,
     /// Presses on the axis x of the entity chosen, drags along it, releases.
     DragAxis,
+    /// Clicks the field of the position on this axis, types these words, presses Enter.
+    Field(u8, &'static str),
+    /// Clicks the search of this place, chooses all its words, types these instead.
+    Search(u8, &'static str),
 }
 
 /// A place the mouse is moved to.
@@ -144,6 +148,8 @@ pub(crate) struct Seen {
     /// Whether the tool of the mouse moves the entity chosen.
     pub(crate) tool_moves: bool,
     pub(crate) chosen: Option<u32>,
+    /// The rows the tree of the scene shows.
+    pub(crate) rows: usize,
 }
 
 /// What a step waits for once its order is given.
@@ -168,6 +174,8 @@ enum Expect {
     Calm,
     /// Images where the log says the last command refused.
     Refused,
+    /// Images where the tree shows this many rows.
+    Rows(usize),
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
     /// Images of the view other than the last before the order.
@@ -330,6 +338,13 @@ impl SelfTest {
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(key(KeyCode::KeyK), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // A field of the position typed in, the move undone; the tree searched.
+            step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(Gesture::Field(0, "2"), Expect::ViewChanged),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(Gesture::Search(1, "Light"), Expect::Rows(2)),
+            step(Gesture::Search(1, ""), Expect::Rows(entities as usize)),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -535,6 +550,7 @@ impl SelfTest {
                 true
             }
             Expect::Refused => refused_last && !seen.making,
+            Expect::Rows(rows) => seen.rows == rows,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
                     return;
@@ -620,6 +636,7 @@ mod tests {
             panels: [true, true, true, true, false],
             tool_moves: true,
             chosen: None,
+            rows: 5,
         }
     }
 

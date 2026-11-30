@@ -44,8 +44,9 @@ use crate::space::{self, Shot, Space};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
-use crate::ui::{Edge, Hit, Layer, Look, Paint, Rect, Ui};
+use crate::ui::{Edge, Hit, Inputs, Layer, Look, Paint, Rect, Ui};
 use crate::viewbar::{self, BarState};
+use crate::widgets::{self, Intent};
 
 /// The title of the window: the mark alone; the figures are in the header.
 const TITLE: Label = Label::Brand;
@@ -249,6 +250,20 @@ struct Running {
     zones: Zones,
     sizes: Sizes,
     ui: Ui,
+    /// The controls that take the keys, the one that has the focus, and the gesture of a field of
+    /// the position under way: the actor, where it was, where it is now.
+    inputs: Inputs,
+    focus: Option<Hit>,
+    gesture: Option<(EntityHandle, Vec3, Vec3)>,
+    /// Whether the main button of the mouse is down.
+    button_down: bool,
+    /// Whether the window was last asked to fill the screen by the command.
+    fullscreen_asked: bool,
+    /// The tooltip of the window (§4.14), the instant the clock of its delay counts from, and
+    /// when the piece under the mouse started to be.
+    tooltip: widgets::Tooltip,
+    origin: Instant,
+    hovered_since: Option<Instant>,
     folds: Folds,
     open_menu: Option<usize>,
     tree_rows: TreeRows,
@@ -337,8 +352,9 @@ impl Running {
         if editor.closing {
             event_loop.exit();
         }
-        let fullscreen = self.window.fullscreen().is_some();
-        if editor.fullscreen != fullscreen {
+        // Only what the command asked: the window may fill the screen by its own button too.
+        if editor.fullscreen != self.fullscreen_asked {
+            self.fullscreen_asked = editor.fullscreen;
             self.window
                 .set_fullscreen(editor.fullscreen.then_some(Fullscreen::Borderless(None)));
         }
@@ -498,6 +514,133 @@ impl Running {
         nearest.map(|(_, point, entity)| (point, entity))
     }
 
+    /// The milliseconds from the opening to `now`: the clock of the tooltip.
+    fn millis(&self, now: Instant) -> u64 {
+        u64::try_from((now - self.origin).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// When the tooltip of the piece under the mouse opens, if it is not open yet.
+    fn tooltip_due(&self) -> Option<Instant> {
+        let since = self.hovered_since?;
+        let due = since + Duration::from_millis(self.inputs.look.tooltip_delay);
+        (self.tooltip.shown().is_none()).then_some(due)
+    }
+
+    /// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or
+    /// why it cannot.
+    fn tip_of(&self, hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
+        Some(match hit {
+            Hit::Act(action) => (action.label(), command::shortcut(action), None),
+            Hit::Inert(_) => (Label::NotYet, None, None),
+            Hit::Search(_) => (Label::Search, None, None),
+            Hit::Field(_) => (Label::FieldPosition, None, None),
+            _ => return None,
+        })
+    }
+
+    /// Gives `event` to the control that has the focus, if any, and turns what it meant into
+    /// commands: a field of the position moves its actor while it changes (no step of undo),
+    /// then once more when it is final (one step), or puts it back when the edit is undone; a
+    /// search keeps its words. Whether a control took it.
+    fn give_focused(&mut self, event: widgets::Event<'_>) -> bool {
+        let Some(focus) = self.focus else {
+            return false;
+        };
+        let rect = self.ui.rect_of(focus).unwrap_or_default().control();
+        let intent = match focus {
+            Hit::Field(axis) => {
+                let colour = [
+                    crate::theme::AXIS_X,
+                    crate::theme::AXIS_Y,
+                    crate::theme::AXIS_Z,
+                ][usize::from(axis).min(2)];
+                let spec = panels::position_spec(colour);
+                let Some(field) = self.inputs.fields.get_mut(usize::from(axis)) else {
+                    return false;
+                };
+                field.event(event, rect, &spec, &self.inputs.look, &self.text)
+            }
+            Hit::Search(index) => {
+                let Some(field) = self.inputs.searches.get_mut(usize::from(index)) else {
+                    return false;
+                };
+                field.event(event, rect, &self.inputs.look, &self.text)
+            }
+            _ => return false,
+        };
+        self.layer_stale = true;
+        self.woken = true;
+        match (focus, intent) {
+            (Hit::Field(axis), Intent::Changed(value)) => {
+                let Some(entity) = self.session.editor.chosen else {
+                    return true;
+                };
+                let from = self.gesture.map_or_else(
+                    || {
+                        self.session
+                            .swarm
+                            .read(entity)
+                            .map(|values| values.position.at)
+                    },
+                    |(_, from, _)| Some(from),
+                );
+                let Some(from) = from else {
+                    return true;
+                };
+                let mut to = self.gesture.map_or(from, |(_, _, now)| now);
+                set_axis(&mut to, axis, value);
+                self.gesture = Some((entity, from, to));
+                self.call(Action::Place(entity, to), Source::Mouse);
+            }
+            (Hit::Field(axis), Intent::Committed(value)) => {
+                let Some(entity) = self.session.editor.chosen else {
+                    return true;
+                };
+                let (from, now) = match self.gesture.take() {
+                    Some((_, from, now)) => (from, now),
+                    None => match self.session.swarm.read(entity) {
+                        Some(values) => (values.position.at, values.position.at),
+                        None => return true,
+                    },
+                };
+                let mut to = now;
+                set_axis(&mut to, axis, value);
+                if to != from {
+                    self.call(Action::Move(entity, from, to), Source::Key);
+                }
+            }
+            (Hit::Field(_), Intent::Cancelled(_)) => {
+                if let Some((entity, from, _)) = self.gesture.take() {
+                    self.call(Action::Place(entity, from), Source::Key);
+                }
+            }
+            (Hit::Search(index), Intent::Edited | Intent::Reverted) => {
+                let words = self
+                    .inputs
+                    .searches
+                    .get(usize::from(index))
+                    .map_or_else(String::new, |field| field.text().to_owned());
+                self.filter(index, words);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Calls the command that keeps `words` in the search of place `index`.
+    fn filter(&mut self, index: u8, words: String) {
+        let args = command::FilterArgs {
+            panel: u32::from(index),
+            words,
+        };
+        self.log.called(Source::Key);
+        if let Some(envelope) = self.host.call("preview.filter.set", Box::new(args)) {
+            self.log
+                .answered("preview.filter.set", &envelope, self.language);
+        }
+        self.woken = true;
+    }
+
     /// The mouse is at `cursor`: the piece under it is lit; the layer is painted again if that
     /// changed.
     fn hover(&mut self) {
@@ -518,6 +661,13 @@ impl Running {
             self.ui.hovered = under;
             self.layer_stale = true;
             self.woken = true;
+            let now = Instant::now();
+            self.hovered_since = under.map(|_| now);
+            let target = under.and_then(|hit| self.ui.rect_of(hit)).map(|rect| {
+                u64::try_from(rect.x).unwrap_or_default() << 32
+                    | u64::try_from(rect.y).unwrap_or_default()
+            });
+            self.tooltip.hover(target, self.millis(now));
         }
     }
 
@@ -595,12 +745,14 @@ impl Running {
         ] {
             text.clear();
         }
-        let _ = write!(speed, "– m/s");
+        labels::decimal(speed, crate::theme::CAMERA_SPEED, 1, language);
+        let _ = write!(speed, " m/s");
         let _ = write!(field, "{:.0}°", space::FIELD_OF_VIEW * DEGREES);
         labels::decimal(grid, f64::from(self.session.editor.grid_step), 1, language);
         let _ = write!(grid, " {}", Label::Metres.text(language));
-        let _ = write!(angle, "–°");
-        let _ = write!(scale, "×–");
+        let _ = write!(angle, "{:.0}°", crate::theme::ANGLE_STEP);
+        scale.push('×');
+        labels::decimal(scale, crate::theme::SCALE_STEP, 1, language);
     }
 
     /// Places the zones for an image of `width` by `height` pixels; the glyphs of the text are
@@ -624,6 +776,7 @@ impl Running {
         self.layer.resize(width, height);
         self.ui.begin_under();
         let scale = self.scale();
+        self.inputs.look = widgets::Look::chart(scale);
         let zones = self.zones;
         let texts = std::mem::replace(
             &mut self.texts,
@@ -660,6 +813,7 @@ impl Running {
             language: self.language,
             ui: &mut self.ui,
             layer: Layer::Under,
+            inputs: &mut self.inputs,
         };
         shell::header(&mut paint, zones.header, zones.left_rail.width, &state);
         shell::rails(
@@ -670,7 +824,12 @@ impl Running {
         shell::status(&mut paint, zones.status, &state);
         viewbar::tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
         if let Some(rect) = zones.palette {
-            panels::palette(&mut paint, rect, &self.folds);
+            panels::palette(
+                &mut paint,
+                rect,
+                &self.folds,
+                &self.session.editor.filters[0],
+            );
         }
         let mut items = texts.items;
         if let Some(rect) = zones.low {
@@ -835,6 +994,14 @@ impl App {
             zones: Zones::default(),
             sizes: Sizes::OPENING,
             ui: Ui::new(),
+            inputs: Inputs::new(),
+            focus: None,
+            gesture: None,
+            button_down: false,
+            fullscreen_asked: false,
+            tooltip: widgets::Tooltip::default(),
+            origin: Instant::now(),
+            hovered_since: None,
             folds: Folds::OPENING,
             open_menu: None,
             tree_rows: TreeRows::new(),
@@ -933,6 +1100,7 @@ impl App {
             language: running.language,
             ui: &mut running.ui,
             layer: Layer::Over,
+            inputs: &mut running.inputs,
         };
         let [speed, field, grid, angle, size] = &running.texts.bar;
         viewbar::bars(
@@ -956,6 +1124,36 @@ impl App {
                 open_menu: running.open_menu,
             };
             shell::menu(&mut paint, menu, &state);
+        }
+        let now_ms = running.millis(Instant::now());
+        running
+            .tooltip
+            .event(widgets::Event::Tick(now_ms), &running.inputs.look);
+        if let Some(hit) = running.ui.hovered
+            && let (Some(anchor), Some((name, shortcut, explains))) =
+                (running.ui.rect_of(hit), running.tip_of(hit))
+        {
+            let tip = widgets::Tip {
+                name: name.text(running.language),
+                shortcut: shortcut.unwrap_or_default(),
+                explains: explains.map_or("", |label| label.text(running.language)),
+            };
+            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
+            let placement = if anchor.x < running.zones.left_rail.right()
+                || anchor.x >= running.zones.right_rail.x
+            {
+                widgets::Placement::Right
+            } else {
+                widgets::Placement::Bottom
+            };
+            running.tooltip.draw(
+                &mut running.frame,
+                &running.text,
+                &running.inputs.look,
+                (anchor.control(), placement),
+                &tip,
+                bounds.control(),
+            );
         }
         running.composed += 1;
         let fingerprint = self
@@ -995,6 +1193,7 @@ impl App {
                         panels,
                         tool_moves: running.session.editor.moving,
                         chosen: running.session.editor.chosen.map(swarm::number),
+                        rows: running.ui.rows(),
                     });
                 }
                 Shown::NoImage => test.missed(),
@@ -1011,10 +1210,35 @@ impl App {
 
     /// A key pressed: the command that has it plays (see the keys of `command.rs`); Escape
     /// closes an open menu first.
-    fn key(&mut self, logical: &Key, physical: PhysicalKey) {
+    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if running.focus.is_some() {
+            let mods = mods_of(running.modifiers);
+            let taken = match control_key(logical, mods) {
+                Some(key) => running.give_focused(widgets::Event::Key(key, mods)),
+                None => match typed.filter(|text| !mods.command && !text.is_empty()) {
+                    Some(text) => running.give_focused(widgets::Event::Text(text)),
+                    None => false,
+                },
+            };
+            // Escape, Enter and Tab end the edit: the field gives the focus back.
+            if matches!(
+                logical,
+                Key::Named(
+                    winit::keyboard::NamedKey::Escape
+                        | winit::keyboard::NamedKey::Enter
+                        | winit::keyboard::NamedKey::Tab
+                )
+            ) {
+                running.give_focused(widgets::Event::FocusLost);
+                running.focus = None;
+            }
+            if taken {
+                return;
+            }
+        }
         if running.open_menu.is_some() && *logical == Key::Named(winit::keyboard::NamedKey::Escape)
         {
             running.open_menu = None;
@@ -1073,6 +1297,10 @@ impl App {
                 running.drag = Some(Drag::Edge(edge, at));
                 running.woken = true;
             }
+            (None, Some(at)) if running.button_down && running.focus.is_some() => {
+                let mods = mods_of(running.modifiers);
+                running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+            }
             _ => running.hover(),
         }
     }
@@ -1117,7 +1345,22 @@ impl App {
                 let Some(at) = running.cursor else {
                     return;
                 };
+                running.button_down = true;
                 let under = running.ui.at(at);
+                let point = (at.0 as f32, at.1 as f32);
+                let mods = mods_of(running.modifiers);
+                // A press elsewhere ends the edit of the control that had the focus (it keeps
+                // what was typed).
+                if running.focus.is_some() && running.focus != under {
+                    running.give_focused(widgets::Event::Down(point, mods));
+                    running.give_focused(widgets::Event::FocusLost);
+                    running.focus = None;
+                }
+                if let Some(hit @ (Hit::Field(_) | Hit::Search(_))) = under {
+                    running.focus = Some(hit);
+                    running.give_focused(widgets::Event::Down(point, mods));
+                    return;
+                }
                 if let Some(Hit::Edge(edge)) = under {
                     running.drag = Some(Drag::Edge(edge, at));
                     return;
@@ -1138,6 +1381,11 @@ impl App {
                 running.pressed_at = Some(at);
             }
             ElementState::Released => {
+                running.button_down = false;
+                if let (Some(_), Some(at)) = (running.focus, running.cursor) {
+                    let mods = mods_of(running.modifiers);
+                    running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
+                }
                 let drag = running.drag.take();
                 if let Some(Drag::Axis {
                     entity,
@@ -1193,17 +1441,19 @@ impl App {
             return None;
         };
         match test.next(now, running.showing()) {
+            // Once an order is given, the test looks again at once: the loop must not wait for an
+            // event that a window covered would never get.
             Next::Apply(Order::Gesture(gesture)) => {
                 if let Err(reason) = self.play_as_a_person(gesture)
                     && let Some(test) = self.self_test.as_mut()
                 {
                     test.report(reason);
                 }
-                None
+                Some(now)
             }
             Next::Apply(Order::Window(order)) => {
                 apply(&running.window, order);
-                None
+                Some(now)
             }
             Next::WaitUntil(until) => Some(until),
             Next::Passed => {
@@ -1271,6 +1521,8 @@ impl App {
                 Ok(())
             }
             Gesture::DragAxis => self.drag_axis(),
+            Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
+            Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
                 let (point, entity) = nearest.ok_or("no box in the view")?;
@@ -1288,6 +1540,7 @@ impl App {
                 self.key(
                     &Key::Unidentified(NativeKey::Unidentified),
                     PhysicalKey::Code(code),
+                    None,
                 );
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
@@ -1326,6 +1579,47 @@ impl App {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Clicks the control `hit`, chooses all its words when `replace`, types `words` (sign by
+    /// sign, as the keyboard gives them), then presses Enter: as a person would.
+    fn type_into(&mut self, hit: Hit, words: &str, replace: bool) -> Result<(), String> {
+        let point = self
+            .running
+            .as_ref()
+            .and_then(|running| running.ui.rect_of(hit))
+            .map(|rect| rect.middle())
+            .ok_or_else(|| format!("no control {hit:?} drawn"))?;
+        self.cursor_moved(Some(point));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        let Some(running) = self.running.as_mut() else {
+            return Ok(());
+        };
+        if running.focus != Some(hit) {
+            return Err(format!("{hit:?} did not take the focus"));
+        }
+        let command = widgets::Mods {
+            command: true,
+            ..widgets::Mods::default()
+        };
+        if replace {
+            running.give_focused(widgets::Event::Key(widgets::Key::Letter('a'), command));
+            running.give_focused(widgets::Event::Key(
+                widgets::Key::Backspace,
+                widgets::Mods::default(),
+            ));
+        }
+        let mut sign = [0_u8; 4];
+        for letter in words.chars() {
+            running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
+        }
+        self.key(
+            &Key::Named(winit::keyboard::NamedKey::Enter),
+            PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+            None,
+        );
+        Ok(())
     }
 
     /// Presses on the axis x of the entity chosen, two thirds along it, drags along it by half
@@ -1395,8 +1689,9 @@ impl App {
                      undone, the panels opened and closed by their rails, a button held and \
                      released off it doing nothing, a box made, undone (a second undo refused), made and removed, an \
                      entity chosen by the tree and by the view, the camera turned, brought closer \
-                     and put back, the box moved along an axis and coloured, each undone, every \
-                     command through the registry; back to {}x{} pixels, closed by Cmd+Q",
+                     and put back, the box moved along an axis, coloured, and moved by typing in \
+                     the field of its position, each undone, the tree searched, every command \
+                     through the registry; back to {}x{} pixels, closed by Cmd+Q",
                     test.sizes_reached(),
                     test.start_size().width,
                     test.start_size().height,
@@ -1473,7 +1768,7 @@ fn play(running: &mut Running, hit: Hit) {
                 Some(index)
             };
         }
-        Hit::Menu(_) | Hit::Edge(_) => {}
+        Hit::Menu(_) | Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Inert(_) => {}
         Hit::MenuRow(row) => {
             let action = running
                 .open_menu
@@ -1590,10 +1885,11 @@ impl ApplicationHandler<Wake> for App {
                         state: ElementState::Pressed,
                         logical_key,
                         physical_key,
+                        text,
                         ..
                     },
                 ..
-            } => self.key(&logical_key, physical_key),
+            } => self.key(&logical_key, physical_key, text.as_deref()),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_moved(Some(input::cursor_in_image(position)));
             }
@@ -1607,7 +1903,15 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
             // shows the image of the right size, never the one before stretched.
-            WindowEvent::Resized(_) => self.draw_or_fail(event_loop),
+            WindowEvent::Resized(_) => {
+                // The window may fill the screen by its own button: the editor says it as it is.
+                if let Some(running) = self.running.as_mut() {
+                    let filled = running.window.fullscreen().is_some();
+                    running.session.editor.fullscreen = filled;
+                    running.fullscreen_asked = filled;
+                }
+                self.draw_or_fail(event_loop);
+            }
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(running) = self.running.as_mut() {
                     running.layer_stale = true;
@@ -1645,6 +1949,14 @@ impl ApplicationHandler<Wake> for App {
             }
         } else {
             self.stats.pause();
+            // The tooltip of the piece under the mouse opens after its delay: wake for it.
+            let wake = match (wake, running.tooltip_due()) {
+                (Some(wake), Some(due)) => Some(wake.min(due)),
+                (wake, due) => wake.or(due),
+            };
+            if running.tooltip_due().is_some_and(|due| due <= now) {
+                running.window.request_redraw();
+            }
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),
@@ -1660,6 +1972,45 @@ impl ApplicationHandler<Wake> for App {
         }
         self.finish();
     }
+}
+
+/// Puts `value` on the axis `axis` of `point`.
+fn set_axis(point: &mut Vec3, axis: u8, value: f64) {
+    let value = value as f32;
+    match axis {
+        0 => point.x = value,
+        1 => point.y = value,
+        _ => point.z = value,
+    }
+}
+
+/// The modifiers as the controls read them.
+fn mods_of(modifiers: ModifiersState) -> widgets::Mods {
+    widgets::Mods {
+        shift: modifiers.shift_key(),
+        command: modifiers.super_key(),
+        alt: modifiers.alt_key(),
+    }
+}
+
+/// The key `logical` as a control reads it, if it is one it reads.
+fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
+    use winit::keyboard::NamedKey;
+    Some(match logical {
+        Key::Named(NamedKey::Enter) => widgets::Key::Enter,
+        Key::Named(NamedKey::Escape) => widgets::Key::Escape,
+        Key::Named(NamedKey::Tab) => widgets::Key::Tab,
+        Key::Named(NamedKey::Backspace) => widgets::Key::Backspace,
+        Key::Named(NamedKey::Delete) => widgets::Key::Delete,
+        Key::Named(NamedKey::ArrowLeft) => widgets::Key::Left,
+        Key::Named(NamedKey::ArrowRight) => widgets::Key::Right,
+        Key::Named(NamedKey::ArrowUp) => widgets::Key::Up,
+        Key::Named(NamedKey::ArrowDown) => widgets::Key::Down,
+        Key::Named(NamedKey::Home) => widgets::Key::Home,
+        Key::Named(NamedKey::End) => widgets::Key::End,
+        Key::Character(text) if mods.command => widgets::Key::Letter(text.chars().next()?),
+        _ => return None,
+    })
 }
 
 /// Whether the loop asks an image now (EX-2, EX-3): when an event asked one, or something asks

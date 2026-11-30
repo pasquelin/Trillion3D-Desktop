@@ -37,6 +37,8 @@ fn accelerator(row: Row) -> Option<Accelerator> {
         Row::Act(Action::Quit) => "CmdOrCtrl+KeyQ",
         Row::Act(Action::Undo) => "CmdOrCtrl+KeyZ",
         Row::Act(Action::Redo) => "CmdOrCtrl+Shift+KeyZ",
+        // The shortcut of the system for the full screen.
+        Row::Fullscreen => "Ctrl+Super+KeyF",
         _ => return None,
     };
     keys.parse().ok()
@@ -74,6 +76,10 @@ impl SystemMenu {
         for (menu, (title, rows)) in MENUS.iter().enumerate() {
             let submenu = Submenu::new(title.text(language), true);
             for (place, row) in rows.iter().enumerate() {
+                // Quit is in the menu of the application, where the system keeps it.
+                if *row == Row::Act(Action::Quit) {
+                    continue;
+                }
                 let words = row.label().text(language);
                 let item: Box<dyn IsMenuItem> = match row {
                     Row::Separator => Box::new(PredefinedMenuItem::separator()),
@@ -84,8 +90,13 @@ impl SystemMenu {
                     )),
                     _ => match row.ticked(editor, paused) {
                         Some(on) => {
-                            let check =
-                                CheckMenuItem::with_id(id_of(menu, place), words, true, on, None);
+                            let check = CheckMenuItem::with_id(
+                                id_of(menu, place),
+                                words,
+                                true,
+                                on,
+                                accelerator(*row),
+                            );
                             ticks.push((menu, place, check.clone()));
                             Box::new(check)
                         }

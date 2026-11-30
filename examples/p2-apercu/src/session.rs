@@ -114,11 +114,16 @@ pub(crate) struct Editor {
     pub(crate) making: Option<u64>,
     /// The step of a position changed by a key or by the fields, in metres.
     pub(crate) grid_step: f32,
+    /// The words each search keeps, by the place of its panel among the searches.
+    pub(crate) filters: [String; 4],
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
 /// and the files; not the log.
 const OPENING_PANELS: [bool; 5] = [true, true, true, true, false];
+
+/// The room of the words of a search, in bytes.
+const FILTER_BYTES: usize = 64;
 
 /// The step of a position changed by a key, in metres, at the opening.
 pub(crate) const GRID_STEP: f32 = 0.5;
@@ -141,6 +146,7 @@ impl Editor {
             asked_world: None,
             making: None,
             grid_step: GRID_STEP,
+            filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
         }
     }
 

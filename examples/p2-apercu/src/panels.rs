@@ -166,7 +166,12 @@ const PALETTE: [(Label, &[Placeable]); 2] = [
 
 /// The bar of a side panel (§3.1, rule 2): a line under the title, the search growing, then its
 /// lists to choose from; a rule under it. The body under it.
-fn bar(paint: &mut Paint<'_>, body: Rect, before: Option<Icon>, after: &[(&str, f64)]) -> Rect {
+fn bar(
+    paint: &mut Paint<'_>,
+    (body, panel): (Rect, PanelId),
+    before: Option<Icon>,
+    after: &[(&str, f64)],
+) -> Rect {
     let line = paint.p(theme::CONTROL) + 2 * paint.p(theme::INSET);
     let (bar, rest) = body.split_top(line);
     let inset = paint.p(theme::INSET);
@@ -193,16 +198,24 @@ fn bar(paint: &mut Paint<'_>, body: Rect, before: Option<Icon>, after: &[(&str, 
         paint.select(Rect::new(right - width, y, width, control), words, true);
         right -= width + inset;
     }
-    paint.search(Rect::new(x, y, right - x, control));
+    if let Some(index) = crate::ui::search_of(panel) {
+        paint.search(Rect::new(x, y, right - x, control), index);
+    }
     paint.rule(body.x, bar.bottom() - theme::EDGE_PIXELS, body.width);
     rest
 }
 
 /// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`.
-pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
-    let body = paint.panel(rect, PanelId::Palette, Label::PanelPlace, true);
+pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, filter: &str) {
+    let language = paint.language;
+    let body = paint.panel(rect, (PanelId::Palette, Label::PanelPlace), true, None);
     let category = paint.word(Label::Category);
-    let body = bar(paint, body, None, &[(category, theme::CATEGORY_WIDTH)]);
+    let body = bar(
+        paint,
+        (body, PanelId::Palette),
+        None,
+        &[(category, theme::CATEGORY_WIDTH)],
+    );
     let control = paint.p(theme::CONTROL);
     let row = paint.p(theme::ROW_STACKED);
     let inset = paint.p(theme::INSET);
@@ -230,7 +243,10 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         if !open {
             continue;
         }
-        for entry in rows.iter() {
+        for entry in rows
+            .iter()
+            .filter(|entry| holds(entry.title.text(language), filter))
+        {
             if y + row > body.bottom() - paint.p(theme::RADIUS_LARGE) {
                 return;
             }
@@ -343,11 +359,16 @@ pub(crate) fn tree(
     session: &mut Session,
     rows: &mut TreeRows,
 ) -> Result<(), String> {
-    let body = paint.panel(rect, PanelId::SceneTree, Label::PanelOutline, true);
+    let body = paint.panel(
+        rect,
+        (PanelId::SceneTree, Label::PanelOutline),
+        true,
+        Some(Icon::FolderPlus),
+    );
     let order = paint.word(Label::SceneOrder);
     let body = bar(
         paint,
-        body,
+        (body, PanelId::SceneTree),
         Some(Icon::Filter),
         &[(order, theme::ORDER_WIDTH)],
     );
@@ -393,7 +414,26 @@ pub(crate) fn tree(
     rows.rows
         .resize(shown, (EntityHandle::DANGLING, empty_seen()));
     let first = session.editor.tree_first;
-    let count = session.swarm.rows(first, &mut rows.rows)?;
+    let filter = &session.editor.filters[1];
+    let count = if filter.is_empty() {
+        session.swarm.rows(first, &mut rows.rows)?
+    } else {
+        // Only the actors whose name holds the words of the search.
+        let (mut seen, mut filled) = (0_usize, 0_usize);
+        let name = &mut rows.name;
+        let out = &mut rows.rows;
+        session.swarm.visit(|entity, look| {
+            write_name(name, look.naming);
+            if filled < out.len() && holds(name, filter) {
+                if seen >= first {
+                    out[filled] = (entity, look);
+                    filled += 1;
+                }
+                seen += 1;
+            }
+        })?;
+        filled
+    };
     rows.rows.truncate(count);
     let chosen = session.editor.chosen;
     let eye = paint.p(theme::CONTROL_INLINE);
@@ -498,8 +538,8 @@ pub(crate) fn details(
     folds: &Folds,
     texts: &mut DetailTexts,
 ) {
-    let body = paint.panel(rect, PanelId::Properties, Label::PanelDetails, true);
-    let body = bar(paint, body, None, &[]);
+    let body = paint.panel(rect, (PanelId::Properties, Label::PanelDetails), true, None);
+    let body = bar(paint, (body, PanelId::Properties), None, &[]);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
@@ -515,6 +555,8 @@ pub(crate) fn details(
         control,
         inset,
         gap,
+        filter: &session.editor.filters[2],
+        title_holds: false,
     };
     let language = paint.language;
     let chosen = session
@@ -618,7 +660,11 @@ pub(crate) fn details(
                 }
             }
             1 => {
-                lines.vector(paint, Label::FieldPosition, [x, y, z], false);
+                if kind.has_shape() {
+                    lines.position(paint, at);
+                } else {
+                    lines.vector(paint, Label::FieldPosition, [x, y, z], true);
+                }
                 lines.vector(paint, Label::FieldRotation, ["0", "0", "0"], true);
                 lines.vector(paint, Label::FieldScale, [sx, sy, sz], true);
             }
@@ -637,6 +683,26 @@ pub(crate) fn details(
     }
 }
 
+/// The fields of a position: a step of one centimetre a point dragged (ten with Shift), two
+/// decimals, the band of `axis`.
+pub(crate) fn position_spec(axis: Pixel) -> crate::widgets::NumberSpec {
+    crate::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS).axis(axis)
+}
+
+/// Whether `words` holds `searched`, letters of any case alike; an empty search holds in all.
+pub(crate) fn holds(words: &str, searched: &str) -> bool {
+    if searched.is_empty() {
+        return true;
+    }
+    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
+    words.char_indices().any(|(start, _)| {
+        let mut rest = words[start..].chars();
+        searched
+            .chars()
+            .all(|wanted| rest.next().is_some_and(|got| same(got, wanted)))
+    })
+}
+
 /// The words of a kind.
 fn kind_label(kind: EntityKind) -> Label {
     match kind {
@@ -648,16 +714,19 @@ fn kind_label(kind: EntityKind) -> Label {
     }
 }
 
-/// The lines of the properties, laid one under the other.
-struct Lines {
+/// The lines of the properties, laid one under the other; with words searched, a line whose
+/// name does not hold them is not drawn, unless the title of its section does (§3.4).
+struct Lines<'f> {
     area: Rect,
     y: i64,
     control: i64,
     inset: i64,
     gap: i64,
+    filter: &'f str,
+    title_holds: bool,
 }
 
-impl Lines {
+impl Lines<'_> {
     /// The head of a section, a rule above it but for the first; whether there was room.
     fn head(
         &mut self,
@@ -670,6 +739,7 @@ impl Lines {
         if self.y + self.control > self.area.bottom() {
             return false;
         }
+        self.title_holds = holds(paint.word(title), self.filter);
         if !section.is_multiple_of(8) {
             paint.rule(self.area.x, self.y, self.area.width);
         }
@@ -690,7 +760,9 @@ impl Lines {
 
     /// The next line of property named `name`: the room of its control, if it fits.
     fn next(&mut self, paint: &mut Paint<'_>, name: Label) -> Option<Rect> {
-        if self.y + self.control > self.area.bottom() {
+        if self.y + self.control > self.area.bottom()
+            || !(self.title_holds || holds(paint.word(name), self.filter))
+        {
             return None;
         }
         let line = Rect::new(
@@ -774,6 +846,32 @@ impl Lines {
             row.width,
         );
         Some(row)
+    }
+
+    /// The line of the position of the actor chosen: three fields that take a drag, a click and
+    /// the keys (§4.3), each with the band of its axis.
+    fn position(&mut self, paint: &mut Paint<'_>, at: t3dd_math::Vec3) {
+        let Some(row) = self.next(paint, Label::FieldPosition) else {
+            return;
+        };
+        let width = (row.width - 2 * self.gap) / 3;
+        for (axis, (value, colour)) in [
+            (at.x, theme::AXIS_X),
+            (at.y, theme::AXIS_Y),
+            (at.z, theme::AXIS_Z),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = row.x + i64::try_from(axis).unwrap_or_default() * (width + self.gap);
+            let spec = position_spec(colour);
+            paint.position(
+                Rect::new(x, row.y, width, row.height),
+                u8::try_from(axis).unwrap_or_default(),
+                f64::from(value),
+                &spec,
+            );
+        }
     }
 
     /// A line of three fields, one per axis (§4.3): a band of the axis at its start, its letter,
@@ -919,7 +1017,7 @@ pub(crate) fn files(
     }
     x += inset;
     let search = paint.p(theme::HEADER_SEARCH);
-    paint.search(Rect::new(x, y, search, control));
+    paint.search(Rect::new(x, y, search, control), 3);
     // From the end: close, fold, the list (on), the icons, the order, the folders hidden.
     let mut right = head.right() - paint.p(6.0);
     right -= control;
@@ -1112,6 +1210,7 @@ pub(crate) fn files(
     );
     let folder_word = paint.word(Label::Folder);
     let chosen = session.editor.folder;
+    let filter = &session.editor.filters[3];
     let total = project.folders.len();
     let mut y = list.y + control;
     for rank in 0..total {
@@ -1120,6 +1219,9 @@ pub(crate) fn files(
         }
         let place = if descending { total - 1 - rank } else { rank };
         let name = &project.folders[place];
+        if !holds(name, filter) {
+            continue;
+        }
         let line = Rect::new(list.x, y, list.width, control);
         let row = u32::try_from(place).unwrap_or(u32::MAX);
         paint.note(line, Hit::Act(Action::Folder(row)));
@@ -1190,7 +1292,7 @@ pub(crate) fn files(
 /// Paints the log of the commands (§4.13) at `rect`: a line per command played, newest last,
 /// refused in the colour of danger; an empty panel says that none played yet.
 pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log) {
-    let body = paint.panel(rect, PanelId::Log, Label::PanelLog, false);
+    let body = paint.panel(rect, (PanelId::Log, Label::PanelLog), false, None);
     let row = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let area = Rect::new(

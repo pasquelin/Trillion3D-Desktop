@@ -20,7 +20,9 @@ cargo run --release -p p2-apercu -- --self-test
 - **The header** (`src/shell.rs`): the mark, the menus (Fichier, Édition, Acteur, Fenêtre, Outils,
   Construire, Aide) when they are in the window, and at its end the readout of the engine (images
   a second and time of an image while images follow one another, « au repos » at rest), the
-  project, the scene, the settings and the full screen. On macOS the header is the bar of the title
+  project, the scene and the settings. What the window of the system offers (full screen,
+  minimize, close, quit, the bar of menus on macOS) is not drawn again: the full screen is a
+  command of the menu Fenêtre, with the shortcut of the system. On macOS the header is the bar of the title
   of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`) and the
   menus are in the bar of menus of the system (`muda`, `src/sysmenu.rs`); `--menus window` draws
   them in the header, as on Windows and Linux. Both forms come from one table (`shell::MENUS`) and
@@ -28,6 +30,10 @@ cargo run --release -p p2-apercu -- --self-test
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.
+- **The fields** (`src/widgets/`, the controls of the style): the position of the actor chosen
+  takes a drag (one step of undo when released), a click and the keys (Enter keeps, Escape puts
+  back); the search of each panel keeps what holds its words (the tree, the palette, the lines of
+  the properties, the folders), through the command `preview.filter.set`.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per
   row), the tree « Organiseur » (the scene, an icon per kind, an eye per row), the properties

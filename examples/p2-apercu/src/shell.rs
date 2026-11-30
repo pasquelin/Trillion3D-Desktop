@@ -184,8 +184,10 @@ pub(crate) struct FrameState<'a> {
     pub(crate) open_menu: Option<usize>,
 }
 
-/// Paints the header at `rect` (§1.3): the mark, the titles of the menus, and at its end the
-/// readout, the project, the scene, the settings and the full screen.
+/// Paints the header at `rect` (§1.3): the mark, the titles of the menus when they are in the
+/// window, and at its end the readout, the project, the scene and the settings. What the window
+/// of the system offers (full screen, minimize, close, quit, the bar of menus on macOS) is not
+/// drawn again.
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &FrameState<'_>) {
     paint.fill(rect, theme::CHASSIS);
     let row = Rect::new(rect.x, rect.y, rect.width, paint.p(theme::TITLE_BAR));
@@ -224,24 +226,17 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
             x += width;
         }
     }
-    // From the end: the full screen in a cell as wide as the rail, the settings, the scene, the
-    // project, the readout.
+    // From the end, in a cell as wide as the rail: the settings; then the scene, the project,
+    // the readout. The full screen is the window's own (its green button on macOS, its frame
+    // elsewhere): not drawn again here, it stays a command of the menu Fenêtre.
     let button = paint.p(theme::CONTROL);
-    let full = Rect::new(
+    let gap = paint.p(theme::GAP);
+    let settings = Rect::new(
         rect.right() - rail + (rail - button) / 2,
         row.y + (row.height - button) / 2,
         button,
         button,
     );
-    paint.tool(
-        full,
-        Hit::Act(Action::Fullscreen(!state.editor.fullscreen)),
-        Icon::Fullscreen,
-        theme::ICON_BAR,
-        Tool::default(),
-    );
-    let gap = paint.p(theme::GAP);
-    let settings = Rect::new(full.x - gap - button, full.y, button, button);
     paint.tool(
         settings,
         Hit::Menu(usize::MAX),

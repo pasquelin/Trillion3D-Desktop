@@ -144,6 +144,14 @@ pub(crate) const TRIPOD_BALL: f64 = 5.5;
 pub(crate) const CATEGORY_WIDTH: f64 = 100.0;
 pub(crate) const ORDER_WIDTH: f64 = 140.0;
 pub(crate) const SORT_WIDTH: f64 = 120.0;
+/// The step of a field of a position, in metres per point dragged, and its decimals.
+pub(crate) const POSITION_STEP: f64 = 0.01;
+pub(crate) const POSITION_DECIMALS: usize = 2;
+/// The values the bar of the view shows of what the engine does not do yet (the speed of a
+/// camera that flies, the steps of an angle and of a scale): the defaults of their settings.
+pub(crate) const CAMERA_SPEED: f64 = 4.0;
+pub(crate) const ANGLE_STEP: f64 = 15.0;
+pub(crate) const SCALE_STEP: f64 = 0.1;
 /// The tick of a row of a menu that is on.
 pub(crate) const TICK_DOT: f64 = 6.0;
 /// A switch: its width and its height.

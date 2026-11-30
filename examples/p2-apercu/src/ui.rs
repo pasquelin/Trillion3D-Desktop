@@ -14,6 +14,7 @@ use crate::labels::{Label, Language};
 use crate::session::PanelId;
 use crate::text::{Cut, Style, Text};
 use crate::theme;
+use crate::widgets;
 
 /// A rectangle of the image, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -120,6 +121,36 @@ pub(crate) enum Hit {
     RootFold,
     /// Drags the edge of a zone to resize it.
     Edge(Edge),
+    /// The field of the position of the actor chosen on this axis.
+    Field(u8),
+    /// The search of a panel, by its place in [`SEARCHES`].
+    Search(u8),
+    /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
+    /// it from the others.
+    Inert(u32),
+}
+
+/// The panels that have a search, in the order of their fields.
+pub(crate) const SEARCHES: [PanelId; 4] = [
+    PanelId::Palette,
+    PanelId::SceneTree,
+    PanelId::Properties,
+    PanelId::Files,
+];
+
+/// The place of the search of `panel`, if it has one.
+pub(crate) fn search_of(panel: PanelId) -> Option<u8> {
+    SEARCHES
+        .iter()
+        .position(|known| *known == panel)
+        .and_then(|place| u8::try_from(place).ok())
+}
+
+impl Rect {
+    /// The same rectangle, as the controls take it.
+    pub(crate) fn control(self) -> crate::widgets::Rect {
+        crate::widgets::Rect::new(self.x, self.y, self.width, self.height)
+    }
 }
 
 /// An edge between zones that a drag moves.
@@ -210,6 +241,14 @@ impl Ui {
             .nth(rank)
     }
 
+    /// The rows of the tree drawn.
+    pub(crate) fn rows(&self) -> usize {
+        self.under
+            .iter()
+            .filter(|(_, hit)| matches!(hit, Hit::Row(_)))
+            .count()
+    }
+
     /// How the piece `hit` looks now.
     pub(crate) fn look(&self, hit: Hit) -> Look {
         match (self.hovered == Some(hit), self.pressed == Some(hit)) {
@@ -227,7 +266,30 @@ pub(crate) enum Layer {
     Over,
 }
 
-/// What draws: the canvas, the text, the density, the language, and the pieces noted.
+/// The controls of the window that take the keys (`widgets`): the fields of the position of the
+/// actor chosen and the searches of the panels, and their look.
+pub(crate) struct Inputs {
+    pub(crate) look: widgets::Look,
+    pub(crate) fields: [widgets::NumberField; 3],
+    pub(crate) searches: [widgets::TextField; 4],
+}
+
+/// The room of the words of a search, in bytes.
+const SEARCH_BYTES: usize = 64;
+
+impl Inputs {
+    pub(crate) fn new() -> Self {
+        Self {
+            look: widgets::Look::chart(1.0),
+            fields: std::array::from_fn(|_| widgets::NumberField::new(0.0)),
+            searches: std::array::from_fn(|_| {
+                widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
+            }),
+        }
+    }
+}
+
+/// What draws: the canvas, the text, the density, the language, the pieces noted, the controls.
 pub(crate) struct Paint<'a> {
     pub(crate) canvas: &'a mut Canvas,
     pub(crate) text: &'a Text,
@@ -235,6 +297,7 @@ pub(crate) struct Paint<'a> {
     pub(crate) language: Language,
     pub(crate) ui: &'a mut Ui,
     pub(crate) layer: Layer,
+    pub(crate) inputs: &'a mut Inputs,
 }
 
 /// The state of a button with an icon.
@@ -265,6 +328,12 @@ impl Paint<'_> {
             Layer::Under => self.ui.under.push((rect, hit)),
             Layer::Over => self.ui.over.push((rect, hit)),
         }
+    }
+
+    /// Notes `rect` as a control the engine has not yet.
+    pub(crate) fn note_inert(&mut self, rect: Rect) {
+        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
+        self.note(rect, Hit::Inert(number));
     }
 
     pub(crate) fn fill(&mut self, rect: Rect, color: Pixel) {
@@ -359,6 +428,7 @@ impl Paint<'_> {
     /// accent when accented or held.
     pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, size: f64, state: Tool) {
         let look = if state.inert {
+            self.note_inert(rect);
             Look::Resting
         } else {
             self.note(rect, hit);
@@ -397,7 +467,13 @@ impl Paint<'_> {
     /// The card of a panel at `rect` and its line of title (§3.1): the title in 13 points
     /// semibold, its buttons at the end (fold, close), no rule under it. The body under the
     /// line of title.
-    pub(crate) fn panel(&mut self, rect: Rect, panel: PanelId, title: Label, fold: bool) -> Rect {
+    pub(crate) fn panel(
+        &mut self,
+        rect: Rect,
+        (panel, title): (PanelId, Label),
+        fold: bool,
+        extra: Option<Icon>,
+    ) -> Rect {
         self.round(rect, theme::RADIUS_LARGE, theme::PANEL);
         let (head, body) = rect.split_top(self.p(theme::HEADER));
         let button = self.p(theme::CONTROL);
@@ -430,6 +506,21 @@ impl Paint<'_> {
             );
             buttons_left = collapse.x;
         }
+        // A button the engine has not yet (a new folder of the tree): drawn dim.
+        if let Some(icon) = extra {
+            let rect = Rect::new(buttons_left - button, close.y, button, button);
+            self.tool(
+                rect,
+                Hit::Menu(usize::MAX),
+                icon,
+                theme::ICON_SMALL,
+                Tool {
+                    inert: true,
+                    ..Tool::default()
+                },
+            );
+            buttons_left = rect.x;
+        }
         let start = head.x + self.p(theme::HEADER_START);
         let words = self.word(title);
         self.write(
@@ -442,19 +533,44 @@ impl Paint<'_> {
         body
     }
 
-    /// A field of search at `rect` as it looks at rest (§4.2): `surface`, an edge, its
-    /// placeholder in `muted`.
-    pub(crate) fn search(&mut self, rect: Rect) {
-        self.edged(rect, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
-        let words = self.word(Label::Search);
-        let pad = self.p(theme::BUTTON_PADDING) + self.p(theme::INSET);
-        self.write(
-            (rect.x + pad, rect.y, rect.height),
-            Style::Label,
-            theme::MUTED,
-            words,
-            rect.width - 2 * pad,
-        );
+    /// The search of the panel of place `index` at `rect` (§4.2, a field that takes the keys):
+    /// its words, or its placeholder in `muted`.
+    pub(crate) fn search(&mut self, rect: Rect, index: u8) {
+        self.note(rect, Hit::Search(index));
+        let placeholder = self.word(Label::Search);
+        if let Some(field) = self.inputs.searches.get_mut(usize::from(index)) {
+            field.draw(
+                self.canvas,
+                self.text,
+                &self.inputs.look,
+                rect.control(),
+                placeholder,
+            );
+        }
+    }
+
+    /// The field of the position of the actor chosen on `axis` at `rect` (§4.3): it takes a drag,
+    /// a click and the keys.
+    pub(crate) fn position(
+        &mut self,
+        rect: Rect,
+        axis: u8,
+        value: f64,
+        spec: &widgets::NumberSpec,
+    ) {
+        self.note(rect, Hit::Field(axis));
+        if let Some(field) = self.inputs.fields.get_mut(usize::from(axis)) {
+            if !field.is_editing() {
+                field.set(value);
+            }
+            field.draw(
+                self.canvas,
+                self.text,
+                &self.inputs.look,
+                spec,
+                rect.control(),
+            );
+        }
     }
 
     /// A list to choose from at `rect`, closed (§4.2): `surface`, an edge, its value, a chevron

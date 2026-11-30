@@ -119,6 +119,16 @@ pub struct ColourArgs {
     pub steps: i32,
 }
 
+/// The words a panel's search keeps, and the panel, by its place among the searches.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.filter_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilterArgs {
+    #[reflect(range(0..=3))]
+    pub panel: u32,
+    pub words: String,
+}
+
 /// The codes the commands of the preview refuse with.
 pub(crate) mod codes {
     t3dd_base::error_code!(
@@ -169,8 +179,8 @@ pub mod preview {
     use t3dd_math::Vec3;
 
     use super::{
-        CameraArgs, ColourArgs, EntityArgs, MoveArgs, PanelArgs, PlaceArgs, RowArgs, ScrollArgs,
-        ShowArgs, SwitchArgs, codes,
+        CameraArgs, ColourArgs, EntityArgs, FilterArgs, MoveArgs, PanelArgs, PlaceArgs, RowArgs,
+        ScrollArgs, ShowArgs, SwitchArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, Session};
@@ -631,6 +641,26 @@ pub mod preview {
     }
     #[plan]
     fn scroll_move_plan(args: &ScrollArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Keep only what holds these words in a panel: its search.
+    #[command(name = "preview.filter.set", effect = control,
+              example(args = r#"{"panel": 1, "words": "light"}"#))]
+    fn filter_set(args: &FilterArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(filter) = usize::try_from(args.panel)
+            .ok()
+            .and_then(|place| editor.filters.get_mut(place))
+        {
+            filter.clear();
+            filter.push_str(&args.words);
+        }
+        editor.tree_first = 0;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn filter_set_plan(args: &FilterArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
