@@ -475,60 +475,57 @@ fn a_switch_and_a_box_turn_on_a_click_on_them() {
 #[test]
 fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let _ = &text;
     let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 200, look.control);
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
     let mut list = Select::default();
+    let mut play = |list: &mut Select, event: Event<'_>| {
+        list.event(event, rect, (&text, &look), (&options, 0), bounds)
+    };
     let field = (50.0, 20.0);
-    assert_eq!(
-        list.event(Event::Down(field, NONE), rect, &look, (&options, 0), bounds),
-        Intent::Opened
-    );
-    let menu = Select::menu_rect(&look, rect, options.len(), bounds);
+    assert_eq!(play(&mut list, Event::Down(field, NONE)), Intent::Opened);
+    let Some(menu) = list.menu_rect(&text, &look, (&options, 0), bounds) else {
+        panic!("the list is open");
+    };
     assert!(menu.y >= rect.bottom(), "under the field");
+    assert!(menu.w >= rect.w, "at least as wide as the field");
     // The third line: past the padding, two lines and two gaps down.
     let third = (
         50.0,
         (menu.y + look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
     );
-    list.event(Event::Move(third, NONE), rect, &look, (&options, 0), bounds);
-    assert_eq!(
-        list.event(Event::Down(third, NONE), rect, &look, (&options, 0), bounds),
-        Intent::None
-    );
-    assert_eq!(
-        list.event(Event::Up(third, NONE), rect, &look, (&options, 0), bounds),
-        Intent::Chosen(2)
-    );
+    play(&mut list, Event::Up(field, NONE));
+    play(&mut list, Event::Move(third, NONE));
+    assert_eq!(play(&mut list, Event::Down(third, NONE)), Intent::None);
+    assert_eq!(play(&mut list, Event::Up(third, NONE)), Intent::Chosen(2));
     assert!(!list.is_open());
-    // By the keys: open, down, down (stops at the last), up, Enter.
+    // By the keys: open, down, down, up, Enter: from the choice, the second line.
     let mut intents = Vec::new();
     for key in [Key::Space, Key::Down, Key::Down, Key::Up, Key::Enter] {
-        intents.push(list.event(Event::Key(key, NONE), rect, &look, (&options, 0), bounds));
+        intents.push(play(&mut list, Event::Key(key, NONE)));
     }
     assert_eq!(intents.first(), Some(&Intent::Opened));
     assert_eq!(intents.last(), Some(&Intent::Chosen(1)));
-    // A press outside closes without choosing; near the bottom of the window it opens above.
-    list.event(
+    // A press outside closes without choosing.
+    play(&mut list, Event::Key(Key::Enter, NONE));
+    assert_eq!(
+        play(&mut list, Event::Down((700.0, 500.0), NONE)),
+        Intent::Closed
+    );
+    // Near the bottom of the window it opens above its field.
+    let low = Rect::new(10, 580, 200, look.control);
+    let mut low_list = Select::default();
+    low_list.event(
         Event::Key(Key::Enter, NONE),
-        rect,
-        &look,
+        low,
+        (&text, &look),
         (&options, 0),
         bounds,
     );
-    assert_eq!(
-        list.event(
-            Event::Down((700.0, 500.0), NONE),
-            rect,
-            &look,
-            (&options, 0),
-            bounds
-        ),
-        Intent::Closed
-    );
-    let low = Rect::new(10, 580, 200, look.control);
-    assert!(Select::menu_rect(&look, low, options.len(), bounds).bottom() <= low.y);
+    let Some(above) = low_list.menu_rect(&text, &look, (&options, 0), bounds) else {
+        panic!("the list is open");
+    };
+    assert!(above.bottom() <= low.y);
 }
 
 #[test]
@@ -762,6 +759,19 @@ fn sheet(
     let closed = Rect::new(left, row(8.0), at(180.0), look.control);
     Select::default().draw(canvas, text, look, closed, options[0]);
     let list_rect = Rect::new(left, row(13.0), at(150.0), look.control);
+    if !state.list.is_open() {
+        let open = Event::Key(Key::Enter, NONE);
+        state
+            .list
+            .event(open, list_rect, (text, look), (&options, 0), bounds);
+        state.list.event(
+            Event::Key(Key::Down, NONE),
+            list_rect,
+            (text, look),
+            (&options, 0),
+            bounds,
+        );
+    }
     state.list.draw(canvas, text, look, list_rect, options[0]);
     let slider_rect = Rect::new(
         left + at(190.0),
@@ -915,8 +925,11 @@ fn sheet(
     );
     state
         .list
-        .draw_menu(canvas, text, look, list_rect, (&options, 0), bounds);
-    let menu = Select::menu_rect(look, list_rect, options.len(), bounds);
+        .draw_menu(canvas, text, look, (&options, 0), bounds);
+    let menu = state
+        .list
+        .menu_rect(text, look, (&options, 0), bounds)
+        .unwrap_or(list_rect);
     let anchor = Rect::new(left, menu.bottom(), at(120.0), 0);
     state.tooltip.draw(
         canvas,
@@ -966,24 +979,7 @@ impl SheetState {
         follows.shown = Shown::Follows;
         let mut mixed = NumberField::new(0.0);
         mixed.shown = Shown::Mixed;
-        let mut list = Select::default();
-        let bounds = Rect::new(0, 0, 1000, 1000);
-        let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
-        let list_rect = Rect::new(0, 0, 200, look.control);
-        list.event(
-            Event::Down((5.0, 5.0), NONE),
-            list_rect,
-            look,
-            (&options, 0),
-            bounds,
-        );
-        list.event(
-            Event::Key(Key::Down, NONE),
-            list_rect,
-            look,
-            (&options, 0),
-            bounds,
-        );
+        let list = Select::default();
         let mut tooltip = Tooltip::default();
         tooltip.hover(Some(1), 0);
         tooltip.event(Event::Tick(look.tooltip_delay), look);

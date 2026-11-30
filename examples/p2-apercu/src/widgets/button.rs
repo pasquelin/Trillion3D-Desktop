@@ -3,6 +3,7 @@
 //! A press and a release on it press it (Enter or Space too, when the caller gives it the keys).
 //! A button that cannot be played is at 40 % and keeps its background under the pointer.
 
+use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::{self, Icon};
@@ -31,10 +32,8 @@ pub(crate) enum ToolHost {
 /// The state of a button, kept by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ButtonState {
-    /// Whether the main button went down on it.
-    down: bool,
-    /// Whether the pointer is over it.
-    hover: bool,
+    /// The pointer over it.
+    pointer: Pointer,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -43,21 +42,8 @@ impl ButtonState {
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
         let pressed = match event {
-            Event::Down(point, _) => {
-                self.down = rect.contains(point);
-                false
-            }
-            Event::Move(point, _) => {
-                self.hover = rect.contains(point);
-                false
-            }
-            Event::Up(point, _) => std::mem::take(&mut self.down) && rect.contains(point),
             Event::Key(Key::Enter | Key::Space, _) => true,
-            Event::FocusLost => {
-                self.down = false;
-                false
-            }
-            _ => false,
+            _ => self.pointer.click(event, rect),
         };
         if pressed && !self.disabled {
             Intent::Pressed
@@ -68,7 +54,7 @@ impl ButtonState {
 
     /// Whether it shows as under the pointer (never when it cannot be played).
     fn lit(&self) -> bool {
-        self.hover && !self.disabled
+        self.pointer.hover() && !self.disabled
     }
 
     /// What the pointer looks like over it.

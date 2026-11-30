@@ -153,15 +153,7 @@ impl Tooltip {
         }
         let (width, height, widest) = Self::size(text, look, tip);
         let rect = Self::place(look, anchor, (width, height), placement, bounds);
-        let (blur, drop) = look.float_shadow;
-        paint::shadow(canvas, rect, look.radius_middle, blur, drop, look.shadow);
-        paint::rounded(
-            canvas,
-            rect,
-            look.radius_middle,
-            Some(look.surface),
-            Some((look.border, look.edge)),
-        );
+        paint::floating(canvas, look, rect, look.radius_middle);
         let style = look.menu_style;
         let (across, down) = look.tooltip_padding;
         let left = rect.x + across;
