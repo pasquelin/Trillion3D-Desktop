@@ -120,6 +120,11 @@ impl<T: Send> BlockOutput<T> {
         u32::try_from(self.cases.len()).unwrap_or(u32::MAX)
     }
 
+    /// The bytes its cases hold, each alone on its line: what its owner counts its memory by.
+    pub fn room(&self) -> usize {
+        core::mem::size_of_val(&*self.cases)
+    }
+
     /// The cases of this round.
     pub fn cases(&self) -> u32 {
         self.round.load(Ordering::Acquire)
@@ -277,6 +282,19 @@ mod tests {
                 (true, Some(4))
             ]
         );
+    }
+
+    /// Its room follows its cases, each alone on its line, and its growth.
+    #[test]
+    fn its_room_follows_its_cases() {
+        use t3dd_alloc::CacheAligned;
+        let line = core::mem::size_of::<CacheAligned<super::Case<u64>>>();
+        assert!(line >= core::mem::align_of::<CacheAligned<super::Case<u64>>>());
+        let mut output = BlockOutput::with_capacity(3, || 0_u64);
+        assert_eq!(output.room(), 3 * line);
+        output.grow(5, || 0);
+        assert_eq!(output.room(), 5 * line);
+        assert_eq!(BlockOutput::with_capacity(0, || 0_u64).room(), 0);
     }
 
     /// Growth has its own code, apart from a case borrowed.
