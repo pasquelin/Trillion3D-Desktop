@@ -551,7 +551,9 @@ impl ModuleBoard {
     }
 
     /// The recipe of graphs node S3 built, for the facade to compile: the bit `RECIPE_READY`
-    /// is cleared first, so that a newer recipe raises it again.
+    /// is cleared first, so that a newer recipe raises it again. The facade drops a recipe
+    /// whose generation is not above `generation_in_force`, and a result of compilation older
+    /// than the generation in force; it never has two sets of graphs in flight.
     pub fn take_recipe(&self) -> Option<GraphRecipe> {
         self.take(ModuleDemand::RECIPE_READY);
         self.recipe_ready.pop()

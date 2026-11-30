@@ -1586,7 +1586,8 @@ impl ModuleHost {
     /// Builds the recipe of the graphs of the set wanted when one is due — the generation
     /// wanted beyond the last built, a mode of authority waited, a count of passes moved, the
     /// types of the main world changed — and a recipe is home; when the set wanted is the set
-    /// in force (a switch undone), raises the generation in force instead. A unit of the share.
+    /// in force (a switch undone) and no recipe is in flight, raises the generation in force
+    /// instead. A unit of the share.
     /// Whether the pass may go on.
     fn build_recipe(
         &mut self,
@@ -1602,11 +1603,19 @@ impl ModuleHost {
         if !(wanted > self.built || authority != self.built_authority || self.recipe_due) {
             return true;
         }
+        // A recipe still in flight — built and not yet in force — may carry another set: the
+        // graphs it brings would come in force after the shortcut, so the shortcut waits.
+        let nothing_in_flight = self.board.generation_in_force() >= self.built;
         let same =
             (0..self.modules.len()).all(|place| self.in_set(place) == self.in_force_set[place]);
-        if same && !self.recipe_due && authority == self.built_authority {
-            // Nothing the graphs hold changes: the graphs in force are those of this set.
+        if nothing_in_flight && same && !self.recipe_due && authority == self.built_authority {
+            // Nothing the graphs hold changes: the graphs in force are those of this set. It
+            // counts as a recipe built, for this generation.
             self.built = wanted;
+            self.board
+                .counts
+                .recipe_generation
+                .store(wanted, Ordering::Release);
             self.board.raise_in_force(wanted);
             self.board.wake();
             return true;

@@ -376,3 +376,62 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static QUICK_LOG: Log = Log::new();
+static QUICK_BASE: Witness = witness("quick_base", &QUICK_LOG);
+static QUICK_TOP: Witness = witness("quick_top", &QUICK_LOG);
+static P_QUICK_BASE: PresentModule = present("quick_base", &[], &QUICK_BASE);
+static P_QUICK_TOP: PresentModule = present("quick_top", &[], &QUICK_TOP);
+
+/// A module switched off, then on again while the recipe of the set without it is in flight:
+/// a recipe that carries it is built, and it is installed only once those graphs are in
+/// force, never on the graphs in flight, which lack its systems.
+#[test]
+fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_QUICK_BASE, &P_QUICK_TOP], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
+    host.graphs_in_force(launch.generation());
+    // Compiled and in force: the facade gives the recipe of the launch back.
+    host.board().give_recipe_back(launch);
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    serve_only(&mut host, &mut ctx);
+    assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::On));
+    ask(&host, "quick_top", false, 21)?;
+    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    // The facade takes the recipe without the module: it is in flight.
+    let without = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe without the module")?;
+    assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::Off));
+    ask(&host, "quick_top", true, 22)?;
+    let mut built = false;
+    assert!(until(|| {
+        built |= serve_only(&mut host, &mut ctx).recipe_built;
+        QUICK_LOG.of(Step::Prepare).len() >= 3 && !host.board().pending()
+    }));
+    assert!(built, "a recipe that carries the module is built");
+    let with = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe with the module")?;
+    assert!(with.generation() > without.generation());
+    // The graphs in flight, without its systems, come in force: it waits for its own.
+    host.graphs_in_force(without.generation());
+    serve_only(&mut host, &mut ctx);
+    assert_eq!(
+        host.board().state_of("quick_top"),
+        Some(ModuleState::Starting)
+    );
+    host.graphs_in_force(with.generation());
+    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
+    assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::On));
+    scheduler.stop();
+    Ok(())
+}
