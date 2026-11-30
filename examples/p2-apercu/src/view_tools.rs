@@ -453,6 +453,19 @@ impl ViewTools {
         })
     }
 
+    /// Where the item `index` of the bar `bar` lies, as the bar lays it.
+    pub(crate) fn item_rect(
+        &mut self,
+        bar: Bar,
+        (text, look): (&Text, &Look),
+        state: (bool, Language),
+        index: usize,
+    ) -> Option<Rect> {
+        self.with(bar, state, |toolbar, items, at| {
+            toolbar.item_rect((text, look), at, (items, index))
+        })
+    }
+
     /// What the tooltip of the item `index` of the bar `bar` says: its name, or that the engine
     /// has it not yet.
     pub(crate) fn tip_of(bar: Bar, index: usize) -> Label {

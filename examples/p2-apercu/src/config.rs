@@ -2147,9 +2147,9 @@ impl Config {
             && row.settable
             && !matches!(row.control, Control::Action(..))
         {
-            row.reset.draw(
+            row.reset.draw_kept(
                 canvas,
-                look,
+                (text, look),
                 line.reset,
                 row.differs || row.staged.is_some(),
             );

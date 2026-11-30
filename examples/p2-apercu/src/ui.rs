@@ -773,7 +773,7 @@ impl Paint<'_> {
         let parts = widgets::PropertyLine::at(&look, line.control());
         let at = parts.action(&look, look.line_actions - 1);
         self.note_inert(Rect::new(at.x, at.y, at.w, at.h));
-        widgets::ResetButton::default().draw(self.canvas, &look, at, differs);
+        widgets::ResetButton::default().draw_kept(self.canvas, (self.text, &look), at, differs);
     }
 
     /// A line of property (§3.3) at `rect`: the component of a line, its name drawn; the room

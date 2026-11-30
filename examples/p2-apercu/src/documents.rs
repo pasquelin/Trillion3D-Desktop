@@ -155,6 +155,16 @@ impl Documents {
         }
     }
 
+    /// Where the button that closes the tab shown lies in the band at `band`, as the band lays it.
+    pub(crate) fn close_place(
+        &self,
+        setup: (&Text, &Look),
+        band: widgets::Rect,
+    ) -> Option<widgets::Rect> {
+        let (tabs, count) = self.tabs();
+        TabStrip::tab_rect(setup, band, (&tabs[..count], self.chosen), self.chosen)?.1
+    }
+
     /// What the menu of the overflow of the band opens over the content, if open.
     pub(crate) fn surface(&self, setup: (&Text, &Look)) -> Option<Surface> {
         let (tabs, count) = self.tabs();

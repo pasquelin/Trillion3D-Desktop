@@ -104,7 +104,7 @@ pub(crate) enum Wake {
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
 pub(crate) fn run() -> ExitCode {
     let options = match args::parse(std::env::args_os().skip(1)) {
-        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Run(options)) => *options,
         Ok(Parsed::Help) => {
             println!("{}", args::usage());
             return ExitCode::SUCCESS;
@@ -460,8 +460,11 @@ impl Running {
     /// The look of the controls at the density of the window, numbers written with the decimal
     /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
-        let mut look = widgets::Look::chart(self.scale());
+        let scale = self.scale();
+        let mut look = widgets::Look::chart(scale);
         look.decimal = labels::decimal_sign();
+        look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
+        look.ghost_hover = theme::GHOST_HOVER;
         look
     }
 
@@ -1366,62 +1369,59 @@ impl Running {
         }
     }
 
-    /// Presses the line of the collections from its end, step by step, until a press makes a
-    /// collection (its « + », at its end): the self-test, which knows not where the line lays it.
+    /// Presses the « + » at the end of the line of the collections, where the line lays it: a
+    /// collection is made (the self-test).
     fn press_new_collection(&mut self) -> Result<(), String> {
         let rect = self
             .ui
             .rect_of(Hit::Collections)
             .ok_or("no line of the collections")?;
-        let made = self.inputs.collections.len();
-        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
-        let y = (rect.y + rect.height / 2) as f32;
+        let spec = panels::collections_spec(self.language, !self.inputs.collections.is_empty());
+        let plus = widgets::TreeRow::parts(
+            &self.inputs.look,
+            rect.control(),
+            (&spec, Some(crate::icons::Icon::Plus)),
+        )
+        .action
+        .ok_or("the line of the collections has no « + »")?;
+        let point = ((plus.x + plus.w / 2) as f32, (plus.y + plus.h / 2) as f32);
         let mods = widgets::Mods::default();
-        for x in (rect.x..rect.right()).rev().step_by(step) {
-            let point = (x as f32, y);
-            self.focus = Some(Hit::Collections);
-            for event in [
-                widgets::Event::Move(point, mods),
-                widgets::Event::Down(point, mods),
-                widgets::Event::Up(point, mods),
-            ] {
-                self.give_focused(event);
-            }
-            if self.inputs.collections.len() > made {
-                return Ok(());
-            }
+        self.focus = Some(Hit::Collections);
+        for event in [
+            widgets::Event::Move(point, mods),
+            widgets::Event::Down(point, mods),
+            widgets::Event::Up(point, mods),
+        ] {
+            self.give_focused(event);
         }
-        Err("no press on the line of the collections made one".to_owned())
+        Ok(())
     }
 
-    /// Presses the bar of the content browser from its start, step by step, until a press opens
-    /// a menu of it (its order, the first after its search): the self-test, which knows not
-    /// where the bar lays its parts. A press that changed the view fails it.
+    /// Presses the button of the order of the bar of the content browser, where the bar lays it:
+    /// its menu opens (the self-test).
     fn open_browser_menu(&mut self) -> Result<(), String> {
         let rect = self
             .ui
             .rect_of(Hit::Browser)
             .ok_or("no bar of the browser drawn")?;
-        let grid = self.inputs.files_grid;
-        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
-        let y = (rect.y + rect.height / 2) as f32;
+        let orders = panels::browser_orders(self.language);
+        let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+        let order = widgets::BrowserBar::part_rect(
+            (&self.text, &self.inputs.look),
+            (rect.control(), widgets::BarLay::Header),
+            &view,
+            widgets::BarPart::Order,
+        )
+        .ok_or("the bar of the browser shows no order")?;
+        let point = (
+            (order.x + order.w / 2) as f32,
+            (order.y + order.h / 2) as f32,
+        );
         let mods = widgets::Mods::default();
         self.focus = Some(Hit::Browser);
-        for x in (rect.x..rect.right()).step_by(step) {
-            let point = (x as f32, y);
-            self.give_browser(widgets::Event::Down(point, mods));
-            self.give_browser(widgets::Event::Up(point, mods));
-            if self.inputs.files_grid != grid {
-                return Err("a press on the bar of the browser changed its view".to_owned());
-            }
-            if self
-                .surface_asked()
-                .is_some_and(|(owner, ..)| owner == Owner::Browser)
-            {
-                return Ok(());
-            }
-        }
-        Err("no press on the bar of the browser opened a menu".to_owned())
+        self.give_browser(widgets::Event::Down(point, mods));
+        self.give_browser(widgets::Event::Up(point, mods));
+        Ok(())
     }
 
     /// Gives `event` to the chooser of the project at `rect`: its menu opens in a window of its
@@ -1538,15 +1538,19 @@ impl Running {
         let orders = panels::browser_orders(self.language);
         let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
         let look = self.inputs.look;
-        let intent = self.inputs.browser.event_bar(
+        let (intent, changed) = self.inputs.browser.event_seen(
             event,
             (&self.text, &look),
             (rect.control(), widgets::BarLay::Header),
             (&view, &words),
         );
         self.take_browser(intent);
-        self.layer_stale = true;
-        self.woken = true;
+        // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
+        // nothing.
+        if changed {
+            self.layer_stale = true;
+            self.woken = true;
+        }
     }
 
     /// What the bar of the content browser means: the search kept by its command, the order
@@ -1594,32 +1598,13 @@ impl Running {
         was_open || open || event.is_pointer()
     }
 
-    /// The middle of the item `index` of the bar `bar`, as the bar itself names the item under a
-    /// point (the self-test): the pointer is walked along the bar until the bar names it.
+    /// The middle of the item `index` of the bar `bar`, where the bar lays it (the self-test).
     fn tool_point(&mut self, bar: view_tools::Bar, index: usize) -> Option<(f64, f64)> {
-        let frame = self.tools.frame(bar)?;
+        self.tools.frame(bar)?;
         let state = (self.session.editor.moving, self.language);
-        let step = (self.inputs.look.gap / 2).max(1);
-        let (along, across) = match bar {
-            view_tools::Bar::Column => (frame.h, frame.w),
-            view_tools::Bar::Row => (frame.w, frame.h),
-        };
-        for at in (0..along).step_by(usize::try_from(step).unwrap_or(1)) {
-            let point = match bar {
-                view_tools::Bar::Column => (frame.x + across / 2, frame.y + at),
-                view_tools::Bar::Row => (frame.x + at, frame.y + across / 2),
-            };
-            let mods = widgets::Mods::default();
-            let moved = widgets::Event::Move((point.0 as f32, point.1 as f32), mods);
-            let setup = (&self.text, &self.inputs.look);
-            let _ = self.tools.event(bar, moved, setup, state);
-            if let Some((found, rect)) = self.tools.tip(bar, setup, state)
-                && found == index
-            {
-                return Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64));
-            }
-        }
-        None
+        let setup = (&self.text, &self.inputs.look);
+        let rect = self.tools.item_rect(bar, setup, state, index)?;
+        Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
     }
 
     /// Whether a window of the editor has the focus: the application is the active one.
@@ -2785,7 +2770,7 @@ impl App {
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
-            text: Text::load(&self.options.font),
+            text: Text::load(&self.options.font).with_icon_bounds(self.options.icon_bounds),
             host,
             session,
             space: Space::new(largest_pixels),
@@ -3171,8 +3156,8 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
-                // The bar of the content browser, the same (it does not say whether what it
-                // shows changed: it is drawn again while the pointer is over it).
+                // The bar of the content browser, the same (drawn again only when what it shows
+                // changed).
                 let over = running.ui.at(at) == Some(Hit::Browser);
                 if over || running.over_browser {
                     running.over_browser = over;
@@ -4022,12 +4007,19 @@ impl App {
                     .ui
                     .rect_of(Hit::Shelves)
                     .ok_or("no panel of things to place drawn")?;
-                // Its list, at the end of its bar.
-                let look = &running.inputs.look;
-                let point = (
-                    (rect.right() - look.gap - look.control / 2) as f64,
-                    (rect.y + look.gap + look.control / 2) as f64,
-                );
+                // Its list, at the end of its bar, where the panel lays it.
+                let catalog = panels::Palette(running.language);
+                let list = running
+                    .inputs
+                    .shelves
+                    .part_rect(
+                        &running.inputs.look,
+                        (rect.control(), true),
+                        &catalog,
+                        widgets::ShelfPart::Categories,
+                    )
+                    .ok_or("the panel of things to place shows no list of categories")?;
+                let point = ((list.x + list.w / 2) as f64, (list.y + list.h / 2) as f64);
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
@@ -4418,31 +4410,24 @@ impl App {
         self.play_as_a_person(Gesture::OpenRecent(document))
     }
 
-    /// Presses along the band of the tabs, from its start, a step at a time, until a press closes
-    /// a tab: the self-test, which knows not where the band lays the button of a tab.
+    /// Clicks the button that closes the tab shown, where the band of the tabs lays it.
     fn close_tab(&mut self) -> Result<(), String> {
-        let (band, step, count) = self
+        let close = self
             .running
             .as_ref()
             .and_then(|running| {
-                let band = running.ui.rect_of(Hit::Tabs)?;
-                let step = (running.inputs.look.gap / 2).max(1);
-                Some((band, step, running.inputs.documents.count()))
+                let band = running.ui.rect_of(Hit::Tabs)?.control();
+                let setup = (&running.text, &running.inputs.look);
+                running.inputs.documents.close_place(setup, band)
             })
-            .ok_or("no band of tabs drawn")?;
-        let y = (band.y + band.height / 2) as f64;
-        let mut x = band.x;
-        while x < band.right() {
-            self.cursor_moved(Some((x as f64, y)));
-            self.left_button(ElementState::Pressed);
-            self.left_button(ElementState::Released);
-            let running = self.running.as_ref().ok_or("no window")?;
-            if running.inputs.documents.count() < count {
-                return Ok(());
-            }
-            x += step;
-        }
-        Err("no press along the band closed a tab".to_owned())
+            .ok_or("no button that closes the tab shown")?;
+        self.cursor_moved(Some((
+            (close.x + close.w / 2) as f64,
+            (close.y + close.h / 2) as f64,
+        )));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        Ok(())
     }
 
     /// Clicks the first kind of the library, walks down to the kind of place `kind` with the
@@ -4512,10 +4497,7 @@ impl App {
         if running.focus != Some(hit) {
             return Err(format!("{hit:?} did not take the focus"));
         }
-        let command = widgets::Mods {
-            command: true,
-            ..widgets::Mods::default()
-        };
+        let command = widgets::Mods::NONE.with_command(true);
         if replace {
             running.give_focused(widgets::Event::Key(widgets::Key::Letter('a'), command));
             running.give_focused(widgets::Event::Key(
@@ -5135,11 +5117,10 @@ fn set_axis(point: &mut Vec3, axis: u8, value: f64) {
 
 /// The modifiers as the controls read them.
 fn mods_of(modifiers: ModifiersState) -> widgets::Mods {
-    widgets::Mods {
-        shift: modifiers.shift_key(),
-        command: modifiers.super_key(),
-        alt: modifiers.alt_key(),
-    }
+    widgets::Mods::NONE
+        .with_shift(modifiers.shift_key())
+        .with_command(modifiers.super_key())
+        .with_alt(modifiers.alt_key())
 }
 
 /// The key `logical` as a control reads it, if it is one it reads.

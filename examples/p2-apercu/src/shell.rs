@@ -306,22 +306,32 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + paint.p(4.0);
     }
-    right = labelled(
-        paint,
-        (right, row),
-        Icon::Scene,
-        state.scene,
-        theme::TEXT,
-        false,
-    );
+    right = labelled(paint, (right, row), Icon::Scene, state.scene, theme::TEXT);
     right -= gap * 2;
-    let ink = theme::MUTED;
-    let end = right;
-    right = labelled(paint, (right, row), Icon::Folder, state.project, ink, true);
-    // The chooser of the project: its menu opens in a window of the system.
-    paint.note(
-        Rect::new(right, row.y, end - right, row.height),
-        Hit::Project,
+    // The chooser of the project, a flat button of the title bar whose menu opens in a window of
+    // the system; the glyph of a folder before it.
+    let look = paint.inputs.look;
+    let width = crate::widgets::MenuButton::width(paint.text, &look, state.project);
+    let chooser = Rect::new(
+        right - width,
+        row.y + (row.height - button) / 2,
+        width,
+        button,
+    );
+    paint.note(chooser, Hit::Project);
+    paint.inputs.project_menu.draw_flat(
+        paint.canvas,
+        (paint.text, &look),
+        chooser.control(),
+        state.project,
+    );
+    let small = paint.p(theme::ICON_SMALL);
+    right = chooser.x - small;
+    paint.icon(
+        Icon::Folder,
+        (right, row.y + (row.height - small) / 2),
+        theme::ICON_SMALL,
+        theme::MUTED,
     );
     right -= gap * 2;
     paint.write_right(
@@ -332,31 +342,18 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
 }
 
-/// Writes `words` with `icon` before it (and a chevron after it when `chooser`), ending at
-/// `right` in the middle of `row`; where it starts.
+/// Writes `words` with `icon` before it, ending at `right` in the middle of `row`; where it
+/// starts.
 fn labelled(
     paint: &mut Paint<'_>,
     (right, row): (i64, Rect),
     icon: Icon,
     words: &str,
     ink: Pixel,
-    chooser: bool,
 ) -> i64 {
     let small = paint.p(theme::ICON_SMALL);
-    let tiny = paint.p(theme::ICON_TINY);
     let gap = paint.p(4.0);
-    let mut end = right;
-    if chooser {
-        end -= tiny;
-        paint.icon(
-            Icon::ChevronDown,
-            (end, row.y + (row.height - tiny) / 2),
-            theme::ICON_TINY,
-            ink,
-        );
-        end -= gap;
-    }
-    let start = paint.write_right((end, row.y, row.height), Style::Label, ink, words);
+    let start = paint.write_right((right, row.y, row.height), Style::Label, ink, words);
     let icon_x = start - gap - small;
     paint.icon(
         icon,

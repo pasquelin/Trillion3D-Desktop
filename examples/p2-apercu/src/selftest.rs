@@ -86,22 +86,8 @@ const EDGE_DRAG: f64 = 40.0;
 const TREE_ROW: usize = 1;
 
 /// The shortcut of the undo, and the one of the pause of the world, as their captures show them.
-const UNDO_KEYS: Option<(Key, Mods)> = Some((
-    Key::Letter('z'),
-    Mods {
-        shift: false,
-        command: true,
-        alt: false,
-    },
-));
-const PAUSE_KEYS: (Key, Mods) = (
-    Key::Letter('p'),
-    Mods {
-        shift: false,
-        command: false,
-        alt: false,
-    },
-);
+const UNDO_KEYS: Option<(Key, Mods)> = Some((Key::Letter('z'), Mods::NONE.with_command(true)));
+const PAUSE_KEYS: (Key, Mods) = (Key::Letter('p'), Mods::NONE);
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;

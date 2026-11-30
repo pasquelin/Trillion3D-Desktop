@@ -1322,20 +1322,12 @@ impl KeyMatch {
             ),
             Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
             Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
-            Self::CommandPlace(code) => (
-                Pressed::Letter(place(code)?),
-                Mods {
-                    command: true,
-                    ..Mods::default()
-                },
-            ),
+            Self::CommandPlace(code) => {
+                (Pressed::Letter(place(code)?), Mods::NONE.with_command(true))
+            }
             Self::CommandShiftPlace(code) => (
                 Pressed::Letter(place(code)?),
-                Mods {
-                    command: true,
-                    shift: true,
-                    ..Mods::default()
-                },
+                Mods::NONE.with_command(true).with_shift(true),
             ),
         };
         Some((key, mods))
@@ -1640,23 +1632,14 @@ mod capture_tests {
 
     #[test]
     fn a_shortcut_is_read_as_the_capture_shows_it() {
-        let command = Mods {
-            command: true,
-            ..Mods::default()
-        };
+        let command = Mods::NONE.with_command(true);
         assert_eq!(
             combination_of(Action::Quit),
             Some((Key::Letter('q'), command))
         );
         assert_eq!(
             combination_of(Action::Redo),
-            Some((
-                Key::Letter('z'),
-                Mods {
-                    shift: true,
-                    ..command
-                }
-            ))
+            Some((Key::Letter('z'), command.with_shift(true)))
         );
         assert_eq!(
             combination_of(Action::ChooseNone),
