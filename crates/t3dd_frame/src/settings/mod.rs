@@ -23,7 +23,8 @@ pub use conductor::{
 pub use idle::FrameIdleSettings;
 pub use publish::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
-    FramePublishProbeSettings, FramePublishSettings, PUBLISH_THREADS_MOST, publish_threads,
+    FramePublishProbeSettings, FramePublishSettings, PUBLISH_SETS, PUBLISH_THREADS_MOST,
+    publish_threads,
 };
 pub use service::{
     FrameFamilyBudgets, FrameFamilySettings, FrameReloadSettings, FrameServiceSettings,

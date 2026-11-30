@@ -144,6 +144,15 @@ pub struct FramePublishProbeSettings {
     pub min_gain_permille: u32,
 }
 
+/// Every set the publication of the steps, the interpolation and the cadence of the images
+/// read, as this crate declares them: the list a host inscribes, never copied.
+pub const PUBLISH_SETS: &[&t3dd_settings::SettingSetDecl] = &[
+    FramePublishSettings::DECL,
+    FrameInterpolationSettings::DECL,
+    FrameCadenceSettings::DECL,
+    FramePublishProbeSettings::DECL,
+];
+
 /// Setting bound (frame.publish.threads): the most participants of the scheduler, the bound of
 /// `task.max_participants`, read from its declaration.
 pub const PUBLISH_THREADS_MOST: u32 = *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.end();

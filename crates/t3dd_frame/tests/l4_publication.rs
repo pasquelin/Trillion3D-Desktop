@@ -42,10 +42,10 @@ use t3dd_frame::publish::{
     SlotSettings, TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
-use t3dd_frame::settings::{FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings};
+use t3dd_frame::settings::{FrameCadenceSettings, FramePublishProbeSettings, PUBLISH_SETS};
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
+use t3dd_settings::{FieldIndex, PublishTarget, SettingSetDecl, SettingValue};
 use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
@@ -358,9 +358,11 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     types.declare_resources(&STEP_RESOURCES);
     let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
     assert!(world.keep_hierarchy().is_ok());
-    // A world that publishes holds the copy of `frame.publish`, as a host gives it.
-    let copies =
-        TrialSettings::of(&[("frame", FramePublishSettings::DECL)]).track_born(TRACK, "l4_views");
+    // A world that publishes holds the copy of `frame.publish`, as a host that inscribes the
+    // sets of the publication gives it.
+    let sets: Vec<(&'static str, &'static SettingSetDecl)> =
+        PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
+    let copies = TrialSettings::of(&sets).track_born(TRACK, "l4_views");
     assert!(world.install_settings(copies).is_ok());
     for at in 0..DRIFTERS {
         let placed = Placement {
