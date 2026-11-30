@@ -288,15 +288,38 @@ impl Rows {
 
     /// The offset that brings the line `index` wholly into view, moving as little as it can.
     pub(crate) fn reveal(&self, index: usize) -> i64 {
-        let top = self.top(index);
-        let offset = if top < self.offset {
-            top
-        } else if top.saturating_add(self.step()) > self.offset.saturating_add(self.view.h) {
-            top.saturating_add(self.step()) - self.view.h
-        } else {
-            self.offset
-        };
+        let offset = revealed((self.top(index), self.step()), self.offset, self.view.h);
         Self { offset, ..*self }.within()
+    }
+}
+
+/// The offset of a view `height` high, scrolled by `offset`, that brings wholly into view what
+/// lies from `top` (from the top of the content), `size` high, moving as little as it can: the
+/// one rule of every list that brings a line into view.
+pub(crate) fn revealed((top, size): (i64, i64), offset: i64, height: i64) -> i64 {
+    if top < offset {
+        top
+    } else if top.saturating_add(size) > offset.saturating_add(height) {
+        top.saturating_add(size) - height
+    } else {
+        offset
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::revealed;
+
+    #[test]
+    fn bringing_a_line_into_view_moves_the_least() {
+        // A view 100 high scrolled by 50 shows 50 to 150.
+        assert_eq!(revealed((60, 20), 50, 100), 50, "in view: no move");
+        assert_eq!(revealed((10, 20), 50, 100), 10, "above: its top at the top");
+        assert_eq!(
+            revealed((140, 20), 50, 100),
+            60,
+            "below: its bottom at the bottom"
+        );
     }
 }
 

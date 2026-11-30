@@ -17,7 +17,7 @@ use std::cell::{Ref, RefCell};
 use super::combo::{Searched, digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
-use super::scroll::{Scroller, bounded};
+use super::scroll::{Scroller, bounded, revealed};
 use super::surface::Surface;
 use super::tile::{draw_greyed_line, draw_tile_line};
 use super::{
@@ -513,13 +513,7 @@ impl Shelves {
         let Some(y) = place else {
             return self.scroll.offset;
         };
-        let offset = if y < self.scroll.offset {
-            y
-        } else if y + look.tile_row > self.scroll.offset + body.h {
-            y + look.tile_row - body.h
-        } else {
-            self.scroll.offset
-        };
+        let offset = revealed((y, look.tile_row.max(1)), self.scroll.offset, body.h);
         bounded(offset, content, body.h)
     }
 
