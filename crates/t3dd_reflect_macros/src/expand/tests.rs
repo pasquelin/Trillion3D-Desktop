@@ -517,7 +517,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
 
 #[test]
 fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
-    use crate::pattern::tables::{PATTERN_PROGRAM_CAPACITY_MAX, PROGRAM_CAPACITY_SETTING};
+    use crate::pattern::tables::PROGRAM_CAPACITY_SETTING;
     let capacity = PROGRAM_CAPACITY_SETTING.value();
     // More instructions than any capacity the build setting admits.
     let input: DeriveInput = parse_quote! {
@@ -535,17 +535,10 @@ fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
              once its repetitions are unrolled"
         ),
     )?;
-    // The setting to raise while it may rise; at its most, the pattern to simplify.
-    let advice = if capacity < PATTERN_PROGRAM_CAPACITY_MAX {
-        format!(
-            "raise the build setting `reflect.pattern.program_capacity` \
-             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`, compiled at {capacity}, at most \
-             {PATTERN_PROGRAM_CAPACITY_MAX})"
-        )
-    } else {
-        String::from(
-            "the most the build setting `reflect.pattern.program_capacity` admits: simplify it",
-        )
-    };
-    holds(&text, &advice)
+    // The setting it hangs on, by its key, whatever its value; what to write, the setting to
+    // raise or the pattern to simplify, is held by the test of the refusal itself.
+    holds(
+        &text,
+        "the build setting `reflect.pattern.program_capacity`",
+    )
 }
