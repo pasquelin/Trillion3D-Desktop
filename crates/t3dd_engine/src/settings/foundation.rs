@@ -62,6 +62,11 @@ pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
 /// a new game, 120 steps a second (DEC-116), rounded down, taken by the rule while no set
 /// declares `frame.sim.rate_hz`: the rule reads that setting once it is declared.
 pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
+/// Setting bound (engine.service_only.drain_retry_us): a tenth of a millisecond; the floor of
+/// its rule too, so that a lot budget of a microsecond keeps the rule within its bounds.
+pub const DRAIN_RETRY_US_LOWEST: u64 = 100;
+/// Setting bound (engine.service_only.drain_retry_us): a second, as the longest lot.
+pub const DRAIN_RETRY_US_HIGHEST: u64 = US_PER_SECOND;
 
 /// Setting default (engine.stop.user_files_budget_ms): five seconds, the order of the time a
 /// system leaves a program to end before it says it is stuck.
@@ -75,6 +80,8 @@ pub const STOP_USER_FILES_BUDGET_MS_HIGHEST: u32 = 600_000;
 
 /// The setting of the rate of the steps the budget of the lot follows.
 const RATE_SETTING: &str = "frame.sim.rate_hz";
+/// The setting of the budget of a lot, which the delay of a drain tried again follows.
+const LOT_BUDGET_SETTING: &str = "engine.service_only.lot_budget_us";
 
 // ----- the closed choices -----------------------------------------------------------------
 
@@ -170,6 +177,20 @@ fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
         _ => LOT_BUDGET_US_UNTIL_RATE,
     };
     SettingValue::Unsigned(budget)
+}
+
+/// `engine.service_only.drain_retry_us`: the budget of a lot, the time the workers take to
+/// empty a full shelf of the service or a full reserve, never under its lowest bound.
+fn drain_retry_us(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(drain_retry_of(whole(view, LOT_BUDGET_SETTING)))
+}
+
+/// The rule of `engine.service_only.drain_retry_us` on the budget of a lot read, the step of a
+/// new game while none is.
+fn drain_retry_of(lot_budget_us: Option<u64>) -> u64 {
+    lot_budget_us
+        .unwrap_or(LOT_BUDGET_US_UNTIL_RATE)
+        .clamp(DRAIN_RETRY_US_LOWEST, DRAIN_RETRY_US_HIGHEST)
 }
 
 /// `engine.project_dir`: the working folder of the process at its launch (`working_folder`,
@@ -431,6 +452,14 @@ pub struct ServiceOnlySettings {
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
               sources = "project, session", writer = author)]
     pub lot_budget_us: u64,
+
+    /// The delay after which the loop posts again a drain of the journal the scheduler
+    /// refused where it decided to sleep; in force at its next decision to sleep.
+    #[reflect(range(DRAIN_RETRY_US_LOWEST..=DRAIN_RETRY_US_HIGHEST), unit = "us")]
+    #[setting(default = derived(drain_retry_us, reads = ["engine.service_only.lot_budget_us"]),
+              origin = "reasoning: a refusal comes from a full shelf of the service or a full reserve, which the workers empty in the period of a lot; shorter, the loop wakes for another refusal",
+              sources = "project, session", writer = author)]
+    pub drain_retry_us: u64,
 }
 
 /// The settings `engine.stop.*`: the stop of a host.
@@ -513,5 +542,22 @@ mod tests {
             lot_budget_us(&view),
             SettingValue::Unsigned(LOT_BUDGET_US_UNTIL_RATE)
         );
+    }
+
+    #[test]
+    fn a_drain_is_tried_again_after_a_lot_never_under_its_floor() {
+        let facts = t3dd_settings::FactSet::new();
+        let view = FactView::of_facts(&facts, &[]);
+        assert_eq!(
+            drain_retry_us(&view),
+            SettingValue::Unsigned(LOT_BUDGET_US_UNTIL_RATE)
+        );
+        for (lot, retry) in [
+            (LOT_BUDGET_US_LOWEST, DRAIN_RETRY_US_LOWEST),
+            (DRAIN_RETRY_US_LOWEST + 1, DRAIN_RETRY_US_LOWEST + 1),
+            (LOT_BUDGET_US_HIGHEST, DRAIN_RETRY_US_HIGHEST),
+        ] {
+            assert_eq!(drain_retry_of(Some(lot)), retry, "a lot of {lot} us");
+        }
     }
 }

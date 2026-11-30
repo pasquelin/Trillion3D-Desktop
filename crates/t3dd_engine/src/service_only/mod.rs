@@ -14,7 +14,9 @@
 //! gives back. Nothing else runs in a lot: the
 //! drain of the journal and the rereading of the topology and of the energy are tasks of the
 //! band `Service`, which a lot posts at its end, and the loop where it decides to sleep; the
-//! journal wakes the loop asleep when a record comes (its armed wake). No file is written on the path of a lot. The main track has a state of
+//! journal wakes the loop asleep when a record comes (its armed wake), and a drain the scheduler
+//! refused there is posted again after `engine.service_only.drain_retry_us`, still without a lot.
+//! No file is written on the path of a lot. The main track has a state of
 //! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
 //! simulation pays for no storage. A lot where nothing changes allocates nothing.
 
@@ -45,8 +47,8 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
 use t3dd_tasks::{
-    Band, Scheduler, SchedulerHandle, TaskContext, TaskEvents, TaskKind, TaskPayload, TaskTraits,
-    ThrottleEvents,
+    Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskEvents, TaskKind, TaskPayload,
+    TaskTraits, ThrottleEvents,
 };
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
@@ -157,8 +159,8 @@ fn drain_journal(_context: &TaskContext<'_>, _payload: TaskPayload) {
         DRAIN_POSTED.store(false, Ordering::Release);
         // Between the flag lowered and the last look at the rings: either this look sees the
         // mark of a record written meanwhile, or the writer's barrier comes after this one, and
-        // the loop, woken by it or deciding to sleep after it, finds the flag lowered and posts
-        // the drain (core.md amendment 25 point 261).
+        // the loop, woken by it or deciding to sleep after it (its arming's barrier then comes
+        // after this one), finds the flag lowered and posts the drain.
         fence(Ordering::SeqCst);
         if !t3dd_journal::any_ring_pending() || DRAIN_POSTED.swap(true, Ordering::AcqRel) {
             return;
@@ -268,6 +270,21 @@ pub enum TopologyWait {
     Refused,
 }
 
+/// What a try to post the drain of the journal did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainPost {
+    /// No ring holds records: nothing to drain.
+    NoRecord,
+    /// A drain is on its way, and takes them.
+    OnItsWay,
+    /// The drain is posted.
+    Posted,
+    /// The scheduler refused it while it runs: a shelf of the service or the reserve is full.
+    Refused,
+    /// The scheduler refused it because it stops: its stop drains the journal.
+    Stopping,
+}
+
 /// What one lot did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LotReport {
@@ -293,6 +310,14 @@ pub struct ServiceOnlyLoop {
     pub(crate) budget: BoundaryBudget,
     pub(crate) play: PlayLimits,
     pub(crate) lot_budget: NanoDuration,
+    /// The delay after which a drain of the journal the scheduler refused is posted again,
+    /// `engine.service_only.drain_retry_us`.
+    pub(crate) drain_retry: NanoDuration,
+    /// When the loop posts again the drain of the journal the scheduler refused where it
+    /// decided to sleep: a due of its sleep alone, never of `next_due` nor of `has_work`, so
+    /// that it runs no lot and counts no sleep. Cleared by any drain posted, and where no ring
+    /// waits.
+    pub(crate) drain_retry_due: Option<Nanos>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
     pub(crate) throttle: ThrottleEvents,
@@ -398,7 +423,9 @@ impl ServiceOnlyLoop {
         let applied = boundary.applied.saturating_add(global.applied);
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
-        self.post_journal_drain();
+        if self.post_journal_drain() == DrainPost::Posted {
+            self.drain_retry_due = None;
+        }
         // Release: who reads this count (in acquire) reads with it the sleep that came before
         // this lot.
         self.state.lots.fetch_add(1, Ordering::Release);
@@ -476,6 +503,7 @@ impl ServiceOnlyLoop {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
         self.lot_budget = Self::lot_budget_us(own.lot_budget_us);
+        self.drain_retry = Self::drain_retry_us(own.drain_retry_us);
         if let (Some(budget), Some(play)) = (
             registry.current(CommandSettings::DECL, None),
             registry.current(CommandPlaySettings::DECL, None),
@@ -572,23 +600,31 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// Posts the drain of the journal when its rings hold records and no drain is on its way.
-    fn post_journal_drain(&mut self) {
-        if !t3dd_journal::any_ring_pending() || DRAIN_POSTED.swap(true, Ordering::AcqRel) {
-            return;
+    /// Posts the drain of the journal when its rings hold records and no drain is on its way;
+    /// says what it did.
+    fn post_journal_drain(&mut self) -> DrainPost {
+        if !t3dd_journal::any_ring_pending() {
+            return DrainPost::NoRecord;
         }
-        if self
-            .scheduler
-            .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
-            .is_err()
+        if DRAIN_POSTED.swap(true, Ordering::AcqRel) {
+            return DrainPost::OnItsWay;
+        }
+        if let Err(refused) =
+            self.scheduler
+                .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
         {
             // Said by nobody: a record of the journal would wait for the same drain. The loop
-            // tries again where it next decides to sleep, and at the end of its next lot.
+            // posts it again at its retry due, where it decided to sleep, or at the end of its
+            // next lot.
             DRAIN_POSTED.store(false, Ordering::Release);
-            return;
+            return match refused {
+                TaskError::Stopping => DrainPost::Stopping,
+                _ => DrainPost::Refused,
+            };
         }
         // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
         self.state.drains_posted.fetch_add(1, Ordering::Relaxed);
+        DrainPost::Posted
     }
 
     /// Posts the rereading of the topology and of the energy that `task.topology.reread`
@@ -714,7 +750,8 @@ impl ServiceOnlyLoop {
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
     /// due past, facts to push, a rereading ended. Records of the journal are no lot's work:
-    /// their drain is posted where the loop decides to sleep (`post_drain_at_rest`).
+    /// their drain is posted where the loop decides to sleep (`post_drain_at_rest`), and the
+    /// due of a drain tried again is no due of a lot.
     fn has_work(&self) -> bool {
         self.waker.take()
             || self.commands.global_work()
@@ -724,26 +761,39 @@ impl ServiceOnlyLoop {
             || self.next_due().is_some_and(|due| due <= self.clock.now())
     }
 
-    /// The journal's part of the decision to sleep, after the arming: when a ring waits, its
-    /// drain is posted, and no lot is run for it. Once per decision, and so once per return of
-    /// the park too, which decides again. A drain the scheduler refuses is tried again at the
-    /// next decision, one try per wake at the most: no loop turns on a refusal.
+    /// When the loop wakes of itself from its sleep: its next due, or the due of a drain of the
+    /// journal tried again, the nearer; `None` when only a wake ends its sleep.
+    fn sleep_due(&self) -> Option<Nanos> {
+        [self.next_due(), self.drain_retry_due]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The journal's part of the decision to sleep, evaluated on the loop's thread right after
+    /// the arming, never in `has_work`: when a ring waits, its drain is posted, and no lot is
+    /// run for it. The arming's full barrier is the one this needs: either the exchange of the
+    /// flag of the drain reads the flag lowered by the drain on its way, or a later write, or
+    /// that drain's last look sees the record. Once per decision, and so once per return of the
+    /// park too, which decides again. A drain the scheduler refuses while it runs is posted
+    /// again at a due `engine.service_only.drain_retry_us` later, where the loop wakes of itself
+    /// and decides again, still without a lot; any other outcome clears that due.
     fn post_drain_at_rest(&mut self) {
-        if t3dd_journal::any_ring_pending() {
-            // Between the arming (whose barrier comes after the return of the park a record
-            // caused) and the exchange of the flag of the drain: either the exchange reads the
-            // flag lowered by the drain on its way, or a later write, or that drain's last look
-            // sees the record (core.md amendment 25 point 261). Only when a ring waits.
-            fence(Ordering::SeqCst);
-            self.post_journal_drain();
-        }
+        self.drain_retry_due = match self.post_journal_drain() {
+            DrainPost::Refused => {
+                Some(Nanos(self.clock.now().0.saturating_add(self.drain_retry.0)))
+            }
+            DrainPost::NoRecord | DrainPost::OnItsWay | DrainPost::Posted | DrainPost::Stopping => {
+                None
+            }
+        };
     }
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
     /// thread parks until a wake or its next due, never on a delay of its own. A sleep is
     /// counted once the loop woke to work; a return of the park with nothing to do (the mark
-    /// of a wake a lot served already, or a wake of the journal, whose drain is posted on the
-    /// way back to sleep) parks again, uncounted.
+    /// of a wake a lot served already, a wake of the journal, whose drain is posted on the way
+    /// back to sleep, or the due of a drain tried again) parks again, uncounted.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {
@@ -764,7 +814,7 @@ impl ServiceOnlyLoop {
                     break;
                 }
                 self.state.asleep.store(true, Ordering::Release);
-                match self.next_due() {
+                match self.sleep_due() {
                     Some(due) => {
                         let wait = due.0.saturating_sub(self.clock.now().0);
                         std::thread::park_timeout(Duration::from_nanos(wait));
@@ -821,6 +871,11 @@ impl ServiceOnlyLoop {
 
     /// The duration of a lot of `us` microseconds.
     pub fn lot_budget_us(us: u64) -> NanoDuration {
+        NanoDuration(us.saturating_mul(NS_PER_US))
+    }
+
+    /// The delay of a drain tried again of `us` microseconds.
+    pub(crate) fn drain_retry_us(us: u64) -> NanoDuration {
         NanoDuration(us.saturating_mul(NS_PER_US))
     }
 

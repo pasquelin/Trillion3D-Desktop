@@ -912,6 +912,8 @@ pub(crate) fn start_on(
         budget,
         play,
         lot_budget: ServiceOnlyLoop::lot_budget_us(base.service_only.lot_budget_us),
+        drain_retry: ServiceOnlyLoop::drain_retry_us(base.service_only.drain_retry_us),
+        drain_retry_due: None,
         clock,
         waker,
         facts: SchedulerFacts::default(),
