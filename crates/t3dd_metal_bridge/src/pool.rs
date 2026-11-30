@@ -653,7 +653,10 @@ mod tests {
                 let spent = spent.pop().must();
                 let parts = spent.parts_address();
                 let began = std::time::Instant::now();
-                while device.completed(queue) < value {
+                // The GPU done, and, under Metal 4, Metal too: the parts are then free once home.
+                while device.completed(queue) < value
+                    || !device.timelines().feedback_up_to(queue, value)
+                {
                     assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never reached");
                     std::thread::yield_now();
                 }

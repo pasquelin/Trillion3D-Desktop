@@ -1,6 +1,6 @@
 //! Command pools, native batches, their commands and their submission (`docs/design/gpu.md`
 //! §3.10, §3.11; F15, F16a, F16h, F16i, F16o, F18 of the audit: P37, P38, P40, P53 to P57, P67 to
-//! P69, P72 to P75; the marks P173 and P174 of the `unsafe` of structure).
+//! P69, P72 to P75, P208, P209; the marks P173 and P174 of the `unsafe` of structure).
 //!
 //! - A [`CommandPool`] is owned by one worker. It keeps the **parts** of its batches, made once
 //!   and moved whole, by one pointer, from the pool to the batch, from the batch to its
@@ -11,8 +11,12 @@
 //!   in a `recycle` to its pool sends its parts home by the pool's box of one place: a pool has one
 //!   set of parts, at home, out, or in that box.
 //! - Under Metal 4, the allocator is reset only while its parts are in hand, so while no batch of
-//!   them is open, and once the GPU reached the value their last submission signals, noted at that
-//!   submission (P38). Parts given back to another pool are refused (`gpu.pool_mismatch`).
+//!   them is open, and once Metal is done with their last submission, noted at that submission
+//!   (P38): the mark of the commit feedback that submission noted returned its value, and, for
+//!   parts that presented an image, the GPU reached it too. The value the GPU reached alone does
+//!   not say Metal gave the memory of the command buffer back to its allocator. Under Metal 3,
+//!   which resets nothing, the value reached. Parts given back to another pool are refused
+//!   (`gpu.pool_mismatch`).
 //! - A [`NativeBatch`] holds its parts and its epoch guard. It is `Send` and not `Sync`: one
 //!   worker encodes it, then the submission takes it (P69, P173).
 //! - Each command checks its slots (alive, of this device, of their generation, in the batch's
@@ -21,21 +25,23 @@
 //! - [`crate::BridgeDevice::submit`] takes the queue's token (P75), signals the value the
 //!   boundary gives (P73), records it, then closes the guard (§3.12 point 3).
 
+use core::cell::Cell;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
+use block2::RcBlock;
 use crossbeam_queue::ArrayQueue;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
-    MTL4ComputeCommandEncoder, MTL4RenderCommandEncoder, MTL4RenderPassDescriptor,
-    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLCommandQueue, MTLDevice, MTLDrawable, MTLEvent, MTLFence, MTLLoadAction, MTLOrigin,
-    MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
-    MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
+    MTL4CommitFeedback, MTL4CommitOptions, MTL4ComputeCommandEncoder, MTL4RenderCommandEncoder,
+    MTL4RenderPassDescriptor, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+    MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLDrawable, MTLEvent, MTLFence, MTLLoadAction,
+    MTLOrigin, MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor,
+    MTLRenderPassDescriptor, MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
 };
 
 use crate::cut::{Cut, PassStages};
@@ -46,7 +52,8 @@ use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
 use crate::queue::{
-    NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace, QueueObject, SubmitToken,
+    FeedbackMarks, NOTHING_SUBMITTED, NativeQueue, NativeWait, PoolPlace, QueueObject, SubmitToken,
+    feedback_block_work,
 };
 use crate::readback::{ReadChain, ReadSlot};
 use crate::surface::{BridgeSurface, FinalCopy, PresentedImage, SurfaceImage};
@@ -139,6 +146,9 @@ enum Parts {
         pass: Retained<MTL4RenderPassDescriptor>,
         /// The pass's cleared attachment, its actions set once.
         attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
+        /// The options of the commits these parts are first of, their block of feedback, and the
+        /// mark their last submission noted.
+        feedback: CommitFeedback,
     },
     Metal3 {
         /// The queue the batch is submitted on; `objc2-metal` marks it `Send` and `Sync`.
@@ -158,6 +168,64 @@ enum Parts {
         /// marks it `Send` and `Sync` (Apple declares it `Sendable`).
         fence: Retained<ProtocolObject<dyn MTLFence>>,
     },
+}
+
+/// The type of the block of a commit feedback, as Metal takes it.
+type FeedbackFn = dyn Fn(NonNull<ProtocolObject<dyn MTL4CommitFeedback>>);
+
+/// The commit feedback of a set of parts of Metal 4 (§3.10, P208, P209): the options a commit
+/// these parts are first of is made with, the block set on them before each such commit, and the
+/// marks.
+struct CommitFeedback {
+    /// Made with the parts, off the image; used by their one holder, the submission, under the
+    /// queue's token (P208).
+    options: Retained<MTL4CommitOptions>,
+    /// Set on `options` by each commit that takes them, just before it (P209); held here, so that
+    /// nothing rests on a copy of it by Metal.
+    block: RcBlock<FeedbackFn>,
+    /// The marks of the queue, which the block and the opening read.
+    marks: FeedbackMarks,
+    /// The place of the parts' pool: the mark the commits they are first of arm.
+    place: usize,
+    /// The mark the last submission of these parts noted: the place of the first batch of their
+    /// commit; an ordinary integer, written under the queue's token.
+    noted: Cell<usize>,
+}
+
+impl CommitFeedback {
+    /// Whether Metal is done with the commit of `value` these parts were last in: one atomic read
+    /// of the mark noted.
+    #[inline]
+    fn returned(&self, value: u64) -> bool {
+        self.marks
+            .get(self.noted.get())
+            .is_some_and(|mark| mark.returned(value))
+    }
+
+    /// Whether a commit made with these parts' options awaits its feedback: Metal may still call
+    /// their block.
+    fn awaited(&self) -> bool {
+        self.marks
+            .get(self.place)
+            .is_some_and(crate::queue::FeedbackMark::awaits_feedback)
+    }
+
+    /// Keeps the options and the block until the end of the process: Metal may still call the
+    /// block (P209).
+    fn keep(&self) {
+        keep_forever(&self.options);
+        let _kept: *mut block2::Block<FeedbackFn> = RcBlock::into_raw(RcBlock::clone(&self.block));
+    }
+}
+
+impl core::fmt::Debug for CommitFeedback {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("CommitFeedback")
+            .field("place", &self.place)
+            .field("noted", &self.noted.get())
+            .finish()
+    }
 }
 
 /// The native parts of one batch and its open pass, moved between threads (P173, P174).
@@ -192,7 +260,9 @@ struct BatchNative {
 // programming guide, read). The mark covers every part of one batch: its command buffer, the
 // command buffer of the waits of Metal 3, the pass descriptor and its color attachment, the open
 // pass of copy or render pass, and the queue and the fence (which `objc2-metal` marks `Send` and
-// `Sync` itself). They are owned by one batch, which one worker encodes, then moves whole to the
+// `Sync` itself); under Metal 4, the options of the commits of the parts and their block of
+// feedback, whose closure is `Send + Sync + 'static` and which Metal calls by its own reference
+// (P208, P209). They are owned by one batch, which one worker encodes, then moves whole to the
 // submission, or by one pool, which one worker owns. P174 — not verified (Apple's rule on an
 // allocator used from several threads is not read): the allocator of Metal 4 moves with them, and
 // only their owner calls it, at the opening of a batch. They move between threads; nothing shares
@@ -214,9 +284,10 @@ struct PoolShared {
     /// pool, with no parts at home, takes them. Reserved at the pool's creation; never full, since
     /// the pool has one set of parts.
     returned: ArrayQueue<Box<BatchParts>>,
-    /// Under Metal 4, the pool's place among the pools of its queue alive, given back when this
-    /// dies: once per pool, whatever splits its owner or outlives it.
-    _place: Option<PoolPlace>,
+    /// Under Metal 4, the pool's place among the places of its queue, the mark of the commit
+    /// feedback of its parts, given back when this dies: once per pool, whatever splits its owner
+    /// or outlives it.
+    place: Option<PoolPlace>,
     /// The sets of parts made for the pool, for the tests.
     #[cfg(test)]
     sets_made: core::sync::atomic::AtomicUsize,
@@ -253,8 +324,8 @@ struct BatchParts {
 impl BatchParts {
     /// Begins the command buffer of a new batch (P38): under Metal 4, resets the allocator and
     /// begins the command buffer with it; under Metal 3, makes a new command buffer. The caller
-    /// holds the parts, and the GPU reached their last value. No wait: the waits are given at the
-    /// submission (P74).
+    /// holds the parts, and they are free to reopen ([`BatchParts::free_to_reopen`]). No wait: the
+    /// waits are given at the submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
         self.native.reset();
         // The GPU reached the value of the submission that presented it: back to its surface.
@@ -266,7 +337,7 @@ impl BatchParts {
                 allocator, buffer, ..
             } => {
                 // Nothing the allocator holds is open or in flight: its parts are in hand, so no
-                // batch of them is open, and the GPU reached their last value (P38).
+                // batch of them is open, and Metal gave the feedback of their last commit (P38).
                 allocator.reset();
                 buffer.beginCommandBufferWithAllocator(allocator);
             }
@@ -355,6 +426,20 @@ impl BatchParts {
         self.event.signaledValue() >= self.value
     }
 
+    /// Whether a batch may open with these parts (P38): under Metal 4, once the mark their last
+    /// submission noted returned their value (one atomic read), and, for parts that presented an
+    /// image, once the GPU reached it too (one message to their event, which gives the image
+    /// back); under Metal 3, once the GPU reached it (one message).
+    #[inline]
+    fn free_to_reopen(&self) -> bool {
+        match &self.native.parts {
+            Parts::Metal4 { feedback, .. } => {
+                feedback.returned(self.value) && (self.shown.is_none() || self.reached())
+            }
+            Parts::Metal3 { .. } => self.reached(),
+        }
+    }
+
     /// The drawable the batch presents, and the time aimed at, if any.
     fn presented(&self) -> Option<(&ProtocolObject<dyn MTLDrawable>, Option<f64>)> {
         self.presenting.as_ref().and_then(|(image, at)| {
@@ -426,8 +511,16 @@ impl Drop for BatchParts {
     /// them destroyed, while it runs): its command buffer and, under Metal 4, its allocator, which
     /// holds its commands, are kept until the end of the process (P4), never given back under the
     /// GPU, and so is the drawable they presented. The fence of Metal 3 is the queue's, owned by
-    /// the device, which keeps it while the GPU works (F3). One message to the queue's event.
+    /// the device, which keeps it while the GPU works (F3). One message to the queue's event. Under
+    /// Metal 4, parts let go while a commit made with their options awaits its feedback keep the
+    /// options and the block until the end of the process: Metal may still call the block (P209);
+    /// two atomic reads.
     fn drop(&mut self) {
+        if let Parts::Metal4 { feedback, .. } = &self.native.parts
+            && feedback.awaited()
+        {
+            feedback.keep();
+        }
         if self.open {
             self.discard();
             // `Release`: what was done with the parts happens before their pool's next opening,
@@ -483,16 +576,20 @@ impl CommandPool {
     }
 
     /// Whether a batch may open in it now (§3.10): its parts not out (in a batch open, or
-    /// submitted and not given back), and, when home, done on the GPU. Its parts in its box come
-    /// home first. One atomic read; a take from its box when it has no parts at home; and one
-    /// message to its event when its parts are home.
+    /// submitted and not given back), and, when home, free to reopen (under Metal 4, the feedback
+    /// of their last commit came; under Metal 3, done on the GPU). Its parts in its box come home
+    /// first. One atomic read; a take from its box when it has no parts at home; and, when its
+    /// parts are home, one atomic read under Metal 4 (and one message to its event for parts that
+    /// presented), one message under Metal 3.
     pub(crate) fn is_free(&mut self) -> bool {
         // `Acquire`: pairs with the `Release` of the return or the death of parts that were out.
         if self.shared.parts_out.load(Ordering::Acquire) {
             return false;
         }
         self.take_returned();
-        self.spare.as_ref().is_none_or(|parts| parts.reached())
+        self.spare
+            .as_ref()
+            .is_none_or(|parts| parts.free_to_reopen())
     }
 
     /// Takes its parts from its box when it has none at home. The caller saw the flag of its
@@ -560,7 +657,6 @@ impl CommandPool {
     pub(crate) fn sets_made(&self) -> usize {
         self.shared.sets_made.load(Ordering::Relaxed)
     }
-
     /// The address of the set of parts at home, if any, for the tests that follow it home.
     pub(crate) fn parts_address(&self) -> Option<usize> {
         self.spare
@@ -1639,7 +1735,7 @@ impl BridgeDevice {
             shared: Arc::new(PoolShared {
                 parts_out: AtomicBool::new(false),
                 returned: ArrayQueue::new(PARTS_PER_POOL),
-                _place: place,
+                place,
                 #[cfg(test)]
                 sets_made: core::sync::atomic::AtomicUsize::new(0),
             }),
@@ -1658,18 +1754,20 @@ impl BridgeDevice {
 
     /// Opens a batch in `pool` (F15): refused while its parts are out (a batch of the pool open,
     /// or submitted and its parts neither given back by [`CommandPool::recycle`] nor come home by
-    /// its box), or while the GPU has not reached the last value its parts signaled (P38: the
-    /// allocator is reset only then; the worker takes a spare pool instead, without waiting). The
-    /// flag is read first, then the box: a pool never makes a second set of parts while its own
-    /// come home. No wait is given here: the waits of a submission are given to
-    /// [`BridgeDevice::submit`] (P74).
+    /// its box), or while its parts are not free to reopen (P38: under Metal 4, until the feedback
+    /// of their last commit came, and, for parts that presented, the GPU reached their value, the
+    /// allocator being reset only then; under Metal 3, until the GPU reached it; the worker takes a
+    /// spare pool instead, without waiting). The flag is read first, then the box: a pool never
+    /// makes a second set of parts while its own come home. No wait is given here: the waits of a
+    /// submission are given to [`BridgeDevice::submit`] (P74).
     ///
     /// Cost on the path of an image: one atomic read of the pool; for parts come home by its box
     /// (a spent batch let go, not given back by [`CommandPool::recycle`]), the take from the box,
-    /// two atomic reads, a compare-and-swap and a store; one message to its event, the guard's
-    /// three atomic operations; under Metal 4, the allocator's reset and the command buffer's
-    /// begin, two messages; under Metal 3, the new command buffer, one message. No allocation, no
-    /// count touched, once the pool's parts are made.
+    /// two atomic reads, a compare-and-swap and a store; the guard's three atomic operations; under
+    /// Metal 4, one atomic read of the mark noted (and one message to the event for parts that
+    /// presented), the allocator's reset and the command buffer's begin, two messages; under Metal
+    /// 3, one message to the event and the new command buffer, one message. No allocation, no count
+    /// touched, once the pool's parts are made.
     pub fn open_batch(
         &self,
         pool: &mut CommandPool,
@@ -1689,7 +1787,7 @@ impl BridgeDevice {
                 Some(parts) => parts,
                 None => self.new_batch_parts(pool)?,
             };
-            if !parts.reached() {
+            if !parts.free_to_reopen() {
                 pool.spare = Some(parts);
                 return Err(BridgeError::PoolBusy);
             }
@@ -1716,7 +1814,7 @@ impl BridgeDevice {
     /// opening that makes them (P181). The command buffer of Metal 3 is made at each opening, not
     /// here.
     fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
-        let parts = self.new_parts(pool.queue)?;
+        let parts = self.new_parts(pool.queue, pool.shared.place.as_ref())?;
         let event = self
             .events()
             .retained(pool.queue)
@@ -1748,10 +1846,18 @@ impl BridgeDevice {
         }))
     }
 
-    /// The native parts of a batch of `queue`.
-    fn new_parts(&self, queue: NativeQueue) -> Result<Parts, BridgeError> {
+    /// The native parts of a batch of `queue`; under Metal 4, of the pool of the place `place`,
+    /// with their commit feedback.
+    fn new_parts(
+        &self,
+        queue: NativeQueue,
+        place: Option<&PoolPlace>,
+    ) -> Result<Parts, BridgeError> {
         Ok(match self.queue_object(queue)? {
             QueueObject::Metal4(queue) => {
+                // Never: a pool of Metal 4 holds its place from its creation.
+                let place = place.ok_or(BridgeError::TableFull)?;
+                let feedback = commit_feedback(place);
                 let pass = MTL4RenderPassDescriptor::new();
                 // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
                 // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
@@ -1772,6 +1878,7 @@ impl BridgeDevice {
                         .ok_or(BridgeError::NativeRefused)?,
                     attachment: clearing(attachment),
                     pass,
+                    feedback,
                 }
             }
             QueueObject::Metal3 { queue, fence } => {
@@ -1806,16 +1913,20 @@ impl BridgeDevice {
     /// the first batch); each batch ended; Metal 4:
     /// the batches committed by one call per run, a batch that presents cutting the runs (the
     /// batches before it; the wait for its drawable, its own call, the signal of the drawable and
-    /// its presentation; the batches after it), then the queue signals the value the boundary
-    /// gives; Metal 3: each batch committed, the last signaling that value. The value is recorded;
+    /// its presentation; the batches after it), each call with the options of the parts of its
+    /// run's first batch, whose mark is armed and whose block is set just before it, each batch of
+    /// the run noting that mark (§3.10), then the queue signals the value the boundary gives;
+    /// Metal 3: each batch committed, the last signaling that value. The value is recorded;
     /// each batch's chain of readback slots turns `Written`; each guard closes, after the value is
     /// recorded. The batches are drained into `spent`, in their order (P72: submitted once);
     /// refused, nothing native is done and `batches` is left as it was. Gives the value signaled.
     ///
     /// Cost on the path of an image: one comparison per batch and per wait; one pop and one push
     /// of the token's box; Metal 4: one message per wait, one end per batch, one write of the array
-    /// per batch, one commit per run (one for a submission that presents nothing, three around a
-    /// batch that presents, with its wait, its signal and its presentation) and one signal;
+    /// and of an ordinary integer (the mark noted) per batch, per run one atomic store (the mark
+    /// armed), one message (the block set) and one commit (one run for a submission that presents
+    /// nothing, three around a batch that presents, with its wait, its signal and its
+    /// presentation), and one signal;
     /// Metal 3: for a submission that waits, one command buffer more (its pool, one message per
     /// wait, one commit), then one commit per batch and the signal encoded; one store of the value,
     /// one read of the link and one swap per readback slot of a chain, one closing per guard. No
@@ -1911,55 +2022,120 @@ const _: () = assert!(
 /// a batch that presents cuts the runs, the queue waiting for its drawable before its own call,
 /// then signaling and presenting the drawable; after the last call, the queue signals `signal`.
 /// The array of the token, reserved at the opening at the bound of the pools of the queue, holds
-/// the run: no allocation. The caller holds the queue's token and checked that the batches fit in
-/// its array.
+/// the run: no allocation. Each run is committed with the options of the parts of its first batch
+/// (§3.10), and each batch of it notes the place of those parts, whose mark the feedback of the
+/// commit returns. The caller holds the queue's token and checked that the batches fit in its
+/// array.
 fn commit_metal4(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
     batches: &[NativeBatch],
     token: &mut SubmitToken<'_>,
     signal: u64,
 ) {
+    // The commit feedback of the first batch of the run the array holds, if any.
+    let mut first: Option<&CommitFeedback> = None;
     for batch in batches {
-        let Parts::Metal4 { buffer, .. } = &batch.parts.native.parts else {
+        let Parts::Metal4 {
+            buffer, feedback, ..
+        } = &batch.parts.native.parts
+        else {
             continue;
         };
         let address = Retained::as_ptr(buffer).expose_provenance();
         match batch.parts.presented() {
             Some((drawable, at)) => {
-                commit_run(queue, token);
+                if let Some(run) = first.take() {
+                    commit_run(queue, token, run, signal);
+                }
                 queue.waitForDrawable(drawable);
                 token.array().push(address);
-                commit_run(queue, token);
+                feedback.noted.set(feedback.place);
+                commit_run(queue, token, feedback, signal);
                 queue.signalDrawable(drawable);
                 match at {
                     Some(time) => drawable.presentAtTime(time),
                     None => drawable.present(),
                 }
             }
-            None => token.array().push(address),
+            None => {
+                let run = *first.get_or_insert(feedback);
+                feedback.noted.set(run.place);
+                token.array().push(address);
+            }
         }
     }
-    commit_run(queue, token);
+    if let Some(run) = first {
+        commit_run(queue, token, run, signal);
+    }
     if let Some(batch) = batches.first() {
         queue.signalEvent_value(batch.parts.event(), signal);
     }
 }
 
-/// Commits the run of command buffers of Metal 4 the array of `token` holds, if any, by one call,
-/// and empties the array.
-fn commit_run(queue: &ProtocolObject<dyn MTL4CommandQueue>, token: &mut SubmitToken<'_>) {
+/// Commits the run of command buffers of Metal 4 the array of `token` holds, by one call with the
+/// options of `first`, the commit feedback of its first batch, and empties the array. Just before
+/// the call, with nothing between that may fail or give the thread back: the mark of `first` is
+/// armed with `signal` (one atomic store), then its block is set on its options (one message):
+/// Metal empties the blocks of an options object when it commits it, so each commit that takes
+/// them sets the block again, once. Every refusal of the submission came before.
+fn commit_run(
+    queue: &ProtocolObject<dyn MTL4CommandQueue>,
+    token: &mut SubmitToken<'_>,
+    first: &CommitFeedback,
+    signal: u64,
+) {
+    if let Some(mark) = first.marks.get(first.place) {
+        mark.arm(signal);
+        #[cfg(test)]
+        mark.count_set();
+    }
+    // SAFETY: P209 — the block is a valid pointer, the one of `first.block`, of the type Metal
+    // takes; the parts hold the block and the options as long as a commit that names them may call
+    // it back, and keep both until the end of the process when let go before its feedback; its
+    // closure is `Send + Sync + 'static` (checked when it is made), holds only a count of the marks
+    // and an index read by `get`, and panics nowhere; set once per commit, here, just before the
+    // commit that takes it, so never twice without a commit between.
+    unsafe {
+        first
+            .options
+            .addFeedbackHandler(RcBlock::as_ptr(&first.block))
+    };
     let array = token.array();
     let count = array.len();
-    if count == 0 {
-        return;
-    }
     let pointer = NonNull::from(array.as_mut_slice()).cast::<CommandBufferPointer>();
     // SAFETY: P72 — each command buffer of the array is ended, of this device, and committed once:
     // its batch is consumed by `submit`; the array holds `count` addresses, taken by
     // `expose_provenance` from command buffers the batches of the submission hold alive for the
     // call, and `usize` has the size and the alignment of the pointer Metal reads (asserted when
-    // the crate compiles); P75 — the caller holds the queue's token.
-    unsafe { queue.commit_count(pointer, count) };
+    // the crate compiles); the options are those of the parts of the run's first batch, which the
+    // submission holds, used by this one thread under the queue's token, as the header of the
+    // method asks of options used again; P75 — the caller holds the queue's token.
+    unsafe { queue.commit_count_options(pointer, count, &first.options) };
     array.clear();
     token.count_commit();
+}
+
+/// The commit feedback of the parts of a pool of Metal 4, of the place `place` (§3.10): its
+/// options and its block, made once, off the image; the block is set on the options by each commit
+/// that takes them ([`commit_run`]).
+fn commit_feedback(place: &PoolPlace) -> CommitFeedback {
+    let marks = place.marks();
+    let index = place.index();
+    let shared = Arc::clone(&marks);
+    let work = move |_: NonNull<ProtocolObject<dyn MTL4CommitFeedback>>| {
+        // The feedback itself is not read: that Metal called the block is the fact.
+        feedback_block_work(&shared, index);
+    };
+    crate::event::assert_send_sync_static(&work);
+    // P208 — made without a parameter, by a safe function of the bindings; not safe between
+    // threads: only the holder of these parts, the submission under the queue's token, uses it,
+    // never shared by reference, moved with the native parts (P173).
+    let options = MTL4CommitOptions::new();
+    CommitFeedback {
+        options,
+        block: RcBlock::new(work),
+        marks,
+        place: index,
+        noted: Cell::new(index),
+    }
 }

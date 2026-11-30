@@ -568,12 +568,19 @@ mod apple {
             Ok(presented)
         }
 
-        /// A batch that clears the output image, then a cut before the copy.
+        /// A batch that clears the output image, then a cut before the copy. Under Metal 4, the
+        /// pool is busy from the GPU's end of its last batch until Metal's feedback of its commit:
+        /// the opening is tried again, yielding the core, the delay bounding a fault alone.
         fn open(&mut self, device: &BridgeDevice) -> Result<NativeBatch, String> {
-            let mut batch = must(
-                device.open_batch(&mut self.pool, BatchKind::Frame),
-                "a batch",
-            )?;
+            let start = Instant::now();
+            let mut batch = loop {
+                match device.open_batch(&mut self.pool, BatchKind::Frame) {
+                    Err(BridgeError::PoolBusy) if start.elapsed() < FAULT_DELAY => {
+                        std::thread::yield_now();
+                    }
+                    opened => break must(opened, "a batch")?,
+                }
+            };
             must(batch.clear(device, self.texture, CLEAR), "the clear")?;
             let cut = Cut {
                 before: PassStages::RENDER,

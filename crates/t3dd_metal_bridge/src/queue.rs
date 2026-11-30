@@ -8,9 +8,18 @@
 //! place, taken by a pop and given back by a push, which holds the array of the addresses of the
 //! command buffers one call of Metal 4 commits (P72). A submission that finds the box empty is
 //! refused, never made. The array is reserved at the opening, at `gpu.pools.max_per_queue` places
-//! under Metal 4, and never grows: only a submission takes the token out. Each queue counts its
-//! command pools alive, at most that bound ([`PoolPlace`]): a pool has a place in the array for its
-//! one batch open at a time, so a submission never has more batches than places.
+//! under Metal 4, and never grows: only a submission takes the token out. Each queue has as many
+//! places for its command pools alive ([`PoolPlace`]): a pool has a place in the array for its one
+//! batch open at a time, so a submission never has more batches than places.
+//!
+//! **The marks of the commit feedback (Metal 4).** Each place is an index in the table of the
+//! queue's marks ([`FeedbackMark`]), made at the opening: two counters, the value **armed** by the
+//! last commit made with the options of the place's parts, written just before that commit, and
+//! the value **returned**, copied from the armed one by the block Metal calls once it is done with
+//! that commit. Parts reopen once the mark their last submission noted returned their value: the
+//! value the GPU reached says the GPU is done, not that Metal is done giving the memory of the
+//! command buffer back to its allocator. A place is taken again only free and with no feedback
+//! awaited.
 //!
 //! The native queues themselves ([`QueueObject`]): Metal 4 command queues, or Metal 3 command
 //! queues, chosen at the opening; `objc2-metal` marks both `Send` and `Sync`, and Metal says
@@ -24,7 +33,7 @@
 //! queue, in its batch and in the batches before. `objc2-metal` marks the fence `Send` and `Sync`
 //! (Apple declares it `Sendable`).
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crossbeam_queue::ArrayQueue;
@@ -165,8 +174,9 @@ struct QueueTimeline {
     /// addresses of one commit of Metal 4, reserved at the opening at the bound of the pools of
     /// the queue, never grown.
     token: ArrayQueue<Vec<usize>>,
-    /// The command pools of the queue alive, each holding its place (Metal 4).
-    pools: Arc<AtomicUsize>,
+    /// The marks of the places of the command pools of the queue, one per place (Metal 4; none
+    /// under Metal 3).
+    marks: FeedbackMarks,
     /// The commits of Metal 4 made on the queue, for the tests.
     #[cfg(test)]
     commits: AtomicU64,
@@ -176,25 +186,185 @@ struct QueueTimeline {
 #[derive(Debug)]
 pub(crate) struct QueueTimelines {
     queues: Box<[QueueTimeline]>,
-    /// The command pools a queue may have alive at once, and the places of the array of its token
-    /// (`gpu.pools.max_per_queue`; zero under Metal 3, which has no array).
-    max_pools: usize,
 }
 
-/// The place of a command pool among the pools of its queue alive (Metal 4): given back once, when
-/// the pool, and what it shares with its parts, dies. One subtraction.
+/// Fixed (structure): the alignment of a mark of the commit feedback, in bytes: the largest cache
+/// line known (128 on `aarch64`; two lines of 64 bytes on `x86_64`, loaded by pairs), so that the
+/// writes of one place, by its submitter and by the thread Metal calls its block on, never evict
+/// the line of another place. Too large costs room, never correctness.
+const MARK_ALIGNMENT_BYTES: usize = 128;
+
+/// The mark of the commit feedback of one place of a queue of Metal 4 (§3.10).
 #[derive(Debug)]
-pub(crate) struct PoolPlace(Arc<AtomicUsize>);
+#[repr(align(128))]
+pub(crate) struct FeedbackMark {
+    /// Whether a command pool holds the place.
+    taken: AtomicBool,
+    /// The value of the last commit made with the options of the place's parts, written by the
+    /// holder of the queue's token just before that commit: armed again only by the parts of the
+    /// place, which reopen only once it returned.
+    armed: AtomicU64,
+    /// The armed value, copied by the block of the commit feedback once Metal is done with the
+    /// commit: it only grows.
+    returned: AtomicU64,
+    /// What the tests hold the block with (`metal4_reopen_while_feedback_is_held`).
+    #[cfg(test)]
+    pub(crate) hold: FeedbackHold,
+    /// The settings of the block before a commit armed with this mark, for the tests.
+    #[cfg(test)]
+    sets: AtomicU64,
+    /// The calls of the block of this mark, for the tests: equal to the settings once every
+    /// feedback came.
+    #[cfg(test)]
+    calls: AtomicU64,
+}
+
+// The attribute above cannot name the constant: the two must agree.
+const _: () = assert!(align_of::<FeedbackMark>() == MARK_ALIGNMENT_BYTES);
+
+impl FeedbackMark {
+    fn new() -> Self {
+        Self {
+            taken: AtomicBool::new(false),
+            armed: AtomicU64::new(NOTHING_SUBMITTED),
+            returned: AtomicU64::new(NOTHING_SUBMITTED),
+            #[cfg(test)]
+            hold: FeedbackHold::default(),
+            #[cfg(test)]
+            sets: AtomicU64::new(0),
+            #[cfg(test)]
+            calls: AtomicU64::new(0),
+        }
+    }
+
+    /// Counts one setting of the block, for the tests.
+    #[cfg(test)]
+    pub(crate) fn count_set(&self) {
+        self.sets.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Arms the mark with the value of the commit about to be made with the options of its parts.
+    /// `Release`: pairs with the `Acquire` of the block, which copies it.
+    #[inline]
+    pub(crate) fn arm(&self, value: u64) {
+        self.armed.store(value, Ordering::Release);
+    }
+
+    /// The work of the block of the commit feedback: Metal is done with the commit, the armed value
+    /// is returned. `Acquire` on the armed value, `Release` on the returned one: what Metal did
+    /// before calling the block happens before the reopening that reads it with `Acquire`.
+    #[inline]
+    pub(crate) fn feedback_came(&self) {
+        self.returned
+            .store(self.armed.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// Whether Metal is done with the commits of `value` and before made with this mark's options:
+    /// one atomic read.
+    #[inline]
+    pub(crate) fn returned(&self, value: u64) -> bool {
+        self.returned.load(Ordering::Acquire) >= value
+    }
+
+    /// Whether a feedback is awaited: a commit armed the mark, and its block has not come yet.
+    #[inline]
+    pub(crate) fn awaits_feedback(&self) -> bool {
+        self.returned.load(Ordering::Acquire) < self.armed.load(Ordering::Acquire)
+    }
+}
+
+/// What a test holds the block of the commit feedback with, in the tests alone: armed, the block,
+/// once it wrote its mark, counts itself entered, then waits, yielding the core, until the test
+/// counts the same round reopened; past the bound of a fault, it raises "let go" and gives the
+/// thread back to Metal. The thread Metal calls the block on is so held at the very instant the
+/// mark turns visible.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct FeedbackHold {
+    /// Whether the block holds the thread it is called on.
+    pub(crate) armed: AtomicBool,
+    /// The calls of the block held so far.
+    pub(crate) entered: AtomicU64,
+    /// The rounds the test reopened the parts in, while the block was held.
+    pub(crate) reopened: AtomicU64,
+    /// Raised by a block that waited past the bound of a fault.
+    pub(crate) let_go: AtomicBool,
+}
+
+#[cfg(test)]
+impl FeedbackHold {
+    /// Holds the calling thread, if armed, until the test reopened the parts of this round.
+    fn hold_here(&self) {
+        if !self.armed.load(Ordering::Acquire) {
+            return;
+        }
+        let round = self.entered.fetch_add(1, Ordering::AcqRel) + 1;
+        let start = std::time::Instant::now();
+        while self.reopened.load(Ordering::Acquire) < round {
+            if start.elapsed() >= crate::common::FAULT_DELAY {
+                self.let_go.store(true, Ordering::Release);
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// The block of the commit feedback of the parts of place `index` of a queue: its mark returned,
+/// nothing else (in the tests, then held if its test holds it). It reads its mark by `get`: no
+/// panic on the thread of Metal.
+pub(crate) fn feedback_block_work(marks: &FeedbackMarks, index: usize) {
+    if let Some(mark) = marks.get(index) {
+        // Counted before the mark is returned: a test that saw the mark returned sees the call.
+        #[cfg(test)]
+        mark.calls.fetch_add(1, Ordering::SeqCst);
+        mark.feedback_came();
+        #[cfg(test)]
+        mark.hold.hold_here();
+    }
+}
+
+/// The table of the marks of one queue, shared by the queue's timeline, the places of its pools
+/// and the blocks of their parts.
+pub(crate) type FeedbackMarks = Arc<[FeedbackMark]>;
+
+/// The place of a command pool among the places of its queue (Metal 4): an index in the table of
+/// the queue's marks, given back once, when the pool, and what it shares with its parts, dies. One
+/// store.
+#[derive(Debug)]
+pub(crate) struct PoolPlace {
+    marks: FeedbackMarks,
+    index: usize,
+}
+
+impl PoolPlace {
+    /// The index of the place in the table of its queue's marks.
+    #[inline]
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+
+    /// A count of the table of its queue's marks, for the parts of the pool and their block.
+    pub(crate) fn marks(&self) -> FeedbackMarks {
+        Arc::clone(&self.marks)
+    }
+}
 
 impl Drop for PoolPlace {
+    /// `Release`: pairs with the `Acquire` of the next taking of the place, which then reads the
+    /// mark as this pool's parts left it.
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        if let Some(mark) = self.marks.get(self.index) {
+            mark.taken.store(false, Ordering::Release);
+        }
     }
 }
 
 impl QueueTimelines {
     /// The timelines of `count` native queues, none submitted yet, the array of each token
-    /// reserved at `max_pools` places. Allocates once, at the opening of the device.
+    /// reserved at `max_pools` places, and as many marks of the commit feedback
+    /// (`gpu.pools.max_per_queue`; zero under Metal 3, which has neither). Allocates once, at the
+    /// opening of the device.
     pub(crate) fn new(count: usize, max_pools: usize) -> Self {
         let queues = (0..count)
             .map(|_| {
@@ -204,13 +374,13 @@ impl QueueTimelines {
                 QueueTimeline {
                     submitted: AtomicU64::new(NOTHING_SUBMITTED),
                     token,
-                    pools: Arc::new(AtomicUsize::new(0)),
+                    marks: (0..max_pools).map(|_| FeedbackMark::new()).collect(),
                     #[cfg(test)]
                     commits: AtomicU64::new(0),
                 }
             })
             .collect();
-        Self { queues, max_pools }
+        Self { queues }
     }
 
     /// The number of native queues.
@@ -271,19 +441,61 @@ impl QueueTimelines {
         Ok(SubmitToken { timeline, array })
     }
 
-    /// The place of one more command pool of `queue` (§3.11): refused past `max_pools` pools alive
-    /// (`gpu.table_full`), or past this device's queues (`gpu.unknown_queue`). One
-    /// compare-and-swap, bounded, so that two creations at the bound never both fail while a
-    /// place is left; the token is never touched. Off the image.
+    /// The place of one more command pool of `queue` (§3.10, §3.11): the first place free and with
+    /// no feedback awaited; refused when every place is taken or awaits one (`gpu.table_full`), or
+    /// past this device's queues (`gpu.unknown_queue`). One compare-and-swap per place tried,
+    /// bounded by the places, so that two creations never both fail while a place is left; the
+    /// token is never touched. Off the image.
     pub(crate) fn take_pool_place(&self, queue: NativeQueue) -> Result<PoolPlace, BridgeError> {
         let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
-        timeline
-            .pools
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
-                (alive < self.max_pools).then_some(alive + 1)
+        for (index, mark) in timeline.marks.iter().enumerate() {
+            // Taken first, then read: `Acquire` pairs with the `Release` of the place given back,
+            // so the mark is read as the last holder's parts left it, and no one arms it now.
+            if mark
+                .taken
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                continue;
+            }
+            if mark.awaits_feedback() {
+                // Parts of a dead pool still in flight: their block will write this mark.
+                mark.taken.store(false, Ordering::Release);
+                continue;
+            }
+            return Ok(PoolPlace {
+                marks: Arc::clone(&timeline.marks),
+                index,
+            });
+        }
+        Err(BridgeError::TableFull)
+    }
+
+    /// Whether Metal gave the feedback of every commit of `queue` up to `value`: every mark is
+    /// returned, or armed past `value` (a mark is armed again only once returned). For the tests,
+    /// which wait for it once the GPU reached `value`.
+    #[cfg(test)]
+    pub(crate) fn feedback_up_to(&self, queue: NativeQueue, value: u64) -> bool {
+        self.queues.get(queue.0).is_none_or(|timeline| {
+            timeline.marks.iter().all(|mark| {
+                let armed = mark.armed.load(Ordering::Acquire);
+                armed > value || mark.returned(armed)
             })
-            .map_err(|_| BridgeError::TableFull)?;
-        Ok(PoolPlace(Arc::clone(&timeline.pools)))
+        })
+    }
+
+    /// The settings of the blocks of the commit feedback on `queue`, and their calls, for the
+    /// tests: equal once every feedback came.
+    #[cfg(test)]
+    pub(crate) fn feedback_counts(&self, queue: NativeQueue) -> (u64, u64) {
+        self.queues.get(queue.0).map_or((0, 0), |timeline| {
+            timeline.marks.iter().fold((0, 0), |(sets, calls), mark| {
+                (
+                    sets + mark.sets.load(Ordering::SeqCst),
+                    calls + mark.calls.load(Ordering::SeqCst),
+                )
+            })
+        })
     }
 
     /// The commits of Metal 4 made on `queue`, for the tests.

@@ -477,5 +477,5 @@ impl Watcher {
 }
 
 /// Checks, at compile time, that the closure of a block is `Send + Sync + 'static`, as Metal
-/// calling it on another thread asks (P176).
-fn assert_send_sync_static<F: Send + Sync + 'static>(_: &F) {}
+/// calling it on another thread asks (P176, P209).
+pub(crate) fn assert_send_sync_static<F: Send + Sync + 'static>(_: &F) {}

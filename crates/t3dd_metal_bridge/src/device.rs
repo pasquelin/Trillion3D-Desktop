@@ -1156,7 +1156,9 @@ mod tests {
         }
     }
 
-    /// Waits until `queue` reached `value`, by the watcher; the delay only bounds a fault.
+    /// Waits until `queue` reached `value`, by the watcher, then, under Metal 4, until Metal gave
+    /// the feedback of every commit up to it, yielding the core: the parts of those commits are
+    /// then free to reopen. The delay only bounds a fault.
     fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
         opened.watcher.bind_to_this_thread().must();
         let mut waited = Duration::ZERO;
@@ -1167,6 +1169,20 @@ mod tests {
             opened.watcher.take_woken(queue);
             waited += step;
             assert!(waited < FAULT_DELAY, "the GPU never reached {value}");
+        }
+        let start = std::time::Instant::now();
+        while !opened.device.timelines().feedback_up_to(queue, value) {
+            assert!(start.elapsed() < FAULT_DELAY, "no feedback up to {value}");
+            std::thread::yield_now();
+        }
+        // Never a call of a block more than its settings; as many once the last value came.
+        let (sets, calls) = opened.device.timelines().feedback_counts(queue);
+        assert!(
+            calls <= sets,
+            "{calls} calls of the feedback blocks for {sets} settings"
+        );
+        if value == opened.device.submitted(queue) {
+            assert_eq!(calls, sets, "the feedback of every commit up to {value}");
         }
     }
 
