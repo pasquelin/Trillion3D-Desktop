@@ -810,6 +810,7 @@ impl Endpoint {
     /// of a greeting until it greeted —, and takes every whole message.
     fn read_from(&mut self, slot: usize) {
         let bounds = self.message_bounds();
+        let prefix = u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0);
         loop {
             let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
                 return;
@@ -817,8 +818,7 @@ impl Endpoint {
             if connection.closing || connection.gone || connection.input_ended {
                 return;
             }
-            let most = bounds.of(connection);
-            let whole = most.saturating_add(u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0));
+            let whole = bounds.of(connection).saturating_add(prefix);
             let held = u64::try_from(connection.inbox.len()).unwrap_or(u64::MAX);
             let budget = whole.saturating_sub(held);
             if budget == 0 {
@@ -863,7 +863,7 @@ impl Endpoint {
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
         };
-        let inbox = std::mem::take(&mut connection.inbox);
+        let mut inbox = std::mem::take(&mut connection.inbox);
         let mut most = bounds.of(connection);
         let mut taken = 0;
         while let Some(found) = wire::whole_message(&inbox[taken..], most) {
@@ -887,7 +887,6 @@ impl Endpoint {
             }
         }
         if let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) {
-            let mut inbox = inbox;
             inbox.drain(..taken);
             connection.inbox = inbox;
         }
@@ -977,7 +976,7 @@ impl Endpoint {
             self.retired.remove(at).map(|(source, _)| source)
         });
         let was_resumed = resumed.is_some();
-        let source = match resumed {
+        let mut source = match resumed {
             Some(mut source) => {
                 source.set_grants(grants);
                 source
@@ -1008,7 +1007,6 @@ impl Endpoint {
                 ))
             }
         };
-        let mut source = source;
         source.keep_request_keys(keys_kept(&self.settings));
         connection.nearest = Some(source.nearest_wait());
         wire::write_welcome(
