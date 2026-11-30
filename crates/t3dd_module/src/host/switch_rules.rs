@@ -2250,6 +2250,16 @@ mod tests {
         suite(host, &[on(2), Letter::Pass, Letter::Fell]);
     }
 
+    /// A runs; B asked on prepares; the cascade on A withdraws both; A panics before its stop:
+    /// a fall posed on B, which the cascade had asked off, shows it starting where the
+    /// reference shows it stopping, at the step of the pass.
+    #[test]
+    #[should_panic(expected = "the state published is that of the reference")]
+    fn a_fall_kept_on_a_module_asked_off_is_found() {
+        let host = started(two_modules(Some(RuleFault::FallOnWithdrawn)), &[0]);
+        suite(host, &[on(1), Letter::Pass, cascade(0), Letter::Panic(0)]);
+    }
+
     /// The drop says unchanged the switch-off of A, which ran: seen at the answer, before the
     /// rest would compare it to the reference.
     #[test]
