@@ -751,17 +751,16 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
             "switch-on {asked}: an outcome is left"
         );
         asked_by.push([invocation, refused]);
-        let said = heard.said(&commands);
-        // `module.start_failed`: the invocation, then the code; `module.stopped`: the code last.
+        let said = heard.switches(&commands);
         let failed: Vec<[u64; 2]> = said
             .iter()
-            .filter(|(topic, _)| *topic == 0)
-            .map(|(_, words)| [words[2], words[3]])
+            .filter(|said| said.topic == 0)
+            .map(|said| [said.invocation, said.code])
             .collect();
         let stopped: Vec<u64> = said
             .iter()
-            .filter(|(topic, _)| *topic == 1)
-            .map(|(_, words)| words[5])
+            .filter(|said| said.topic == 1)
+            .map(|said| said.code)
             .collect();
         assert_eq!(failed, asked_by, "switch-on {asked}");
         assert_eq!(stopped, vec![refused; asked], "switch-on {asked}");

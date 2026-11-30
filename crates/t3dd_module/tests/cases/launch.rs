@@ -98,14 +98,9 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     );
     let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
     let said: Vec<(usize, u64, u64)> = heard
-        .said(&commands)
+        .switches(&commands)
         .iter()
-        .map(|(topic, words)| match topic {
-            // `module.start_failed`: the invocation, then the code.
-            0 => (0, words[2], words[3]),
-            // `module.stopped`: the code last.
-            _ => (1, 0, words[5]),
-        })
+        .map(|said| (said.topic, said.invocation, said.code))
         .collect();
     assert!(said.contains(&(0, 0, refused)), "{said:?}");
     assert!(said.contains(&(1, 0, refused)), "{said:?}");

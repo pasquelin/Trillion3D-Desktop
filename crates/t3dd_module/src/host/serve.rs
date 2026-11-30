@@ -1035,15 +1035,9 @@ impl ModuleHost {
                     self.fail_start(place, cause, codes::START_CANCELLED, None);
                 }
                 Phase::Preparing => {
-                    // No longer the preparation under way: its outcome drops when it comes. An
-                    // end kept for it — a failure while it prepared — is the one recorded.
-                    let module = &mut self.modules[place];
-                    module.phase = Phase::Off;
-                    let (cause, code) = module
-                        .cancelled
-                        .take()
-                        .unwrap_or((cause, codes::START_CANCELLED));
-                    self.fail_start(place, cause, code, None);
+                    // No longer the preparation under way: its outcome drops when it comes, and
+                    // what it would have said is said here.
+                    self.end_unwanted_preparation(place, cause, None);
                 }
                 Phase::Off => {}
             }
@@ -1267,9 +1261,6 @@ impl ModuleHost {
             drop_caught((prepared, offered, blocked));
             return Ok(false);
         }
-        // The end kept for a fall of this preparation is taken with its outcome: a module asked
-        // on again since takes its switch-on up again, and forgets the cause of its fall.
-        let cancelled = module.cancelled.take();
         let name = module.present.name;
         if took > self.values.prepare_warn {
             t3dd_journal::journal!(
@@ -1287,25 +1278,14 @@ impl ModuleHost {
             .is_some_and(BoardEntry::asked_on);
         if !asked_on {
             // Asked off while it was prepared, or failed by the host meanwhile: what it
-            // prepared, offered or kept drops here, recorded with the cause and the code of
-            // that end.
-            module.phase = Phase::Off;
+            // prepared, offered or kept drops here, and that end is said and recorded.
             drop_caught((prepared, offered, blocked));
-            let stopped = self
-                .board
-                .entries
-                .get(place)
-                .map_or(0, BoardEntry::take_stop);
-            let fell = cancelled.is_some();
-            let (cause, code) = cancelled.unwrap_or((cause_of(stopped), codes::START_CANCELLED));
-            self.fail_start(place, cause, code, facts);
-            if fell && stopped != 0 {
-                // Asked off after its fall: the end recorded is the fall; the switch-off is said
-                // done, by its invocation, the module never having run.
-                self.say_without_record(place, RecordedState::Off, stopped, None);
-            }
+            self.end_unwanted_preparation(place, cause_of(0), facts);
             return Ok(true);
         }
+        // Asked on again since a fall of this preparation: its switch-on is taken up again,
+        // and the cause of its fall forgotten.
+        module.cancelled = None;
         match prepared {
             Ok(prepared) => {
                 module.phase = Phase::Prepared(prepared);
@@ -1373,6 +1353,45 @@ impl ModuleHost {
                 self.fail_start(place, ChangeCause::Failure, error.code, facts);
                 Err(failed)
             }
+        }
+    }
+
+    /// Ends the preparation of the module at `place`, no longer wanted — asked off, failed by
+    /// the host while it prepared, or the host stopping —: the module goes off, and what its
+    /// outcome would have said is said. A fall kept for it is the end recorded: a switch-on asked
+    /// since the fall — the fall took the one before — is said cancelled first, then the fall
+    /// is recorded with its cause and its code, then a switch-off asked since is said done, the
+    /// module never having run. Without a fall, the end is recorded with the cause of the
+    /// switch-off asked, or `cause` for none, and the code of a switch-on cancelled.
+    fn end_unwanted_preparation(
+        &mut self,
+        place: usize,
+        cause: ChangeCause,
+        facts: Option<&FactSet>,
+    ) {
+        let module = &mut self.modules[place];
+        module.phase = Phase::Off;
+        let fall = module.cancelled.take();
+        let Some(entry) = self.board.entries.get(place) else {
+            return;
+        };
+        let stopped = entry.take_stop();
+        let Some((fall_cause, fall_code)) = fall else {
+            let cause = if stopped == 0 {
+                cause
+            } else {
+                cause_of(stopped)
+            };
+            self.fail_start(place, cause, codes::START_CANCELLED, facts);
+            return;
+        };
+        if entry.start_pending() {
+            let started = entry.take_start();
+            self.say_start_failed(place, started, codes::START_CANCELLED);
+        }
+        self.fail_start(place, fall_cause, fall_code, facts);
+        if stopped != 0 {
+            self.say_without_record(place, RecordedState::Off, stopped, None);
         }
     }
 

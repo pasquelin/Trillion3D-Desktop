@@ -858,9 +858,32 @@ pub fn history(host: &ModuleHost) -> Vec<(u32, ChangeCause)> {
 /// Fixed (structure): the events a test reads at most at once, far more than any test says.
 const EVENTS_READ_AT_MOST: usize = 64;
 
+/// The topic whose words say a switch-on failed: the place, the head of the name, the
+/// invocation, the head of the code — no cause.
+const START_FAILED_TOPIC: &str = "module.start_failed";
+
+/// One event of a switch heard, its words named: `module.start_failed`, or a change
+/// (`module.started`, `module.stopped`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SwitchSaid {
+    /// The rank of its topic among the names heard.
+    pub topic: usize,
+    /// The place of the module.
+    pub place: u64,
+    /// The invocation it answers, 0 for none.
+    pub invocation: u64,
+    /// The kind of the cause, with the bit `UNCHANGED`: 0 for `module.start_failed`, which says
+    /// none.
+    pub cause: u64,
+    /// The head of its code, 0 for none.
+    pub code: u64,
+}
+
 /// The events of some topics of a registry, heard from the moment of `Heard::of`.
 pub struct Heard {
     topics: Vec<TopicId>,
+    /// Whether the topic of each rank is `module.start_failed`, whose words say no cause.
+    start_failed: Vec<bool>,
     sorter: EventSorter,
 }
 
@@ -879,7 +902,37 @@ impl Heard {
             .subscribe(SourceId::live(1), &topics)
             .ok_or("the subscription was refused")?;
         let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
-        Ok(Self { topics, sorter })
+        let start_failed = names
+            .iter()
+            .map(|name| *name == START_FAILED_TOPIC)
+            .collect();
+        Ok(Self {
+            topics,
+            start_failed,
+            sorter,
+        })
+    }
+
+    /// Every event of a switch heard so far, in order, its words named: the topics heard are
+    /// `module.start_failed`, `module.started` or `module.stopped`.
+    pub fn switches(&mut self, commands: &Registry) -> Vec<SwitchSaid> {
+        self.said(commands)
+            .iter()
+            .map(|&(topic, words)| {
+                let (cause, code) = if self.start_failed.get(topic).copied().unwrap_or(false) {
+                    (0, words[3])
+                } else {
+                    (words[4], words[5])
+                };
+                SwitchSaid {
+                    topic,
+                    place: words[0],
+                    invocation: words[2],
+                    cause,
+                    code,
+                }
+            })
+            .collect()
     }
 
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
