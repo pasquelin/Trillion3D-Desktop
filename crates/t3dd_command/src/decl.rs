@@ -143,7 +143,8 @@ pub enum WhenModuleOff {
     /// Refused with `module_off` (the default).
     #[default]
     Refuse,
-    /// Allowed: a read of the module's configuration only.
+    /// Allowed: a command that, while its module is off, reads no state of the module and acts
+    /// on nothing (a read of its configuration, or a command that answers its own refusal).
     Allow,
 }
 

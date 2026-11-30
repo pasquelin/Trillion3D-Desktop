@@ -1,0 +1,663 @@
+//! The module `gpu`: what makes the layer a feature a project chooses (`gpu.md` §3.3). It declares
+//! its settings, its codes and the capability `gpu`; its preparation, off the frame, makes the
+//! system on a realization of the binary, chooses an adapter and opens the device; its
+//! installation places the state its commands read; its stop gives everything back.
+//!
+//! Not chosen, the crate of the module is not in the game. Chosen and switched off, it has
+//! made nothing: no system, no device, no call to a backend, no thread. Running, nothing of it
+//! is on the path of an image: its work is at its preparation and at the service it asks.
+
+use core::any::Any;
+
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::{EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTemplate, NameKey};
+use t3dd_ecs::World;
+use t3dd_journal::{JournalLevel, journal};
+use t3dd_module::{
+    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
+};
+use t3dd_reflect::value_as;
+use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
+use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetValue};
+
+use crate::backend::{BackendOptions, DeviceOptions, Realization};
+use crate::commands;
+use crate::commands::status::{GPU_RESOURCES, GpuState, OpenedBy, STATE_RESOURCE};
+use crate::device::GpuDevice;
+use crate::facts;
+use crate::model::error::{GpuError, codes};
+use crate::model::handles::AdapterId;
+use crate::model::identity::{AdapterKind, FloorVerdict, OsVersion};
+use crate::model::path::{BlockReason, Technique};
+use crate::settings::base::{
+    BackendChoice, GpuAdapterSettings, GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings,
+    GpuPathSettings, GpuQueueSettings, GpuRaysSettings, GpuSettings, GpuTileSettings,
+    GpuVulkanSettings, HeadlessChoice, PATH_FORCE_KEYS, PathSettingValues, path_force_keys,
+};
+use crate::system::{AdapterChoice, GpuSystem};
+
+/// Fixed (format): the journal channel of the module.
+pub(crate) const GPU_CHANNEL: &str = "gpu";
+/// Fixed (format): the capability of the host the module gives while a device is open.
+const HOST_CAPABILITY: &str = "gpu";
+/// Fixed (format): what a module blocked misses: an adapter it can open.
+const ADAPTER_CAPABILITY: &str = "gpu.adapter";
+
+/// The sets of settings of the module, in the order they are declared.
+const SETTING_SETS: &[&SettingSetDecl] = &[
+    GpuSettings::DECL,
+    GpuAdapterSettings::DECL,
+    GpuMetalSettings::DECL,
+    GpuVulkanSettings::DECL,
+    GpuQueueSettings::DECL,
+    GpuTileSettings::DECL,
+    GpuMeshSettings::DECL,
+    GpuRaysSettings::DECL,
+    GpuIndirectSettings::DECL,
+    GpuPathSettings::DECL,
+];
+
+/// The module `gpu`: the realizations the binary holds for its platform, and the reference
+/// backend when the build takes it. Its crate of module writes the one value
+/// (`t3dd_gpu_module::MODULE`).
+#[derive(Debug)]
+pub struct GpuModule {
+    platform: &'static [Realization],
+    reference: Option<Realization>,
+    /// For the tests only: a preparation that says itself blocked asks its service at once, as
+    /// the thread that watches the adapters does when one comes.
+    #[cfg(test)]
+    asks_service_when_blocked: bool,
+}
+
+impl GpuModule {
+    /// The module over `platform`, the realizations of the platform in the order `auto` tries
+    /// them, and `reference`, the reference backend when the build takes it.
+    pub const fn new(platform: &'static [Realization], reference: Option<Realization>) -> Self {
+        Self {
+            platform,
+            reference,
+            #[cfg(test)]
+            asks_service_when_blocked: false,
+        }
+    }
+
+    /// The realizations `asked` names, in the order they are tried: those of the platform for
+    /// `auto`, else the one of that value.
+    fn tried(&self, asked: BackendChoice) -> Result<Vec<Realization>, EngineError> {
+        let tried: Vec<Realization> = match asked {
+            BackendChoice::Auto => self.platform.to_vec(),
+            asked => self
+                .platform
+                .iter()
+                .chain(&self.reference)
+                .filter(|realization| realization.backend == asked)
+                .copied()
+                .collect(),
+        };
+        if tried.is_empty() {
+            return Err(self.absent(asked));
+        }
+        Ok(tried)
+    }
+
+    /// The names of the realizations the binary holds, those of the platform first.
+    fn held(&self) -> Vec<&'static str> {
+        self.platform
+            .iter()
+            .chain(&self.reference)
+            .map(|realization| realization.backend.as_str())
+            .collect()
+    }
+
+    /// The refusal of `asked`, absent from this binary: it lists those the binary holds, and
+    /// advises from them, never what just failed.
+    fn absent(&self, asked: BackendChoice) -> EngineError {
+        let error = GpuError::BackendAbsent {
+            asked: asked.as_str(),
+        };
+        let held = self.held();
+        let advice = self.absent_advice(asked, &held);
+        let held = if held.is_empty() {
+            NONE_HELD.to_owned()
+        } else {
+            held.join(HELD_SEPARATOR)
+        };
+        EngineError::new(
+            error.code(),
+            ErrorMessage::built(
+                &REFUSAL,
+                format!("{}; this binary holds: {held}; {advice}", text_of(&error)),
+                Vec::new(),
+            ),
+        )
+    }
+
+    /// What the refusal of `asked` advises: the realizations the binary holds (`held`), `auto`
+    /// first only when a named value was asked and the binary holds a realization of its
+    /// platform; else, or besides, a binary that holds what was asked.
+    fn absent_advice(&self, asked: BackendChoice, held: &[&'static str]) -> String {
+        let wanted = match asked {
+            BackendChoice::Auto => PLATFORM_REALIZATION,
+            asked => asked.as_str(),
+        };
+        let auto = (asked != BackendChoice::Auto && !self.platform.is_empty())
+            .then_some(BackendChoice::Auto.as_str());
+        let options: Vec<&str> = auto.into_iter().chain(held.iter().copied()).collect();
+        if options.is_empty() {
+            format!("choose a binary that holds {wanted}")
+        } else {
+            format!(
+                "choose gpu.backend = {}, or a binary that holds {wanted}",
+                options.join(OPTION_SEPARATOR)
+            )
+        }
+    }
+
+    /// Opens the device of `values` on the first realization of `tried` that lists an adapter
+    /// it may open, with what an earlier preparation of this life kept. When none does, the
+    /// module is blocked by what every realization tried saw, those that listed nothing
+    /// counting none and said in the journal.
+    fn open(
+        &self,
+        values: &Values,
+        os_version: Option<OsVersion>,
+        mut kept: Kept,
+    ) -> Result<Opened, Unopened> {
+        let tried = self
+            .tried(values.backend.backend)
+            .map_err(Unopened::Failed)?;
+        let options = values.device_options().map_err(failed)?;
+        // The registry refuses any text outside the pattern first; every text of it reads.
+        let choice = AdapterChoice::parse(&values.adapter.choice).unwrap_or(AdapterChoice::Auto);
+        let allow_software = values.adapter.allow_software;
+        // What the realizations tried saw, added up.
+        let (mut listed, mut below_floor, mut software_refused) = (0_u32, 0_u32, 0_u32);
+        for realization in tried {
+            let made = match kept.take(realization.backend) {
+                Some(mut system) => system.reread_adapters().map(|_| system),
+                None => (realization.make)(&BackendOptions::default())
+                    .and_then(|backend| GpuSystem::new(backend, os_version)),
+            };
+            let mut system = match made {
+                Ok(system) => system,
+                Err(error) => {
+                    say_lists_none(realization.backend, &error.to_string());
+                    continue;
+                }
+            };
+            match choose(&system, choice, allow_software) {
+                Ok((adapter, fallback)) => {
+                    let device = system.open(adapter, &options).map_err(failed)?;
+                    if let Some((asked, code)) = fallback {
+                        let asked = asked.to_string();
+                        journal!(
+                            warn,
+                            GPU_CHANNEL,
+                            "gpu.adapter.choice {} names no adapter at the floor ({}): the rule of auto opened {}",
+                            asked,
+                            code,
+                            adapter.to_string()
+                        );
+                    }
+                    return Ok(Opened {
+                        device,
+                        system,
+                        by: OpenedBy {
+                            realization: realization.backend.as_str(),
+                            fallback,
+                            os_version,
+                        },
+                    });
+                }
+                Err(GpuError::NoUsableAdapter {
+                    listed: listed_here,
+                    below_floor: below_here,
+                    software_refused: refused_here,
+                }) => {
+                    listed = listed.saturating_add(listed_here);
+                    below_floor = below_floor.saturating_add(below_here);
+                    software_refused = software_refused.saturating_add(refused_here);
+                    say_unchosen(realization.backend, &system, allow_software);
+                    kept.put(realization.backend, system);
+                }
+                Err(error) => return Err(failed(error)),
+            }
+        }
+        Err(Unopened::Blocked {
+            reason: GpuError::NoUsableAdapter {
+                listed,
+                below_floor,
+                software_refused,
+            },
+            kept,
+        })
+    }
+}
+
+/// Says in the journal of the module that `realization` lists no adapter, and why: `reason`.
+/// Off the frame, as a preparation skips it or blocks.
+fn say_lists_none(realization: BackendChoice, reason: &str) {
+    journal!(
+        warn,
+        GPU_CHANNEL,
+        "the realization {} lists no adapter: {}",
+        realization.as_str(),
+        reason
+    );
+}
+
+/// Fixed (format): why a realization whose backend was made lists no adapter.
+const NONE_LISTED: &str = "the system lists none";
+
+/// Says in the journal of the module why `realization` took none of the adapters of `system`:
+/// none listed, that the system lists none; else, for each, at its rank as
+/// `gpu.adapter.choice` writes it, what it misses under the floor, or that it runs on the
+/// processor and `allow_software` refuses it, from the verdict `gpu.adapter.list` shows. Off
+/// the frame, as a preparation blocks.
+fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: bool) {
+    if system.adapters().is_empty() {
+        say_lists_none(realization, NONE_LISTED);
+        return;
+    }
+    let realization = realization.as_str();
+    for (rank, adapter) in system.adapters().iter().enumerate() {
+        match adapter.floor {
+            FloorVerdict::Below { missing, reason } => journal!(
+                warn,
+                GPU_CHANNEL,
+                "the realization {} did not take the adapter rank:{} ({}): it misses {} ({})",
+                realization,
+                rank,
+                adapter.name,
+                missing,
+                reason
+            ),
+            FloorVerdict::Meets if adapter.kind == AdapterKind::Software && !allow_software => {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the realization {} did not take the adapter rank:{} ({}): it runs on the processor, and gpu.adapter.allow_software refuses it",
+                    realization,
+                    rank,
+                    adapter.name
+                );
+            }
+            FloorVerdict::Meets => {}
+        }
+    }
+}
+
+/// Fixed (format): what the refusal of a realization absent says when the binary holds none.
+const NONE_HELD: &str = "none";
+/// Fixed (format): what joins the realizations the binary holds, in that refusal.
+const HELD_SEPARATOR: &str = ", ";
+/// Fixed (format): what joins the values of `gpu.backend` that refusal advises.
+const OPTION_SEPARATOR: &str = " or ";
+/// Fixed (format): what `auto` asks of a binary, as that refusal says it.
+const PLATFORM_REALIZATION: &str = "the realization of its platform";
+
+/// The template of a refusal of the layer told as an error of the engine: its text is the
+/// refusal's.
+static REFUSAL: MessageTemplate = MessageTemplate::checked("{refusal}", &["refusal"], None, None);
+
+/// The text of `error`, without the code its form begins with.
+fn text_of(error: &(impl HasErrorCode + core::fmt::Display)) -> String {
+    let text = error.to_string();
+    let code = error.code();
+    text.strip_prefix(code.as_str())
+        .and_then(|rest| rest.strip_prefix(": "))
+        .map_or_else(|| text.clone(), str::to_owned)
+}
+
+/// `error` as an error of the engine, its code kept.
+fn refusal(error: &(impl HasErrorCode + core::fmt::Display)) -> EngineError {
+    EngineError::new(error.code(), refusal_message(error))
+}
+
+/// The message of `error`.
+fn refusal_message(error: &(impl HasErrorCode + core::fmt::Display)) -> ErrorMessage {
+    ErrorMessage::built(&REFUSAL, text_of(error), Vec::new())
+}
+
+/// A refusal of the layer that fails the preparation.
+fn failed(error: GpuError) -> Unopened {
+    Unopened::Failed(refusal(&error))
+}
+
+/// `choice` on `system`: the adapter it names at the floor, or, for a rank or an identifier
+/// that names none, the rule of `auto`, with the choice and the code of why.
+fn choose(
+    system: &GpuSystem,
+    choice: AdapterChoice,
+    allow_software: bool,
+) -> Result<(AdapterId, Option<(AdapterChoice, t3dd_base::ErrorCode)>), GpuError> {
+    match system.choose(choice, allow_software, None) {
+        Ok(adapter) => Ok((adapter, None)),
+        Err(error @ (GpuError::AdapterNotFound { .. } | GpuError::AdapterBelowFloor { .. })) => {
+            let adapter = system.choose(AdapterChoice::Auto, allow_software, None)?;
+            Ok((adapter, Some((choice, error.code()))))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// What a preparation did not open.
+enum Unopened {
+    /// It failed: the module stays off.
+    Failed(EngineError),
+    /// No adapter it may open: the module waits, blocked, keeping its systems.
+    Blocked {
+        /// Why.
+        reason: GpuError,
+        /// The systems made, for the next preparation of this life.
+        kept: Kept,
+    },
+}
+
+/// The systems a blocked preparation made, kept for the next one of the same life: it reads
+/// their adapters again instead of making them anew.
+#[derive(Default)]
+struct Kept {
+    systems: Vec<(BackendChoice, GpuSystem)>,
+}
+
+impl Kept {
+    /// The system made on the realization `backend`, taken out.
+    fn take(&mut self, backend: BackendChoice) -> Option<GpuSystem> {
+        let at = self.systems.iter().position(|(made, _)| *made == backend)?;
+        Some(self.systems.swap_remove(at).1)
+    }
+
+    /// Keeps `system`, made on `backend`.
+    fn put(&mut self, backend: BackendChoice, system: GpuSystem) {
+        self.systems.push((backend, system));
+    }
+}
+
+/// A device open, on its system. The device drops before the system that made it.
+struct Opened {
+    device: GpuDevice,
+    system: GpuSystem,
+    by: OpenedBy,
+}
+
+/// The values of the settings of the module, as its preparation was given them: a set the host
+/// did not give reads its declared default.
+#[derive(Default)]
+struct Values {
+    backend: GpuSettings,
+    adapter: GpuAdapterSettings,
+    metal: GpuMetalSettings,
+    vulkan: GpuVulkanSettings,
+    queue: GpuQueueSettings,
+    tile: GpuTileSettings,
+    mesh: GpuMeshSettings,
+    rays: GpuRaysSettings,
+    indirect: GpuIndirectSettings,
+    path: GpuPathSettings,
+}
+
+impl Values {
+    /// The values `context` gives.
+    fn read(context: &PrepareContext<'_>) -> Self {
+        Self {
+            backend: copy_of(context, GpuSettings::DECL),
+            adapter: copy_of(context, GpuAdapterSettings::DECL),
+            metal: copy_of(context, GpuMetalSettings::DECL),
+            vulkan: copy_of(context, GpuVulkanSettings::DECL),
+            queue: copy_of(context, GpuQueueSettings::DECL),
+            tile: copy_of(context, GpuTileSettings::DECL),
+            mesh: copy_of(context, GpuMeshSettings::DECL),
+            rays: copy_of(context, GpuRaysSettings::DECL),
+            indirect: copy_of(context, GpuIndirectSettings::DECL),
+            path: copy_of(context, GpuPathSettings::DECL),
+        }
+    }
+
+    /// Whether the host opens no device: a host without a window, under `gpu.headless =
+    /// none`.
+    fn no_device(&self, facts: &FactSet) -> bool {
+        let headless_host = match facts.get(HOST_PROFILE) {
+            FactValue::Text(text) => HostProfile::parse(text) == Ok(HostProfile::Headless),
+            _ => false,
+        };
+        headless_host && self.backend.headless == HeadlessChoice::None
+    }
+
+    /// How the device opens.
+    fn device_options(&self) -> Result<DeviceOptions, GpuError> {
+        let paths = PathSettingValues {
+            queue: &self.queue,
+            tile: self.tile.mode,
+            mesh: self.mesh.mode,
+            rays: self.rays.mode,
+            indirect_max_level: self.indirect.max_level,
+            force: &self.path.force,
+        }
+        .forces()
+        .map_err(|capability| GpuError::PathBlocked {
+            capability,
+            reason: BlockReason::ForcedNotCarried.text(),
+        })?;
+        Ok(DeviceOptions {
+            paths,
+            metal_api: self.metal.api,
+            vulkan_binding: self.vulkan.binding,
+            runtime: None,
+        })
+    }
+}
+
+/// The copy of the set `T` the preparation was given; its declared default when none was.
+fn copy_of<T: SettingSetValue + Clone + Default>(
+    context: &PrepareContext<'_>,
+    set: &'static SettingSetDecl,
+) -> T {
+    context
+        .settings(set)
+        .and_then(|copy| value_as::<T>(copy))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The version of the system the fact `os.version` gives; said in the journal when absent or
+/// unreadable, the key of the pipeline cache losing it.
+fn os_version(facts: &FactSet) -> Option<OsVersion> {
+    let read = match facts.get(OS_VERSION) {
+        FactValue::Text(text) => OsVersion::parse(text),
+        _ => None,
+    };
+    if read.is_none() {
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "the fact os.version is absent or unreadable: the identities of the adapters, the key of the pipeline cache, hold no version of the system"
+        );
+    }
+    read
+}
+
+impl ModuleDefinition for GpuModule {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        for set in SETTING_SETS {
+            declared.settings(set);
+        }
+        let keys = path_force_keys()
+            .map(|technique: Technique| {
+                NameKey::new(technique.name())
+                    .map(DeclaredKey::plain)
+                    .map_err(|error| refusal(&error))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        declared.setting_keys(PATH_FORCE_KEYS, keys);
+        declared.error_codes(codes::ALL);
+        declared.journal_channel(GPU_CHANNEL, JournalLevel::Info);
+        declared.capability(HOST_CAPABILITY);
+        declared.fact(facts::GPU_FACTS);
+        declared.commands(&commands::SET);
+        declared.resources(&GPU_RESOURCES);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let values = Values::read(context);
+        let os_version = os_version(context.facts());
+        if values.no_device(context.facts()) {
+            return Ok(Box::new(Prepared {
+                live: None,
+                state: GpuState::without_device(os_version),
+            }));
+        }
+        let kept = context
+            .take_kept()
+            .and_then(|kept| kept.downcast::<Kept>().ok())
+            .map(|kept| *kept)
+            .unwrap_or_default();
+        match self.open(&values, os_version, kept) {
+            Ok(opened) => {
+                let allow_software = values.adapter.allow_software;
+                let adapter_count = facts::publish_device(
+                    context.facts_out(),
+                    &opened.system,
+                    &opened.device,
+                    allow_software,
+                )?;
+                let state = GpuState::open(
+                    &opened.system,
+                    &opened.device,
+                    opened.by,
+                    context.opener().service_requester(),
+                );
+                Ok(Box::new(Prepared {
+                    live: Some(Live {
+                        opened,
+                        facts: context.facts_out().clone(),
+                        allow_software,
+                        adapter_count,
+                    }),
+                    state,
+                }))
+            }
+            Err(Unopened::Failed(error)) => Err(error),
+            Err(Unopened::Blocked { reason, kept }) => {
+                #[cfg(test)]
+                if self.asks_service_when_blocked {
+                    context.opener().request_service();
+                }
+                let kept: Box<dyn Any + Send> = Box::new(kept);
+                Err(context.blocked(ADAPTER_CAPABILITY, refusal_message(&reason), Some(kept)))
+            }
+        }
+    }
+}
+
+/// A device open, and what its service needs: the outbox of the facts and what the count of
+/// the adapters was published as.
+struct Live {
+    opened: Opened,
+    facts: FactOutbox,
+    allow_software: bool,
+    adapter_count: u64,
+}
+
+impl Live {
+    /// Reads the adapters again, as the reading `number` a command asked, and writes what it
+    /// found in `state`; publishes the count again when it changed. Off the frame, at node S3.
+    fn read_again(&mut self, state: &mut GpuState, number: u64) {
+        let Opened { device, system, .. } = &mut self.opened;
+        let reading = system.reread_adapters();
+        if let Err(error) = &reading {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the adapters could not be read again ({}): the former list is kept",
+                error.code()
+            );
+        }
+        state.read_again(system, device, number, reading);
+        let count = facts::adapter_count(system, self.allow_software);
+        if count != self.adapter_count {
+            self.adapter_count = count;
+            let published = self
+                .facts
+                .publish(GPU_ADAPTER_COUNT, FactValue::Unsigned(count));
+            if let Err(error) = published {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the fact gpu.adapter_count was not published: {}",
+                    error.code
+                );
+            }
+        }
+    }
+}
+
+/// The module prepared: its device, when the host opens one, and the state its commands read.
+struct Prepared {
+    live: Option<Live>,
+    state: GpuState,
+}
+
+impl PreparedModule for Prepared {
+    fn install(
+        self: Box<Self>,
+        ctx: &mut ServiceContext<'_>,
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        let Self { live, state } = *self;
+        ctx.world
+            .insert_resource(state)
+            .map_err(|error| refusal(&error))?;
+        output.resource(HeldResource {
+            name: STATE_RESOURCE,
+            remove: remove_state,
+        });
+        if live.is_none() {
+            output.withhold_capability(HOST_CAPABILITY);
+        }
+        Ok(Box::new(Running { live }))
+    }
+}
+
+/// Takes the state of the module out of `world`: whether it was there.
+fn remove_state(world: &mut World) -> bool {
+    matches!(world.remove_resource::<GpuState>(), Ok(Some(_)))
+}
+
+/// The module running: its device, when the host opens one.
+struct Running {
+    live: Option<Live>,
+}
+
+impl RunningModule for Running {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
+            return;
+        };
+        if let Some(number) = state.reread_due() {
+            live.read_again(&mut state, number);
+        }
+    }
+
+    fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
+        context.remove_resource(STATE_RESOURCE);
+        // No work is ever in flight on the device before submissions exist: it is given back
+        // here, before its system, without waiting.
+        drop(self);
+    }
+}
+
+#[cfg(test)]
+mod tests;
