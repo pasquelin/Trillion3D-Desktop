@@ -310,6 +310,9 @@ impl InputStateBoard {
             .sequence
             .store(sequence + WRITE_SPAN, Ordering::Release);
         header.newest_at.store(0, Ordering::Relaxed);
+        if let Some(count) = self.stale_reads.get(slot) {
+            count.store(0, Ordering::Relaxed);
+        }
     }
 
     // ----- the writers ------------------------------------------------------------------
@@ -643,6 +646,9 @@ mod tests {
         assert_eq!(snapshot.values()[2], 0.5);
         assert_eq!(board.stale_reads(1), 2);
         assert_eq!(board.stale_reads(0), 0);
+        // The next device of the slot does not take the stale reads of the one before.
+        board.ready_slot(1, false);
+        assert_eq!(board.stale_reads(1), 0);
         // A slot readied for the next device writes its axes under its sequence number: a
         // read that crosses it tries again.
         board.write_axis(2, 0, 0.25, Nanos(20));
