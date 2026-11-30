@@ -91,6 +91,38 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
 }
 
 #[test]
+fn a_button_of_a_rail_is_36_points_with_a_glyph_of_22_and_lights_whole_under_the_pointer() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = ToolButton::rect(&look, ToolHost::Rail, (2, 2));
+    assert_eq!((rect.w, rect.h), (36, 36));
+    assert_eq!(ToolButton::sizes(&look, ToolHost::Rail).1, 22);
+    let mut state = ButtonState::default();
+    state.event(Event::Move(center(rect), NONE), rect);
+    let mut canvas = canvas(40, 40);
+    canvas.fill(0, 0, 40, 40, look.panel);
+    ToolButton::draw_kept(
+        &mut canvas,
+        (&text, &look),
+        (ToolHost::Rail, crate::icons::Icon::Reset),
+        (rect.x, rect.y),
+        &state,
+        (false, false, None),
+    );
+    assert_eq!(
+        canvas.pixel(rect.x + look.radius_middle, rect.y + 1),
+        Some(look.elevated)
+    );
+    assert_eq!(
+        canvas.pixel(rect.right() - 1 - look.radius_middle, rect.bottom() - 2),
+        Some(look.elevated)
+    );
+    assert_eq!(
+        canvas.pixel(rect.right(), rect.y + rect.h / 2),
+        Some(look.panel)
+    );
+}
+
+#[test]
 fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
     let all = Mods::NONE
         .with_shift(true)

@@ -465,6 +465,8 @@ pub(crate) struct Look {
     pub(crate) control: i64,
     /// The height of a button in a row of a list.
     pub(crate) control_inline: i64,
+    /// The side of a button of a rail of panels, and of its glyph.
+    pub(crate) rail_button: (i64, i64),
     /// The side of a box to check.
     pub(crate) tick: i64,
     /// The width and the height of a switch.
@@ -699,6 +701,7 @@ impl Look {
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),
             control_inline: px(theme::CONTROL_INLINE),
+            rail_button: (px(36.0), px(22.0)),
             tick: px(16.0),
             toggle: (px(theme::TOGGLE_WIDTH), px(16.0)),
             radius_small: px(theme::RADIUS_SMALL),
