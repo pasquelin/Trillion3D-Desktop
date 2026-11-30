@@ -586,22 +586,8 @@ impl ModuleHost {
                     share.moved_on();
                 }
                 Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
-                    // Asked on, then off, before this pass: the switch-on is said cancelled,
-                    // the switch-off said done, the module had not run. A switch-off alone —
-                    // a module that went off since it was asked — says no switch-on.
-                    let started = entry.start_pending().then(|| entry.take_start());
-                    let stopped = entry.take_stop();
-                    entry.set_byte(StateByte::Off);
-                    self.modules[place].starting = false;
-                    if let Some(started) = started {
-                        self.say_start_failed(place, started, codes::START_CANCELLED);
-                    }
-                    self.say_without_record(
-                        place,
-                        RecordedState::Off,
-                        stopped,
-                        started.map(|_| codes::START_CANCELLED),
-                    );
+                    // Asked on, then off, before this pass.
+                    self.answer_switches_of_off(place, cause_of(0));
                 }
                 Phase::On(_) if asked_on && entry.stop_pending() => {
                     // Asked off, then on, before this pass: the switch-off is said cancelled,
@@ -610,7 +596,7 @@ impl ModuleHost {
                     let started = entry.take_start();
                     entry.set_byte(StateByte::On);
                     self.say_stop_cancelled(place, stopped);
-                    self.say_without_record(place, RecordedState::On, started, None);
+                    self.say_without_record(place, RecordedState::On, cause_of(started), None);
                 }
                 _ => {}
             }
@@ -1016,33 +1002,75 @@ impl ModuleHost {
     }
 
     /// Stops every module running, in the reverse order of the sort, in the world of `ctx`, and
-    /// drops what was prepared and not installed: the stop of the host. A module whose
-    /// preparation runs has its switch-on said cancelled and its life ended: its handles
-    /// refuse, what it opened is closed and its threads still running are watched; the outcome
-    /// of its preparation drops when it comes. Gives back what they left, which the host
-    /// removed itself.
+    /// drops what was prepared and not installed: the stop of the host. Every switch a command
+    /// asked and the host had not played yet gets its answer, once: a switch-off asked is the
+    /// cause of the end it says, `cause` otherwise; a switch-on asked is said cancelled. A
+    /// module whose preparation runs ends as its outcome would have ended it, its life ended:
+    /// its handles refuse, what it opened is closed and its threads still running are watched;
+    /// the outcome of its preparation drops when it comes. Gives back what they left, which the
+    /// host removed itself.
     pub fn stop_all(&mut self, ctx: &mut ServiceContext<'_>, cause: ChangeCause) -> LeftOver {
         let mut left_over = LeftOver::default();
         for place in (0..self.modules.len()).rev() {
+            let Some(entry) = self.board.entries.get(place) else {
+                continue;
+            };
             match self.modules[place].phase {
                 Phase::On(_) => {
+                    // Asked off, then on again: the switch-on is cancelled by this stop.
+                    let started = entry.start_pending().then(|| entry.take_start());
+                    let ends = ended_by(entry.take_stop(), cause);
                     self.ask(place, false);
-                    if let Some(left) = self.stop_one(place, ctx, None, (cause, None)) {
+                    if let Some(started) = started {
+                        self.say_start_failed(place, started, codes::START_CANCELLED);
+                    }
+                    if let Some(left) = self.stop_one(place, ctx, None, (ends, None)) {
                         left_over = left_over.with(left);
                     }
                 }
                 Phase::Prepared(_) | Phase::Blocked(_) => {
-                    self.fail_start(place, cause, codes::START_CANCELLED, None);
+                    let ends = ended_by(entry.take_stop(), cause);
+                    self.fail_start(place, ends, codes::START_CANCELLED, None);
                 }
                 Phase::Preparing => {
                     // No longer the preparation under way: its outcome drops when it comes, and
                     // what it would have said is said here.
                     self.end_unwanted_preparation(place, cause, None);
                 }
+                Phase::Off if entry.start_pending() || entry.stop_pending() => {
+                    // Asked and never played — waiting for a thread or an offer of an earlier
+                    // life, or asked since the last pass —: answered as a pass answers a switch
+                    // undone, the demand down after.
+                    self.answer_switches_of_off(place, cause);
+                    self.ask(place, false);
+                }
                 Phase::Off => {}
             }
         }
         left_over
+    }
+
+    /// Answers the switches asked of the module at `place`, off, which it never played: a
+    /// switch-on asked is said cancelled, a switch-off asked said done — the module had not
+    /// run —, the end said with its cause, or `cause` for none. A switch-off alone — a module
+    /// that went off since it was asked — says no switch-on.
+    fn answer_switches_of_off(&mut self, place: usize, cause: ChangeCause) {
+        let Some(entry) = self.board.entries.get(place) else {
+            return;
+        };
+        let started = entry.start_pending().then(|| entry.take_start());
+        let stopped = entry.take_stop();
+        entry.set_byte(StateByte::Off);
+        self.modules[place].starting = false;
+        if let Some(started) = started {
+            self.say_start_failed(place, started, codes::START_CANCELLED);
+        }
+        self.say_without_record(
+            place,
+            RecordedState::Off,
+            ended_by(stopped, cause),
+            started.map(|_| codes::START_CANCELLED),
+        );
     }
 
     /// Asks the module at `place` on or off, as the host does itself.
@@ -1377,12 +1405,12 @@ impl ModuleHost {
         };
         let stopped = entry.take_stop();
         let Some((fall_cause, fall_code)) = fall else {
-            let cause = if stopped == 0 {
-                cause
-            } else {
-                cause_of(stopped)
-            };
-            self.fail_start(place, cause, codes::START_CANCELLED, facts);
+            self.fail_start(
+                place,
+                ended_by(stopped, cause),
+                codes::START_CANCELLED,
+                facts,
+            );
             return;
         };
         if entry.start_pending() {
@@ -1391,7 +1419,7 @@ impl ModuleHost {
         }
         self.fail_start(place, fall_cause, fall_code, facts);
         if stopped != 0 {
-            self.say_without_record(place, RecordedState::Off, stopped, None);
+            self.say_without_record(place, RecordedState::Off, cause_of(stopped), None);
         }
     }
 
@@ -2126,20 +2154,21 @@ impl ModuleHost {
         }
     }
 
-    /// Says `state` of the module at `place` for `invocation`, with `code`, without a change
-    /// recorded: the end of a switch undone, the module as it was, its state unchanged.
+    /// Says `state` of the module at `place` for `cause` — the invocation it carries —, with
+    /// `code`, without a change recorded: the end of a switch undone, the module as it was, its
+    /// state unchanged.
     fn say_without_record(
         &self,
         place: usize,
         state: RecordedState,
-        invocation: u64,
+        cause: ChangeCause,
         code: Option<ErrorCode>,
     ) {
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             let change = ModuleChange {
                 place: u32::try_from(place).unwrap_or(u32::MAX),
                 state,
-                cause: cause_of(invocation),
+                cause,
                 at: self.clock.now(),
             };
             let said = ChangeSaid {
@@ -2204,10 +2233,17 @@ fn panicked(module: ModuleName) -> EngineError {
 
 /// The cause of a change asked by `invocation`: a command, or the start of the host for none.
 fn cause_of(invocation: u64) -> ChangeCause {
-    if invocation == 0 {
-        ChangeCause::HostStart
+    ended_by(invocation, ChangeCause::HostStart)
+}
+
+/// The cause of an end: the switch-off `stopped` asked, or `otherwise` when none was.
+fn ended_by(stopped: u64, otherwise: ChangeCause) -> ChangeCause {
+    if stopped == 0 {
+        otherwise
     } else {
-        ChangeCause::Command { invocation }
+        ChangeCause::Command {
+            invocation: stopped,
+        }
     }
 }
 

@@ -1493,6 +1493,9 @@ pub const TRACK: TrackId = TrackId::from_raw(0);
 pub const CAUSE_COMMAND: u64 = 1;
 /// Fixed (format): the kind of the cause « failure » in the fifth word of an event of a change.
 pub const CAUSE_FAILURE: u64 = 2;
+/// Fixed (format): the kind of the cause « stop of the host » in the fifth word of an event of
+/// a change.
+pub const CAUSE_HOST_STOP: u64 = 3;
 /// Fixed (format): the bit of the fifth word of an event of a change that says the state did
 /// not change.
 pub const UNCHANGED: u64 = 1 << 8;
