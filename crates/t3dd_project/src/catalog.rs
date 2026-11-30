@@ -23,9 +23,9 @@ pub const CATALOG_FORMAT: &str = "t3dd.modules.v2";
 /// Fixed (format): the format before the state at the launch was asked of every module.
 const OLD_CATALOG_FORMAT: &str = "t3dd.modules.v1";
 
-/// Fixed (format): the command that writes the catalogue again, as the refusal of an old one
-/// names it.
-const EXPORT_COMMAND: &str = "t3dd project.module.export_catalog";
+/// Fixed (format): the name of the command that writes the catalogue again, as the head of a
+/// written catalogue, the hint of a refusal and the refusal of an old catalogue name it.
+const EXPORT_NAME: &str = "project.module.export_catalog";
 
 /// Fixed (format): the two states a module may take at the launch, as a manifest writes them.
 const STATE_ON: &str = "on";
@@ -36,9 +36,6 @@ const STATE_OFF: &str = "off";
 /// the generated list writes, and the crate that installs the global allocator. It is what
 /// the generated list and the main file of a new project name.
 pub const ENGINE_CRATES: [&str; 4] = ["t3dd_alloc", "t3dd_base", "t3dd_engine", "t3dd_module"];
-
-/// The comment at the head of a written catalogue.
-const CATALOG_HEADER: &str = "# The catalogue of the engine's modules, written by `t3dd project.module.export_catalog`\n# from the manifests of the engine's crates. Do not edit: export it again.\n";
 
 /// The kind of crate that is a module (`[package.metadata.t3dd] kind`).
 const MODULE_KIND: &str = "module";
@@ -189,7 +186,7 @@ static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the catalogue of modules is not valid at {place}: {reason}",
     &["place", "reason"],
     Some("export it again from the engine's repository"),
-    Some("project.module.export_catalog"),
+    Some(EXPORT_NAME),
 );
 
 /// The catalogue is not valid at `place`.
@@ -290,7 +287,7 @@ impl ModuleCatalog {
                 return Err(invalid(
                     key::FORMAT,
                     &format!(
-                        "format `{OLD_CATALOG_FORMAT}`, written before every module said its state at the launch: write it again with `{EXPORT_COMMAND}`"
+                        "format `{OLD_CATALOG_FORMAT}`, written before every module said its state at the launch: write it again with `t3dd {EXPORT_NAME}`"
                     ),
                 ));
             }
@@ -521,7 +518,10 @@ impl ModuleCatalog {
             modules.push(table);
         }
         document.insert(key::MODULE, Item::ArrayOfTables(modules));
-        format!("{CATALOG_HEADER}{document}")
+        // The comment at the head of a written catalogue, then the catalogue.
+        format!(
+            "# The catalogue of the engine's modules, written by `t3dd {EXPORT_NAME}`\n# from the manifests of the engine's crates. Do not edit: export it again.\n{document}"
+        )
     }
 }
 
