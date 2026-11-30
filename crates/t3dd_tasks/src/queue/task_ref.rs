@@ -9,8 +9,8 @@ use crate::graph::GraphWork;
 const FORM_SHIFT: u32 = 62;
 
 /// Fixed (structure): the form of a task of the reserve: the low 32 bits are its slot in the
-/// reserve. Its free bits above them carry a token of L4 (amendment 21 point 4): a step of a
-/// job, a drain of a lane or the retirement of the bodies replaced, never a slot of the reserve.
+/// reserve. Its free bits above them carry a token (amendment 21 point 4): a step of a job, a
+/// drain of a lane or the retirement of the bodies replaced, never a slot of the reserve.
 const FORM_POOLED: u64 = 0;
 /// Fixed (structure): a node of a graph: a range of its blocks, or the whole node
 /// (exclusive, bound).

@@ -1200,9 +1200,9 @@ pub(crate) fn raise_posted<A: Atomics>(posted: &A::Bool, listed: impl FnOnce() -
     listed() && !posted.swap(true, Ordering::AcqRel)
 }
 
-/// A turn of the task of retirement begins: its flag lowered by an exchange, never a plain
-/// write, which would not acquire a body an installation listed before finding the flag
-/// raised.
+/// A task of retirement begins, once, before its first turn: its flag lowered by an exchange,
+/// never a plain write, which would not acquire a body an installation listed before finding
+/// the flag raised.
 #[inline]
 pub(crate) fn lower_posted<A: Atomics>(posted: &A::Bool) {
     let _ = posted.swap(false, Ordering::AcqRel);
