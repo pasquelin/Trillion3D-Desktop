@@ -1593,14 +1593,18 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         ),
         Some(READ_THE_JOURNAL),
     );
-    for (name, args) in [("gpu.status", "{}")].into_iter().chain(readers) {
+    let every = [("gpu.status", "{}")].into_iter().chain(readers);
+    for (name, args) in every.clone() {
         let refused = gate.run(ctx.world, name, args)?;
         assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
     }
-    // Switched off at the gate too: every command says the module is off.
+    // Switched off at the gate too: the gate lets the five through, and each gives the same
+    // text, never the answer of the gate, which knows nothing of a switch-on that failed.
     registry.set_module_on("gpu", false);
-    let off = gate.run(ctx.world, "gpu.status", "{}")?;
-    assert_eq!(off.error_code(), Some(t3dd_command::codes::MODULE_OFF));
+    for (name, args) in every {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
+    }
     // A host without the capability gpu: what needs a device is refused by its mode; the status
     // answers.
     let start = Start::headless_none();
@@ -1682,6 +1686,11 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
     assert_eq!(called.error_code(), Some(t3dd_command::codes::MODULE_OFF));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
+    // Off at the gate too: the same, the text of the module still.
+    registry.set_module_on("gpu", false);
+    let (gated, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(refusal_of(&gated), refusal_of(&called));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
     scheduler.stop();
     Ok(())
