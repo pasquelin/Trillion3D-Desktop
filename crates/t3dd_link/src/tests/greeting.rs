@@ -140,3 +140,110 @@ fn a_greeting_already_sent_is_taken_at_accept() -> Outcome {
     assert_eq!(stepped.endpoint.greeted(), 1);
     Ok(())
 }
+
+/// Fixed (structure): the refusals of one kind a test makes: four lines said, at 1, 2, 4, 8.
+const REFUSALS: u64 = 8;
+
+/// What a read of the journal keeps: the counts said in the lines that end with its text.
+struct Counts<'s>(&'s str, Vec<u64>);
+
+impl t3dd_journal::JournalSink for Counts<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok()
+            && let Some(count) = message.strip_suffix(self.0)
+            && let Ok(count) = count.trim().parse()
+        {
+            self.1.push(count);
+        }
+    }
+
+    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
+}
+
+/// The counts the journal said, after the record `after`, in the lines of the channel of the
+/// link that end with `said`; read once the journal took every record written.
+fn journaled_counts(after: u64, said: &str) -> Vec<u64> {
+    while t3dd_journal::drain().busy || t3dd_journal::any_ring_pending() {
+        std::thread::yield_now();
+    }
+    let mut counts = Counts(said, Vec::new());
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(crate::CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    t3dd_journal::read_after(after, &filter, &mut counts);
+    counts.1
+}
+
+/// Whether `counts` holds the powers of two up to `REFUSALS` and no other count past 2: the
+/// other tests of the process say their own first refusals, never three or more.
+fn said_at_powers_of_two(counts: &[u64]) -> bool {
+    counts.contains(&4)
+        && counts.contains(&REFUSALS)
+        && counts
+            .iter()
+            .all(|count| *count <= 2 || count.is_power_of_two())
+}
+
+#[test]
+fn refused_greetings_are_journaled_at_powers_of_two() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    let after = t3dd_journal::newest_sequence();
+    let wrong = SessionToken::draw()?;
+    let mut refused = Vec::new();
+    for count in 0..REFUSALS {
+        // Half with a wrong token, half with another wire.
+        let (wire_said, token) = if count % 2 == 0 {
+            (WIRE, &wrong)
+        } else {
+            ("t3dd.link.v0", &stepped.token)
+        };
+        let hello = Hello {
+            wire: wire_said.to_owned(),
+            token: token.to_text(),
+            client: String::new(),
+            terminal: false,
+            resume: None,
+        };
+        let mut greeting = Vec::new();
+        assert!(wire::write_hello(&mut greeting, &hello, u64::MAX));
+        let mut stream = stepped.raw()?;
+        send_raw(&mut stream, &greeting)?;
+        refused.push(stream);
+    }
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| {
+        endpoint.handle().status().tokens_refused == REFUSALS
+    })?;
+    let counts = journaled_counts(
+        after,
+        " greetings were refused: a wrong token, or another wire",
+    );
+    assert!(said_at_powers_of_two(&counts), "{counts:?}");
+    drop(refused);
+    Ok(())
+}
+
+#[test]
+fn refused_peers_are_journaled_at_powers_of_two() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    stepped
+        .endpoint
+        .expect_peer(Some(crate::system::our_user().wrapping_add(1)));
+    let after = t3dd_journal::newest_sequence();
+    let refused = (0..REFUSALS)
+        .map(|_| stepped.raw())
+        .collect::<Result<Vec<_>, _>>()?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| {
+        endpoint.handle().status().peers_refused == REFUSALS
+    })?;
+    let counts = journaled_counts(
+        after,
+        " connections of another user were refused before any exchange",
+    );
+    assert!(said_at_powers_of_two(&counts), "{counts:?}");
+    drop(refused);
+    Ok(())
+}

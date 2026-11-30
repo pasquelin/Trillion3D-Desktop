@@ -18,6 +18,7 @@
 //! when every place is taken; one that greeted never does. A message that cannot be read is
 //! refused by its code; nothing panics.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -71,6 +72,8 @@ struct Counters {
     unclaimed: AtomicU64,
     greetings_late: AtomicU64,
     greetings_displaced: AtomicU64,
+    /// The acceptances the system refused, said in the journal alone.
+    accepts_failed: AtomicU64,
 }
 
 /// What the counters say at one moment.
@@ -443,6 +446,9 @@ pub struct Endpoint {
     expected_user: Option<u32>,
     /// The number the next source takes.
     next_source: u32,
+    /// The system refused an acceptance: the connections that wait are accepted at the next
+    /// wake.
+    accept_again: bool,
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
     /// Each with whether it was a terminal's.
@@ -540,6 +546,7 @@ impl Endpoint {
             ceilings: system::buffer_ceilings(),
             expected_user,
             next_source: first_source,
+            accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
             _files: made,
@@ -606,7 +613,7 @@ impl Endpoint {
                 }
             }
         }
-        if arrivals {
+        if arrivals || self.accept_again {
             self.flush_all(now);
             self.accept_all(now);
         }
@@ -705,15 +712,25 @@ impl Endpoint {
             };
             match accepted {
                 Ok(stream) => self.take_connection(stream, now),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.accept_again = false;
+                    return;
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    t3dd_journal::journal!(
-                        warn,
-                        crate::CHANNEL,
-                        "a connection could not be accepted: {}",
-                        error.to_string().as_str()
-                    );
+                    // The connections that wait stay in the queue of the system, which says no
+                    // more of them until a new one comes: they are accepted again at the next
+                    // wake, whatever wakes the loop.
+                    self.accept_again = true;
+                    if let Some(count) = count_one(&self.shared.counters.accepts_failed) {
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "{} connections could not be accepted, the last: {}",
+                            count,
+                            error.to_string().as_str()
+                        );
+                    }
                     return;
                 }
             }
@@ -728,12 +745,14 @@ impl Endpoint {
     fn take_connection(&mut self, mut stream: Stream, now: Instant) {
         let counters = &self.shared.counters;
         if !stream.peer_is(self.expected_user) {
-            counters.peers_refused.fetch_add(1, Ordering::Relaxed);
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "a connection of another user was refused before any exchange"
-            );
+            if let Some(count) = count_one(&counters.peers_refused) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "{} connections of another user were refused before any exchange",
+                    count
+                );
+            }
             return;
         }
         let open = self.connections.iter().flatten().count();
@@ -1066,31 +1085,38 @@ impl Endpoint {
         let refusal = if connection.source.is_some() {
             Some((
                 command_codes::INVALID_ARGUMENTS,
-                "this connection already greeted the host",
+                Cow::Borrowed("this connection already greeted the host"),
                 false,
             ))
         } else if hello.wire != WIRE {
-            counters.tokens_refused.fetch_add(1, Ordering::Relaxed);
             Some((
                 command_codes::INVALID_ARGUMENTS,
-                "this host speaks the wire t3dd.link.v1",
+                Cow::Owned(format!("this host speaks the wire {WIRE}")),
                 true,
             ))
         } else if !self.token.matches(hello.token.as_bytes()) {
-            counters.tokens_refused.fetch_add(1, Ordering::Relaxed);
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "a greeting with a wrong token was refused"
-            );
             Some((
                 command_codes::PERMISSION_DENIED,
-                "the token of the session is wrong: read it again from the file the announcement names",
+                Cow::Borrowed(
+                    "the token of the session is wrong: read it again from the file the announcement names",
+                ),
                 true,
             ))
         } else {
             None
         };
+        // A program that greets wrongly again and again fills no journal: said at the powers of
+        // two of the count.
+        if refusal.as_ref().is_some_and(|(_, _, closing)| *closing)
+            && let Some(count) = count_one(&counters.tokens_refused)
+        {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "{} greetings were refused: a wrong token, or another wire",
+                count
+            );
+        }
         let grants = self.settings.grants_of(hello.terminal);
         let resumed = match refusal {
             Some(_) => None,
@@ -1102,7 +1128,7 @@ impl Endpoint {
             return;
         };
         if let Some((code, why, closing)) = refusal {
-            connection.refuse(None, code, why, closing);
+            connection.refuse(None, code, &why, closing);
             return;
         }
         let was_resumed = resumed.is_some();
