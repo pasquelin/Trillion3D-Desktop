@@ -1,16 +1,36 @@
-//! The controls of the window: fields, lists, switches, buttons, a bar of scrolling, a tooltip,
-//! the head of a section. Each control is a few pure functions: it is given its rectangle, its
-//! state (a small structure the caller keeps), its look ([`Look`], colors and measures the caller
-//! fills from its settings: the defaults of the chart are [`Look::chart`]) and a simple event
-//! ([`Event`]); it draws on the canvas with the smoothed text and the icons, and gives back what
-//! the user meant ([`Intent`]). A control knows neither the window, nor the loop of the
-//! application, nor the registry of commands.
+//! The controls of the window, each written once: every field, list, switch, button, menu, tab
+//! or line of the interface is one of these, and nothing draws a control by hand (DEC-265).
+//!
+//! # How to place a control
+//!
+//! 1. Keep its state where the panel keeps its data, made once off the images (`new`, or
+//!    `default`): its value lives in it (`value()`, `color()`, `text()`; `set` puts back a value
+//!    from an undo).
+//! 2. Give it every event of the window (`Event`), with its rectangle: `event(...)` gives what the
+//!    user meant (`Intent`, or the control's own intent), which the panel turns into a command.
+//! 3. Draw it at the same rectangle with `draw(...)`; what floats (a list, a menu, a picker, a
+//!    tooltip) is drawn last by its `draw_menu`, `draw`, `draw_picker`.
+//! 4. Take the look from `Look::chart(scale)` (the colors and measures of the chart at a density).
+//! 5. Keys and text go to the control that has the focus; the pointer goes to all.
+//!
+//! ```text
+//! let mut field = NumberField::new(1.0);                      // once, in the state of the panel
+//! match field.event(event, rect, &NumberSpec::new(0.1, 2), &look, &text) {
+//!     Intent::Changed(value) => preview(value),               // as typed, dragged, stepped
+//!     Intent::Committed(value) => command("set", value),      // one step of undo
+//!     _ => {}
+//! }
+//! field.draw(&mut canvas, &text, &look, &NumberSpec::new(0.1, 2), rect);
+//! ```
+//!
+//! What is written once and shared: the editing of a line of text (`edit`, inside the one field
+//! of text, which the number, the value of a color and a renamed name use bare); the pointer over
+//! a part (`pointer`); the frame of a field and the surface of what floats (`paint`); the floating
+//! list (`menu`: the context menu, a submenu, the list of a select).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
-//! reserved when its state is made.
-//!
-//! No ring of focus (the chart forbids it): a field being edited shows its caret and its
-//! selection.
+//! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
+//! shows its caret and its selection.
 
 mod button;
 mod color;
@@ -19,6 +39,7 @@ mod field;
 mod menu;
 mod number;
 mod paint;
+mod pointer;
 mod property;
 mod scroll;
 mod section;

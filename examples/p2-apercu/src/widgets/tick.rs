@@ -1,6 +1,7 @@
 //! A switch and a box to check: a press and a release on it turn it (Space too, when the caller
 //! gives it the key). The caller keeps whether it is on; the control gives the new state.
 
+use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -16,49 +17,20 @@ pub(crate) enum Tick {
     Mixed,
 }
 
-/// The press of a control that turns: down on it, and whether the pointer is over it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Press {
-    /// Whether the main button went down on it and is not up yet.
-    down: bool,
-    /// Whether the pointer is over it.
-    hover: bool,
-}
-
-impl Press {
-    /// No press, the pointer away.
-    const AT_REST: Self = Self {
-        down: false,
-        hover: false,
-    };
-
-    /// Takes `event` over `rect`: whether it turns the control.
-    fn turns(&mut self, event: Event<'_>, rect: Rect) -> bool {
-        match event {
-            Event::Down(point, _) => {
-                self.down = rect.contains(point);
-                false
-            }
-            Event::Move(point, _) => {
-                self.hover = rect.contains(point);
-                false
-            }
-            Event::Up(point, _) => std::mem::take(&mut self.down) && rect.contains(point),
-            Event::Key(Key::Space, _) => true,
-            Event::FocusLost => {
-                self.down = false;
-                false
-            }
-            _ => false,
-        }
+/// Takes `event` for a control that turns at `rect`: whether it turns (a click on it, or Space
+/// when the caller gives it the key).
+fn turns(pointer: &mut Pointer, event: Event<'_>, rect: Rect) -> bool {
+    match event {
+        Event::Key(Key::Space, _) => true,
+        _ => pointer.click(event, rect),
     }
 }
 
 /// The state of a switch, kept by the caller with whether it is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Toggle {
-    /// Its press.
-    press: Press,
+    /// The pointer over it.
+    pointer: Pointer,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -67,7 +39,7 @@ impl Toggle {
     /// A switch that can be played, at rest.
     pub(crate) const fn new() -> Self {
         Self {
-            press: Press::AT_REST,
+            pointer: Pointer::AT_REST,
             disabled: false,
         }
     }
@@ -75,7 +47,7 @@ impl Toggle {
     /// Takes `event` for the switch at `rect`, on if `on`; gives [`Intent::Toggled`] with its new
     /// state when it turns.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        if !self.disabled && self.press.turns(event, rect) {
+        if !self.disabled && turns(&mut self.pointer, event, rect) {
             Intent::Toggled(!on)
         } else {
             Intent::None
@@ -130,8 +102,8 @@ impl Toggle {
 /// The state of a box to check, kept by the caller with what it holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Checkbox {
-    /// Its press.
-    press: Press,
+    /// The pointer over it.
+    pointer: Pointer,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -140,7 +112,7 @@ impl Checkbox {
     /// Takes `event` for the box at `rect` holding `tick`; gives [`Intent::Toggled`] with its new
     /// state when it turns (a mixed box turns on).
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, tick: Tick) -> Intent {
-        if !self.disabled && self.press.turns(event, rect) {
+        if !self.disabled && turns(&mut self.pointer, event, rect) {
             Intent::Toggled(tick != Tick::On)
         } else {
             Intent::None

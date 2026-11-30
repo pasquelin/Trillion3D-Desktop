@@ -50,6 +50,11 @@ impl TextField {
         }
     }
 
+    /// Sets its style of text (a field inside another control follows that control's look).
+    pub(crate) fn set_style(&mut self, style: Style) {
+        self.style = Some(style);
+    }
+
     /// Its style of text.
     fn style(&self, look: &Look) -> Style {
         self.style.unwrap_or(look.field_style)
@@ -110,12 +115,24 @@ impl TextField {
         look: &Look,
         text: &Text,
     ) -> Intent {
+        let inner = self.inner(rect, look);
+        self.event_in(event, (rect, inner), look, text)
+    }
+
+    /// Takes `event` for a field whose whole is `outer` and whose text lies in `inner` (a field
+    /// drawn inside another control: the value of a number, of a color, a name renamed).
+    pub(crate) fn event_in(
+        &mut self,
+        event: Event<'_>,
+        (rect, inner): (Rect, Rect),
+        look: &Look,
+        text: &Text,
+    ) -> Intent {
         if self.disabled {
             self.editing = false;
             self.selecting = false;
             return Intent::None;
         }
-        let inner = self.inner(rect, look);
         let clear = self.clear_button(rect, look);
         match event {
             Event::Down(point, mods) => {
@@ -188,6 +205,21 @@ impl TextField {
         }
     }
 
+    /// Begins editing with the caret under `x` in the text lying in `inner` (a control that
+    /// edits on a click of its own, such as the field of a number).
+    pub(crate) fn start(&mut self, inner: Rect, look: &Look, text: &Text, x: f32) {
+        self.editing = true;
+        self.edit.begin();
+        let at = self.edit.hit(text, self.style(look), inner.x, x);
+        self.edit.place(at, false);
+    }
+
+    /// Replaces its text while it is edited, all of it selected (a value stepped by a key).
+    pub(crate) fn replace(&mut self, text: &str) {
+        self.edit.set(text);
+        self.edit.select_all();
+    }
+
     /// The room of its text.
     fn inner(&self, rect: Rect, look: &Look) -> Rect {
         let (lens, clear, padding) = match self.kind {
@@ -234,7 +266,6 @@ impl TextField {
             paint::field_frame(canvas, look, rect, disabled, None);
         }
         let inner = self.inner(rect, look);
-        let style = self.style(look);
         if self.kind == FieldKind::Search {
             let side = look.glyph_row;
             icons::draw(
@@ -246,6 +277,33 @@ impl TextField {
                 look.faded(look.muted, disabled),
             );
         }
+        self.draw_text(canvas, text, look, inner, placeholder);
+        if let Some(button) = self.clear_button(rect, look) {
+            let side = look.glyph_small;
+            let color = if self.hover.1 { look.text } else { look.muted };
+            icons::draw(
+                canvas,
+                Icon::Close,
+                button.x + (button.w - side) / 2,
+                button.y + (button.h - side) / 2,
+                side,
+                look.faded(color, disabled),
+            );
+        }
+    }
+
+    /// Draws its text in `inner`: the placeholder while it is empty, the caret and the selection
+    /// while it is edited, the text cut with an ellipsis otherwise.
+    pub(crate) fn draw_text(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        inner: Rect,
+        placeholder: &str,
+    ) {
+        let disabled = self.disabled;
+        let style = self.style(look);
         if self.edit.text().is_empty() && !placeholder.is_empty() {
             let top = text.centred(style, inner.y, inner.h);
             text.draw_within(
@@ -278,18 +336,6 @@ impl TextField {
                 self.edit.text(),
                 inner.w,
                 Cut::End,
-            );
-        }
-        if let Some(button) = self.clear_button(rect, look) {
-            let side = look.glyph_small;
-            let color = if self.hover.1 { look.text } else { look.muted };
-            icons::draw(
-                canvas,
-                Icon::Close,
-                button.x + (button.w - side) / 2,
-                button.y + (button.h - side) / 2,
-                side,
-                look.faded(color, disabled),
             );
         }
     }

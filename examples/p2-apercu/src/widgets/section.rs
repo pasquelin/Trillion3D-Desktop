@@ -3,6 +3,7 @@
 //! the switch of the section at the very end if it has one. A click on the switch turns it without
 //! folding; a click elsewhere folds or unfolds. Its background stays clear.
 
+use super::pointer::Pointer;
 use super::tick::Toggle;
 use super::{Cursor, Event, Intent, Look, Rect};
 use crate::canvas::Canvas;
@@ -25,8 +26,8 @@ pub(crate) struct SectionSpec<'a> {
 pub(crate) struct SectionHead {
     /// Whether it is unfolded.
     pub(crate) open: bool,
-    /// Whether the main button went down on the row (and not on the switch).
-    down: bool,
+    /// The pointer over the row (not on the switch).
+    pointer: Pointer,
     /// The switch.
     toggle: Toggle,
 }
@@ -36,7 +37,7 @@ impl SectionHead {
     pub(crate) const fn new(open: bool) -> Self {
         Self {
             open,
-            down: false,
+            pointer: Pointer::AT_REST,
             toggle: Toggle::new(),
         }
     }
@@ -68,29 +69,20 @@ impl SectionHead {
             };
             let intent = self.toggle.event(event, switch, on);
             if intent != Intent::None || over_switch {
-                self.down = false;
+                // A press on the switch is not a press on the row.
+                self.pointer = Pointer::AT_REST;
                 return intent;
             }
         }
-        match event {
-            Event::Down(point, _) => {
-                self.down = row.contains(point);
-                Intent::None
-            }
-            Event::Up(point, _) if std::mem::take(&mut self.down) && row.contains(point) => {
-                self.open = !self.open;
-                if self.open {
-                    Intent::Opened
-                } else {
-                    Intent::Closed
-                }
-            }
-            Event::FocusLost => {
-                self.down = false;
-                Intent::None
-            }
-            _ => Intent::None,
+        if self.pointer.click(event, row) {
+            self.open = !self.open;
+            return if self.open {
+                Intent::Opened
+            } else {
+                Intent::Closed
+            };
         }
+        Intent::None
     }
 
     /// Draws the head at `row`.

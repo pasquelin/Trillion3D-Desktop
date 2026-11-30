@@ -15,8 +15,7 @@
 
 use std::fmt::Write;
 
-use super::edit::{Edit, Edited};
-use super::{Cursor, Event, Intent, Key, Look, Rect, Small, paint};
+use super::{Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Cut, Text};
 
@@ -150,14 +149,10 @@ pub(crate) struct NumberField {
     value: f64,
     /// The value before the gesture or the edit, put back by Escape.
     before: f64,
-    /// The text, while edited.
-    edit: Edit,
-    /// Whether it is edited (it has the focus).
-    editing: bool,
+    /// The text, while edited: the one field of text, without its frame.
+    field: TextField,
     /// The press under way, if any.
     press: Option<Press>,
-    /// Whether the pointer is over it.
-    hover: bool,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
     /// What it shows of its value.
@@ -170,10 +165,8 @@ impl NumberField {
         Self {
             value,
             before: value,
-            edit: Edit::with_capacity(NUMBER_BYTES),
-            editing: false,
+            field: TextField::new(FieldKind::Bare, "", NUMBER_BYTES),
             press: None,
-            hover: false,
             disabled: false,
             shown: Shown::Value,
         }
@@ -186,26 +179,26 @@ impl NumberField {
 
     /// Shows `value` (from the caller: an undo, another field), unless the field is being used.
     pub(crate) fn set(&mut self, value: f64) {
-        if !self.editing && self.press.is_none() {
+        if !self.field.is_editing() && self.press.is_none() {
             self.value = value;
         }
     }
 
     /// Whether it is being edited.
     pub(crate) fn is_editing(&self) -> bool {
-        self.editing
+        self.field.is_editing()
     }
 
     /// The text last copied or cut.
     pub(crate) fn clip(&self) -> &str {
-        self.edit.clip()
+        self.field.clip()
     }
 
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
         if self.disabled {
             Cursor::NotAllowed
-        } else if self.editing {
+        } else if self.is_editing() {
             Cursor::Text
         } else {
             Cursor::ResizeHorizontal
@@ -221,28 +214,20 @@ impl NumberField {
         look: &Look,
         text: &Text,
     ) -> Intent {
+        self.field.set_style(look.value_style);
         if self.disabled {
             self.press = None;
-            self.editing = false;
+            self.field.disabled = true;
+            self.field.event(event, rect, look, text);
             return Intent::None;
         }
+        self.field.disabled = false;
+        if self.is_editing() {
+            return self.edit_event(event, rect, spec, look, text);
+        }
         match event {
-            Event::Down(point, mods) => {
-                if !rect.contains(point) {
-                    return if self.editing {
-                        self.commit(spec)
-                    } else {
-                        Intent::None
-                    };
-                }
-                if self.editing {
-                    let at =
-                        self.edit
-                            .hit(text, look.value_style, inner(rect, spec, look).x, point.0);
-                    self.edit.place(at, mods.shift);
-                } else {
-                    self.before = self.value;
-                }
+            Event::Down(point, mods) if rect.contains(point) => {
+                self.before = self.value;
                 self.press = Some(Press {
                     from: point.0,
                     base: point.0,
@@ -253,17 +238,9 @@ impl NumberField {
                 Intent::None
             }
             Event::Move(point, mods) => {
-                self.hover = rect.contains(point);
                 let Some(mut press) = self.press else {
                     return Intent::None;
                 };
-                if self.editing {
-                    let at =
-                        self.edit
-                            .hit(text, look.value_style, inner(rect, spec, look).x, point.0);
-                    self.edit.place(at, true);
-                    return Intent::None;
-                }
                 if !press.dragging && (point.0 - press.from).abs() >= look.drag_threshold {
                     press.dragging = true;
                 }
@@ -295,66 +272,65 @@ impl NumberField {
                 if press.dragging {
                     return Intent::Committed(self.value);
                 }
-                if !self.editing {
-                    // A click: the field is edited, the caret where it was clicked.
-                    self.editing = true;
-                    let formatted = format(self.value, spec, look);
-                    self.edit.set(formatted.as_str());
-                    self.edit.begin();
-                    let at =
-                        self.edit
-                            .hit(text, look.value_style, inner(rect, spec, look).x, point.0);
-                    self.edit.place(at, false);
-                }
+                // A click: the field is edited, the caret where it was clicked.
+                let formatted = format(self.value, spec, look);
+                self.field.set(formatted.as_str());
+                let room = value_room(rect, spec, look, text);
+                self.field.start(room, look, text, point.0);
                 Intent::None
             }
-            Event::Key(key, mods) if self.editing => match key {
-                Key::Enter | Key::Tab => self.commit(spec),
-                Key::Escape => {
-                    self.editing = false;
-                    self.value = self.before;
-                    Intent::Cancelled(self.before)
-                }
-                Key::Up | Key::Down => {
-                    let factor = if mods.shift { look.shift_factor } else { 1.0 };
-                    let sign = if key == Key::Up { 1.0 } else { -1.0 };
-                    self.value = spec.constrain(self.value + sign * spec.step * factor);
-                    let formatted = format(self.value, spec, look);
-                    self.edit.set(formatted.as_str());
-                    self.edit.select_all();
-                    Intent::Changed(self.value)
-                }
-                _ => {
-                    let edited = self.edit.key(key, mods);
-                    self.edited(edited, spec)
-                }
-            },
-            Event::Text(typed) if self.editing => {
-                let edited = if self.edit.insert(typed) {
-                    Edited::Changed
-                } else {
-                    Edited::Nothing
-                };
-                self.edited(edited, spec)
-            }
-            Event::FocusLost => {
-                let dragged = self.press.take().is_some_and(|press| press.dragging);
-                if self.editing {
-                    self.commit(spec)
-                } else if dragged {
-                    Intent::Committed(self.value)
-                } else {
-                    Intent::None
-                }
+            Event::FocusLost if self.press.take().is_some_and(|press| press.dragging) => {
+                Intent::Committed(self.value)
             }
             _ => Intent::None,
+        }
+    }
+
+    /// Takes `event` while the text is edited: the arrows step the value, the rest is the field
+    /// of text's (typing, selecting, copying, validating, putting back).
+    fn edit_event(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        spec: &NumberSpec,
+        look: &Look,
+        text: &Text,
+    ) -> Intent {
+        if let Event::Key(key @ (Key::Up | Key::Down), mods) = event {
+            let factor = if mods.shift { look.shift_factor } else { 1.0 };
+            let sign = if key == Key::Up { 1.0 } else { -1.0 };
+            self.value = spec.constrain(self.value + sign * spec.step * factor);
+            self.field.replace(format(self.value, spec, look).as_str());
+            return Intent::Changed(self.value);
+        }
+        let room = value_room(rect, spec, look, text);
+        match self.field.event_in(event, (rect, room), look, text) {
+            Intent::Edited => match self.typed(spec) {
+                Some(value) => {
+                    self.value = value;
+                    Intent::Changed(value)
+                }
+                None => Intent::None,
+            },
+            Intent::Submitted => {
+                self.press = None;
+                if let Some(value) = self.typed(spec) {
+                    self.value = value;
+                }
+                Intent::Committed(self.value)
+            }
+            Intent::Reverted => {
+                self.value = self.before;
+                Intent::Cancelled(self.before)
+            }
+            other => other,
         }
     }
 
     /// The value typed, read with either separator, if it reads as a number.
     fn typed(&self, spec: &NumberSpec) -> Option<f64> {
         let mut plain = Small::new();
-        for character in self.edit.text().chars() {
+        for character in self.field.text().chars() {
             let character = match character {
                 ',' => '.',
                 '\u{2212}' => '-',
@@ -371,30 +347,6 @@ impl NumberField {
         Some(spec.snap(value))
     }
 
-    /// The intent of an edit of the text: the value typed when it reads.
-    fn edited(&mut self, edited: Edited, spec: &NumberSpec) -> Intent {
-        match edited {
-            Edited::Changed => match self.typed(spec) {
-                Some(value) => {
-                    self.value = value;
-                    Intent::Changed(value)
-                }
-                None => Intent::None,
-            },
-            other => other.intent(),
-        }
-    }
-
-    /// Ends the edit with the value typed (or the last that read).
-    fn commit(&mut self, spec: &NumberSpec) -> Intent {
-        self.editing = false;
-        self.press = None;
-        if let Some(value) = self.typed(spec) {
-            self.value = value;
-        }
-        Intent::Committed(self.value)
-    }
-
     /// Draws the field at `rect`.
     pub(crate) fn draw(
         &mut self,
@@ -405,13 +357,8 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
-        paint::rounded(
-            canvas,
-            rect,
-            look.radius_small,
-            Some(look.faded(look.surface, disabled)),
-            Some((look.faded(look.border, disabled), look.edge)),
-        );
+        self.field.set_style(look.value_style);
+        paint::field_frame(canvas, look, rect, disabled, None);
         if let Some(axis) = spec.axis {
             draw_axis_band(canvas, look, rect, look.faded(axis, disabled));
         }
@@ -432,22 +379,9 @@ impl NumberField {
                 spec.letter,
             );
         }
-        let unit_width = if spec.unit.is_empty() {
-            0
-        } else {
-            text.width(style, spec.unit) + look.gap / 2
-        };
-        let value_room = Rect::new(inner.x, inner.y, inner.w - unit_width, inner.h);
-        if self.editing {
-            self.edit.draw(
-                canvas,
-                text,
-                style,
-                value_room,
-                look.text,
-                look.accent_soft,
-                Some(look.edge),
-            );
+        let value_room = value_room(rect, spec, look, text);
+        if self.is_editing() {
+            self.field.draw_text(canvas, text, look, value_room, "");
         } else {
             let top = text.centred(style, inner.y, inner.h);
             let formatted = format(self.value, spec, look);
@@ -482,6 +416,17 @@ impl NumberField {
 
 /// Fixed (format): what a field shows of values that differ.
 const MIXED: &str = "\u{2014}";
+
+/// The room of the value of the field at `rect`: its text, without its unit.
+fn value_room(rect: Rect, spec: &NumberSpec, look: &Look, text: &Text) -> Rect {
+    let inner = inner(rect, spec, look);
+    let unit = if spec.unit.is_empty() {
+        0
+    } else {
+        text.width(look.value_style, spec.unit) + look.gap / 2
+    };
+    Rect::new(inner.x, inner.y, inner.w - unit, inner.h)
+}
 
 /// The room of the text of the field at `rect`.
 fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {

@@ -15,6 +15,7 @@
 
 use std::fmt::Write;
 
+use super::pointer::Pointer;
 use super::{
     Cursor, Event, FieldKind, Intent, Key, Look, NumberField, NumberSpec, Rect, ResetButton, Small,
     TextField, paint,
@@ -75,8 +76,8 @@ pub(crate) struct ColorField {
     default: Option<Pixel>,
     /// Its hue, saturation and brightness, kept apart so that a grey keeps its hue.
     hsv: [f32; 3],
-    /// Whether the pointer is over the swatch, and whether the main button went down on it.
-    swatch: (bool, bool),
+    /// The pointer over the swatch.
+    swatch: Pointer,
     /// The value in hexadecimal, edited.
     hex: TextField,
     /// The button that puts back the default.
@@ -103,7 +104,7 @@ impl ColorField {
             color,
             default,
             hsv: to_hsv(color),
-            swatch: (false, false),
+            swatch: Pointer::AT_REST,
             hex: TextField::new(FieldKind::Bare, hex_text.as_str(), HEX_BYTES)
                 .styled(Style::Readout),
             reset: ResetButton::default(),
@@ -276,22 +277,12 @@ impl ColorField {
             }
             _ => {}
         }
-        match event {
-            Event::Move(point, _) => {
-                self.swatch.0 = swatch.contains(point);
-                ColorIntent::None
-            }
-            Event::Down(point, _) => {
-                self.swatch.1 = swatch.contains(point);
-                ColorIntent::None
-            }
-            Event::Up(point, _) if std::mem::take(&mut self.swatch.1) && swatch.contains(point) => {
-                self.open = true;
-                self.sync();
-                ColorIntent::Opened
-            }
-            _ => ColorIntent::None,
+        if self.swatch.click(event, swatch) {
+            self.open = true;
+            self.sync();
+            return ColorIntent::Opened;
         }
+        ColorIntent::None
     }
 
     /// Takes `event` while the picker is open.
@@ -383,7 +374,7 @@ impl ColorField {
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, text: &Text, look: &Look, rect: Rect) {
         let disabled = self.disabled;
         let (swatch, hex_rect, reset) = self.parts(look, rect);
-        let edge = (self.swatch.0 && !disabled).then_some(look.accent);
+        let edge = (self.swatch.hover() && !disabled).then_some(look.accent);
         paint::field_frame(canvas, look, swatch, disabled, edge);
         let inside = look.edge + look.swatch.1;
         let fill = Rect::new(
