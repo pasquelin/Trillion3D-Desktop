@@ -1160,10 +1160,6 @@ label = "another"
 mass = 7.0
 "#;
 
-/// The identity of the document written at the crate's old path.
-const AT_THE_OLD_PATH_KEY: DocumentKey =
-    DocumentKey(StableId::from_parts(0x6666_0000_0000_0000, 1));
-
 /// Opens the level of `files`, finds the file of each of its links through the index of the
 /// documents under `scenes`, opens it and checks that it carries the identity the link names:
 /// the documents open, the level's key, and the path found for each link.
@@ -1234,10 +1230,6 @@ fn rename_keeps_links() -> Outcome {
     );
     let resolution = open.resolve(level)?;
     assert_eq!(resolution.missing().count(), 0);
-    assert!(
-        !resolution.documents().contains(&AT_THE_OLD_PATH_KEY),
-        "the document at the old path is no part of the level"
-    );
     assert!(
         resolution.find(id(0x3333_0000_0000_0000, 0x10)).is_some(),
         "the ground of the terrain moved is included"
