@@ -5,8 +5,8 @@
 //! a switch undone before node S3 restores the state.
 
 use super::common::{
-    DIRECTORY, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present, scheduler,
-    until, witness, world,
+    DIRECTORY, Log, Outcome, Step, TRACK, Witness, commands, launch_target, prepared_host, present,
+    scheduler, until, witness, world,
 };
 use t3dd_module::{
     ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext, Switch, codes,
@@ -194,6 +194,45 @@ fn an_undone_request_restores_the_state() -> Outcome {
     assert_eq!(host.state_of("undone"), Some(ModuleState::Off));
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
     assert!(!host.board().pending());
+    scheduler.stop();
+    Ok(())
+}
+
+static BARE_LOG: Log = Log::new();
+static BARE: Witness = Witness {
+    shapes_graphs: false,
+    ..witness("bare", &BARE_LOG)
+};
+static P_BARE: PresentModule = present("bare", &[], &BARE);
+
+/// A module that declares neither a system nor a family changes no graph of the step: asked
+/// on, it builds no recipe, the generation in force rises to the one wanted, and it is
+/// installed without a compilation.
+#[test]
+fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_BARE], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
+    host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "bare", true, 4)?;
+    let mut built = false;
+    assert!(until(|| {
+        built |= serve_only(&mut host, &mut ctx).recipe_built;
+        built || host.state_of("bare") == Some(ModuleState::On)
+    }));
+    assert!(!built, "a recipe was built for a module without systems");
+    assert!(host.board().take_recipe().is_none());
+    assert_eq!(
+        host.board().generation_in_force(),
+        host.board().wanted_generation()
+    );
+    assert_eq!(BARE_LOG.of(Step::Install), ["bare"]);
     scheduler.stop();
     Ok(())
 }
