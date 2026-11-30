@@ -172,8 +172,16 @@ impl LinkClient {
                 most: client.most,
             });
         }
-        client.send_bytes(&hello)?;
-        client.read_message()?;
+        let unsent = match client.send_bytes(&hello) {
+            Ok(()) => None,
+            // A host that refused the connection (every place taken) may have closed it before
+            // the greeting came: what it said before closing is read all the same.
+            Err(LinkError::Interrupted) => Some(LinkError::Interrupted),
+            Err(other) => return Err(other),
+        };
+        if let Err(error) = client.read_message() {
+            return Err(unsent.unwrap_or(error));
+        }
         match wire::read_to_client(&client.message) {
             Ok(ToClient::Welcome {
                 source,
@@ -317,6 +325,7 @@ impl LinkClient {
 fn broken(what: &'static str) -> impl FnOnce(io::Error) -> LinkError {
     move |error| match error.kind() {
         io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::NotConnected
         | io::ErrorKind::ConnectionReset
         | io::ErrorKind::ConnectionAborted
         | io::ErrorKind::BrokenPipe => LinkError::Interrupted,

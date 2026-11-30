@@ -513,24 +513,45 @@ impl Endpoint {
             if self.shared.stopping.load(Ordering::Acquire) {
                 break Ok(());
             }
-            self.take_posted_settings();
-            for event in &events {
-                match event.token() {
-                    LISTENER => self.accept_all(),
-                    WAKE => {}
-                    Token(token) => {
-                        if event.is_readable() || event.is_read_closed() || event.is_error() {
-                            self.read_from(token - FIRST_CONNECTION);
-                        }
-                    }
-                }
-            }
-            self.route_outbound();
-            self.serve_waits();
-            self.flush_all(Instant::now());
+            self.turn(&events, Instant::now());
         };
         self.close_all();
         outcome
+    }
+
+    /// One turn of the loop, once its wait gave `events`, at `now`, the time read at the wake:
+    /// the settings posted, the connections, the envelopes for the endpoint, the waits, the
+    /// writes.
+    fn turn(&mut self, events: &Events, now: Instant) {
+        self.take_posted_settings();
+        for event in events {
+            match event.token() {
+                LISTENER => self.accept_all(),
+                WAKE => {}
+                Token(token) => {
+                    if event.is_readable() || event.is_read_closed() || event.is_error() {
+                        self.read_from(token - FIRST_CONNECTION);
+                    }
+                }
+            }
+        }
+        self.route_outbound();
+        self.serve_waits();
+        self.flush_all(now);
+    }
+
+    /// One turn of the loop driven by a test: its wait bounded by `wait`, its time `now` the
+    /// test's own, so that a deadline is reached without waiting for it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn turn_at(
+        &mut self,
+        events: &mut Events,
+        wait: Option<Duration>,
+        now: Instant,
+    ) -> io::Result<()> {
+        self.poll.poll(events, wait)?;
+        self.turn(events, now);
+        Ok(())
     }
 
     /// The places of connections, from `link.max_connections`.
@@ -568,7 +589,7 @@ impl Endpoint {
 
     /// How long the loop may sleep: until the nearest deadline of a wait of a source, or of an
     /// answer left unread; for ever when neither is.
-    fn next_timeout(&self, now: Instant) -> Option<Duration> {
+    pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
         let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
         self.connections
             .iter()

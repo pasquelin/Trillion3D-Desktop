@@ -4,11 +4,12 @@
 
 use std::error::Error;
 use std::io::Read as _;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use t3dd_base::{HostKind, HostProfile, SessionSeed};
 use t3dd_command::{
@@ -29,6 +30,12 @@ type Outcome = Result<(), Box<dyn Error>>;
 /// A read that never waits for ever: a test that fails fails, it does not hang. Not a measure:
 /// every test waits for a fact, this bounds a fact that never comes.
 const READ_GUARD: Duration = Duration::from_secs(30);
+
+/// The events one turn of a test takes at most.
+const EVENTS_OF_A_TURN: usize = 16;
+
+/// The turns a test drives before it gives up on a fact: a few more than any test needs.
+const TURNS_MOST: usize = 16;
 
 /// The number of the next folder of a test.
 static FOLDERS: AtomicU32 = AtomicU32::new(0);
@@ -92,13 +99,8 @@ impl Served {
     }
 
     /// A raw socket to the host, its reads bounded.
-    fn raw(&self) -> Result<std::os::unix::net::UnixStream, Box<dyn Error>> {
-        let AnnouncedTransport::Unix(path) = &self.announcement.transport else {
-            return Err("the host of the tests listens on a socket of the Unix domain".into());
-        };
-        let stream = std::os::unix::net::UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(READ_GUARD))?;
-        Ok(stream)
+    fn raw(&self) -> Result<UnixStream, Box<dyn Error>> {
+        raw(&self.announcement)
     }
 }
 
@@ -108,13 +110,27 @@ impl Drop for Served {
     }
 }
 
-/// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
-/// had its say on the endpoint opened.
-fn serve_with(
+/// A raw socket to the host of `announcement`, its reads bounded.
+fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
+    let AnnouncedTransport::Unix(path) = &announcement.transport else {
+        return Err("the host of the tests listens on a socket of the Unix domain".into());
+    };
+    let stream = UnixStream::connect(path)?;
+    match stream.set_read_timeout(Some(READ_GUARD)) {
+        Ok(()) => Ok(stream),
+        // A socket the host already closed refuses a bound on some systems; a read of it ends
+        // at once.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(stream),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
+/// which goes with the test.
+fn open(
     registry: Arc<Registry>,
     mut settings: LinkSettings,
-    adjust: impl FnOnce(&mut Endpoint),
-) -> Result<Served, Box<dyn Error>> {
+) -> Result<(Endpoint, Scratch), Box<dyn Error>> {
     let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
     settings.socket_dir = scratch
         .0
@@ -126,13 +142,18 @@ fn serve_with(
         kind: "game".to_owned(),
         project: "demo".to_owned(),
     };
-    let mut endpoint = Endpoint::open_in(
-        Arc::clone(&registry),
-        &settings,
-        &description,
-        1,
-        &scratch.0,
-    )?;
+    let endpoint = Endpoint::open_in(registry, &settings, &description, 1, &scratch.0)?;
+    Ok((endpoint, scratch))
+}
+
+/// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
+/// had its say on the endpoint opened.
+fn serve_with(
+    registry: Arc<Registry>,
+    settings: LinkSettings,
+    adjust: impl FnOnce(&mut Endpoint),
+) -> Result<Served, Box<dyn Error>> {
+    let (mut endpoint, scratch) = open(Arc::clone(&registry), settings)?;
     adjust(&mut endpoint);
     let handle = endpoint.handle();
     if !registry.set_waker(handle.outbound_waker()) {
@@ -150,6 +171,59 @@ fn serve_with(
         token,
         _scratch: scratch,
     })
+}
+
+/// An endpoint the test drives itself, turn by turn, on its own thread and with its own
+/// clock: no thread serves it, and a deadline is reached by the time given to a turn.
+struct Stepped {
+    endpoint: Endpoint,
+    events: mio::Events,
+    token: SessionToken,
+    // Declared last: the folder goes once the endpoint is gone.
+    _scratch: Scratch,
+}
+
+impl Stepped {
+    /// An endpoint of a registry of the foundation with `settings`, not served.
+    fn open(settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
+        let (endpoint, scratch) = open(registry()?, settings)?;
+        let token = endpoint.announcement().read_token()?;
+        Ok(Self {
+            endpoint,
+            events: mio::Events::with_capacity(EVENTS_OF_A_TURN),
+            token,
+            _scratch: scratch,
+        })
+    }
+
+    /// A raw socket to the endpoint, its reads bounded.
+    fn raw(&self) -> Result<UnixStream, Box<dyn Error>> {
+        raw(self.endpoint.announcement())
+    }
+
+    /// One turn at `now` that takes what is there, without waiting.
+    fn turn_now(&mut self, now: Instant) -> Outcome {
+        Ok(self
+            .endpoint
+            .turn_at(&mut self.events, Some(Duration::ZERO), now)?)
+    }
+
+    /// Turns at `now`, each waiting for the next event, until `fact` holds of the endpoint;
+    /// an error when it still does not after a few turns.
+    fn turn_until(&mut self, now: Instant, fact: impl Fn(&Endpoint) -> bool) -> Outcome {
+        for _ in 0..TURNS_MOST {
+            if fact(&self.endpoint) {
+                return Ok(());
+            }
+            self.endpoint
+                .turn_at(&mut self.events, Some(READ_GUARD), now)?;
+        }
+        if fact(&self.endpoint) {
+            Ok(())
+        } else {
+            Err("the fact never came".into())
+        }
+    }
 }
 
 /// Serves a registry of the foundation with `settings`.
@@ -171,7 +245,8 @@ fn send_raw(stream: &mut impl std::io::Write, message: &[u8]) -> std::io::Result
 fn read_raw(stream: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
     let mut prefix = [0_u8; wire::LENGTH_PREFIX_BYTES];
     stream.read_exact(&mut prefix)?;
-    let mut message = vec![0_u8; u32::from_be_bytes(prefix) as usize];
+    let length = usize::try_from(u32::from_be_bytes(prefix)).map_err(std::io::Error::other)?;
+    let mut message = vec![0_u8; length];
     stream.read_exact(&mut message)?;
     Ok(message)
 }
@@ -376,38 +451,42 @@ fn a_client_that_reads_nothing_is_cut() -> Outcome {
         socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
         ..LinkSettings::default()
     };
-    let served = serve(settings)?;
-    let mut client = served.client()?;
-    // Answers far larger than the buffers, never read.
-    for _ in 0..8 {
-        client.send(&ClientCall::new(
-            "command.get_catalog",
+    let unread = Duration::from_millis(u64::from(settings.write_timeout_ms));
+    let mut stepped = Stepped::open(settings)?;
+    let mut raw = stepped.raw()?;
+    // A greeting, then calls whose answers are far larger than the buffers, never read.
+    let mut messages = hello(&stepped.token);
+    for id in 0..8 {
+        let header = CallHeader {
+            id,
+            name: "command.get_catalog".to_owned(),
+            track: None,
+            dry_run: false,
+            wait_ms: 0,
+            request_key: None,
+        };
+        assert!(wire::write_call(
+            &mut messages,
+            &header,
             r#"{"format":"full"}"#,
-        ))?;
+            u64::MAX
+        ));
     }
-    // The fact: the host cut the connection. Asleep a millisecond between two looks; a cut
-    // that never comes fails the test instead of holding it.
-    let give_up = std::time::Instant::now() + READ_GUARD;
-    while served.handle.status().cut_slow == 0 {
-        if std::time::Instant::now() > give_up {
-            return Err("the host never cut a client that reads nothing".into());
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(served.handle.status().open, 0);
+    send_raw(&mut raw, &messages)?;
+    // The fact: an answer waits unread, its deadline the bound of the setting.
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| {
+        endpoint.next_timeout(start) == Some(unread)
+    })?;
+    assert_eq!(stepped.endpoint.handle().status().cut_slow, 0);
+    // The bound reached by the clock of the test: the connection is cut.
+    stepped.turn_now(start + unread)?;
+    let status = stepped.endpoint.handle().status();
+    assert_eq!((status.cut_slow, status.open), (1, 0));
     // The client reads what was written, then the end.
-    let mut ended = false;
-    for _ in 0..8 {
-        match client.receive() {
-            Ok(_) => {}
-            Err(LinkError::Interrupted) => {
-                ended = true;
-                break;
-            }
-            Err(other) => return Err(other.into()),
-        }
-    }
-    assert!(ended);
+    let mut rest = Vec::new();
+    raw.read_to_end(&mut rest)?;
+    assert!(!rest.is_empty());
     Ok(())
 }
 
