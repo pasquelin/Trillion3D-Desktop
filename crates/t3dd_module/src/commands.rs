@@ -171,8 +171,9 @@ pub(crate) fn say_stop_cancelled(
 }
 
 /// The code the head of whose hash is `head`, among the codes the registry knows: those of the
-/// domain `module`, then those each command declares it answers. A walk of lists, at a command
-/// only; `None` for 0 or a code none of them holds.
+/// domain `module`, then those each command declares it answers, then those of the graphs and
+/// of the participants of the scheduler, where a refusal of graphs most often comes from. A
+/// walk of lists, at a command only; `None` for 0 or a code none of them holds.
 fn code_named(registry: &Registry, head: u64) -> Option<&'static str> {
     if head == 0 {
         return None;
@@ -184,6 +185,8 @@ fn code_named(registry: &Registry, head: u64) -> Option<&'static str> {
         .iter()
         .copied()
         .chain(declared)
+        .chain(t3dd_tasks::graph_codes::ALL.iter().copied())
+        .chain(t3dd_tasks::codes::ALL.iter().copied())
         .map(|code| code.as_str())
         .find(|code| name_head(code) == head)
 }

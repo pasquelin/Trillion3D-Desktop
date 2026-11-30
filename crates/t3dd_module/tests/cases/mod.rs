@@ -16,6 +16,7 @@ pub mod lease_wait;
 pub mod offers;
 pub mod opener;
 pub mod panics;
+pub mod refusal_text;
 pub mod release;
 pub mod service_lot;
 pub mod settings;
