@@ -3,7 +3,7 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,9 +18,9 @@ use t3dd_collections::ContentHash;
 use t3dd_command::{
     AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
     CallTicket, Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, Envelope, EventSorter,
-    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, MAIN_TRACK, PlayLimits,
-    PlayerTable, Registry, RegistryBuilder, ShippedOutput, SourceId, Status, TopicId,
-    TrackCommands, WorldAccess, WorldRead,
+    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobPriority, JobStep,
+    MAIN_TRACK, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, SourceId,
+    Status, TopicId, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
@@ -36,7 +36,10 @@ use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingTarget,
     SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
-use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, ThreadProvider};
+use t3dd_tasks::{
+    Count, JobTraits, NativeThreads, Scheduler, SchedulerConfig, SteppedJob, TaskContext,
+    ThreadProvider,
+};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// What a test gives back: a failure is said by its message.
@@ -965,3 +968,32 @@ pub fn install_launch(
 
 /// The track of the tests.
 pub const TRACK: TrackId = TrackId::from_raw(0);
+
+/// A job of the background that says it ran.
+struct Behind {
+    ran: Arc<AtomicBool>,
+}
+
+impl SteppedJob for Behind {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.ran.store(true, Ordering::Release);
+        JobStep::Done
+    }
+}
+
+/// Posts a job of the background where a preparation goes, after anything posted before, and
+/// waits until it ran: on the one worker of service of the tests, any preparation posted before
+/// it ran first. Whether it ran.
+pub fn behind(scheduler: &Scheduler) -> Outcome<bool> {
+    let ran = Arc::new(AtomicBool::new(false));
+    scheduler.job_spawner().spawn_job(
+        Box::new(Behind {
+            ran: Arc::clone(&ran),
+        }),
+        JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+        },
+    )?;
+    Ok(until(|| ran.load(Ordering::Acquire)))
+}

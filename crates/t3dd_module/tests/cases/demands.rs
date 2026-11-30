@@ -7,12 +7,11 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, history,
-    launch_target, prepared_host, present, said_host, scheduler, scheduler_refusing_preparations,
-    serve, until, values, witness, world,
+    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, behind, commands, head_of,
+    history, launch_target, prepared_host, present, said_host, scheduler,
+    scheduler_refusing_preparations, serve, until, values, witness, world,
 };
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
-use t3dd_command::{JobPriority, JobStep};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{
@@ -20,10 +19,7 @@ use t3dd_module::{
     PrepareInputs, PreparedModule, PresentModule, ServeLent, ServiceContext, codes,
 };
 use t3dd_settings::FactSet;
-use t3dd_tasks::{
-    ExclusiveOutcome, ExclusiveTask, JobTraits, RunInput, Scheduler, SteppedJob, TaskContext,
-    TaskFault,
-};
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
 
 static FAILING_LOG: Log = Log::new();
 static FAILING: Witness = Witness {
@@ -206,35 +202,6 @@ fn disable_during_preparation_says_both() -> Outcome {
     assert_eq!(CROSSED_GATE.prepared(), 1);
     scheduler.stop();
     Ok(())
-}
-
-/// A job of the background that says it ran.
-struct Behind {
-    ran: Arc<AtomicBool>,
-}
-
-impl SteppedJob for Behind {
-    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
-        self.ran.store(true, Ordering::Release);
-        JobStep::Done
-    }
-}
-
-/// Posts a job of the background where a preparation goes, after anything posted before, and
-/// waits until it ran: on the one worker of service of the tests, any preparation posted before
-/// it ran first. Whether it ran.
-fn behind(scheduler: &Scheduler) -> Outcome<bool> {
-    let ran = Arc::new(AtomicBool::new(false));
-    scheduler.job_spawner().spawn_job(
-        Box::new(Behind {
-            ran: Arc::clone(&ran),
-        }),
-        JobTraits {
-            priority: JobPriority::Normal,
-            blocking: true,
-        },
-    )?;
-    Ok(until(|| ran.load(Ordering::Acquire)))
 }
 
 static NEXT_GATE: Gate = Gate::new();

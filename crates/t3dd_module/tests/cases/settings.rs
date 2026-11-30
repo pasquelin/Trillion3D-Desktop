@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, install_launch, launch_target, prepared_host, present,
-    scheduler, serve_with, settings_service, values, world, write_setting,
+    DIRECTORY, Outcome, TRACK, ask, behind, commands, install_launch, launch_target, prepared_host,
+    present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
@@ -291,6 +291,51 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(FIRST_COUNTS.told(), at_install + 1);
     assert_eq!(counted.count_total, 0, "{counted:?}");
+    scheduler.stop();
+    Ok(())
+}
+
+static INSTALLING_COUNTS: Counts = Counts::new();
+static INSTALLING_COUNTED: Counted = Counted {
+    counts: &INSTALLING_COUNTS,
+};
+static P_INSTALLING_COUNTED: PresentModule = present("tuned", &[], &INSTALLING_COUNTED);
+
+/// A set changed in the pass that installs its module reaches it with the value written: the
+/// installation tells the copy its world reads, every field marked, and the same pass the value
+/// the registry holds now, which the copy of the world may not hold yet.
+#[test]
+fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service =
+        settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
+    let mut world = world()?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut host = prepared_host(&[&P_INSTALLING_COUNTED], false, &scheduler, &commands)?;
+    let set_count = service.registry().set_count();
+    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "tuned", true, 3)?;
+    serve_with(&mut host, &mut ctx, &mut service);
+    // The preparation ran, its outcome given: the next pass installs it.
+    assert!(behind(&scheduler)?);
+    write_setting(
+        &mut service,
+        &commands,
+        "tuned.width",
+        SettingValue::Unsigned(WRITTEN_WIDTH),
+    );
+    let report = serve_with(&mut host, &mut ctx, &mut service);
+    assert_eq!(report.installed, 1, "{report:?}");
+    assert_eq!(INSTALLING_COUNTS.told(), 2);
+    assert_eq!(
+        INSTALLING_COUNTS.width.load(Ordering::Relaxed),
+        WRITTEN_WIDTH
+    );
     scheduler.stop();
     Ok(())
 }

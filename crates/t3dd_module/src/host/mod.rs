@@ -122,9 +122,6 @@ struct Hosted {
     /// The cause and the code its switch-on was failed with by the host while it prepared:
     /// what the outcome of that preparation records when it comes.
     cancelled: Option<(ChangeCause, t3dd_base::ErrorCode)>,
-    /// Whether it was installed by the pass of node S3 under way: told of its sets there, it is
-    /// not told again by the same pass.
-    installed_now: bool,
     /// The place of the module that makes each offer it takes, in the order of
     /// `ModuleDeclarations::taken`, resolved at the declaration: node S3 reads it without a
     /// search. `usize::MAX` for none, which the check of the offers refuses.
@@ -254,7 +251,6 @@ impl ModuleHost {
                 offered,
                 was_blocked: false,
                 cancelled: None,
-                installed_now: false,
                 suppliers: Vec::new(),
             });
         }

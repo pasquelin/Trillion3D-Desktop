@@ -401,12 +401,6 @@ impl ModuleHost {
         if facts_moved && let Some(service) = settings.as_deref() {
             self.tell_facts(ctx, service.registry(), &mut report);
         }
-        // A module installed by this pass was told of its sets by its installation already.
-        if report.installed > 0 {
-            for module in &mut self.modules {
-                module.installed_now = false;
-            }
-        }
         let registry = settings.as_deref().map(SettingsService::registry);
         if had_work
             && !report.unfinished
@@ -834,9 +828,6 @@ impl ModuleHost {
         let Some(place) = owner else {
             return;
         };
-        if self.modules[place].installed_now {
-            return;
-        }
         let Phase::On(running) = &mut self.modules[place].phase else {
             return;
         };
@@ -1524,7 +1515,6 @@ impl ModuleHost {
         module.presence.set_present();
         module.phase = Phase::On(running);
         module.starting = false;
-        module.installed_now = true;
         if let Some(service) = settings.as_deref_mut() {
             service.registry_mut().set_module_on(name, true);
         }
