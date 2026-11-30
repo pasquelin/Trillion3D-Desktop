@@ -93,20 +93,8 @@ fn a_client_that_reads_nothing_holds_one_answer() -> Outcome {
     })?;
     // Every answer read, none lost: while its client read nothing, and at every turn while it
     // read, the endpoint held no more than one answer, and the welcome it had not taken yet.
-    let answer = while_turning_watched(
-        &mut stepped,
-        &raw,
-        start,
-        |raw| {
-            read_raw(raw)?;
-            let mut longest = 0;
-            for _ in 0..CALLS_UNREAD {
-                longest = longest.max(read_raw(raw)?.len());
-            }
-            Ok(longest)
-        },
-        watch,
-    )?;
+    let answer =
+        read_while_turning_watched(&mut stepped, &raw, Vec::new(), CALLS_UNREAD, start, watch)?;
     let mut welcome = Vec::new();
     wire::write_welcome(&mut welcome, u32::MAX, true, u64::MAX);
     let one = answer + wire::LENGTH_PREFIX_BYTES + welcome.len();

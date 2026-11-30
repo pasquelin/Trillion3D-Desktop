@@ -491,15 +491,46 @@ fn read_while_turning(
     answers: u64,
     start: Instant,
 ) -> Result<usize, Box<dyn Error>> {
-    while_turning(stepped, raw, start, move |raw| {
-        send_raw(raw, &sent)?;
-        read_raw(raw)?;
-        let mut longest = 0;
-        for _ in 0..answers {
-            longest = longest.max(read_raw(raw)?.len());
+    read_while_turning_watched(stepped, raw, sent, answers, start, |_| {})
+}
+
+/// [`read_while_turning`], `watch` given the endpoint between every two turns.
+fn read_while_turning_watched(
+    stepped: &mut Stepped,
+    raw: &UnixStream,
+    sent: Vec<u8>,
+    answers: u64,
+    start: Instant,
+    watch: impl Fn(&Endpoint),
+) -> Result<usize, Box<dyn Error>> {
+    while_turning_watched(
+        stepped,
+        raw,
+        start,
+        move |raw| {
+            send_raw(raw, &sent)?;
+            read_raw(raw)?;
+            let mut longest = 0;
+            for _ in 0..answers {
+                longest = longest.max(read_raw(raw)?.len());
+            }
+            Ok(longest)
+        },
+        watch,
+    )
+}
+
+/// Waits on this thread while `still` holds, for what another thread does: an error that says
+/// `never` once the guard of a read is spent.
+fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
+    let give_up = Instant::now() + READ_GUARD;
+    while still() {
+        if Instant::now() >= give_up {
+            return Err(never.into());
         }
-        Ok(longest)
-    })
+        std::thread::yield_now();
+    }
+    Ok(())
 }
 
 /// Does `exchange` on `raw`, on a thread of its own while the endpoint turns at `start`, which

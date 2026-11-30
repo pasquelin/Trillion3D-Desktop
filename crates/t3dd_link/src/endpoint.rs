@@ -323,8 +323,9 @@ struct Connection {
     room: usize,
     /// The bytes of `outbox` written.
     sent: usize,
-    /// Since when its client took no byte of what waits, while some does: nothing more is read
-    /// of it meanwhile, so that what it is sent never grows while it reads nothing.
+    /// Since when its client took no byte of what waits, while some does: nothing of what it
+    /// sends runs meanwhile, read at most one whole message ahead, so that what it is sent never
+    /// grows while it reads nothing.
     blocked_since: Option<Instant>,
     /// Its source of calls, once it greeted.
     source: Option<Box<CallSource>>,
@@ -1444,10 +1445,9 @@ impl Endpoint {
             }
             CallTicket::Queued(invocation) => {
                 connection.pending.push(awaited(invocation));
-                if let Some(took) = game_action_track(registry, &header.name, track)
-                    && !connection.tracks.contains(&took)
-                {
-                    connection.tracks.push(took);
+                // A track already noted asks nothing of the registry.
+                if !connection.tracks.contains(&track) && is_game_action(registry, &header.name) {
+                    connection.tracks.push(track);
                 }
             }
         }
@@ -1469,7 +1469,6 @@ impl Endpoint {
     /// nobody can ask again is counted unclaimed.
     fn route(&mut self, envelope: &mut Envelope) {
         let bounds = self.answer_bounds();
-        let room = room_of(self.settings.socket_buffer_bytes(), None);
         let owner = envelope.invocation.source;
         let registry = &self.registry;
         let unclaimed = &self.shared.counters.unclaimed;
@@ -1514,6 +1513,7 @@ impl Endpoint {
             Some(source) if envelope.request_key.is_some() => {
                 let (refusal, bytes) = measured(&mut self.measure, registry, envelope, bounds);
                 source.remember(refusal.as_ref().unwrap_or(envelope), bytes);
+                let room = room_of(self.settings.socket_buffer_bytes(), None);
                 if self.measure.capacity() > room {
                     self.measure.shrink_to(room);
                 }
@@ -1622,7 +1622,7 @@ impl Endpoint {
     }
 
     /// A source no connection will take back: its places of game actions are given back, on
-    /// each track it called on.
+    /// each track whose queue took one.
     fn forget(&self, retired: &Retired) {
         for track in &retired.tracks {
             // A full queue keeps the places until the end of the session, which loses nothing.
@@ -1647,7 +1647,7 @@ struct Retired {
     source: Box<CallSource>,
     /// Whether it was a terminal's.
     terminal: bool,
-    /// The tracks it called on.
+    /// The tracks whose queue took a game action of it.
     tracks: Vec<TrackId>,
 }
 
@@ -1737,12 +1737,14 @@ fn measured(
     (Some(too_large_in_place_of(envelope, past)), past.bytes())
 }
 
-/// The track whose queue took a call of `name` asked on `track`, when it is a game action, of
-/// the scope of a track always: its source holds places in the windows of duplicates there,
-/// given back when it is forgotten. A command of another kind holds none.
-fn game_action_track(registry: &Registry, name: &str, track: TrackId) -> Option<TrackId> {
-    let decl = registry.find(name).and_then(|id| registry.decl(id))?;
-    (decl.play == PlayKind::Input).then_some(track)
+/// Whether a call of `name` is a game action, of the scope of a track always: its source holds
+/// places in the windows of duplicates of the track whose queue took it, given back when it is
+/// forgotten. A command of another kind holds none.
+fn is_game_action(registry: &Registry, name: &str) -> bool {
+    registry
+        .find(name)
+        .and_then(|id| registry.decl(id))
+        .is_some_and(|decl| decl.play == PlayKind::Input)
 }
 
 /// The room a connection keeps once empty: `asked` (`link.socket_buffer_bytes`), or, at 0, the

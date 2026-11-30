@@ -40,13 +40,7 @@ fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
         ..ClientCall::new("probe.text.run", &args)
     };
     let id = client.send(&keyed)?;
-    let give_up = Instant::now() + READ_GUARD;
-    while jobs.given() == 0 {
-        if Instant::now() >= give_up {
-            return Err("the job never came".into());
-        }
-        std::thread::yield_now();
-    }
+    wait_while(|| jobs.given() == 0, "the job never came")?;
     jobs.finish(&registry);
     let answer = client.receive()?;
     assert_eq!(answer.id, Some(id));

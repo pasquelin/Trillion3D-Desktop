@@ -165,13 +165,10 @@ impl t3dd_journal::JournalSink for Counts<'_> {
 /// link that end with `said`; read once the journal took every record written, an error when
 /// it has not within the guard of a read (other tests of the process write to it too).
 fn journaled_counts(after: u64, said: &str) -> Result<Vec<u64>, Box<dyn Error>> {
-    let give_up = Instant::now() + READ_GUARD;
-    while t3dd_journal::drain().busy || t3dd_journal::any_ring_pending() {
-        if Instant::now() >= give_up {
-            return Err("the journal never took every record".into());
-        }
-        std::thread::yield_now();
-    }
+    wait_while(
+        || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
+        "the journal never took every record",
+    )?;
     let mut counts = Counts(said, Vec::new());
     let filter = t3dd_journal::JournalFilter {
         channel: Some(crate::CHANNEL),
