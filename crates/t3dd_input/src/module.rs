@@ -21,7 +21,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
 
 use crate::board::BoardShape;
 use crate::codes;
@@ -272,11 +272,11 @@ fn open_twice(what: &'static str) -> EngineError {
     refusal(t3dd_module::codes::OFFER_TWICE, what)
 }
 
-/// The producers of the kit of a console: the thread of each, and its ring, which lives with
-/// the module and is lent to each life of its thread.
+/// The producers of the kit of a console: the ring of each, which lives with the module and is
+/// lent to each life of its thread. Their threads belong to the life of the module, which the
+/// host closes after its stop: it asks each to stop, and never waits for it.
 #[derive(Default)]
 struct Kit {
-    threads: Vec<DedicatedThread>,
     _lent: Vec<LentRing>,
 }
 
@@ -302,11 +302,10 @@ impl Kit {
             occupancy: CoreOccupancy::Sleeping,
         };
         let index = u32::try_from(n).unwrap_or(u32::MAX);
-        let thread = context
+        context
             .opener()
             .spawn_dedicated_indexed(spec, index, lent.body(maker.make()))
             .map_err(|error| refusal(error.code(), "the thread of a producer of the kit"))?;
-        self.threads.push(thread);
         self._lent.push(lent);
         Ok(())
     }
@@ -339,7 +338,10 @@ impl PreparedModule for Prepared {
             name: STATE_RESOURCE,
             remove: remove_state,
         });
-        Ok(Box::new(Running { _rings: rings, kit }))
+        Ok(Box::new(Running {
+            _rings: rings,
+            _kit: kit,
+        }))
     }
 }
 
@@ -378,7 +380,7 @@ fn remove_state(world: &mut World) -> bool {
 /// and the producers of the kit.
 struct Running {
     _rings: InputRings,
-    kit: Kit,
+    _kit: Kit,
 }
 
 impl RunningModule for Running {
@@ -397,13 +399,12 @@ impl RunningModule for Running {
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        // The state and its door leave the world first; the threads of the kit are asked to
-        // stop, never waited for; the rings drop with the module after: the ring of the window
-        // lent to the module `window` came back when that module stopped, before this one.
+        // The state and its door leave the world; the rings drop with the module: the ring of
+        // the window lent to the module `window` came back when that module stopped, before
+        // this one. The host then asks the threads of the kit to stop, as it closes what the
+        // life of a module still runs, and never waits for them: each gives its ring back to
+        // its place as it ends.
         context.remove_resource(STATE_RESOURCE);
-        for thread in &self.kit.threads {
-            thread.request_stop();
-        }
     }
 }
 
