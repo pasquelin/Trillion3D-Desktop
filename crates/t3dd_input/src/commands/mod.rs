@@ -235,3 +235,47 @@ mod set {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::{Reflected, desc_of};
+
+    use super::inject::phase_of;
+    use super::status::{device_kind_name, kind_name};
+    use super::{DeviceListArgs, SimulatedEvent};
+    use crate::devices::DeviceKind;
+    use crate::record::{InputKind, TouchPhase};
+
+    /// The names the pattern `^(…|…)$` of the field `field` of `T` lets through, in its order.
+    fn names_of<T: Reflected>(field: &str) -> Vec<&'static str> {
+        desc_of::<T>()
+            .fields
+            .iter()
+            .find(|desc| desc.name == field)
+            .and_then(|desc| desc.pattern)
+            .and_then(|pattern| pattern.strip_prefix("^("))
+            .and_then(|pattern| pattern.strip_suffix(")$"))
+            .map(|names| names.split('|').collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn each_pattern_lets_through_the_names_the_commands_read() {
+        let kinds: Vec<&str> = InputKind::ALL.iter().map(|kind| kind_name(*kind)).collect();
+        assert_eq!(names_of::<SimulatedEvent>("kind"), kinds);
+        let phases: Vec<Option<TouchPhase>> = (0..=u8::MAX)
+            .map_while(TouchPhase::from_number)
+            .map(Some)
+            .collect();
+        let named: Vec<Option<TouchPhase>> = names_of::<SimulatedEvent>("phase")
+            .into_iter()
+            .map(phase_of)
+            .collect();
+        assert_eq!(named, phases);
+        let devices: Vec<&str> = DeviceKind::ALL
+            .iter()
+            .map(|kind| device_kind_name(*kind))
+            .collect();
+        assert_eq!(names_of::<DeviceListArgs>("kind"), devices);
+    }
+}

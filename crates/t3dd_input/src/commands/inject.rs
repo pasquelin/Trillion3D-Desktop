@@ -119,7 +119,7 @@ fn too_many(most: u32) -> CommandError {
 }
 
 /// Fixed (format): the phase of a touch of each name the command takes.
-fn phase_of(name: &str) -> Option<TouchPhase> {
+pub(super) fn phase_of(name: &str) -> Option<TouchPhase> {
     match name {
         "start" => Some(TouchPhase::Start),
         "move" => Some(TouchPhase::Move),
