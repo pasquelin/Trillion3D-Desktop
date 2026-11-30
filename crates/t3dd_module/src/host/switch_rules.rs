@@ -1121,7 +1121,6 @@ impl SwitchRules {
             cause: ChangeCause::Failure,
             code: self.codes.requirement_failed,
         };
-        let cancelled = self.codes.start_cancelled;
         let count = self.modules.len();
         for step in 0..count {
             let dependent = fault!(self, EndsInSortOrder, step, count - 1 - step);
@@ -1130,9 +1129,7 @@ impl SwitchRules {
             }
             match self.phase(dependent) {
                 RulePhase::Prepared | RulePhase::Blocked => {
-                    let ending = self.withdrawn_end(dependent, required, cancelled);
-                    self.note_failed_start(dependent, required.cause, required.code, out);
-                    self.impose(dependent, ending, Act::EndUnstarted(dependent), out);
+                    self.end_unstarted_dependent(dependent, required, out);
                 }
                 _ => self.fail_one(dependent, required, out),
             }
@@ -1156,6 +1153,15 @@ impl SwitchRules {
                 code,
             }
         }
+    }
+
+    /// The dependent at `module`, prepared or blocked, taken by the failure of a requirement:
+    /// its failed start noted, then ended by an act, with `required` while it is asked on, else
+    /// the end of its withdrawal and `module.start_cancelled`.
+    fn end_unstarted_dependent(&mut self, module: usize, required: Ending, out: &mut Effects) {
+        let ending = self.withdrawn_end(module, required, self.codes.start_cancelled);
+        self.note_failed_start(module, required.cause, required.code, out);
+        self.impose(module, ending, Act::EndUnstarted(module), out);
     }
 
     /// Withdraws the demand of the module at `module` and imposes on it the end `ending`, which
@@ -1263,7 +1269,6 @@ impl SwitchRules {
             cause: ChangeCause::Failure,
             code: self.codes.requirement_failed,
         };
-        let cancelled = self.codes.start_cancelled;
         for dependent in (0..self.modules.len()).rev() {
             if dependent == module || !self.reach[dependent] {
                 continue;
@@ -1274,9 +1279,7 @@ impl SwitchRules {
                     self.impose(dependent, ending, Act::Stop(dependent), out);
                 }
                 RulePhase::Prepared | RulePhase::Blocked => {
-                    let ending = self.withdrawn_end(dependent, required, cancelled);
-                    self.note_failed_start(dependent, required.cause, required.code, out);
-                    self.impose(dependent, ending, Act::EndUnstarted(dependent), out);
+                    self.end_unstarted_dependent(dependent, required, out);
                 }
                 RulePhase::Off | RulePhase::Preparing => {
                     self.fail_one(dependent, required, out);
