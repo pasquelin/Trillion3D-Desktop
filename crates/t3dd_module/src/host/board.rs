@@ -586,25 +586,67 @@ impl ModuleBoard {
     /// does not hold it), `module.required` (modules switched on require it, and `cascade` is
     /// not asked: the error names them).
     pub fn request(&self, name: &str, switch: Switch) -> Result<Vec<ModuleName>, EngineError> {
+        let places = self.to_switch(name, switch)?;
+        Ok(self.accept_all(&places, switch))
+    }
+
+    /// What `request` does for a command: the same, refused before anything is asked when a
+    /// module to switch, by `cascade` too, needs the scope `admin` to be switched. The check of
+    /// that scope at the gate is not there yet, and refusing is safe where letting through is
+    /// not: the refusal names the module. A test per module to switch, at a command only.
+    ///
+    /// # Errors
+    ///
+    /// Those of `request`, and `command.permission_denied`.
+    pub(crate) fn request_by_command(
+        &self,
+        name: &str,
+        switch: Switch,
+    ) -> Result<Vec<ModuleName>, EngineError> {
+        let places = self.to_switch(name, switch)?;
+        let needs_admin = places
+            .iter()
+            .filter_map(|&at| self.entries.get(at))
+            .find(|entry| entry.present.switch_needs_admin);
+        if let Some(entry) = needs_admin {
+            return Err(EngineError::new(
+                t3dd_command::codes::PERMISSION_DENIED,
+                t3dd_base::message!(
+                    "switching the module {module} needs the scope admin, which this engine cannot check yet: the switch is refused",
+                    module = entry.name.0;
+                    hint = "switch the module {module} at the launch, by its initial state, until the check of the scope admin comes"
+                ),
+            ));
+        }
+        Ok(self.accept_all(&places, switch))
+    }
+
+    /// The places `switch` of the module `name` switches, in the order they will be.
+    fn to_switch(&self, name: &str, switch: Switch) -> Result<Vec<usize>, EngineError> {
         let place = self.present_place(name)?;
-        let places = if switch.on {
-            self.to_switch_on(place)
+        if switch.on {
+            Ok(self.to_switch_on(place))
         } else {
-            self.to_switch_off(place, switch.cascade)?
-        };
+            self.to_switch_off(place, switch.cascade)
+        }
+    }
+
+    /// Accepts `switch` of the modules at `places`, unless it is a dry run: their names, in
+    /// order.
+    fn accept_all(&self, places: &[usize], switch: Switch) -> Vec<ModuleName> {
         let names = places
             .iter()
             .filter_map(|&at| self.entries.get(at).map(|entry| entry.name))
             .collect();
         if !switch.dry_run && !places.is_empty() {
-            for &at in &places {
+            for &at in places {
                 if let Some(entry) = self.entries.get(at) {
                     self.accept(entry, switch.on, switch.invocation);
                 }
             }
             self.wake();
         }
-        Ok(names)
+        names
     }
 
     /// Accepts the switch `on` of `entry` by `invocation`: the generation wanted rises when the

@@ -217,6 +217,7 @@ mod set {
     use core::fmt::Write as _;
 
     use t3dd_base::ModuleName;
+    use t3dd_command::codes::PERMISSION_DENIED;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
@@ -580,11 +581,12 @@ mod set {
     /// Accepted at the boundary of the main track: each module is prepared in the background,
     /// then installed, in the order of the start, at the service point that follows the end of
     /// its preparation; `module.started` says each. Answers the modules switched on, in order.
+    /// A module whose switch needs the scope `admin` is refused for now, dry run included.
     #[command(
         name = "module.enable",
         effect = control,
         scope = global,
-        errors(ABSENT, UNKNOWN),
+        errors(ABSENT, UNKNOWN, PERMISSION_DENIED),
         example(args = "{\"name\":\"scene\"}"),
     )]
     fn module_enable(
@@ -600,7 +602,10 @@ mod set {
             dry_run: false,
             invocation,
         };
-        Ok(answer(&board.request(&args.name, switch)?, result))
+        Ok(answer(
+            &board.request_by_command(&args.name, switch)?,
+            result,
+        ))
     }
 
     /// The modules `module.enable` would switch on, in order.
@@ -613,7 +618,7 @@ mod set {
             dry_run: true,
             invocation: 0,
         };
-        let modules = board.request(&args.name, switch)?;
+        let modules = board.request_by_command(&args.name, switch)?;
         Ok(Plan {
             summary: format!("{} modules would be switched on", modules.len()),
             changes: texts_of(&modules),
@@ -639,12 +644,13 @@ mod set {
     /// Accepted at the boundary of the main track: each module stops, in the reverse order of
     /// the start, at the service point that follows; what a stop leaves, the host removes and
     /// says (`module.stop_left_over`); `module.stopped` says each. Answers the modules switched
-    /// off, in order.
+    /// off, in order. A module whose switch needs the scope `admin` is refused for now, dry run
+    /// included.
     #[command(
         name = "module.disable",
         effect = control,
         scope = global,
-        errors(ABSENT, UNKNOWN, REQUIRED),
+        errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
     )]
     fn module_disable(
@@ -660,7 +666,10 @@ mod set {
             dry_run: false,
             invocation,
         };
-        Ok(answer(&board.request(&args.name, switch)?, result))
+        Ok(answer(
+            &board.request_by_command(&args.name, switch)?,
+            result,
+        ))
     }
 
     /// The modules `module.disable` would switch off, in order.
@@ -673,7 +682,7 @@ mod set {
             dry_run: true,
             invocation: 0,
         };
-        let modules = board.request(&args.name, switch)?;
+        let modules = board.request_by_command(&args.name, switch)?;
         Ok(Plan {
             summary: format!("{} modules would be switched off", modules.len()),
             changes: texts_of(&modules),

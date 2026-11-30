@@ -1,6 +1,8 @@
 //! What the tests of the host of the modules share: a scheduler, a world, the frozen registry
 //! of the commands, and witness modules that write what they do in a log.
 
+use core::any::{Any, TypeId};
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::num::NonZeroUsize;
@@ -10,13 +12,15 @@ use std::time::Instant;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, SessionSeed, TrackId,
+    NanoDuration, SessionSeed, TickIndex, TrackId,
 };
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues,
-    EVENT_PAYLOAD_WORDS, Envelope, EventSorter, Grants, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput, SourceId, Status, TopicId,
+    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
+    CallTicket, Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, Envelope, EventSorter,
+    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, MAIN_TRACK, PlayLimits,
+    PlayerTable, Registry, RegistryBuilder, ShippedOutput, SourceId, Status, TopicId,
+    TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
@@ -644,6 +648,152 @@ pub fn result<T: t3dd_reflect::Reflect + Clone>(
         .result_as::<T>()
         .cloned()
         .ok_or_else(|| format!("{name} answers its result").into())
+}
+
+/// Fixed (structure): the steps per second of the main track of `Gate`.
+const GATE_STEPS_PER_SECOND: u32 = 120;
+
+/// Fixed (structure): the service lots `Gate::answer` plays at most for one call, far more than
+/// a call accepted at the boundary and applied by node S2 waits for.
+const GATE_LOTS_AT_MOST: usize = 8;
+
+/// What a world of `Gate` holds: the resources its boundary reads, none for what a lot lends.
+struct GateWorld {
+    resources: Vec<Box<dyn Any + Send + Sync>>,
+}
+
+impl WorldRead for GateWorld {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        for resource in &self.resources {
+            let any: &dyn Any = resource.as_ref();
+            if any.type_id() == id {
+                f(any);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for GateWorld {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        for resource in &mut self.resources {
+            let any: &mut dyn Any = resource.as_mut();
+            if (*any).type_id() == id {
+                f(any);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The gate of a registry with its main track open, and service lots that run its boundary
+/// then node S2, as the conductor does: what a command accepted at the boundary needs to be
+/// answered.
+pub struct Gate {
+    registry: Registry,
+    main: TrackCommands,
+    global: GlobalCommands,
+    world: GateWorld,
+    lent: GateWorld,
+    history: HistoryStore,
+    limits: PlayLimits,
+    tick: u64,
+}
+
+impl Gate {
+    /// The gate of `registry`, its main track opened.
+    pub fn open(registry: Registry) -> Outcome<Self> {
+        let limits = PlayLimits::with_rules(
+            NonZeroU32::new(GATE_STEPS_PER_SECOND).ok_or("a rate of steps")?,
+        );
+        let main = registry.open_track(MAIN_TRACK, &limits)?;
+        let global = registry.open_global().ok_or("a range of identities")?;
+        let mut players = PlayerTable::new(&limits)?;
+        players.add(true);
+        let world = GateWorld {
+            resources: vec![Box::new(BoundaryReads::new(&main)), Box::new(players)],
+        };
+        Ok(Self {
+            registry,
+            main,
+            global,
+            world,
+            lent: GateWorld {
+                resources: Vec::new(),
+            },
+            history: HistoryStore::new(HistoryBounds {
+                max_steps: 100,
+                max_bytes: 1 << 20,
+            }),
+            limits,
+            tick: 0,
+        })
+    }
+
+    /// Makes `request` as a person granted every class, then plays service lots until it is
+    /// answered: its envelope.
+    pub fn answer(&mut self, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
+        let mut source = CallSource::new(
+            1,
+            CallOrigin::Local,
+            Grants::NONE.grant_all(),
+            (AuthorKind::Person, 0),
+            true,
+        );
+        let invocation = match self.registry.call(&mut source, request) {
+            CallTicket::Ready(envelope) => return Ok(envelope),
+            CallTicket::Queued(invocation) => invocation,
+        };
+        for _ in 0..GATE_LOTS_AT_MOST {
+            self.lot();
+            while let Some(envelope) = self.registry.take_outbound() {
+                if envelope.invocation == invocation {
+                    return Ok(envelope);
+                }
+            }
+        }
+        Err("the call was never answered".into())
+    }
+
+    /// One service lot of the main track: its boundary, then node S2.
+    fn lot(&mut self) {
+        let step_ns = 1_000_000_000 / u64::from(GATE_STEPS_PER_SECOND);
+        t3dd_command::apply_surface_writes(
+            &self.registry,
+            BoundaryInput {
+                world: &mut self.world,
+                steps: &mut self.history,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: BoundaryBudget::with_defaults(step_ns),
+                play_limits: self.limits,
+                commands: &mut self.main,
+                hook: None,
+            },
+        );
+        t3dd_command::apply_global_writes(
+            &self.registry,
+            self.global.input(
+                &mut self.lent,
+                &mut self.history,
+                TickIndex(self.tick),
+                None,
+                None,
+            ),
+        );
+        self.tick += 1;
+    }
 }
 
 /// The first eight bytes of the hash of `text`, as an event carries a name or a code.

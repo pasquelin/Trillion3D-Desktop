@@ -3,7 +3,7 @@
 //! and their refusals.
 
 use super::common::{
-    Log, Outcome, Witness, ask, board_registry, call, present, result, values, witness,
+    Gate, Log, Outcome, Witness, ask, board_registry, call, present, result, values, witness,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::{CallRequest, Registry};
@@ -16,6 +16,12 @@ static CORE: Witness = witness("core_part", &LOG);
 static TOP: Witness = witness("top_part", &LOG);
 static P_CORE: PresentModule = present("core_part", &[], &CORE);
 static P_TOP: PresentModule = present("top_part", &["core_part"], &TOP);
+static GUARD: Witness = witness("guard_part", &LOG);
+/// A module whose switch needs the scope `admin`, which requires `core_part`.
+static P_GUARD: PresentModule = PresentModule {
+    switch_needs_admin: true,
+    ..present("guard_part", &["core_part"], &GUARD)
+};
 
 /// The directory of this program: the two modules present, and one it does not hold.
 static DIRECTORY: &[KnownModule] = &[
@@ -32,6 +38,20 @@ static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("far_part"),
         extra_domains: &["far_extra"],
+        hosts: HostSet::of(&[HostKind::Game]),
+    },
+];
+
+/// The directory of the program of the module whose switch needs the scope `admin`.
+static GUARDED_DIRECTORY: &[KnownModule] = &[
+    KnownModule {
+        name: ModuleName("core_part"),
+        extra_domains: &[],
+        hosts: HostSet::of(&[HostKind::Game]),
+    },
+    KnownModule {
+        name: ModuleName("guard_part"),
+        extra_domains: &[],
         hosts: HostSet::of(&[HostKind::Game]),
     },
 ];
@@ -137,5 +157,60 @@ fn module_status_reads_the_host() -> Outcome {
         ),
         (3, 1, 2, "module.graphs_refused", "remote", false, false)
     );
+    Ok(())
+}
+
+/// A switch of a module whose switch needs the scope `admin` is refused, by `module.enable`,
+/// by `module.disable`, by the cascade of a switch-off and by their dry runs: the refusal names
+/// the module, and nothing is asked.
+#[test]
+fn switching_an_admin_module_is_refused_for_now() -> Outcome {
+    let host = ModuleHost::declare(
+        &[&P_CORE, &P_GUARD],
+        GUARDED_DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    )?;
+    let mut gate = Gate::open(board_registry(&host, GUARDED_DIRECTORY)?)?;
+    let mut refused = |name: &str, args: &str, dry_run: bool| -> Outcome {
+        let envelope = gate.answer(CallRequest {
+            dry_run,
+            ..CallRequest::json(name, args)
+        })?;
+        assert_eq!(
+            envelope.error_code(),
+            Some(t3dd_command::codes::PERMISSION_DENIED),
+            "{name} {args}, dry run {dry_run}"
+        );
+        let text = envelope
+            .error
+            .as_ref()
+            .map(|error| error.0.to_string())
+            .unwrap_or_default();
+        assert!(text.contains("guard_part"), "{text}");
+        assert!(text.contains("admin"), "{text}");
+        Ok(())
+    };
+    for dry_run in [true, false] {
+        refused("module.enable", r#"{"name":"guard_part"}"#, dry_run)?;
+    }
+    assert_eq!(host.board().wanted_generation(), 0, "nothing asked");
+    // Asked on by the host itself, as the launch does by its initial state: not refused.
+    ask(&host, "core_part", true, 1)?;
+    ask(&host, "guard_part", true, 2)?;
+    let asked = host.board().wanted_generation();
+    for dry_run in [true, false] {
+        refused(
+            "module.disable",
+            r#"{"name":"guard_part","cascade":false}"#,
+            dry_run,
+        )?;
+        refused(
+            "module.disable",
+            r#"{"name":"core_part","cascade":true}"#,
+            dry_run,
+        )?;
+    }
+    assert_eq!(host.board().wanted_generation(), asked, "nothing asked");
     Ok(())
 }
