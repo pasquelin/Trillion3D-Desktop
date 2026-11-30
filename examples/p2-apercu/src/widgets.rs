@@ -502,6 +502,8 @@ pub(crate) struct Look {
     pub(crate) field_padding: i64,
     /// The space between the edge of a field of text or of a number and its words.
     pub(crate) input_padding: i64,
+    /// The space between the edge of a search and its words, its lens before them.
+    pub(crate) search_inset: i64,
     /// The edge of a field at rest (being edited, it takes the color of text).
     pub(crate) field_edge: Pixel,
     /// The space between the edge of a button and its text.
@@ -563,8 +565,12 @@ pub(crate) struct Look {
     pub(crate) tooltip_padding: (i64, i64),
     /// The widest a tooltip grows, in widths of a digit of its text (42 characters).
     pub(crate) tooltip_chars: i64,
-    /// The style of the text of a field.
+    /// The style of the text of a field (11 points: `--text-tiny`, every field of the web
+    /// editor's).
     pub(crate) field_style: Style,
+    /// The style of the words of the form of a new document: the names over its fields, its
+    /// name, its folders (12 points: `text-xs`, where a field elsewhere writes 11).
+    pub(crate) form_style: Style,
     /// The style of the value of a number.
     pub(crate) value_style: Style,
     /// The style of a button.
@@ -751,6 +757,7 @@ impl Look {
             edge: theme::EDGE_PIXELS.max(px(1.0)),
             field_padding: px(8.0),
             input_padding: px(theme::INPUT_PADDING),
+            search_inset: px(theme::SEARCH_INSET),
             field_edge: crate::canvas::mix(
                 theme::SURFACE,
                 theme::FIELD_EDGE.0,
@@ -784,7 +791,8 @@ impl Look {
             tooltip_offset: px(8.0),
             tooltip_padding: (px(8.0), px(4.0)),
             tooltip_chars: 42,
-            field_style: Style::Row,
+            field_style: Style::Label,
+            form_style: Style::Row,
             value_style: Style::Figures,
             button_style: Style::Button,
             menu_style: Style::Label,

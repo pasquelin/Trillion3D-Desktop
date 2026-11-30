@@ -1999,14 +1999,15 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
             .is_none(),
         "a choice closes it"
     );
-    // Drawn, the list shows its value: something of the color of text between its glyph and its
-    // chevron.
+    // Drawn, the list shows its value: something lighter than the muted ink (the color of text,
+    // its small strokes blended) between its glyph and its chevron.
     let mut canvas = canvas(400, 60);
     canvas.fill(0, 0, 400, 60, look.panel);
     bar.draw(&mut canvas, (&text, &look), at, &items);
+    let lighter = |pixel: crate::canvas::Pixel| (0..3).all(|at| pixel[at] > look.muted[at]);
     let written = (list.x + look.field_padding + look.glyph_bar..list.right())
         .flat_map(|x| (list.y..list.bottom()).map(move |y| (x, y)))
-        .any(|(x, y)| canvas.pixel(x, y) == Some(look.text));
+        .any(|(x, y)| canvas.pixel(x, y).is_some_and(lighter));
     assert!(written, "its value is written");
 }
 

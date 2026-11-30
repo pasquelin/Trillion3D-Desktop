@@ -38,12 +38,12 @@ impl FileNameField {
 
     /// The height of the whole: the line of its name, a gap, the field.
     pub(crate) fn height(text: &Text, look: &Look) -> i64 {
-        text.line_height(look.field_style) + look.field_label_gap + look.control
+        text.line_height(look.form_style) + look.field_label_gap + look.control
     }
 
     /// The parts at `rect` with `extension` (empty for none) after the field.
     pub(crate) fn parts(text: &Text, look: &Look, rect: Rect, extension: &str) -> FileNameParts {
-        let line = text.line_height(look.field_style);
+        let line = text.line_height(look.form_style);
         let label = Rect::new(rect.x, rect.y, rect.w, line);
         let y = label.bottom() + look.field_label_gap;
         let wide = if extension.is_empty() {
@@ -69,6 +69,7 @@ impl FileNameField {
         extension: &str,
     ) -> Intent {
         let parts = Self::parts(text, look, rect, extension);
+        self.field.set_style(look.form_style);
         self.field.event(event, parts.field, look, text)
     }
 
@@ -99,7 +100,7 @@ impl FileNameField {
         (label, extension): (&str, &str),
     ) {
         let parts = Self::parts(text, look, rect, extension);
-        let style = look.field_style;
+        let style = look.form_style;
         text.draw_within(
             canvas,
             (parts.label.x, parts.label.y),
@@ -109,6 +110,7 @@ impl FileNameField {
             parts.label.w,
             Cut::End,
         );
+        self.field.set_style(style);
         self.field.draw(canvas, text, look, parts.field, "");
         if !extension.is_empty() {
             let top = text.centred(EXTENSION_STYLE, parts.extension.y, parts.extension.h);

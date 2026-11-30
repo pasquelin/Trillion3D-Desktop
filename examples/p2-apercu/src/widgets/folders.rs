@@ -37,7 +37,7 @@ pub(crate) struct FolderColumns {
 impl FolderColumns {
     /// The path above and the frame of the columns at `rect`.
     fn split(text: &Text, look: &Look, rect: Rect) -> (Rect, Rect) {
-        let line = text.line_height(look.field_style);
+        let line = text.line_height(look.form_style);
         let path = Rect::new(rect.x, rect.y, rect.w, line);
         let top = path.bottom() + look.gap;
         (
@@ -238,7 +238,7 @@ impl FolderColumns {
         (folders, path, empty): (&F, &str, &str),
     ) {
         let (path_rect, frame) = Self::split(text, look, rect);
-        let style = look.field_style;
+        let style = look.form_style;
         text.draw_within(
             canvas,
             (path_rect.x, path_rect.y),
@@ -330,7 +330,7 @@ impl FolderColumns {
             look.muted,
         );
         let x = line.x + inset + glyph + look.gap;
-        let style = look.field_style;
+        let style = look.form_style;
         text.draw_within(
             canvas,
             (x, text.centred(style, line.y, line.h)),

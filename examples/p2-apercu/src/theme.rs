@@ -268,6 +268,9 @@ pub(crate) const PICTURE_GLYPH_SHARE: u8 = 77;
 pub(crate) const FIELD_LABEL_GAP: f64 = 6.0;
 /// The space between the edge of a field of text or of a number and its words (`input`).
 pub(crate) const INPUT_PADDING: f64 = 12.0;
+/// The space between the edge of a search of a panel and its words, its lens before them
+/// (`SearchField`: the lens at 8, `start-2`; the words at 28, `ps-7`).
+pub(crate) const SEARCH_INSET: f64 = 28.0;
 /// The edge of a field at rest: this ink at this share over the surface (20 %).
 pub(crate) const FIELD_EDGE: (Pixel, u8) = (rgb(0xe1, 0xe1, 0xe6), 51);
 /// A column of folders (`--sc-folder-column`), and the least height of their frame.

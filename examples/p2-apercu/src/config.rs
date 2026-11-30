@@ -491,7 +491,7 @@ impl Config {
         let mut config = Self {
             room: bounds,
             language,
-            search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
+            search: TextField::new(FieldKind::WindowSearch, "", SEARCH_BYTES),
             nav: NavList::default(),
             page: page
                 .and_then(|id| pages.iter().position(|known| known.id == id))

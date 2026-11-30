@@ -17,6 +17,9 @@ pub(crate) enum FieldKind {
     Text,
     /// A search: a lens before, a button that clears after.
     Search,
+    /// The search of the column of a window that is not a panel (the settings): no lens, its
+    /// words where those of a field start; it clears as a search does.
+    WindowSearch,
     /// A line of text without a frame nor a margin, inside another control (the value of a
     /// color, the name of a row being renamed).
     Bare,
@@ -83,6 +86,11 @@ impl TextField {
     /// Its text.
     pub(crate) fn text(&self) -> &str {
         self.edit.text()
+    }
+
+    /// Whether it is a search: Escape and its button clear it, Enter keeps it edited.
+    fn searches(&self) -> bool {
+        matches!(self.kind, FieldKind::Search | FieldKind::WindowSearch)
     }
 
     /// Replaces its text, unless it is being edited.
@@ -191,7 +199,7 @@ impl TextField {
             }
             Event::Key(key, mods) if self.editing => match key {
                 Key::Enter | Key::Tab => {
-                    self.editing = key == Key::Enter && self.kind == FieldKind::Search;
+                    self.editing = key == Key::Enter && self.searches();
                     if self.editing {
                         // A search validated stays edited: what Escape puts back is what it holds
                         // now.
@@ -201,7 +209,7 @@ impl TextField {
                 }
                 Key::Escape => {
                     self.editing = false;
-                    if self.kind == FieldKind::Search {
+                    if self.searches() {
                         // Escape empties a search, then leaves it empty: an old search never
                         // comes back.
                         if self.edit.text().is_empty() {
@@ -270,11 +278,13 @@ impl TextField {
     fn inner(&self, rect: Rect, look: &Look) -> Rect {
         let (lens, clear, padding) = match self.kind {
             FieldKind::Text => (0, 0, look.input_padding),
+            // The lens lies at the padding: the words start at the inset.
             FieldKind::Search => (
-                look.glyph_row + look.gap / 2,
+                look.search_inset - look.field_padding,
                 look.glyph_small + look.gap / 2,
                 look.field_padding,
             ),
+            FieldKind::WindowSearch => (0, look.glyph_small + look.gap / 2, look.input_padding),
             FieldKind::Bare => (0, 0, 0),
         };
         Rect::new(
@@ -287,7 +297,7 @@ impl TextField {
 
     /// The button that clears a search holding text.
     fn clear_button(&self, rect: Rect, look: &Look) -> Option<Rect> {
-        (self.kind == FieldKind::Search && !self.edit.text().is_empty()).then(|| {
+        (self.searches() && !self.edit.text().is_empty()).then(|| {
             let side = look.glyph_row;
             Rect::new(
                 rect.right() - look.field_padding / 2 - side,

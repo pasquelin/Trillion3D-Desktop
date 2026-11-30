@@ -377,7 +377,7 @@ fn the_name_of_a_new_document_has_its_name_above_and_its_extension_after_the_fie
     let height = FileNameField::height(&text, &look);
     assert_eq!(
         height,
-        text.line_height(look.field_style) + look.field_label_gap + look.control
+        text.line_height(look.form_style) + look.field_label_gap + look.control
     );
     let rect = Rect::new(0, 0, 400, height);
     let parts = FileNameField::parts(&text, &look, rect, ".mtlx");
@@ -449,7 +449,7 @@ fn the_folders_stand_in_columns_each_the_content_of_the_one_chosen_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(0, 0, 586, 288);
     let mut folders = FolderColumns::default();
-    let top = text.line_height(look.field_style) + look.gap + look.edge;
+    let top = text.line_height(look.form_style) + look.gap + look.edge;
     let (width, pitch) = (look.folder_columns.0, look.control + 2 * look.row_clear);
     let row = |column: i64, index: i64| {
         (
@@ -678,6 +678,36 @@ fn a_field_of_text_or_of_a_number_starts_its_words_12_in_and_a_number_reads_in_1
     }
     field.draw(&mut sheet, &text, &look, rect, "");
     assert_eq!(sheet.pixel(100, 0), Some(look.text));
+}
+
+#[test]
+fn a_search_writes_from_28_after_its_lens_and_the_search_of_a_window_from_12_without_one() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 200, look.control);
+    let inside = |from: i64, to: i64| Rect::new(from, 4, to - from, look.control - 8);
+    let sheet_of = |kind: FieldKind| {
+        let mut field = TextField::new(kind, "MMMM", 16);
+        let mut sheet = canvas(200, look.control as u32);
+        sheet.fill(0, 0, 200, look.control, look.panel);
+        field.draw(&mut sheet, &text, &look, rect, "");
+        sheet
+    };
+    // A search of a panel: its lens from 8 (14 wide), nothing after it before 28, the words from
+    // there.
+    let search = sheet_of(FieldKind::Search);
+    assert!(drawn(&search, inside(8, 22), look.surface), "the lens");
+    assert!(
+        !drawn(&search, inside(23, 28), look.surface),
+        "nothing between the lens and 28"
+    );
+    assert!(drawn(&search, inside(28, 50), look.surface), "the words");
+    // The search of the settings: no lens, the words from 12 as a field's.
+    let window = sheet_of(FieldKind::WindowSearch);
+    assert!(!drawn(&window, inside(2, 12), look.surface), "no lens");
+    assert!(drawn(&window, inside(12, 40), look.surface), "the words");
+    // Every field writes in 11 points, the form of a new document in 12.
+    assert_eq!(look.field_style, crate::text::Style::Label);
+    assert_eq!(look.form_style, crate::text::Style::Row);
 }
 
 #[test]
