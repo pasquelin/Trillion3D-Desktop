@@ -25,7 +25,8 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, ParkWaiter,
+    ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
+    MAIN_OUTPUT, OutputId, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
 
@@ -42,6 +43,51 @@ const WAKES_MEASURED: u32 = 20;
 
 /// How far its deadlines are, in nanoseconds: what it sleeps to, whatever it is late by.
 const WAKE_IN_NS: u64 = 50_000;
+
+/// The lateness of each wake the waiter written outside the crate measures, in nanoseconds: a
+/// power of two, the first value of its class.
+const OUTSIDE_LATE_NS: u64 = 4_096;
+
+/// A waiter written outside the crate, which keeps its own window of lateness: it parks the
+/// thread until the deadline, and says through its window how late it woke.
+struct OutsideWaiter {
+    clock: t3dd_base::MonotonicClock,
+    handle: WakeHandle,
+    window: LatenessWindow,
+}
+
+impl ConductorWaiter for OutsideWaiter {
+    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
+        let Some(deadline) = deadline else {
+            std::thread::park();
+            return WakeCause::Woken;
+        };
+        let now = self.clock.now();
+        if now < deadline {
+            std::thread::park_timeout(core::time::Duration::from_nanos(deadline.0 - now.0));
+        }
+        self.window.outcome(self.clock.now(), Some(deadline))
+    }
+
+    fn wake_handle(&self) -> WakeHandle {
+        self.handle.clone()
+    }
+
+    fn precision(&self) -> WaitPrecision {
+        // The window computes no centile outside the crate: the board computes them, through
+        // the reader this waiter gives; the precision this says is not what the test reads.
+        WaitPrecision {
+            p99_ns: 0,
+            p999_ns: 0,
+            method: WaitMethod::Park,
+            samples: 0,
+        }
+    }
+
+    fn lateness(&self) -> LatenessReader {
+        self.window.reader(WaitMethod::Park)
+    }
+}
 
 /// The facts of the host of the tests.
 fn host() -> HostFacts {
@@ -321,6 +367,54 @@ fn wait_centiles_read_by_the_command() {
         assert_eq!(said.wait_p99_ns, window.p99_ns);
         assert_eq!(said.wait_p999_ns, window.p999_ns);
         assert_eq!(said.wait_method, "park");
+    });
+}
+
+/// A waiter written outside the crate feeds the board through its own window: the wakes it
+/// measured, and only those at their deadline, are what `frame.status` says.
+#[test]
+fn an_outside_waiter_feeds_the_board() {
+    within(|| {
+        let settings = FrameSettings::default();
+        let mut rig = Rig::with_waiter(
+            &config(2, None),
+            &settings,
+            ConductorDrive::Owned,
+            |scheduler| {
+                let mut window = LatenessWindow::new(wakes(settings.wait_precision_window));
+                for wake in 0..u64::from(WAKES_MEASURED) {
+                    let deadline = Nanos((wake + 1) * WAKE_IN_NS);
+                    let late = Nanos(deadline.0 + OUTSIDE_LATE_NS);
+                    assert_eq!(window.outcome(late, Some(deadline)), WakeCause::Deadline);
+                    // Woken before its deadline: nothing measured.
+                    assert_eq!(
+                        window.outcome(Nanos(deadline.0 - 1), Some(deadline)),
+                        WakeCause::Woken
+                    );
+                }
+                Box::new(OutsideWaiter {
+                    clock: scheduler.clock(),
+                    handle: WakeHandle::of_current_thread(),
+                    window,
+                })
+            },
+        );
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = registry(Some(reader));
+        let now = rig.conductor.time();
+        rig.settle(now);
+        let status: FrameStatus = result(&registry, "frame.status", "{}");
+        let said = &status.conductor;
+        assert_eq!(said.wait_samples, WAKES_MEASURED);
+        assert_eq!(said.wait_method, "park");
+        // Rounded up to the top of the class of the lateness, less than a quarter above it.
+        for centile in [said.wait_p99_ns, said.wait_p999_ns] {
+            assert!(
+                (OUTSIDE_LATE_NS..OUTSIDE_LATE_NS * 5 / 4).contains(&centile),
+                "{centile}"
+            );
+        }
     });
 }
 

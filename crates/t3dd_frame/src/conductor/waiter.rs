@@ -283,8 +283,12 @@ fn centile(classes: &[u32; CLASSES], permille: u64) -> u64 {
 /// The lateness of the last wakes at a deadline: a ring of `window` values reserved once,
 /// and a histogram of fixed classes over them, so that a centile is read in a constant time
 /// and nothing is allocated per wake. Its fill and its histogram are shared with a reader.
+///
+/// A waiter written outside this crate keeps one: it makes it when it is made, calls
+/// `outcome` when each of its waits returns, and gives `reader` from
+/// `ConductorWaiter::lateness`, so that the state of the loop says the precision of its wakes.
 #[derive(Debug)]
-pub(crate) struct LatenessWindow {
+pub struct LatenessWindow {
     values: Vec<u64>,
     next: usize,
     counts: Arc<LatenessCounts>,
@@ -292,7 +296,8 @@ pub(crate) struct LatenessWindow {
 
 impl LatenessWindow {
     /// A window of `window` wakes, never none, by its type: `frame.wait.precision_window`.
-    pub(crate) fn new(window: NonZeroUsize) -> Self {
+    #[inline]
+    pub fn new(window: NonZeroUsize) -> Self {
         Self {
             values: vec![0; window.get()],
             next: 0,
@@ -303,7 +308,7 @@ impl LatenessWindow {
     /// Says why a wait returned at `after`: at its `deadline`, whose lateness it records, or
     /// woken before.
     #[inline]
-    pub(crate) fn outcome(&mut self, after: Nanos, deadline: Option<Nanos>) -> WakeCause {
+    pub fn outcome(&mut self, after: Nanos, deadline: Option<Nanos>) -> WakeCause {
         match deadline {
             Some(deadline) if after >= deadline => {
                 self.record(after.0 - deadline.0);
@@ -316,7 +321,7 @@ impl LatenessWindow {
     /// Records a wake `late_ns` past its deadline; the oldest leaves the window. One or two
     /// relaxed stores of a class, one of the fill until the window is full.
     #[inline]
-    pub(crate) fn record(&mut self, late_ns: u64) {
+    pub fn record(&mut self, late_ns: u64) {
         let window = self.values.len();
         let filled = self.counts.filled.load(Ordering::Relaxed);
         if filled == window {
@@ -339,7 +344,8 @@ impl LatenessWindow {
     }
 
     /// The reading end of the window, for a waiter that waits by `method`.
-    pub(crate) fn reader(&self, method: WaitMethod) -> LatenessReader {
+    #[inline]
+    pub fn reader(&self, method: WaitMethod) -> LatenessReader {
         LatenessReader {
             counts: Arc::clone(&self.counts),
             method,
