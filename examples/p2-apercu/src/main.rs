@@ -59,6 +59,9 @@ mod shell;
 mod snapshot;
 #[cfg(target_os = "macos")]
 mod space;
+// What a control opens over the content, in a window of its own.
+#[cfg(target_os = "macos")]
+mod surfaces;
 #[cfg(target_os = "macos")]
 mod swarm;
 #[cfg(target_os = "macos")]

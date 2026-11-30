@@ -1088,25 +1088,24 @@ impl Config {
         self.sync(session);
     }
 
-    /// Takes `event` within the editor's `bounds`; what the editor is to do.
+    /// Takes `event` of its window; what the editor is to do. An open list or picker is in a
+    /// surface of its own: this window gives it its keys, and a press here closes it.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        bounds: Rect,
         session: &Session,
     ) -> ConfigIntent {
         // While the question before closing is asked, its window alone takes the input.
         if self.asking {
             return ConfigIntent::None;
         }
-        // An open list or picker takes everything next.
+        // An open list, picker or capture takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
-        if let Some(index) = self.open_popup()
-            && let Some(rect) = self.control_of(index, text, look)
-        {
-            self.row_event(index, event, rect, (text, look), bounds);
+        if let Some(index) = self.open_popup() {
+            let rect = self.control_of(index, text, look).unwrap_or_default();
+            self.row_event(index, event, rect, (text, look));
             return ConfigIntent::None;
         }
         let keys = !event.is_pointer() && !matches!(event, Event::Tick(_));
@@ -1114,7 +1113,7 @@ impl Config {
             return self.close();
         }
         if keys {
-            return self.key_event(event, text, look, bounds);
+            return self.key_event(event, text, look);
         }
         if let Event::Move(point, _) = event {
             self.follow_tip(point, &layout, text, look);
@@ -1151,7 +1150,7 @@ impl Config {
                 })
             };
             if focus != self.focus {
-                self.lose_focus(text, look, bounds);
+                self.lose_focus(text, look);
                 self.focus = focus;
             }
         }
@@ -1216,7 +1215,7 @@ impl Config {
                     if let Some(call) = self.reset_event(index, event, line.reset) {
                         return ConfigIntent::Calls(vec![call], false);
                     }
-                    self.row_event(index, event, line.control, (text, look), bounds);
+                    self.row_event(index, event, line.control, (text, look));
                 }
                 Item::Empty => {}
             }
@@ -1272,13 +1271,7 @@ impl Config {
     }
 
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
-    fn key_event(
-        &mut self,
-        event: Event<'_>,
-        text: &Text,
-        look: &Look,
-        bounds: Rect,
-    ) -> ConfigIntent {
+    fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
         let layout = self.layout(text, look);
         match self.focus {
             Some(Focus::Search) => {
@@ -1294,7 +1287,7 @@ impl Config {
             Some(Focus::Row(index)) => {
                 self.place(&layout, text, look);
                 match self.control_of(index, text, look) {
-                    Some(rect) => self.row_event(index, event, rect, (text, look), bounds),
+                    Some(rect) => self.row_event(index, event, rect, (text, look)),
                     None => self.focus = None,
                 }
                 if matches!(event, Event::Key(Key::Escape | Key::Tab | Key::Enter, _)) {
@@ -1313,7 +1306,7 @@ impl Config {
     }
 
     /// The control that had the focus loses it (what was typed stays, waiting).
-    fn lose_focus(&mut self, text: &Text, look: &Look, bounds: Rect) {
+    fn lose_focus(&mut self, text: &Text, look: &Look) {
         match self.focus.take() {
             Some(Focus::Search) => {
                 let layout = self.layout(text, look);
@@ -1322,7 +1315,7 @@ impl Config {
             }
             Some(Focus::Row(index)) => {
                 let rect = self.control_of(index, text, look).unwrap_or_default();
-                self.row_event(index, Event::FocusLost, rect, (text, look), bounds);
+                self.row_event(index, Event::FocusLost, rect, (text, look));
             }
             None => {}
         }
@@ -1379,7 +1372,6 @@ impl Config {
         event: Event<'_>,
         rect: Rect,
         (text, look): (&Text, &Look),
-        bounds: Rect,
     ) {
         let language = self.language;
         let Some(row) = self.rows.get_mut(index) else {
@@ -1397,7 +1389,7 @@ impl Config {
                 }
             }
             Control::Choice(select, options, chosen) => {
-                match select.event(event, rect, (text, look), (options, *chosen), bounds) {
+                match select.event_field(event, rect, (options, *chosen)) {
                     Intent::Chosen(now) => {
                         *chosen = now;
                         u16::try_from(now).ok().map(Value::Choice)
@@ -1429,7 +1421,7 @@ impl Config {
                 Intent::Edited | Intent::Submitted => Some(Value::Text(field.text().to_owned())),
                 _ => None,
             },
-            Control::Color(field) => match field.event(event, rect, look, text, bounds) {
+            Control::Color(field) => match field.event_field(event, rect, look, text) {
                 ColorIntent::Committed(color) => Some(Value::Color(color)),
                 _ => None,
             },
@@ -1450,8 +1442,8 @@ impl Config {
         }
     }
 
-    /// Draws the window over the editor of `bounds`.
-    pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look), bounds: Rect) {
+    /// Draws the window, its open list or picker left to its surface.
+    pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
         // The ground of the window (§4.12) and its head, the editor's: the system draws its frame
@@ -1570,18 +1562,143 @@ impl Config {
                 &self.footer[index],
             );
         }
-        // What floats, last.
-        if let Some(index) = self.open_popup()
-            && let Some(control) = self.control_of(index, text, look)
-        {
-            match &mut self.rows[index].control {
-                Control::Choice(select, options, chosen) => {
-                    select.draw_menu(canvas, text, look, (options, *chosen), bounds);
-                }
-                Control::Color(field) => field.draw_picker(canvas, text, look, control, bounds),
-                _ => {}
+    }
+
+    /// The line whose list or picker is open over the content, if one is.
+    fn open_surface(&self) -> Option<usize> {
+        self.rows.iter().position(|row| match &row.control {
+            Control::Choice(select, ..) => select.is_open(),
+            Control::Color(field) => field.is_open(),
+            _ => false,
+        })
+    }
+
+    /// What the open list or picker of a line opens over the content, in the pixels of the
+    /// window, if one is open: the host opens it in a surface of its own.
+    pub(crate) fn surface(&self, (text, look): (&Text, &Look)) -> Option<widgets::Surface> {
+        let index = self.open_surface()?;
+        match &self.rows.get(index)?.control {
+            Control::Choice(select, options, chosen) => {
+                select.surface((text, look), (options, *chosen))
             }
+            Control::Color(field) => field.surface(look, self.control_of(index, text, look)?),
+            _ => None,
         }
+    }
+
+    /// Takes `event` in the pixels of the surface of the open list or picker (`size` large): a
+    /// value chosen waits for Apply.
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+    ) {
+        let Some(index) = self.open_surface() else {
+            return;
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        let staged = match &mut row.control {
+            Control::Choice(select, options, chosen) => {
+                match select.event_surface(event, look, (options, *chosen), size) {
+                    Intent::Chosen(now) => {
+                        *chosen = now;
+                        u16::try_from(now).ok().map(Value::Choice)
+                    }
+                    _ => None,
+                }
+            }
+            Control::Color(field) => match field.event_surface(event, (text, look), size) {
+                ColorIntent::Committed(color) => Some(Value::Color(color)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if staged.is_some() {
+            row.staged = staged;
+        }
+    }
+
+    /// Draws the open list or picker at (0, 0) of the canvas of its surface, `size` large.
+    pub(crate) fn draw_surface(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+    ) {
+        let Some(index) = self.open_surface() else {
+            return;
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        match &mut row.control {
+            Control::Choice(select, options, chosen) => {
+                select.draw_surface(canvas, (text, look), (options, *chosen), size);
+            }
+            Control::Color(field) => field.draw_surface(canvas, (text, look), size),
+            _ => {}
+        }
+    }
+
+    /// Presses the control of the line named `name` as the mouse would (its list or its picker
+    /// opens); whether the line is shown whole.
+    pub(crate) fn press(
+        &mut self,
+        name: &str,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
+        let layout = self.layout(text, look);
+        self.place(&layout, text, look);
+        let Some(index) = self.rows.iter().position(|row| row.name == name) else {
+            return false;
+        };
+        // On another page: its page is opened first.
+        if self.control_of(index, text, look).is_none()
+            && let Some(line) = self
+                .pages
+                .iter()
+                .position(|page| page.id == self.rows[index].page)
+        {
+            self.choose(line, text, look);
+            let layout = self.layout(text, look);
+            self.place(&layout, text, look);
+        }
+        // Under the end of the view: the page is scrolled down to it, as the wheel would.
+        let middle = self.layout(text, look).view;
+        let middle = (
+            (middle.x + middle.w / 2) as f32,
+            (middle.y + middle.h / 2) as f32,
+        );
+        for _ in 0..self.rows.len() {
+            if self.control_of(index, text, look).is_some() {
+                break;
+            }
+            let _ = self.event(
+                Event::Wheel(middle, look.control as f32),
+                (text, look),
+                session,
+            );
+            let layout = self.layout(text, look);
+            self.place(&layout, text, look);
+        }
+        let Some(rect) = self.control_of(index, text, look) else {
+            return false;
+        };
+        // At its start: the swatch of a colour, the field of a list.
+        let point = ((rect.x + rect.h / 2) as f32, (rect.y + rect.h / 2) as f32);
+        let mods = widgets::Mods::default();
+        for event in [
+            Event::Move(point, mods),
+            Event::Down(point, mods),
+            Event::Up(point, mods),
+        ] {
+            let _ = self.event(event, (text, look), session);
+        }
+        true
     }
 
     /// Draws the line `index` at `rect`.
@@ -1776,11 +1893,10 @@ mod tests {
         setup: (&Text, &Look),
         session: &Session,
     ) -> ConfigIntent {
-        let bounds = Rect::new(0, 0, 3000, 2000);
         let mods = Mods::default();
-        let _ = config.event(Event::Move(point, mods), setup, bounds, session);
-        let _ = config.event(Event::Down(point, mods), setup, bounds, session);
-        config.event(Event::Up(point, mods), setup, bounds, session)
+        let _ = config.event(Event::Move(point, mods), setup, session);
+        let _ = config.event(Event::Down(point, mods), setup, session);
+        config.event(Event::Up(point, mods), setup, session)
     }
 
     /// Plays `calls` through the registry of commands, then the boundary.
@@ -1878,7 +1994,7 @@ mod tests {
                 break;
             }
             let wheel = Event::Wheel(middle(layout.view), look.control as f32);
-            let _ = config.event(wheel, setup, bounds, &session);
+            let _ = config.event(wheel, setup, &session);
         }
         config.place(&layout, &text, &look);
         let Some(control) = config.control_of(rank, &text, &look) else {
@@ -1930,7 +2046,7 @@ mod tests {
         assert!(!config.rows[rank].differs);
         // A line of example, changed then forgotten by Cancel (the page scrolled back up).
         let up = Event::Wheel(middle(layout.view), -1.0e6);
-        let _ = config.event(up, setup, bounds, &session);
+        let _ = config.event(up, setup, &session);
         let sample = row_named(&config, "debug.stats");
         config.place(&layout, &text, &look);
         let Some(control) = config.control_of(sample, &text, &look) else {
@@ -1956,19 +2072,19 @@ mod tests {
         assert!(config.pending());
         let escape = Event::Key(Key::Escape, mods);
         assert!(matches!(
-            config.event(escape, setup, bounds, &session),
+            config.event(escape, setup, &session),
             ConfigIntent::Ask(_)
         ));
         assert!(config.asking, "the question is asked");
         assert_eq!(
-            config.event(escape, setup, bounds, &session),
+            config.event(escape, setup, &session),
             ConfigIntent::None,
             "the window takes no input while it is asked"
         );
         assert_eq!(config.answer(false, &session), ConfigIntent::None);
         assert!(!config.asking && config.pending(), "kept");
         assert!(matches!(
-            config.event(escape, setup, bounds, &session),
+            config.event(escape, setup, &session),
             ConfigIntent::Ask(_)
         ));
         assert_eq!(config.answer(true, &session), ConfigIntent::Close);
@@ -1976,7 +2092,7 @@ mod tests {
         // The search finds a line of another page.
         let mods = Mods::default();
         let _ = click(&mut config, middle(layout.search), setup, &session);
-        let _ = config.event(Event::Text("max_steps"), setup, bounds, &session);
+        let _ = config.event(Event::Text("max_steps"), setup, &session);
         let found = row_named(&config, "history.max_steps");
         assert!(
             config.items.contains(&Item::Row(found)),
@@ -1984,8 +2100,8 @@ mod tests {
             config.items
         );
         // Escape leaves the search, then closes the window.
-        let _ = config.event(Event::Key(Key::Escape, mods), setup, bounds, &session);
-        let intent = config.event(Event::Key(Key::Escape, mods), setup, bounds, &session);
+        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
+        let intent = config.event(Event::Key(Key::Escape, mods), setup, &session);
         assert_eq!(intent, ConfigIntent::Close);
     }
 
@@ -2036,7 +2152,6 @@ mod tests {
         let _ = world.event(
             Event::Move(middle(rects[0]), mods),
             (&text, &look),
-            bounds,
             &session,
         );
         let Some((_, tip)) = world.tip() else {
@@ -2054,12 +2169,7 @@ mod tests {
         let Some(greyed) = greyed else {
             panic!("the world shows a line it does not set");
         };
-        let _ = world.event(
-            Event::Move(middle(greyed), mods),
-            (&text, &look),
-            bounds,
-            &session,
-        );
+        let _ = world.event(Event::Move(middle(greyed), mods), (&text, &look), &session);
         let Some((_, tip)) = world.tip() else {
             panic!("a greyed line has a tooltip");
         };

@@ -46,6 +46,7 @@ use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
 use crate::shell::{self, FrameState, MENUS};
 use crate::snapshot;
 use crate::space::{self, Shot, Space};
+use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
@@ -310,8 +311,13 @@ struct Running {
     /// The window of the system the settings are drawn in, while they are open (DEC-275).
     settings_pane: Option<Pane>,
     config_page: Option<PageId>,
+    /// The line of the window of settings whose control is pressed at its opening (`--open`).
+    config_press: Option<String>,
     origin: Instant,
-    hovered_since: Option<Instant>,
+    /// What a control opens over the content (a list, a picker), and the tooltip: each in a
+    /// window of the system of its own (DEC-275).
+    surface: SurfaceHost,
+    tip_surface: SurfaceHost,
     folds: Folds,
     tree_rows: TreeRows,
     details: DetailTexts,
@@ -455,7 +461,6 @@ impl Running {
             // The tooltip of what was under the mouse does not outlive the window opening or
             // closing over it.
             self.tooltip_target = None;
-            self.hovered_since = None;
             let now = self.millis(Instant::now());
             self.tooltip.hover(None, now);
         }
@@ -466,12 +471,18 @@ impl Running {
                     self.settings_pane = Some(pane);
                     self.inputs.look = widgets::Look::chart(self.scale());
                     let page = self.config_page.take();
-                    self.config = Some(Config::open(
+                    let mut config = Config::open(
                         &self.session,
                         (self.language, &self.inputs.look, &self.text),
                         bounds,
                         page,
-                    ));
+                    );
+                    if let Some(name) = self.config_press.take()
+                        && !config.press(&name, (&self.text, &self.inputs.look), &self.session)
+                    {
+                        eprintln!("p2-apercu: --open: no line {name} shown whole on the page");
+                    }
+                    self.config = Some(config);
                 }
                 Err(message) => {
                     eprintln!("p2-apercu: {message}");
@@ -555,18 +566,160 @@ impl Running {
         pane.begin(&mut self.gpu, main_marker()?)?;
         let bounds = pane.bounds();
         config.resize(bounds, &self.text, &self.inputs.look);
-        config.draw(&mut pane.canvas, (&self.text, &self.inputs.look), bounds);
-        if let Some((anchor, tip)) = config.tip() {
-            self.tooltip.draw(
-                &mut pane.canvas,
-                &self.text,
-                &self.inputs.look,
-                (anchor, widgets::Placement::Bottom),
-                &tip,
-                bounds,
-            );
-        }
+        config.draw(&mut pane.canvas, (&self.text, &self.inputs.look));
         pane.present(&mut self.gpu)
+    }
+
+    /// What a control of a window opens over the content now, if anything: whose it is, the
+    /// surface it gives, and whether it opens from the window of settings (else the main
+    /// window).
+    fn surface_asked(&self) -> Option<(Owner, widgets::Surface, bool)> {
+        if let Some(surface) = self
+            .config
+            .as_ref()
+            .and_then(|config| config.surface((&self.text, &self.inputs.look)))
+        {
+            return Some((Owner::Settings, surface, true));
+        }
+        (0..)
+            .zip(self.inputs.colours.iter())
+            .find_map(|(place, field)| {
+                let rect = self.ui.rect_of(Hit::Colour(place))?;
+                let surface = field.surface(&self.inputs.look, rect.control())?;
+                Some((Owner::Colour(place), surface, false))
+            })
+    }
+
+    /// Opens, moves or hides the surfaces as the controls ask now: the tooltip counts its time
+    /// first. Each turn of the loop, so that a change of a control is followed at once.
+    fn follow_surfaces(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let now = self.millis(Instant::now());
+        self.tooltip
+            .event(widgets::Event::Tick(now), &self.inputs.look);
+        let main = main_marker()?;
+        let asked = self.surface_asked();
+        let tip = tip_asked(self.tip_sources()).and_then(|(anchor, placement, tip, settings)| {
+            let surface =
+                self.tooltip
+                    .surface((&self.text, &self.inputs.look), (anchor, placement), &tip)?;
+            Some((surface, settings))
+        });
+        let settings_window = self.settings_pane.as_ref().map(|pane| &pane.window);
+        let opener = |settings: bool| settings_window.filter(|_| settings).unwrap_or(&self.window);
+        let (surface_opener, asked) = match asked {
+            Some((owner, surface, settings)) => (opener(settings), Some((owner, surface))),
+            None => (&self.window, None),
+        };
+        self.surface
+            .follow((event_loop, &mut self.gpu, main), surface_opener, asked)?;
+        let (tip_opener, tip) = match tip {
+            Some((surface, settings)) => (opener(settings), Some((Owner::Tip, surface))),
+            None => (&self.window, None),
+        };
+        self.tip_surface
+            .follow((event_loop, &mut self.gpu, main), tip_opener, tip)?;
+        self.surface.request();
+        self.tip_surface.request();
+        Ok(())
+    }
+
+    /// Gives `event`, in the pixels of the surface open, to the control that opened it, and plays
+    /// what it asks.
+    fn give_surface(&mut self, event: widgets::Event<'_>) {
+        let size = self.surface.size();
+        let setup = (&self.text, &self.inputs.look);
+        match self.surface.owner() {
+            Some(Owner::Settings) => {
+                if let Some(config) = self.config.as_mut() {
+                    config.event_surface(event, setup, size);
+                }
+                if let Some(pane) = self.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+            }
+            Some(Owner::Colour(place)) => {
+                let intent = match self.inputs.colours.get_mut(usize::from(place)) {
+                    Some(field) => field.event_surface(event, setup, size),
+                    None => widgets::ColorIntent::None,
+                };
+                match intent {
+                    // The colour is final: one command, one step of undo.
+                    widgets::ColorIntent::Committed(colour) => {
+                        let [blue, green, red, _] = colour;
+                        self.call(Action::Colour([red, green, blue]), Source::Mouse);
+                    }
+                    widgets::ColorIntent::Closed => self.focus = None,
+                    _ => {}
+                }
+                self.layer_stale = true;
+            }
+            Some(Owner::Tip) | None => {}
+        }
+        self.surface.touch();
+        self.woken = true;
+    }
+
+    /// Draws the surface open, if one is, by the control that opened it; then presents it.
+    fn draw_surface(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        let setup = (&self.text, &self.inputs.look);
+        match self.surface.owner() {
+            Some(Owner::Settings) => {
+                let Some(config) = self.config.as_mut() else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    config.draw_surface(canvas, setup, size);
+                })
+            }
+            Some(Owner::Colour(place)) => {
+                let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    field.draw_surface(canvas, setup, size);
+                })
+            }
+            Some(Owner::Tip) | None => Ok(()),
+        }
+    }
+
+    /// What the tooltip of the pointer is read from.
+    fn tip_sources(&self) -> TipSources<'_> {
+        TipSources {
+            config: self.config.as_ref(),
+            over_settings: self
+                .settings_pane
+                .as_ref()
+                .is_some_and(|pane| pane.cursor.is_some()),
+            ui: &self.ui,
+            zones: &self.zones,
+            language: self.language,
+        }
+    }
+
+    /// Draws the tooltip shown, if one is, into its surface; then presents it.
+    fn draw_tip(&mut self) -> Result<(), String> {
+        let main = main_marker()?;
+        let sources = TipSources {
+            config: self.config.as_ref(),
+            over_settings: self
+                .settings_pane
+                .as_ref()
+                .is_some_and(|pane| pane.cursor.is_some()),
+            ui: &self.ui,
+            zones: &self.zones,
+            language: self.language,
+        };
+        let Some((_, _, tip, _)) = tip_asked(sources) else {
+            return Ok(());
+        };
+        let setup = (&self.text, &self.inputs.look);
+        let tooltip = &self.tooltip;
+        self.tip_surface
+            .draw((&mut self.gpu, main), |canvas, size| {
+                tooltip.draw_surface(canvas, setup, &tip, size);
+            })
     }
 
     /// Opens the windows of the editor the commands asked, closes those they closed, brings to
@@ -696,27 +849,22 @@ impl Running {
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
     /// took it (an open window takes every event: it is modal).
     fn give_settings(&mut self, event: widgets::Event<'_>) -> bool {
-        let bounds = self.settings_bounds();
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
         }
         let Some(config) = self.config.as_mut() else {
             return false;
         };
-        let intent = config.event(
-            event,
-            (&self.text, &self.inputs.look),
-            bounds,
-            &self.session,
-        );
+        let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
         let target = config.tip_target();
         self.woken = true;
+        self.surface.touch();
         if matches!(event, widgets::Event::Move(..)) && self.tooltip_target != target {
             self.tooltip_target = target;
-            let now = Instant::now();
-            self.hovered_since = target.map(|_| now);
-            self.tooltip.hover(target, self.millis(now));
+            let now = self.millis(Instant::now());
+            self.tooltip.hover(target, now);
         }
+        self.tooltip.event(event, &self.inputs.look);
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -1022,27 +1170,8 @@ impl Running {
 
     /// When the tooltip of the piece under the mouse opens, if it is not open yet.
     fn tooltip_due(&self) -> Option<Instant> {
-        let since = self.hovered_since?;
-        let due = since + Duration::from_millis(self.inputs.look.tooltip_delay);
-        (self.tooltip.shown().is_none()).then_some(due)
-    }
-
-    /// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or
-    /// why it cannot.
-    fn tip_of(&self, hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
-        Some(match hit {
-            Hit::Act(action @ Action::Settings(true)) => (
-                action.label(),
-                command::shortcut(action),
-                Some(Label::SetHelp),
-            ),
-            Hit::Act(action) => (action.label(), command::shortcut(action), None),
-            Hit::Inert(_) => (Label::NotYet, None, None),
-            Hit::Search(_) => (Label::Search, None, None),
-            Hit::Field(_) => (Label::FieldPosition, None, None),
-            Hit::Colour(_) => (Label::FieldColour, None, None),
-            _ => return None,
-        })
+        let due = self.tooltip.due(&self.inputs.look)?;
+        Some(self.origin + Duration::from_millis(due))
     }
 
     /// Gives `event` to the panel of things to place; a thing taken is placed, if the engine
@@ -1096,11 +1225,11 @@ impl Running {
                 field.event(event, rect, &self.inputs.look, &self.text)
             }
             Hit::Colour(place) => {
-                let bounds = self.bounds();
+                // Its picker opens in a surface of its own: here, a press closes it.
                 let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
                     return false;
                 };
-                let intent = field.event(event, rect, &self.inputs.look, &self.text, bounds);
+                let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
                 self.layer_stale = true;
                 self.woken = true;
                 match intent {
@@ -1260,7 +1389,6 @@ impl Running {
             self.layer_stale = true;
             self.woken = true;
             let now = Instant::now();
-            self.hovered_since = under.map(|_| now);
             let target = under.and_then(|hit| self.ui.rect_of(hit)).map(|rect| {
                 u64::try_from(rect.x).unwrap_or_default() << 32
                     | u64::try_from(rect.y).unwrap_or_default()
@@ -1649,7 +1777,8 @@ impl App {
             readout_changed: true,
             tooltip: widgets::Tooltip::default(),
             origin: Instant::now(),
-            hovered_since: None,
+            surface: SurfaceHost::default(),
+            tip_surface: SurfaceHost::default(),
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
@@ -1684,6 +1813,7 @@ impl App {
             config: None,
             settings_pane: None,
             config_page: self.options.settings,
+            config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
             asked: None,
             asker: Asker::Settings,
@@ -1774,52 +1904,6 @@ impl App {
                 values: [speed, field, grid, angle, size],
             },
         );
-        for (place, field) in (0..).zip(running.inputs.colours.iter_mut()) {
-            if let Some(rect) = running.ui.rect_of(Hit::Colour(place)) {
-                let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
-                field.draw_picker(
-                    &mut running.frame,
-                    &running.text,
-                    &running.inputs.look,
-                    rect.control(),
-                    bounds.control(),
-                );
-            }
-        }
-        let now_ms = running.millis(Instant::now());
-        running
-            .tooltip
-            .event(widgets::Event::Tick(now_ms), &running.inputs.look);
-        if running
-            .settings_pane
-            .as_ref()
-            .is_none_or(|pane| pane.cursor.is_none())
-            && let Some(hit) = running.ui.hovered
-            && let (Some(anchor), Some((name, shortcut, explains))) =
-                (running.ui.rect_of(hit), running.tip_of(hit))
-        {
-            let tip = widgets::Tip {
-                name: name.text(running.language),
-                shortcut: shortcut.unwrap_or_default(),
-                explains: explains.map_or("", |label| label.text(running.language)),
-            };
-            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
-            let placement = if anchor.x < running.zones.left_rail.right()
-                || anchor.x >= running.zones.right_rail.x
-            {
-                widgets::Placement::Right
-            } else {
-                widgets::Placement::Bottom
-            };
-            running.tooltip.draw(
-                &mut running.frame,
-                &running.text,
-                &running.inputs.look,
-                (anchor.control(), placement),
-                &tip,
-                bounds.control(),
-            );
-        }
         running.composed += 1;
         let fingerprint = self
             .self_test
@@ -1909,6 +1993,9 @@ impl App {
                             running.inputs.library_kind,
                             running.inputs.library_tiles.chosen,
                         ),
+                        opened: running.surface.owner(),
+                        opened_passes: running.surface.passes(),
+                        tip: running.tip_surface.owner().is_some(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2110,6 +2197,12 @@ impl App {
             return;
         };
         running.woken = true;
+        // A press closes the tooltip.
+        if state == ElementState::Pressed {
+            running
+                .tooltip
+                .event(widgets::Event::FocusLost, &running.inputs.look);
+        }
         if running.picker_open() {
             if let Some(at) = running.cursor {
                 let point = (at.0 as f32, at.1 as f32);
@@ -2305,6 +2398,108 @@ impl App {
                 self.draw_settings_or_fail(event_loop);
             }
             WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
+            _ => {}
+        }
+    }
+
+    /// An event of the window of a surface (`tip`: of the tooltip, which only draws): the
+    /// pointer, the wheel and the keys go to the control that opened it, in its pixels.
+    fn surface_event(&mut self, event_loop: &ActiveEventLoop, tip: bool, event: WindowEvent) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let drawn = match (tip, &event) {
+            (true, WindowEvent::RedrawRequested) => running.draw_tip(),
+            (false, WindowEvent::RedrawRequested) => running.draw_surface(),
+            _ => Ok(()),
+        };
+        if let Err(message) = drawn {
+            self.fail(event_loop, message);
+            return;
+        }
+        if tip {
+            return;
+        }
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .surface
+            .pane_mut()
+            .and_then(|pane| pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(pane) = running.surface.pane_mut() {
+                    pane.cursor = Some(point);
+                }
+                running.give_surface(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pane) = running.surface.pane_mut() {
+                    pane.cursor = None;
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_surface(match state {
+                        ElementState::Pressed => widgets::Event::Down(point, mods),
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    });
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(point) = at {
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            -lines * running.inputs.look.control as f32
+                        }
+                        MouseScrollDelta::PixelDelta(position) => -position.y as f32,
+                    };
+                    running.give_surface(widgets::Event::Wheel(point, down));
+                }
+            }
+            // A surface that takes the keys (a picker whose values are typed) hears them.
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => match control_key(&logical_key, mods) {
+                Some(key) => running.give_surface(widgets::Event::Key(key, mods)),
+                None => {
+                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                        running.give_surface(widgets::Event::Text(text));
+                    }
+                }
+            },
+            // A surface that took the focus (a picker) closes when it loses it: to another
+            // application, or to the window that opened it, where a press closes it anyway. A
+            // list never takes the focus: its window keeps it.
+            WindowEvent::Focused(true) => running.surface.focused = true,
+            WindowEvent::Focused(false) if running.surface.focused => {
+                running.surface.focused = false;
+                running.give_surface(widgets::Event::FocusLost);
+            }
             _ => {}
         }
     }
@@ -2728,6 +2923,64 @@ impl App {
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::Form(place, words) => self.type_into_form(place, words),
             Gesture::LibraryTile(kind) => self.choose_in_library(kind),
+            Gesture::OpenList(name) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press(name, setup, &running.session) {
+                    return Err(format!("no line {name} shown whole"));
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::PressAway => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let bounds = running.settings_bounds();
+                let point = ((bounds.w / 2) as f32, (bounds.h / 2) as f32);
+                let mods = widgets::Mods::default();
+                running.give_settings(widgets::Event::Down(point, mods));
+                running.give_settings(widgets::Event::Up(point, mods));
+                Ok(())
+            }
+            Gesture::ChooseInSurface(rank) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.surface.owner().is_none() {
+                    return Err("no surface open".to_owned());
+                }
+                let look = running.inputs.look;
+                let (width, _) = running.surface.size();
+                let rank = i64::try_from(rank).unwrap_or_default();
+                let point = (
+                    (width / 2) as f32,
+                    (look.menu_padding + rank * look.control + look.control / 2) as f32,
+                );
+                let mods = widgets::Mods::default();
+                for event in [
+                    widgets::Event::Move(point, mods),
+                    widgets::Event::Down(point, mods),
+                    widgets::Event::Up(point, mods),
+                ] {
+                    running.give_surface(event);
+                }
+                Ok(())
+            }
+            Gesture::Swatch => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let rect = running
+                    .ui
+                    .rect_of(Hit::Colour(0))
+                    .ok_or("no field of a colour drawn")?;
+                let point = (
+                    (rect.x + rect.height / 2) as f64,
+                    (rect.y + rect.height / 2) as f64,
+                );
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
                 let (point, entity) = nearest.ok_or("no box in the view")?;
@@ -3043,9 +3296,17 @@ impl App {
                 let name = editor_windows::snapshot_name(window.kind);
                 (&window.pane.canvas, beside(path, name))
             });
+            // What a control opened over the content, in its own window: « -surface », « -tip ».
+            let surfaces = [
+                (running.surface.canvas(), "surface"),
+                (running.tip_surface.canvas(), "tip"),
+            ]
+            .into_iter()
+            .filter_map(|(canvas, what)| canvas.map(|canvas| (canvas, beside(path, what))));
             let shots = std::iter::once((&running.frame, path.clone()))
                 .chain(settings)
-                .chain(windows);
+                .chain(windows)
+                .chain(surfaces);
             for (canvas, path) in shots {
                 match snapshot::write(canvas, &path) {
                     Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
@@ -3085,8 +3346,71 @@ impl App {
             "p2-apercu: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
+        let mut running = running;
+        for host in [&mut running.surface, &mut running.tip_surface] {
+            if let Err(message) = host.close(&mut running.gpu) {
+                eprintln!("p2-apercu: {message}");
+            }
+        }
         drop(running);
     }
+}
+
+/// What the tooltip of the pointer is read from: the window of settings and whether the pointer
+/// is over it, the pieces of the main window, its zones, the language.
+struct TipSources<'a> {
+    config: Option<&'a Config>,
+    over_settings: bool,
+    ui: &'a Ui,
+    zones: &'a Zones,
+    language: Language,
+}
+
+/// The tooltip of what is under the pointer, if it has one: in the window of settings while the
+/// pointer is over it, else in the main window. The control it hangs from, where, what it says,
+/// and whether it is in the window of settings.
+fn tip_asked(
+    sources: TipSources<'_>,
+) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
+    if sources.over_settings {
+        let (anchor, tip) = sources.config?.tip()?;
+        return Some((anchor, widgets::Placement::Bottom, tip, true));
+    }
+    let hit = sources.ui.hovered?;
+    let anchor = sources.ui.rect_of(hit)?;
+    let (name, shortcut, explains) = tip_of(hit)?;
+    let language = sources.language;
+    let tip = widgets::Tip {
+        name: name.text(language),
+        shortcut: shortcut.unwrap_or_default(),
+        explains: explains.map_or("", |label| label.text(language)),
+    };
+    // A button of a rail says it at its side; any other under it.
+    let zones = sources.zones;
+    let placement = if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
+        widgets::Placement::Right
+    } else {
+        widgets::Placement::Bottom
+    };
+    Some((anchor.control(), placement, tip, false))
+}
+
+/// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or why it
+/// cannot.
+fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
+    Some(match hit {
+        Hit::Act(action @ Action::Settings(true)) => (
+            action.label(),
+            command::shortcut(action),
+            Some(Label::SetHelp),
+        ),
+        Hit::Act(action) => (action.label(), command::shortcut(action), None),
+        Hit::Inert(_) => (Label::NotYet, None, None),
+        Hit::Search(_) => (Label::Search, None, None),
+        Hit::Field(_) => (Label::FieldPosition, None, None),
+        Hit::Colour(_) => (Label::FieldColour, None, None),
+        _ => return None,
+    })
 }
 
 /// Plays the piece `hit` the mouse released over.
@@ -3184,6 +3508,17 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let surface = self.running.as_ref().and_then(|running| {
+            if running.surface.id() == Some(id) {
+                Some(false)
+            } else {
+                (running.tip_surface.id() == Some(id)).then_some(true)
+            }
+        });
+        if let Some(tip) = surface {
+            self.surface_event(event_loop, tip, event);
+            return;
+        }
         let settings = self
             .running
             .as_ref()
@@ -3321,6 +3656,12 @@ impl ApplicationHandler<Wake> for App {
         let testing = self.self_test.is_some();
         if let Some(running) = self.running.as_mut()
             && let Err(message) = running.follow_dialog(event_loop)
+        {
+            eprintln!("p2-apercu: {message}");
+        }
+        // What the controls open over the content follows them, in windows of its own.
+        if let Some(running) = self.running.as_mut()
+            && let Err(message) = running.follow_surfaces(event_loop)
         {
             eprintln!("p2-apercu: {message}");
         }

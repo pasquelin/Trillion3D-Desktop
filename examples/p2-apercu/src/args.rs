@@ -56,6 +56,8 @@ Options:
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
+  --open <line>      with --settings, press the control of the line of that name at the opening:
+                     its list or its picker opens in a window of its own (general.theme…)
   --window <name>    open a window of the editor at the opening: modules, new-document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, outliner,
@@ -109,6 +111,8 @@ pub(crate) struct Options {
     pub(crate) spin: Option<f64>,
     /// The page the window of settings opens on at the opening, if it opens.
     pub(crate) settings: Option<crate::sample_data::PageId>,
+    /// The line of the window of settings whose control is pressed at the opening, if one is.
+    pub(crate) open: Option<String>,
     /// The window of the editor open at the opening, if one is.
     pub(crate) window: Option<crate::session::WindowKind>,
     /// The panels opened at the opening (each closes the others of its zone).
@@ -145,6 +149,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         history: crate::history::DEPTH,
         spin: None,
         settings: None,
+        open: None,
         window: None,
         panels: Vec::new(),
     };
@@ -180,6 +185,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     crate::config::page_named(&page)
                         .ok_or_else(|| format!("{name}: no page {page}"))?,
                 );
+            }
+            "--open" => {
+                let line = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs the name of a line"))?;
+                options.open = Some(line.to_string_lossy().into_owned());
             }
             "--window" => {
                 let named = arguments

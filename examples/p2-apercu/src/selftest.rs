@@ -36,6 +36,7 @@ use crate::editor_windows::Part;
 use crate::labels::Language;
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
+use crate::surfaces::Owner;
 use crate::ui::Look;
 
 /// The rounds of sizes.
@@ -145,6 +146,14 @@ pub(crate) enum Gesture {
     Form(u8, &'static str),
     /// Clicks the kind of this place in the library, then its first template.
     LibraryTile(usize),
+    /// Presses the control of the line of this name of the window of settings: its list opens.
+    OpenList(&'static str),
+    /// Presses the window of settings away from its controls, on the title of its page.
+    PressAway,
+    /// Clicks the line of this rank of the list open in its surface.
+    ChooseInSurface(usize),
+    /// Clicks the swatch of the field of the colour of the actor chosen: its picker opens.
+    Swatch,
 }
 
 /// A place the mouse is moved to.
@@ -205,6 +214,11 @@ pub(crate) struct Seen {
     pub(crate) typed: Vec<String>,
     /// The kind chosen in the library, and its template chosen, if any.
     pub(crate) library: (usize, Option<usize>),
+    /// Whose control has a surface open, if one has; whether it passes an edge of the window
+    /// that opened it; whether a tooltip is shown in its surface.
+    pub(crate) opened: Option<Owner>,
+    pub(crate) opened_passes: bool,
+    pub(crate) tip: bool,
 }
 
 /// What a step waits for once its order is given.
@@ -256,6 +270,12 @@ enum Expect {
     Typed(u8, &'static str),
     /// Images where the library has chosen this kind and this template.
     Library(usize, Option<usize>),
+    /// Images where this control has a surface open (none: no surface open).
+    Surface(Option<Owner>),
+    /// Images where a surface is open that passes an edge of the window that opened it.
+    SurfacePasses,
+    /// Images where a tooltip is shown in its surface, or none.
+    Tip(bool),
     /// The preview asked to quit.
     Quit,
 }
@@ -356,6 +376,8 @@ impl SelfTest {
             step(key(KeyCode::KeyP), Expect::Paused(false)),
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
+            // Its tooltip comes after its delay, in a window of its own the pointer goes through.
+            step(pointed, Expect::Tip(true)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
             step(
@@ -418,6 +440,9 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // Its picker opens in a window of its own; Escape closes it.
+            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
@@ -433,6 +458,24 @@ impl SelfTest {
             // Escape.
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(key(KeyCode::Escape), Expect::Settings(false)),
+            // A list of the window opens in a window of its own, which may pass the edge of the
+            // window of settings; Escape closes it and leaves the window open, a press away
+            // closes it, a line clicked in it is chosen (a value waiting: closing asks first).
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::OpenList("general.language"),
+                Expect::Surface(Some(Owner::Settings)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(Gesture::OpenList("audio.sfx.count"), Expect::SurfacePasses),
+            step(Gesture::PressAway, Expect::Surface(None)),
+            step(
+                Gesture::OpenList("general.language"),
+                Expect::Surface(Some(Owner::Settings)),
+            ),
+            step(Gesture::ChooseInSurface(1), Expect::Surface(None)),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(Gesture::DialogButton(0), Expect::Settings(false)),
             // A window of the system: asked twice, the one window comes to the front; its
             // button of the system closes it as Cancel.
             step(command(KeyCode::Comma), Expect::Settings(true)),
@@ -817,6 +860,9 @@ impl SelfTest {
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
             Expect::Library(kind, template) => seen.library == (kind, template),
+            Expect::Surface(owner) => seen.opened == owner,
+            Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
+            Expect::Tip(shown) => seen.tip == shown,
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -931,6 +977,9 @@ mod tests {
             opening_language: Language::French,
             typed: Vec::new(),
             library: (0, None),
+            opened: None,
+            opened_passes: false,
+            tip: false,
         }
     }
 
