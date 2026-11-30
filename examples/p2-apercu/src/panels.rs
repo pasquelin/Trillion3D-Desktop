@@ -15,7 +15,8 @@ use crate::icons::Icon;
 use crate::labels::Language;
 use crate::labels::{self, Label};
 use crate::sample_data::{
-    CHARACTER_GROUPS, GENERATION_DONE, GENERATION_FIELDS, MODELS, SampleField,
+    CHARACTER_GROUPS, DOCUMENT_KIND_FIRST, DOCUMENT_KINDS, GENERATION_DONE, GENERATION_FIELDS,
+    KIND_COUNT, MODELS, SampleField, TEMPLATE_COUNT, TEMPLATES,
 };
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
@@ -23,8 +24,8 @@ use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
-    Button, ButtonKind, ButtonState, Catalog, Column, ColumnHead, FormField, FormKind, FormValue,
-    Models, Order, TileSpec, ToolHost, TreeRow, TreeSpec,
+    Answer, Button, ButtonKind, ButtonState, Catalog, Column, ColumnHead, FormField, FormKind,
+    FormValue, Models, Order, TileLay, TileSpec, ToolHost, TreeRow, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -768,6 +769,223 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         }
     }
     scroll.end_seen = true;
+}
+
+/// The card of a panel of the low band at `rect` and its title `title` (§3.1 rule 2: its bar in
+/// the line of its title): the line of title, the body, and where the bar may start after the
+/// title. Drawn here until a component of a card exists.
+fn band_card(paint: &mut Paint<'_>, rect: Rect, title: Label) -> (Rect, Rect, i64) {
+    paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
+    let (head, body) = rect.split_top(paint.p(theme::HEADER));
+    let words = paint.word(title);
+    let x = paint.write(
+        (head.x + paint.p(theme::HEADER_START), head.y, head.height),
+        Style::Title,
+        theme::TEXT,
+        words,
+        head.width / 4,
+    ) + paint.p(theme::INSET);
+    (head, body, x)
+}
+
+/// The kinds of document the library offers templates of: those of a new document but the
+/// project.
+pub(crate) const LIBRARY_KIND_COUNT: usize = KIND_COUNT - DOCUMENT_KIND_FIRST;
+
+/// The kinds of the library, a glyph and a name each, in `language`.
+pub(crate) fn library_kinds(language: Language) -> [Answer<'static>; LIBRARY_KIND_COUNT] {
+    std::array::from_fn(|index| {
+        DOCUMENT_KINDS
+            .get(index + DOCUMENT_KIND_FIRST)
+            .map_or((None, ""), |(icon, _, label)| {
+                (Some(*icon), label.text(language))
+            })
+    })
+}
+
+/// The templates of the kind of place `kind` of the library whose name holds `searched`, as
+/// tiles, in `language`, and their count: no list is built for them.
+pub(crate) fn library_templates(
+    kind: usize,
+    searched: &str,
+    language: Language,
+) -> ([TileSpec<'static>; TEMPLATE_COUNT], usize) {
+    let (icon, tint) = DOCUMENT_KINDS
+        .get(kind + DOCUMENT_KIND_FIRST)
+        .map_or((Icon::File, theme::TINT_GROUP), |(icon, tint, _)| {
+            (*icon, *tint)
+        });
+    let mut found = TEMPLATES
+        .iter()
+        .map(|label| label.text(language))
+        .filter(|name| holds(name, searched));
+    let mut count = 0;
+    let specs = std::array::from_fn(|_| {
+        let title = found.next().inspect(|_| count += 1).unwrap_or("");
+        TileSpec {
+            kind: (icon, tint),
+            title,
+            sentence: "",
+        }
+    });
+    (specs, count)
+}
+
+/// Paints the library at `rect` (§7.4): in its head, its title, the search of the templates, the
+/// button that closes; under it, three columns as in the files: the kinds of document, the
+/// templates of the kind chosen as tiles, and the template chosen (its picture, its name, its
+/// kind, the button that creates it, inert while the engine creates no document) or what to do
+/// to see one. The templates are those of a new document, of example.
+pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
+    let (head, body, x) = band_card(paint, rect, Label::PanelLibrary);
+    let control = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
+    let y = head.y + (head.height - control) / 2;
+    let close = Rect::new(head.right() - paint.p(6.0) - control, y, control, control);
+    paint.tool(
+        close,
+        Hit::Act(Action::Panel(PanelId::Library, false)),
+        Icon::Close,
+        ToolHost::Header,
+        Tool::default(),
+    );
+    let search = paint.p(theme::HEADER_SEARCH).min(close.x - inset - x);
+    let place = crate::ui::search_of(PanelId::Library);
+    if let Some(place) = place
+        && search >= paint.p(theme::COLUMN_LEAST)
+    {
+        paint.search(Rect::new(x, y, search, control), place);
+    }
+    let area = Rect::new(body.x, body.y, body.width, body.height - inset);
+    let (share, least, most) = theme::LIBRARY_KINDS;
+    let kinds_width = ((area.width as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
+    let look = paint.inputs.look;
+    let language = paint.language;
+    let kinds = library_kinds(language);
+    let kind = paint.inputs.library_kind.min(LIBRARY_KIND_COUNT - 1);
+    let column = Rect::new(area.x, area.y, kinds_width, area.height);
+    paint.note(column, Hit::LibraryKinds);
+    paint.inputs.library_kinds.draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        column.control(),
+        (&kinds, kind),
+    );
+    // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
+    // and two tiles, it gives way to the tiles.
+    let side = paint.p(theme::LIBRARY_TILE);
+    let preview_width = paint.p(theme::LIBRARY_PREVIEW);
+    let shows_preview = area.right() - preview_width - column.right() >= 2 * side + 4 * inset;
+    let preview = Rect::new(
+        area.right() - if shows_preview { preview_width } else { 0 },
+        area.y,
+        if shows_preview { preview_width } else { 0 },
+        area.height,
+    );
+    if shows_preview {
+        paint.canvas.fill(
+            preview.x,
+            preview.y,
+            theme::EDGE_PIXELS,
+            preview.height,
+            theme::BORDER,
+        );
+    }
+    let searched = place
+        .and_then(|place| session.editor.filters.get(usize::from(place)))
+        .map_or("", String::as_str);
+    let (specs, count) = library_templates(kind, searched, language);
+    let tiles = Rect::new(
+        column.right() + inset,
+        area.y + inset,
+        preview.x - column.right() - 2 * inset,
+        area.height - inset,
+    );
+    if count == 0 {
+        let words = paint.word(Label::LibraryNoMatch);
+        crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            tiles.control(),
+            (Icon::Search, words, None),
+        );
+    } else {
+        paint.note(tiles, Hit::LibraryTiles);
+        paint.inputs.library_tiles.draw(
+            paint.canvas,
+            (paint.text, &look),
+            (tiles.control(), 0),
+            (TileLay::Grid(side), &specs[..count]),
+            None,
+        );
+    }
+    let chosen = paint
+        .inputs
+        .library_tiles
+        .chosen
+        .and_then(|index| specs[..count].get(index));
+    if !shows_preview {
+        return;
+    }
+    let inner = preview.inset(inset);
+    let Some(chosen) = chosen else {
+        let words = paint.word(Label::LibraryPick);
+        crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            inner.control(),
+            (Icon::Library, words, None),
+        );
+        return;
+    };
+    // Its picture: the glyph of its kind on a block; its name, its kind; the button that
+    // creates it.
+    // The picture takes what its name, its kind and the button leave.
+    let line = paint.p(theme::CONTROL);
+    let side = (inner.height - 3 * line - 2 * inset).clamp(0, inner.width);
+    let picture = Rect::new(inner.x + (inner.width - side) / 2, inner.y, side, side);
+    crate::widgets::draw_block(paint.canvas, &look, picture.control(), false);
+    paint.icon_in(chosen.kind.0, picture, theme::PREVIEW_GLYPH, chosen.kind.1);
+    let name_y = picture.bottom() + inset;
+    paint.write(
+        (inner.x, name_y, line),
+        Style::Title,
+        theme::TEXT,
+        chosen.title,
+        inner.width,
+    );
+    let kind_name = kinds.get(kind).map_or("", |(_, name)| name);
+    paint.write(
+        (inner.x, name_y + line, line),
+        Style::Row,
+        theme::MUTED,
+        kind_name,
+        inner.width,
+    );
+    let words = paint.word(Label::NewDocumentCreate);
+    let width = Button::width(paint.text, &look, words).min(inner.width);
+    let button = Rect::new(
+        inner.right() - width,
+        inner.bottom() - control,
+        width,
+        control,
+    );
+    if button.y >= name_y + 2 * line {
+        paint.note_inert(button);
+        let mut state = ButtonState::default();
+        state.disabled = true;
+        Button::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            button.control(),
+            (words, ButtonKind::Primary),
+            &state,
+        );
+    }
 }
 
 /// The things to place, by category, as the panel of categories reads them.
@@ -1524,19 +1742,10 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
-    let (head, body) = rect.split_top(paint.p(theme::HEADER));
+    let (head, body, mut x) = band_card(paint, rect, Label::PanelFiles);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
-    let title = paint.word(Label::PanelFiles);
-    let mut x = paint.write(
-        (head.x + paint.p(theme::HEADER_START), head.y, head.height),
-        Style::Title,
-        theme::TEXT,
-        title,
-        head.width / 4,
-    ) + inset;
     let inert = Tool {
         inert: true,
         ..Tool::default()

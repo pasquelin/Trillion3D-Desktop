@@ -213,7 +213,7 @@ pub(crate) struct Editor {
     /// The step of a position changed by a key or by the fields, in metres.
     pub(crate) grid_step: f32,
     /// The words each search keeps, by the place of its panel among the searches.
-    pub(crate) filters: [String; 4],
+    pub(crate) filters: [String; SEARCH_COUNT],
     /// Whether the window of settings is open.
     pub(crate) settings_open: bool,
     /// The window of settings was asked again while open: it is brought to the front.
@@ -234,6 +234,9 @@ const OPENING_PANELS: [bool; PANEL_COUNT] = [
 
 /// The room of the words of a search, in bytes.
 const FILTER_BYTES: usize = 64;
+
+/// The count of the panels that have a search.
+pub(crate) const SEARCH_COUNT: usize = 5;
 
 /// The step of a position changed by a key, in metres, at the opening.
 pub(crate) const GRID_STEP: f32 = 0.5;

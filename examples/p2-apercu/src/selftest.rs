@@ -143,6 +143,8 @@ pub(crate) enum Gesture {
     Setting(&'static str, Option<&'static str>),
     /// Clicks the first line of the form of this place, types these words, presses Enter.
     Form(u8, &'static str),
+    /// Clicks the kind of this place in the library, then its first template.
+    LibraryTile(usize),
 }
 
 /// A place the mouse is moved to.
@@ -201,6 +203,8 @@ pub(crate) struct Seen {
     /// The words of the first line of each form of the panels, by its place (empty when that
     /// line holds no words).
     pub(crate) typed: Vec<String>,
+    /// The kind chosen in the library, and its template chosen, if any.
+    pub(crate) library: (usize, Option<usize>),
 }
 
 /// What a step waits for once its order is given.
@@ -250,6 +254,8 @@ enum Expect {
     Played(&'static str),
     /// Images where the first line of the form of this place holds these words.
     Typed(u8, &'static str),
+    /// Images where the library has chosen this kind and this template.
+    Library(usize, Option<usize>),
     /// The preview asked to quit.
     Quit,
 }
@@ -574,6 +580,8 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Library, true)),
                 Expect::Panel(PanelId::Library, true),
             ),
+            // The library: a kind chosen in its column, then its first template.
+            step(Gesture::LibraryTile(2), Expect::Library(2, Some(0))),
             step(
                 Gesture::Click(Action::Panel(PanelId::Problems, true)),
                 Expect::Panel(PanelId::Problems, true),
@@ -808,6 +816,7 @@ impl SelfTest {
             Expect::Window(kind, open) => seen.windows[kind.index()] == open,
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
+            Expect::Library(kind, template) => seen.library == (kind, template),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -921,6 +930,7 @@ mod tests {
             language: Language::French,
             opening_language: Language::French,
             typed: Vec::new(),
+            library: (0, None),
         }
     }
 

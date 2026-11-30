@@ -1143,6 +1143,39 @@ impl Running {
                 self.woken = true;
                 return true;
             }
+            Hit::LibraryKinds => {
+                let kinds = panels::library_kinds(self.language);
+                let kind = self.inputs.library_kind;
+                if let Intent::Chosen(index) =
+                    self.inputs
+                        .library_kinds
+                        .event(event, &self.inputs.look, rect, (&kinds, kind))
+                {
+                    // Another kind: its templates, none chosen.
+                    self.inputs.library_kind = index;
+                    self.inputs.library_tiles.chosen = None;
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::LibraryTiles => {
+                let searched = crate::ui::search_of(PanelId::Library)
+                    .and_then(|place| self.session.editor.filters.get(usize::from(place)))
+                    .map_or("", String::as_str);
+                let (_, count) =
+                    panels::library_templates(self.inputs.library_kind, searched, self.language);
+                let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+                let _ = self.inputs.library_tiles.event(
+                    event,
+                    (&self.text, &self.inputs.look),
+                    (rect, 0),
+                    (widgets::TileLay::Grid(side), count),
+                );
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
             _ => return false,
         };
         self.layer_stale = true;
@@ -1402,12 +1435,7 @@ impl Running {
         let mut items = texts.items;
         if let Some(rect) = zones.low {
             if start == Some(PanelId::Library) {
-                panels::empty_panel(
-                    &mut paint,
-                    rect,
-                    (PanelId::Library, Label::PanelLibrary),
-                    (crate::icons::Icon::Library, Label::LibraryEmpty),
-                );
+                panels::library(&mut paint, rect, &self.session);
             } else {
                 panels::files(&mut paint, rect, &self.project, &self.session, &mut items);
             }
@@ -1877,6 +1905,10 @@ impl App {
                                 _ => String::new(),
                             })
                             .collect(),
+                        library: (
+                            running.inputs.library_kind,
+                            running.inputs.library_tiles.chosen,
+                        ),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2111,7 +2143,9 @@ impl App {
                     | Hit::Search(_)
                     | Hit::Colour(_)
                     | Hit::Shelves
-                    | Hit::Form(_)),
+                    | Hit::Form(_)
+                    | Hit::LibraryKinds
+                    | Hit::LibraryTiles),
                 ) = under
                 {
                     running.focus = Some(hit);
@@ -2693,6 +2727,7 @@ impl App {
             Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::Form(place, words) => self.type_into_form(place, words),
+            Gesture::LibraryTile(kind) => self.choose_in_library(kind),
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
                 let (point, entity) = nearest.ok_or("no box in the view")?;
@@ -2808,6 +2843,55 @@ impl App {
             })
             .ok_or_else(|| format!("no form {place} drawn"))?;
         self.type_at(hit, point, words, false)
+    }
+
+    /// Clicks the first kind of the library, walks down to the kind of place `kind` with the
+    /// arrow, then clicks the first template shown: as a person would.
+    fn choose_in_library(&mut self, kind: usize) -> Result<(), String> {
+        let first_kind = self.running.as_ref().and_then(|running| {
+            let rect = running.ui.rect_of(Hit::LibraryKinds)?;
+            let look = &running.inputs.look;
+            Some((
+                rect.x as f64 + rect.width as f64 / 2.0,
+                (rect.y + look.nav.1 + look.control / 2) as f64,
+            ))
+        });
+        let first_kind = first_kind.ok_or("no list of the kinds of the library drawn")?;
+        self.cursor_moved(Some(first_kind));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        let Some(running) = self.running.as_mut() else {
+            return Ok(());
+        };
+        for _ in 0..kind {
+            running.give_focused(widgets::Event::Key(
+                widgets::Key::Down,
+                widgets::Mods::default(),
+            ));
+        }
+        running.paint_layer()?;
+        let tile = running
+            .ui
+            .rect_of(Hit::LibraryTiles)
+            .map(|rect| {
+                let side = crate::theme::px(crate::theme::LIBRARY_TILE, running.scale());
+                let place = widgets::Tiles::place(
+                    &running.text,
+                    &running.inputs.look,
+                    (rect.control(), 0),
+                    widgets::TileLay::Grid(side),
+                    0,
+                );
+                (
+                    (place.x + place.w / 2) as f64,
+                    (place.y + place.h / 2) as f64,
+                )
+            })
+            .ok_or("no templates of the library drawn")?;
+        self.cursor_moved(Some(tile));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        Ok(())
     }
 
     /// Clicks the control `hit` at `point`, chooses all its words when `replace`, types `words`,
@@ -3015,6 +3099,8 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Colour(_)
         | Hit::Shelves
         | Hit::Form(_)
+        | Hit::LibraryKinds
+        | Hit::LibraryTiles
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);

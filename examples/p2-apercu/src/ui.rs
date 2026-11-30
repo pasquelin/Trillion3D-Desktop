@@ -127,17 +127,22 @@ pub(crate) enum Hit {
     Shelves,
     /// A form of a panel, by its place in [`Inputs::forms`].
     Form(u8),
+    /// The list of the kinds of the library.
+    LibraryKinds,
+    /// The tiles of the templates of the library.
+    LibraryTiles,
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
 }
 
 /// The panels that have a search, in the order of their fields.
-pub(crate) const SEARCHES: [PanelId; 4] = [
+pub(crate) const SEARCHES: [PanelId; crate::session::SEARCH_COUNT] = [
     PanelId::Palette,
     PanelId::SceneTree,
     PanelId::Properties,
     PanelId::Files,
+    PanelId::Library,
 ];
 
 /// The place of the search of `panel`, if it has one.
@@ -273,7 +278,7 @@ pub(crate) enum Layer {
 pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
     pub(crate) fields: [widgets::NumberField; 3],
-    pub(crate) searches: [widgets::TextField; 4],
+    pub(crate) searches: [widgets::TextField; crate::session::SEARCH_COUNT],
     /// The colour of the actor chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
@@ -290,6 +295,10 @@ pub(crate) struct Inputs {
     pub(crate) forms: [widgets::Form; FORMS],
     /// How far each form was scrolled up within its block when last drawn, in pixels.
     pub(crate) form_offsets: [i64; FORMS],
+    /// The library: its list of kinds, the kind chosen, its tiles of templates.
+    pub(crate) library_kinds: widgets::NavList,
+    pub(crate) library_kind: usize,
+    pub(crate) library_tiles: widgets::Tiles,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -322,6 +331,9 @@ impl Inputs {
                 widgets::Form::new(&fields[..count], &[], &look)
             }),
             form_offsets: [0; FORMS],
+            library_kinds: widgets::NavList::default(),
+            library_kind: 0,
+            library_tiles: widgets::Tiles::default(),
         }
     }
 }

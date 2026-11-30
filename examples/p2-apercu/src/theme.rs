@@ -83,6 +83,8 @@ pub(crate) const TINT_CAMERA: Pixel = rgb(0xe0, 0x5a, 0x4f);
 pub(crate) const TINT_PLAYER: Pixel = rgb(0x5b, 0x8d, 0xef);
 pub(crate) const TINT_TRIGGER: Pixel = rgb(0x3f, 0xb9, 0x8a);
 pub(crate) const TINT_GROUP: Pixel = rgb(0xa0, 0xa4, 0xab);
+/// The tile under the icon of a row of the palette: the tint at this share over the panel.
+pub(crate) const TILE_SHARE: u8 = 40;
 
 /// The sky of the view, at its top and at its horizon.
 pub(crate) const SKY_TOP: Pixel = rgb(0x3d, 0x55, 0x75);
@@ -120,6 +122,10 @@ pub(crate) const CONTROL_INLINE: f64 = 20.0;
 pub(crate) const ICON_SMALL: f64 = 14.0;
 pub(crate) const ICON_BAR: f64 = 16.0;
 pub(crate) const ICON_TINY: f64 = 12.0;
+/// An empty panel: its icon.
+pub(crate) const ICON_EMPTY: f64 = 32.0;
+/// A menu: its least width.
+pub(crate) const MENU_LEAST: f64 = 176.0;
 /// The space inside a menu, around its rows; inside a toolbar.
 pub(crate) const MENU_PADDING: f64 = 4.0;
 /// A search in a line of title, at most.
@@ -161,6 +167,13 @@ pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (4
 pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
 /// The side of a tile of a template of a new document.
 pub(crate) const TEMPLATE_TILE: f64 = 112.0;
+/// The library: the column of its kinds (its share of the panel, at least and at most, in
+/// points), the side of a tile of a template, the column of what is chosen, in points.
+pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
+pub(crate) const LIBRARY_TILE: f64 = 80.0;
+pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
+/// The glyph of the kind of a template on its picture, in points.
+pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
 /// A switch: its width and its height.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;
