@@ -921,7 +921,7 @@ pub(super) mod tests {
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
     /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
-    pub(in crate::participant) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
+    pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
         let _ = until(|| {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
@@ -933,7 +933,7 @@ pub(super) mod tests {
     /// The one wait of the tests of the participants: until `done`, `POLL` between two
     /// looks — the test leaves the cores to what it waits for — at most `LIMIT`: whether it
     /// came.
-    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
+    pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
