@@ -7,7 +7,7 @@
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::{Canvas, Pixel, mix};
+use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
 use crate::icons::{self, Icon};
 use crate::labels::{Label, Language};
@@ -504,18 +504,6 @@ impl Paint<'_> {
             self.round(rect, theme::RADIUS_MIDDLE, ground);
         }
         self.icon_in(icon, rect, theme::RAIL_ICON, ink);
-    }
-
-    /// `ink` at the share of what is not in the engine yet, over the ground at the middle of
-    /// `rect`.
-    pub(crate) fn dim(&self, ink: Pixel, rect: Rect) -> Pixel {
-        let (x, y) = rect.middle();
-        let ground = self
-            .canvas
-            .pixel(rect.x, y as i64)
-            .or_else(|| self.canvas.pixel(x as i64, y as i64))
-            .unwrap_or(theme::PANEL);
-        mix(ground, ink, theme::DIM_SHARE)
     }
 
     /// The card of a panel at `rect` and its line of title (§3.1): the title in 13 points

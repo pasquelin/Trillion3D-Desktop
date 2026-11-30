@@ -1452,26 +1452,13 @@ fn tree_row(paint: &mut Paint<'_>, line: Rect, spec: &TreeSpec<'_>) {
 
 /// An empty panel (§3.1 rule 6): its icon of 32 points in `muted` at 40 %, its phrase under it.
 fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
-    let side = paint.p(theme::ICON_EMPTY);
-    let middle = area.middle();
-    let ink = paint.dim(theme::MUTED, area);
-    paint.icon(
-        icon,
-        (middle.0 as i64 - side / 2, middle.1 as i64 - side),
-        theme::ICON_EMPTY,
-        ink,
-    );
+    let look = paint.inputs.look;
     let words = paint.word(phrase);
-    let width = paint.width(Style::Row, words).min(area.width);
-    paint.write(
-        (
-            middle.0 as i64 - width / 2,
-            middle.1 as i64 + paint.p(4.0),
-            paint.p(theme::CONTROL),
-        ),
-        Style::Row,
-        theme::MUTED,
-        words,
-        area.width,
+    crate::widgets::EmptyState::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        area.control(),
+        (icon, words, None),
     );
 }

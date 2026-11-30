@@ -83,8 +83,6 @@ pub(crate) const TINT_CAMERA: Pixel = rgb(0xe0, 0x5a, 0x4f);
 pub(crate) const TINT_PLAYER: Pixel = rgb(0x5b, 0x8d, 0xef);
 pub(crate) const TINT_TRIGGER: Pixel = rgb(0x3f, 0xb9, 0x8a);
 pub(crate) const TINT_GROUP: Pixel = rgb(0xa0, 0xa4, 0xab);
-/// The tile under the icon of a row of the palette: the tint at this share over the panel.
-pub(crate) const TILE_SHARE: u8 = 40;
 
 /// The sky of the view, at its top and at its horizon.
 pub(crate) const SKY_TOP: Pixel = rgb(0x3d, 0x55, 0x75);
@@ -114,9 +112,6 @@ pub(crate) const RIGHT_SPLIT: f64 = 0.5;
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents.
 pub(crate) const TAB: f64 = 36.0;
-/// A row of a name and a line under it (the palette), and the tile of its icon.
-pub(crate) const ROW_STACKED: f64 = 46.0;
-pub(crate) const TILE: f64 = 28.0;
 /// One step of the indent of a tree.
 pub(crate) const INDENT: f64 = 12.0;
 /// A button in a row of a list (the eye).
@@ -125,8 +120,6 @@ pub(crate) const CONTROL_INLINE: f64 = 20.0;
 pub(crate) const ICON_SMALL: f64 = 14.0;
 pub(crate) const ICON_BAR: f64 = 16.0;
 pub(crate) const ICON_TINY: f64 = 12.0;
-/// An empty panel: its icon.
-pub(crate) const ICON_EMPTY: f64 = 32.0;
 /// The space inside a menu, around its rows; inside a toolbar.
 pub(crate) const MENU_PADDING: f64 = 4.0;
 /// A search in a line of title, at most.
@@ -171,8 +164,6 @@ pub(crate) const TEMPLATE_TILE: f64 = 112.0;
 /// A switch: its width and its height.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;
-/// What is at rest stays dim: the share of a grey control that is not in the engine yet.
-pub(crate) const DIM_SHARE: u8 = 102;
 
 /// The width of an edge or a rule, in pixels.
 pub(crate) const EDGE_PIXELS: i64 = 1;
