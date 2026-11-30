@@ -1,10 +1,11 @@
 //! The reference of the decider, for its exhaustive test: the rules of the switches written
-//! again without the mechanics of the host — no lists, no counts, no walk of a reserved stack:
-//! every set is a closure computed to its fixed point, every request waiting is found by a scan
-//! of those waiting, in the order they came. The decider's demands are compared to its own (I4),
-//! and the decider's answers to its own (I5). It decides no act: the acts, the stops and starts
-//! due and the published state are the decider's alone, which the host of the test plays and
-//! tells back to both.
+//! again from their text, without the mechanics of the host and without the decider — no
+//! lists, no counts, no walk of a reserved stack: every set is a closure computed to its fixed
+//! point, every request waiting is found by a scan of those waiting, in the order they came,
+//! and the end of each module is kept by the reference itself: the fall it keeps while it
+//! prepares, and the end imposed on it until its act is told back. No function and no
+//! predicate of the decider is called here, so that a fault cannot be in both. The decider's
+//! demands are compared to its own (I4), and the decider's answers to its own (I5).
 //!
 //! And the host of the test: it keeps the phase each module is really in, the queue, the
 //! preparations in flight, and plays the passes of the host on the decider, one act a pass,
@@ -66,6 +67,13 @@ struct Waiting {
     named: Vec<usize>,
 }
 
+/// An end the reference imposed on a module, whose act is not told back yet.
+#[derive(Clone, Copy, Debug)]
+struct Imposed {
+    /// The code its act says to the switch-ons waiting on the module.
+    enables: u64,
+}
+
 /// The reference.
 #[derive(Clone, Debug)]
 struct Reference {
@@ -73,8 +81,8 @@ struct Reference {
     needs_admin: Vec<bool>,
     bound: usize,
     demand: Vec<bool>,
-    /// The end each module keeps: a fall while it prepares, or an end imposed.
-    kept: Vec<Option<u64>>,
+    /// The end imposed on each module, until its act is told back.
+    imposed: Vec<Option<Imposed>>,
     blocked: Vec<u64>,
     waiting: Vec<Waiting>,
     answers: BTreeMap<u64, Said>,
@@ -331,121 +339,139 @@ impl Reference {
         });
     }
 
-    /// Rule 6: `module` ended — stopped, or, `unstarted`, without having run: switch-offs said
-    /// done when it ran, unchanged when it never did; switch-ons said failed with the end kept
-    /// or a cancellation.
-    fn ended(&mut self, module: usize, unstarted: bool) {
-        let code = self.kept[module].take().unwrap_or(CODES.start_cancelled);
-        let off = if unstarted {
-            (SwitchDecision::Unchanged, 0, true)
-        } else {
+    /// Rule 6: `module` ends — it `ran` and stopped, or it ends without having run: the
+    /// switch-offs waiting on it are said `module.stopped`, done when it ran, unchanged when it
+    /// never did, whatever the moment; the switch-ons waiting on it are said failed with
+    /// `code`. The end imposed on it goes.
+    fn end(&mut self, module: usize, ran: bool, code: u64) {
+        let off = if ran {
             (SwitchDecision::Done, 0, false)
+        } else {
+            (SwitchDecision::Unchanged, 0, true)
         };
         self.answer_waiting(module, Direction::Off, off);
         self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
+        self.imposed[module] = None;
     }
 
-    /// Rule 7: `module` installed: every switch-on waiting is done.
+    /// Rule 7: `module` installed: every switch-on waiting on it is done.
     fn installed(&mut self, module: usize) {
         self.answer_waiting(module, Direction::On, (SwitchDecision::Done, 0, false));
     }
 
-    /// Rule 8: the dependents a failure of `module` takes: asked on, or not off, at any depth.
-    fn failed_dependents(&self, module: usize, phases: &[RulePhase]) -> Vec<usize> {
-        let set = self.closure(
-            module,
-            &|me, at| me.dependents_of(at).collect(),
-            &|me, at| me.demand[at] || phases[at] != RulePhase::Off,
-        );
+    /// Rule 8: the dependents a failure of `module` takes: every module that requires it, at
+    /// any depth, whatever its demand and its phase — a closure on the links, to its fixed
+    /// point; in the order of the sort.
+    fn taken_by_failure(&self, module: usize) -> Vec<usize> {
+        let set = self.closure(module, &|me, at| me.dependents_of(at).collect(), &|_, _| {
+            true
+        });
         (0..set.len())
             .filter(|&at| at != module && set[at])
             .collect()
     }
 
-    /// Rule 9: `module`, not running, fails with `code` — only while it is asked on: one whose
-    /// demand is withdrawn already keeps the end of that withdrawal. Its demand withdrawn;
-    /// preparing, it keeps the first fall, never replaced, and its switch-ons are failed now
-    /// with `code`; else it ends unstarted.
-    fn fail_one(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
-        if !self.demand[module] {
-            return;
-        }
+    /// The end of `module` imposed, its switch-ons waiting to be said failed with `enables` by
+    /// its act.
+    fn impose(&mut self, module: usize, enables: u64) {
+        self.imposed[module] = Some(Imposed { enables });
+    }
+
+    /// Rule 9: `module`, still asked on, fails with `code`: its demand withdrawn. Off, it ends
+    /// now, its switch-ons said failed with `code`. Preparing, its switch-ons are said failed
+    /// now with `code`, its own, and its outcome ends it. Prepared or blocked, it ends now
+    /// without having run, by its act; running, it stops now, by its act: each act says its
+    /// switch-ons failed with `code`.
+    fn fail(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
         self.demand[module] = false;
-        if phases[module] == RulePhase::Preparing {
-            self.kept[module].get_or_insert(code);
-            self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
-        } else {
-            self.kept[module] = Some(code);
-            self.ended(module, true);
+        match phases[module] {
+            RulePhase::Off => self.end(module, false, code),
+            RulePhase::Preparing => {
+                self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
+            }
+            RulePhase::Prepared | RulePhase::Blocked | RulePhase::On => self.impose(module, code),
         }
     }
 
-    /// Rule 10: a switch-on of `module` failed with `code`, and its dependents with it, in the
-    /// reverse order, then the module: a dependent asked on fails; one withdrawn keeps its end.
+    /// Rule 9′: `module`, whose demand was withdrawn before the failure that takes it, keeps the
+    /// end of that withdrawal: prepared or blocked, it ends now without having run, by its act;
+    /// running, it stops now, by its act; preparing or off, nothing — its outcome, or nothing,
+    /// ends it. Nothing is said failed for it: it was not asked on.
+    fn end_withdrawn(&mut self, module: usize, phases: &[RulePhase]) {
+        if matches!(
+            phases[module],
+            RulePhase::Prepared | RulePhase::Blocked | RulePhase::On
+        ) {
+            self.impose(module, CODES.start_cancelled);
+        }
+    }
+
+    /// The dependents a failure of `module` takes, by decreasing rank: one asked on fails
+    /// with `module.requirement_failed`, one withdrawn keeps its end.
+    fn fail_dependents(&mut self, module: usize, phases: &[RulePhase]) {
+        for at in self.taken_by_failure(module).into_iter().rev() {
+            if self.demand[at] {
+                self.fail(at, CODES.requirement_failed, phases);
+            } else {
+                self.end_withdrawn(at, phases);
+            }
+        }
+    }
+
+    /// Rule 10: the switch-on of `module`, asked on and not running, failed with `code`: its
+    /// dependents first, by decreasing rank, then the module itself, which fails with its own
+    /// code.
     fn start_failed(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
-        let dependents = self.failed_dependents(module, phases);
-        for at in dependents.into_iter().rev() {
-            if !matches!(phases[at], RulePhase::Prepared | RulePhase::Blocked) {
-                self.fail_one(at, CODES.requirement_failed, phases);
-            } else if self.demand[at] {
-                self.demand[at] = false;
-                self.kept[at] = Some(CODES.requirement_failed);
-            }
-        }
-        self.fail_one(module, code, phases);
+        self.fail_dependents(module, phases);
+        self.fail(module, code, phases);
     }
 
-    /// Rule 11: the code of `module` panicked: every dependent loses its demand; those off or
-    /// preparing fail now, the others end by their act; one withdrawn already keeps its end;
-    /// the module is torn down.
+    /// Rule 11: the code of `module`, running, panicked: its dependents first, by decreasing
+    /// rank — one asked on fails, one withdrawn keeps its end —, then the module, its demand
+    /// withdrawn, torn down by its act, which says its switch-offs done.
     fn panicked(&mut self, module: usize, phases: &[RulePhase]) {
-        if phases[module] != RulePhase::On {
-            return;
-        }
-        for at in self.failed_dependents(module, phases).into_iter().rev() {
-            match phases[at] {
-                RulePhase::Off | RulePhase::Preparing => {
-                    self.fail_one(at, CODES.requirement_failed, phases);
-                }
-                _ if self.demand[at] => {
-                    self.demand[at] = false;
-                    self.kept[at] = Some(CODES.requirement_failed);
-                }
-                _ => {}
-            }
-        }
+        self.fail_dependents(module, phases);
         self.demand[module] = false;
-        self.kept[module] = Some(CODES.panicked);
+        self.impose(module, CODES.panicked);
     }
 
-    /// Rule 12: the host stops: every demand withdrawn; a module off has its requests answered
-    /// now, the others by their act; a fall kept stays the end, and a switch-on asked since the
-    /// fall is said cancelled now.
+    /// Rule 12: the host stops, every request deposited applied: module by module, by
+    /// decreasing rank, the demand withdrawn; running, it stops by its act; prepared or
+    /// blocked, it ends without having run by its act; preparing, its preparation is left by
+    /// its act; each act says the switch-ons waiting cancelled, the switch-offs stopped. Off,
+    /// what waits on it is answered now: a switch-on cancelled, a switch-off unchanged.
     fn host_stops(&mut self, phases: &[RulePhase]) {
         for module in (0..self.demand.len()).rev() {
             self.demand[module] = false;
             if phases[module] == RulePhase::Off {
-                self.kept[module] = Some(CODES.start_cancelled);
-                self.ended(module, true);
-            } else if self.kept[module].is_none() {
-                self.kept[module] = Some(CODES.start_cancelled);
+                self.end(module, false, CODES.start_cancelled);
             } else {
-                self.answer_waiting(
-                    module,
-                    Direction::On,
-                    (SwitchDecision::Failed, CODES.start_cancelled, false),
-                );
+                self.impose(module, CODES.start_cancelled);
             }
         }
     }
 
-    /// Rule 16: the host is dropped without its stop, `module` dropped, having `ran` or not: its
-    /// demand withdrawn, its end forgotten; the switch-ons waiting refused
-    /// `module.host_stopped`; the switch-offs said done when it ran, unchanged when it never
-    /// did.
+    /// Rule 14: the outcome of the preparation of `module`, no longer asked on, came and
+    /// dropped: it ends without having run, the switch-ons said cancelled.
+    fn preparation_ended(&mut self, module: usize) {
+        self.end(module, false, CODES.start_cancelled);
+    }
+
+    /// The act that ends `module` is told back — or, imposed on nothing, the stop due of a
+    /// module asked off: it ends, having `ran` or not, its switch-ons said failed with the code
+    /// of the end imposed, or cancelled.
+    fn act_done(&mut self, module: usize, ran: bool) {
+        let code = self.imposed[module].map_or(CODES.start_cancelled, |it| it.enables);
+        self.end(module, ran, code);
+    }
+
+    /// Rule 16: the host is dropped without its stop, `module` dropped, having `ran` or not:
+    /// its demand withdrawn, its end imposed forgotten; the switch-ons waiting refused
+    /// `module.host_stopped`; the switch-offs said `module.stopped`, done when it ran,
+    /// unchanged when it never did.
     fn dropped(&mut self, module: usize, ran: bool) {
         self.demand[module] = false;
-        self.kept[module] = None;
+        self.imposed[module] = None;
         self.answer_waiting(
             module,
             Direction::On,
@@ -459,6 +485,35 @@ impl Reference {
         self.answer_waiting(module, Direction::Off, off);
     }
 
+    /// An event of the host told: what it means for the reference, the phases being those the
+    /// host holds once the event happened. The drop of a module is told by the drop itself,
+    /// which knows whether the module ran.
+    fn event(&mut self, event: HostEvent, phases: &[RulePhase]) {
+        match event {
+            HostEvent::Installed(module) => self.installed(module),
+            HostEvent::Stopped(module) | HostEvent::TornDown(module) => {
+                self.act_done(module, true);
+            }
+            HostEvent::EndedUnstarted(module) | HostEvent::PreparationLeft(module) => {
+                self.act_done(module, false);
+            }
+            HostEvent::PreparationEnded(module) => self.preparation_ended(module),
+            HostEvent::StartFailed { module, code } | HostEvent::Fell { module, code } => {
+                self.start_failed(module, code, phases);
+            }
+            HostEvent::Panicked(module) => self.panicked(module, phases),
+            HostEvent::HostStops(_) => self.host_stops(phases),
+            HostEvent::Blocked { module, by } => self.blocked[module] = by.capability,
+            HostEvent::Prepared(_)
+            | HostEvent::PreparationPosted(_)
+            | HostEvent::Unblocked(_)
+            | HostEvent::ModuleDropped(_) => {}
+            HostEvent::AskedByHost(_) | HostEvent::LaunchCancelled(_) => {
+                panic!("no battery plays the launch: {event:?}")
+            }
+        }
+    }
+
     /// Rule 13: a request refused before it was deposited or applied, with `code`.
     fn refused(&mut self, invocation: u64, kind: SwitchKind, code: u64) {
         self.say(
@@ -468,12 +523,6 @@ impl Reference {
             Vec::new(),
             0,
         );
-    }
-
-    /// Rule 14: the outcome of a preparation no longer asked on dropped: the end is the fall
-    /// kept, or a cancellation.
-    fn preparation_ended(&mut self, module: usize) {
-        self.ended(module, true);
     }
 
     /// Rule 15: a request applied.
@@ -627,7 +676,7 @@ impl TestHost {
                 needs_admin: needs_admin.to_vec(),
                 bound: usize::try_from(bound).unwrap_or(usize::MAX),
                 demand: vec![false; count],
-                kept: vec![None; count],
+                imposed: vec![None; count],
                 blocked: vec![0; count],
                 waiting: Vec::new(),
                 answers: BTreeMap::new(),
@@ -795,31 +844,7 @@ impl TestHost {
     /// Tells the decider `event`, and the reference what it means for it.
     fn tell(&mut self, event: HostEvent) {
         let phases = self.phases();
-        match event {
-            HostEvent::Installed(module) => self.reference.installed(module),
-            HostEvent::Stopped(module) | HostEvent::TornDown(module) => {
-                self.reference.ended(module, false);
-            }
-            HostEvent::EndedUnstarted(module) | HostEvent::PreparationLeft(module) => {
-                self.reference.ended(module, true);
-            }
-            HostEvent::PreparationEnded(module) => self.reference.preparation_ended(module),
-            HostEvent::StartFailed { module, code } | HostEvent::Fell { module, code } => {
-                self.reference.start_failed(module, code, &phases);
-            }
-            HostEvent::Panicked(module) => self.reference.panicked(module, &phases),
-            HostEvent::HostStops(_) => self.reference.host_stops(&phases),
-            HostEvent::Blocked { module, by } => {
-                self.reference.blocked[module] = by.capability;
-                self.reference.kept[module] = None;
-            }
-            HostEvent::Prepared(module) => self.reference.kept[module] = None,
-            HostEvent::PreparationPosted(_)
-            | HostEvent::Unblocked(_)
-            | HostEvent::ModuleDropped(_)
-            | HostEvent::AskedByHost(_)
-            | HostEvent::LaunchCancelled(_) => {}
-        }
+        self.reference.event(event, &phases);
         let before = self.demands();
         self.rules.event(event, &mut self.out);
         self.check_wanted(&before);
@@ -912,6 +937,14 @@ impl TestHost {
             }
         }
         for module in 0..self.held.len() {
+            // I4 at each step: the host chooses an outcome kept or dropped by the decider's
+            // demand, which the reference must share for the outcome to mean the same to both.
+            assert_eq!(
+                self.rules.asked(module),
+                self.reference.demand[module],
+                "the demands are those of the reference, at a step: {module}, after {:?}",
+                self.played
+            );
             // (2) I2 at each step: the table the changes said keep is the state published.
             assert_eq!(
                 self.table[module],
