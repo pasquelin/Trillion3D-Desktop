@@ -1598,7 +1598,8 @@ fn reread_and_dry_run(gate: &mut Gate, world: &mut World) -> Outcome<(Envelope, 
 #[test]
 fn a_dry_reread_refuses_as_the_call() -> Outcome {
     let scheduler = scheduler()?;
-    // Open: the dry run answers its plan, and asks no reading.
+    // Open: the dry run answers its plan, and asks no reading: neither the service of the
+    // module, nor a number, which the first call made after it still gets.
     let (mut host, registry) = host_with_commands(
         &P_OPENS,
         &Start::on(Vec::new()),
@@ -1612,9 +1613,12 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
         ctx.world,
         CallRequest::json("gpu.adapter.reread", "{}").dry_run(),
     )?;
+    let served = serve_point(&mut host, &mut ctx).served;
+    let called: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+    assert_eq!(called.reread, 1);
+    assert_eq!(served, 0);
     assert_eq!(planned.status, Status::Done, "{:?}", planned.error);
     assert!(planned.result_as::<Plan>().is_some());
-    assert_eq!(serve_point(&mut host, &mut ctx).served, 0);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Blocked: the dry run refuses as the call does, by the same code, text and advice.
     let (mut host, registry) = host_with_commands(
