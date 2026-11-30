@@ -7,11 +7,13 @@
 //! (`gpu.objects.*`): per slot, one word of state (its generation and whether it is live or
 //! retiring), the native slot of the realization, and a count of the objects that name it.
 //! A free slot is taken from a queue without a lock; the frame reads a handle by one acquire
-//! load of its word (and two relaxed loads of its native slot), and never takes a lock.
+//! load of its word, two relaxed loads of its native slot, an acquire fence and one relaxed
+//! load of its word again, and never takes a lock.
 //!
-//! **The order.** `destroy` marks the handle retiring (a second destruction is refused), puts
-//! the request in the queue of retirements, without a lock, then tells the realization, which
-//! notes its proof. The service point asks the realization to release the requests at the
+//! **The order.** `destroy` takes a place, marks the handle retiring (a second destruction is
+//! refused), tells the realization, which notes its proof, and only then puts the request in
+//! the queue of retirements, without a lock; refused by the realization, the mark is undone and
+//! the place given back. The service point asks the realization to release the requests at the
 //! head, in their order, until the first refusal: what it pays is the objects released, plus
 //! one refusal. Two kinds of request do not hold the head, so that nothing waits behind them
 //! for good. A view or a sampler, whose release takes two calls (the neutral value written

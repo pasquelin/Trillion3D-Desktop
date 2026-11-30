@@ -1,11 +1,15 @@
 //! No allocation once warm (C-2): making resources in a block and of their own allocation, a
-//! heap of its owner and a buffer placed in it, writing cases of both tables, taking slices of
-//! the upload ring at their exact bytes, writing a buffer of ranges, destroying everything and
-//! releasing it at the service point (the texture, destroyed with its view, and the heap,
-//! destroyed before the buffer placed in it, each waiting out of every queue and put back when
-//! what names it leaves) allocate nothing on any thread of the process. The counting allocator
-//! of t3dd_alloc sees every allocation of the process; one test in this program, so that no
-//! other test allocates while its window is open.
+//! heap of its owner and a buffer placed in it, views of a texture and of a buffer, writing
+//! cases of both tables, reading handles live, retiring and gone, taking slices of the upload
+//! ring at their exact bytes and one it refuses, a region sealed that does not open yet,
+//! writing a buffer of ranges, destroying everything, destructions refused, and releasing it at
+//! the service point: a request at the head that waits, the heap (destroyed before the buffer
+//! placed in it), the texture and the buffer (each destroyed before its view) parked out of
+//! every queue and put back when what names them leaves, and, every other round, a critical
+//! pressure that gives back the block a round emptied, which the next one opens again. None of
+//! it allocates on any thread of the process. The counting allocator of t3dd_alloc sees every
+//! allocation of the process; one test in this program, so that no other test allocates while
+//! its window is open.
 
 use core::mem::MaybeUninit;
 
@@ -17,8 +21,9 @@ use t3dd_gpu::reference::{
 };
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, DeviceObject, DeviceOptions,
-    FloorVerdict, GpuDevice, GpuSystem, HeapDesc, MemoryKind, Placement, QueueRole, SamplerDesc,
-    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, ViewDesc, ViewResource,
+    FloorVerdict, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure, Placement,
+    QueueRole, RangeBuffer, RegionOutcome, ResourceState, SamplerDesc, TextureDesc, TextureFormat,
+    TextureUsage, TimelinePoint, ViewDesc, ViewResource,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -27,30 +32,56 @@ t3dd_alloc::install_counting_allocator!();
 const WARM_ROUNDS: u32 = 8;
 /// Rounds counted, once warm.
 const COUNTED_ROUNDS: u32 = 64;
-/// Service points that release what a round destroyed: a view takes two, and the texture it
-/// names one more.
+/// The objects a round destroys.
+const DESTROYED: u32 = 8;
+/// Service points that release what a round destroyed once the GPU reached it: the requests of
+/// the head and the neutral values of the views, then the views and the heap they put back,
+/// then the texture and the buffer the views put back, then the trim of the block they emptied.
 const SERVICE_POINTS: u32 = 4;
+/// The budget of a critical round: one byte, which any byte in use passes, whatever the
+/// thresholds.
+const CRITICAL_BUDGET_BYTES: u64 = 1;
 
-/// One round: everything made, under `account` and `name`, used, destroyed and released.
-fn round(
-    device: &GpuDevice,
-    ranges: &mut t3dd_gpu::RangeBuffer,
-    round: u32,
+/// What every round takes from the device, read once before the rounds.
+struct Setup {
+    /// The account of the objects.
     account: MemoryAccount,
+    /// Their name.
     name: NameId,
-) {
-    let buffer = |bytes| BufferDesc {
+    /// The budget the device listed, which a round that is not critical gives back.
+    listed_budget: u64,
+    /// The bytes of a block.
+    block_bytes: u64,
+}
+
+/// One round: everything made, used, destroyed and released, under a critical pressure every
+/// other round.
+fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup) {
+    let realization: &ReferenceDevice = device
+        .realization()
+        .downcast_ref()
+        .unwrap_or_else(|| panic!("a device of the reference backend"));
+    // A pressure that comes and goes.
+    let critical = round.is_multiple_of(2);
+    realization.set_budget(if critical {
+        CRITICAL_BUDGET_BYTES
+    } else {
+        setup.listed_budget
+    });
+    let buffer = |bytes, kind| BufferDesc {
         bytes,
-        kind: MemoryKind::Device,
+        kind,
         usage: BufferUsage::SHADER_READ.with(BufferUsage::COPY_DESTINATION),
-        account,
-        name,
+        account: setup.account,
+        name: setup.name,
     };
+    // The one resource of its kind of memory: nothing else keeps its block, which each round
+    // empties.
     let small = device
-        .create_buffer(&buffer(4_096), None)
+        .create_buffer(&buffer(4_096, MemoryKind::DeviceVisible), None)
         .unwrap_or_else(|error| panic!("a small buffer: {error}"));
     let own = device
-        .create_buffer(&buffer(8 << 20), None)
+        .create_buffer(&buffer(8 << 20, MemoryKind::Device), None)
         .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
     let texture = device
         .create_texture(
@@ -63,30 +94,38 @@ fn round(
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsage::SHADER_READ,
                 kind: MemoryKind::Device,
-                account,
-                name,
+                account: setup.account,
+                name: setup.name,
             },
             None,
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let view = device
-        .create_view(&ViewDesc {
-            resource: ViewResource::Texture(texture),
-            writable: false,
-        })
-        .unwrap_or_else(|error| panic!("a view: {error}"));
+    let view_of = |resource| {
+        device
+            .create_view(&ViewDesc {
+                resource,
+                writable: false,
+            })
+            .unwrap_or_else(|error| panic!("a view: {error}"))
+    };
+    let view = view_of(ViewResource::Texture(texture));
+    // A view of a buffer reads the readiness of its buffer too.
+    let buffer_view = view_of(ViewResource::Buffer(small));
     // A heap of its owner, a buffer placed in it: its dependant taken on the heap, which is
     // destroyed first and waits on the buffer.
     let heap = device
         .create_heap(&HeapDesc {
             bytes: 1 << 20,
             kind: MemoryKind::Device,
-            account,
-            name,
+            account: setup.account,
+            name: setup.name,
         })
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
-        .create_buffer(&buffer(4_096), Some(Placement { heap, offset: 0 }))
+        .create_buffer(
+            &buffer(4_096, MemoryKind::Device),
+            Some(Placement { heap, offset: 0 }),
+        )
         .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
     let sampler = device
         .create_sampler(&SamplerDesc::default())
@@ -99,10 +138,9 @@ fn round(
         None,
         "an allocation of its own"
     );
-    assert!(
-        placement(DeviceObject::Buffer(small)).is_some(),
-        "in a block"
-    );
+    let block = placement(DeviceObject::Buffer(small))
+        .unwrap_or_else(|| panic!("in a block"))
+        .heap;
     assert!(
         placement(DeviceObject::Texture(texture)).is_some(),
         "in a block"
@@ -112,10 +150,15 @@ fn round(
         Some(heap),
         "in the heap of its owner"
     );
-    let realization: &ReferenceDevice = device
-        .realization()
-        .downcast_ref()
-        .unwrap_or_else(|| panic!("a device of the reference backend"));
+    // The block of the buffer is open again, whether a critical round gave it back or not.
+    assert_eq!(device.memory_report().blocks, 2);
+    // Handles read on the path of an image: live.
+    assert_eq!(device.buffer_state(small), ResourceState::Ready);
+    assert_eq!(device.texture_state(texture), ResourceState::Ready);
+    assert!(matches!(
+        device.destroy(DeviceObject::Heap(block)),
+        Err(GpuError::UsageMismatch { .. })
+    ));
     let main = device.queues().native(QueueRole::Main);
     let ring = device.upload_ring();
     let region = round % ring.regions();
@@ -130,6 +173,13 @@ fn round(
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     ring.check_rewrite(region, chunk.offset, 256)
         .unwrap_or_else(|error| panic!("a rewrite: {error}"));
+    // A slice the region cannot hold: refused, nothing lent.
+    let mut lent = false;
+    assert!(matches!(
+        device.take_upload_chunk(region, ring.region_bytes() + 1, &mut |_| lent = true),
+        Err(GpuError::UploadFull { .. })
+    ));
+    assert!(!lent);
     let value = realization.simulate_submission(main);
     ring.seal(
         region,
@@ -139,6 +189,11 @@ fn round(
         },
     )
     .unwrap_or_else(|error| panic!("sealed: {error}"));
+    // Its image not reached yet: the region does not open.
+    assert_eq!(
+        device.begin_upload_region(region),
+        Ok(RegionOutcome::NotYet)
+    );
     let range = ranges
         .take_range(128, 16)
         .unwrap_or_else(|| panic!("a range"));
@@ -155,25 +210,76 @@ fn round(
     ranges
         .give_range(range)
         .unwrap_or_else(|error| panic!("given back: {error}"));
-    for object in [
+    // Each resource named by another object is destroyed before what names it: each parks.
+    let destroyed = [
         DeviceObject::Heap(heap),
         DeviceObject::Buffer(placed),
-        DeviceObject::View(view),
-        DeviceObject::Sampler(sampler),
         DeviceObject::Texture(texture),
+        DeviceObject::View(view),
         DeviceObject::Buffer(small),
+        DeviceObject::View(buffer_view),
+        DeviceObject::Sampler(sampler),
         DeviceObject::Buffer(own),
-    ] {
+    ];
+    assert_eq!(destroyed.len(), usize::try_from(DESTROYED).unwrap_or(0));
+    for object in destroyed {
         device
             .destroy(object)
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
     }
+    assert_eq!(
+        device.destroy(DeviceObject::Buffer(small)),
+        Err(GpuError::AlreadyRetiring)
+    );
+    // Handles read on the path of an image: retiring.
+    assert_eq!(device.buffer_state(small), ResourceState::AwaitingResidency);
+    assert_eq!(
+        device.texture_state(texture),
+        ResourceState::AwaitingResidency
+    );
+    // Before the GPU reached the round: the heap parks on its buffer, which holds the head
+    // and waits there, everything behind it with it.
+    let early = device.serve_objects();
+    assert_eq!((early.released, early.waiting), (0, DESTROYED - 1));
     realization.simulate_progress(main, value);
-    let mut released = 0;
-    for _ in 0..SERVICE_POINTS {
-        released += device.serve_objects().released;
+    let first = device.serve_objects();
+    assert_eq!(
+        device.waiting_on_views(),
+        2,
+        "the texture and the buffer park on their views"
+    );
+    let mut released = first.released;
+    let mut trimmed = first.trim.given_back_bytes;
+    let mut waiting = first.waiting;
+    for _ in 1..SERVICE_POINTS {
+        let report = device.serve_objects();
+        released += report.released;
+        trimmed += report.trim.given_back_bytes;
+        waiting = report.waiting;
     }
-    assert_eq!(released, 7, "everything destroyed is released");
+    let given_back = u32::from(critical);
+    assert_eq!(
+        device.memory_status().pressure == MemoryPressure::Critical,
+        critical
+    );
+    assert_eq!(
+        trimmed,
+        u64::from(given_back) * setup.block_bytes,
+        "the block emptied, given back under a critical pressure only"
+    );
+    assert_eq!(
+        released,
+        DESTROYED + given_back,
+        "everything destroyed is released, and the block given back"
+    );
+    assert_eq!(waiting, 0);
+    assert_eq!(device.memory_report().blocks, 2 - given_back);
+    // Handles read on the path of an image: gone.
+    assert_eq!(device.buffer_state(small), ResourceState::AwaitingResidency);
+    assert_eq!(
+        device.destroy(DeviceObject::Buffer(small)),
+        Err(GpuError::StaleHandle { object: "buffer" })
+    );
     assert!(sent > 0);
 }
 
@@ -191,26 +297,31 @@ fn retire_without_allocation() {
     let device = system
         .open(AdapterId(1), &DeviceOptions::default())
         .unwrap_or_else(|error| panic!("the device opens: {error}"));
-    let account = declare_account("test.gpu").unwrap_or_else(|_| panic!("an account"));
-    let name = intern("test").unwrap_or_else(|_| panic!("a name"));
+    let report = device.memory_report();
+    let setup = Setup {
+        account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
+        name: intern("test").unwrap_or_else(|_| panic!("a name")),
+        listed_budget: report.budget_bytes,
+        block_bytes: report.block_bytes,
+    };
     let mut ranges = device
         .create_range_buffer(
             &BufferDesc {
                 bytes: 4_096,
                 kind: MemoryKind::Device,
                 usage: BufferUsage::COPY_DESTINATION,
-                account,
-                name,
+                account: setup.account,
+                name: setup.name,
             },
             8,
         )
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
     for index in 0..WARM_ROUNDS {
-        round(&device, &mut ranges, index, account, name);
+        round(&device, &mut ranges, index, &setup);
     }
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     for index in 0..COUNTED_ROUNDS {
-        round(&device, &mut ranges, WARM_ROUNDS + index, account, name);
+        round(&device, &mut ranges, WARM_ROUNDS + index, &setup);
     }
     assert_eq!(window.allocated_bytes(), 0, "bytes allocated once warm");
 }

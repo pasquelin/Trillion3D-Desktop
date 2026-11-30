@@ -39,7 +39,8 @@ use crate::reference::{
 use crate::retire::{ObjectSlots, widen};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
-    GpuHandleSettings, GpuHeapSettings, GpuTableSettings, PERMILLE, RETIRE_CAPACITY_LOWEST,
+    GpuHandleSettings, GpuHeapSettings, GpuTableSettings, GpuUploadSettings, PERMILLE,
+    RETIRE_CAPACITY_LOWEST,
 };
 use crate::system::GpuSystem;
 
@@ -93,6 +94,47 @@ struct Watch {
     early: AtomicU32,
     /// Whether `retire` refuses.
     refuse: AtomicBool,
+    /// What the next creation of a view does to the resource it names, once.
+    view_hook: Mutex<Option<ViewHook>>,
+}
+
+/// Where the next creation of a view of a watched device destroys the resource it names: in
+/// the middle of its creation, after the layer took its dependant on the resource.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ViewHook {
+    /// Before the view is forwarded: the realization refuses it.
+    Before,
+    /// Before the view is forwarded, then a service point, which parks the resource on the
+    /// dependant the view took: the realization refuses the view.
+    BeforeThenServe,
+    /// Once the realization made the view, before the layer publishes it.
+    After,
+}
+
+impl Watch {
+    /// Sets `hook` for the next creation of a view.
+    fn set_view_hook(&self, hook: ViewHook) {
+        *self
+            .view_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    /// The device watched, while it lives.
+    fn device(&self) -> Arc<GpuDevice> {
+        self.device
+            .get()
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| panic!("the watched device lives"))
+    }
+}
+
+/// The object a view of `resource` names.
+fn object_of(resource: ViewResource) -> DeviceObject {
+    match resource {
+        ViewResource::Buffer(buffer) => DeviceObject::Buffer(buffer),
+        ViewResource::Texture(texture) => DeviceObject::Texture(texture),
+    }
 }
 
 impl GpuBackend for Probe {
@@ -138,7 +180,44 @@ impl DeviceBackend for ProbeDevice {
 
 impl ObjectBackend for ProbeDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
-        self.inner.create(request)
+        let hooked = match (&self.watch, request) {
+            (Some(watch), CreateRequest::View { desc, .. }) => watch
+                .view_hook
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .map(|hook| (watch.device(), hook, object_of(desc.resource))),
+            _ => None,
+        };
+        let Some((device, hook, resource)) = hooked else {
+            return self.inner.create(request);
+        };
+        let destroy = || {
+            device
+                .destroy(resource)
+                .unwrap_or_else(|error| panic!("the resource destroyed: {error}"));
+        };
+        match hook {
+            ViewHook::Before => {
+                destroy();
+                self.inner.create(request)
+            }
+            ViewHook::BeforeThenServe => {
+                destroy();
+                device.serve_objects();
+                assert_eq!(
+                    device.waiting_on_views(),
+                    1,
+                    "the resource parks on the view being made"
+                );
+                self.inner.create(request)
+            }
+            ViewHook::After => {
+                let made = self.inner.create(request);
+                destroy();
+                made
+            }
+        }
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
@@ -223,9 +302,14 @@ impl ObjectBackend for ProbeDevice {
     }
 }
 
-/// A device of `Probe`, its footprints aligned to `align`, its memory in use unread when
-/// `unread` says so, its calls of `open_upload_region` counted in `openings`.
-fn probe_device(align: u64, unread: bool, openings: &Arc<AtomicU32>) -> GpuDevice {
+/// A device of `Probe` opened with `options`, its footprints aligned to `align`, its memory in
+/// use unread when `unread` says so, its calls of `open_upload_region` counted in `openings`.
+fn probe_device(
+    align: u64,
+    unread: bool,
+    openings: &Arc<AtomicU32>,
+    options: &DeviceOptions,
+) -> GpuDevice {
     device_on(
         Box::new(Probe {
             inner: reference_backend(),
@@ -234,7 +318,7 @@ fn probe_device(align: u64, unread: bool, openings: &Arc<AtomicU32>) -> GpuDevic
             openings: Arc::clone(openings),
             watch: None,
         }),
-        &DeviceOptions::default(),
+        options,
     )
 }
 
@@ -361,6 +445,14 @@ fn submit_everywhere(device: &GpuDevice) -> Vec<(NativeQueue, u64)> {
             (queue, reference(device).simulate_submission(queue))
         })
         .collect()
+}
+
+/// Submits nothing on every native queue of `device`, then lets each reach what it signals:
+/// every queue past everything retired before.
+fn pass_every_queue(device: &GpuDevice) {
+    for (queue, value) in submit_everywhere(device) {
+        reference(device).simulate_progress(queue, value);
+    }
 }
 
 #[test]
@@ -636,8 +728,7 @@ fn memory_pressure_trims() {
         .memory()
         .used_bytes
         .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
-    // Between the two thresholds: a warning.
-    // Between the two thresholds: the budget whose share in use is their middle.
+    // Between the two thresholds, a warning: the budget whose share in use is their middle.
     let thresholds = DeviceOptions::default().objects.memory;
     let middle = (thresholds.warning_permille + thresholds.critical_permille) / 2;
     realization.set_budget(used * PERMILLE / u64::from(middle));
@@ -676,7 +767,12 @@ const PROBE_ALIGN: u64 = 256;
 
 #[test]
 fn placed_resources_follow_the_footprint() {
-    let device = probe_device(PROBE_ALIGN, false, &Arc::default());
+    let device = probe_device(
+        PROBE_ALIGN,
+        false,
+        &Arc::default(),
+        &DeviceOptions::default(),
+    );
     let mut taken = Vec::new();
     for bytes in [100, 300, 1, 4_096] {
         let desc = buffer_desc(bytes);
@@ -718,15 +814,22 @@ fn placed_resources_follow_the_footprint() {
 
 #[test]
 fn budget_unread_is_said_unread() {
-    // Footprints padded by the API: the engine counts them, never the descriptions.
-    let device = probe_device(PROBE_ALIGN, true, &Arc::default());
+    // Footprints padded by the API: the engine counts them, never the descriptions. A region
+    // of the upload ring a byte past its lowest bound, so that the probe pads the ring too.
+    let mut options = DeviceOptions::default();
+    options.objects.upload.bytes_per_image =
+        Some(*GpuUploadSettings::BYTES_PER_IMAGE_RANGE.start() + 1);
+    let device = probe_device(PROBE_ALIGN, true, &Arc::default(), &options);
     assert_eq!(device.memory_status().used_bytes, None);
+    let footprint = |desc: &BufferDesc| {
+        device
+            .backend_ref()
+            .footprint(ResourceDesc::Buffer(desc))
+            .unwrap_or_else(|error| panic!("a footprint: {error}"))
+            .bytes
+    };
     let own_desc = buffer_desc(own_bytes(&device) + 1);
-    let own_bytes = device
-        .backend_ref()
-        .footprint(ResourceDesc::Buffer(&own_desc))
-        .unwrap_or_else(|error| panic!("a footprint: {error}"))
-        .bytes;
+    let own_bytes = footprint(&own_desc);
     assert_ne!(own_bytes, own_desc.bytes, "the probe pads the footprint");
     let own = device
         .create_buffer(&own_desc, None)
@@ -735,7 +838,9 @@ fn budget_unread_is_said_unread() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a buffer in a block: {error}"));
     let ring = device.upload_ring();
-    let ring_bytes = ring.region_bytes() * u64::from(ring.regions());
+    let ring_desc = buffer_desc(ring.region_bytes() * u64::from(ring.regions()));
+    let ring_bytes = footprint(&ring_desc);
+    assert_ne!(ring_bytes, ring_desc.bytes, "the probe pads the ring");
     let taken = device.memory_status().taken_bytes;
     assert_eq!(
         taken,
@@ -1408,7 +1513,7 @@ fn an_open_region_opens_again_without_moving() {
     );
     // The layer does not even ask the realization for a region open already.
     let openings = Arc::default();
-    let probed = probe_device(1, false, &openings);
+    let probed = probe_device(1, false, &openings, &DeviceOptions::default());
     assert_eq!(probed.begin_upload_region(0), Ok(RegionOutcome::Opened));
     assert_eq!(probed.begin_upload_region(0), Ok(RegionOutcome::Opened));
     assert_eq!(openings.load(Ordering::Relaxed), 1);
@@ -1744,9 +1849,7 @@ fn a_slot_not_announced_is_never_released() {
         .buffers
         .live(small.raw(), "buffer")
         .unwrap_or_else(|error| panic!("live: {error}"));
-    for (queue, value) in submit_everywhere(&device) {
-        reference(&device).simulate_progress(queue, value);
-    }
+    pass_every_queue(&device);
     // Live, every queue past it, never retired: the realization refuses its release.
     assert_eq!(
         ObjectBackend::release(reference(&device), native),
@@ -1769,16 +1872,11 @@ fn a_placed_resource_keeps_its_heap() {
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
         .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
-    let pass_every_queue = || {
-        for (queue, value) in submit_everywhere(&device) {
-            reference(&device).simulate_progress(queue, value);
-        }
-    };
     // The heap destroyed first: it waits on its placed buffer, whatever the counters say.
     device
         .destroy(DeviceObject::Heap(heap))
         .unwrap_or_else(|error| panic!("the heap destroyed: {error}"));
-    pass_every_queue();
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 0);
     assert!(
         device
@@ -1789,7 +1887,7 @@ fn a_placed_resource_keeps_its_heap() {
     device
         .destroy(DeviceObject::Buffer(placed))
         .unwrap_or_else(|error| panic!("the buffer destroyed: {error}"));
-    pass_every_queue();
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(device.resource(DeviceObject::Buffer(placed)), None);
     assert_eq!(device.serve_objects().released, 1);
@@ -1804,16 +1902,7 @@ fn a_resource_no_empty_block_holds_takes_its_own_allocation() {
     options.objects.heap.block_bytes = Some(block);
     options.objects.heap.dedicated_min_bytes =
         Some(*GpuHeapSettings::DEDICATED_MIN_BYTES_RANGE.end());
-    let device = device_on(
-        Box::new(Probe {
-            inner: reference_backend(),
-            align: PROBE_ALIGN,
-            unread: false,
-            openings: Arc::default(),
-            watch: None,
-        }),
-        &options,
-    );
+    let device = probe_device(PROBE_ALIGN, false, &Arc::default(), &options);
     let bytes = block - PROBE_ALIGN;
     assert!(!SubAllocator::empty_block_holds(block, bytes, PROBE_ALIGN));
     for _ in 0..2 {
@@ -1889,9 +1978,7 @@ fn a_critical_pressure_trims_only_once_a_block_empties() {
     device
         .destroy(DeviceObject::Buffer(small))
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
-    for (queue, value) in submit_everywhere(&device) {
-        reference(&device).simulate_progress(queue, value);
-    }
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     let report = device.serve_objects();
     assert_eq!(walks(), 1);
@@ -2080,9 +2167,7 @@ fn a_dry_trim_changes_nothing() {
     device
         .destroy(DeviceObject::Buffer(small))
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
-    for (queue, value) in submit_everywhere(&device) {
-        reference(&device).simulate_progress(queue, value);
-    }
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     let before = device.memory_report();
     let places = device.objects.places.load(Ordering::Relaxed);
@@ -2094,4 +2179,158 @@ fn a_dry_trim_changes_nothing() {
     // The same block, given back for real afterwards.
     assert_eq!(device.trim(false), dry);
     assert_eq!(device.memory_report().blocks, 0);
+}
+
+/// A buffer and a texture on `device`: the resources a view may name.
+fn resources_of(device: &GpuDevice) -> [ViewResource; 2] {
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    [ViewResource::Buffer(buffer), ViewResource::Texture(texture)]
+}
+
+#[test]
+fn a_resource_destroyed_while_its_view_is_made_leaves_no_dependant() {
+    for hook in [ViewHook::Before, ViewHook::BeforeThenServe] {
+        let watch = Arc::new(Watch::default());
+        let device = watched_device(&watch);
+        for resource in resources_of(&device) {
+            let held = device.objects.views.held_count();
+            // The layer takes the dependant, then the resource is destroyed before the view is
+            // forwarded: the realization refuses it.
+            watch.set_view_hook(hook);
+            assert_eq!(
+                device.create_view(&ViewDesc {
+                    resource,
+                    writable: false,
+                }),
+                Err(GpuError::UseAfterDestroy { object: "resource" }),
+                "{hook:?}"
+            );
+            // No case taken, the dependant given back, the resource put back if it parked.
+            assert_eq!(device.objects.views.held_count(), held, "{hook:?}");
+            let entry = device
+                .resource(object_of(resource))
+                .unwrap_or_else(|| panic!("{hook:?}: the resource retires"));
+            assert!(entry.retiring);
+            assert_eq!(entry.held_by, 0, "{hook:?}: no dependant left behind");
+            assert_eq!(device.waiting_on_views(), 0, "{hook:?}");
+            // Nothing submitted: it leaves at the next service point.
+            assert_eq!(device.serve_objects().released, 1, "{hook:?}");
+            assert_eq!(device.resource(object_of(resource)), None);
+        }
+        assert_eq!(watch.early.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn a_resource_destroyed_once_its_view_is_made_waits_on_it() {
+    let watch = Arc::new(Watch::default());
+    let device = watched_device(&watch);
+    for resource in resources_of(&device) {
+        // The realization made the view, then the resource is destroyed before the layer
+        // publishes it: the view lives, and its resource waits on it.
+        watch.set_view_hook(ViewHook::After);
+        let view = view_of(&device, resource);
+        assert!(matches!(
+            reference(&device).resource_case(view.index()),
+            Some(CaseContent::Object { .. })
+        ));
+        let entry = device
+            .resource(object_of(resource))
+            .unwrap_or_else(|| panic!("the resource retires"));
+        assert!(entry.retiring);
+        assert_eq!(entry.held_by, 1);
+        assert_eq!(device.serve_objects().released, 0);
+        assert_eq!(device.waiting_on_views(), 1, "it parks on its view");
+        device
+            .destroy(DeviceObject::View(view))
+            .unwrap_or_else(|error| panic!("the view destroyed: {error}"));
+        // The neutral value, the view, then the resource it put back.
+        let released: Vec<_> = (0..3).map(|_| device.serve_objects().released).collect();
+        assert_eq!(released, vec![0, 1, 1]);
+        assert_eq!(device.resource(object_of(resource)), None);
+        assert_eq!(device.waiting_on_views(), 0);
+    }
+    assert_eq!(watch.early.load(Ordering::Relaxed), 0);
+}
+
+/// Fixed (test): how many times each destruction the layer refuses is tried.
+const REFUSALS_REPEATED: u32 = 3;
+
+#[test]
+fn a_destruction_the_layer_refuses_gives_its_place_back() {
+    // The fewest places the setting admits.
+    let mut options = DeviceOptions::default();
+    options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
+    let device = device(&options);
+    let capacity = device.objects.sizes.retire_capacity;
+    assert!(capacity - 2 <= device.objects.sizes.resource_slots);
+    let places = || device.objects.places.load(Ordering::Relaxed);
+    let buffer = || {
+        device
+            .create_buffer(&buffer_desc(256), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    };
+    // A handle gone: destroyed and released.
+    let gone = buffer();
+    device
+        .destroy(DeviceObject::Buffer(gone))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.serve_objects().released, 1);
+    let retiring = buffer();
+    let live = [buffer(), buffer()];
+    let block = device
+        .resource(DeviceObject::Buffer(live[0]))
+        .and_then(|entry| entry.placement)
+        .unwrap_or_else(|| panic!("a small buffer lives in a block"))
+        .heap;
+    let texture = device
+        .create_texture(&texture_desc(4), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    // Every place but one taken: a buffer retiring and views of the texture.
+    let views: Vec<_> = (2..capacity)
+        .map(|_| view_of(&device, ViewResource::Texture(texture)))
+        .collect();
+    let taken = [DeviceObject::Buffer(retiring)]
+        .into_iter()
+        .chain(views.iter().map(|&view| DeviceObject::View(view)));
+    for object in taken {
+        device
+            .destroy(object)
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    assert_eq!(places(), capacity - 1);
+    for _ in 0..REFUSALS_REPEATED {
+        assert_eq!(
+            device.destroy(DeviceObject::Buffer(retiring)),
+            Err(GpuError::AlreadyRetiring)
+        );
+        assert_eq!(
+            device.destroy(DeviceObject::View(views[0])),
+            Err(GpuError::AlreadyRetiring)
+        );
+        assert_eq!(
+            device.destroy(DeviceObject::Buffer(gone)),
+            Err(GpuError::StaleHandle { object: "buffer" })
+        );
+        assert!(matches!(
+            device.destroy(DeviceObject::Heap(block)),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+    }
+    // Each refusal gave its place back: the last one is still free, and it is the last.
+    assert_eq!(places(), capacity - 1);
+    assert_eq!(device.destroy(DeviceObject::Buffer(live[0])), Ok(()));
+    assert_eq!(
+        device.destroy(DeviceObject::Buffer(live[1])),
+        Err(GpuError::RetireFull { capacity })
+    );
+    assert_eq!(places(), capacity);
+    // A full queue keeps nothing either: once a service point gave places back, it passes.
+    assert_eq!(device.serve_objects().released, 2, "the two buffers");
+    assert_eq!(device.destroy(DeviceObject::Buffer(live[1])), Ok(()));
 }
