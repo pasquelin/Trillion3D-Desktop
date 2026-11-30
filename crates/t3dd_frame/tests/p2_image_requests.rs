@@ -32,11 +32,13 @@ use l2_common::{
     wakes, within, within_alone,
 };
 
-/// What an image of the tests saw: whether it was asked with `redraw`, and the slots it took.
+/// What an image of the tests saw: whether it was asked with `redraw`, the slots it took, and
+/// the newest step they hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Drawn {
     redraw: bool,
     slots: usize,
+    newest: Option<u64>,
 }
 
 /// The images of a stage of the tests.
@@ -67,6 +69,12 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
         locked(&drawings.images).push(Drawn {
             redraw: image.request.redraw,
             slots: image.taken.len(),
+            newest: image
+                .taken
+                .iter()
+                .filter(|slot| slot.ticks() > 0)
+                .map(|slot| slot.end().0 - 1)
+                .max(),
         });
         // Held at most half the bound of a wait of the tests: a test whose step never comes
         // still ends with its own message.
@@ -192,6 +200,7 @@ fn a_system_image_request_draws_one_image_without_a_new_step() {
         let one = [Drawn {
             redraw: true,
             slots: 0,
+            newest: None,
         }];
         assert_eq!(shown.all(), one);
         assert_eq!(ticking.all(), one);
@@ -556,6 +565,14 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
         rig.settle(Nanos(later));
         assert_eq!(shown.count(), before + 1, "the image was drawn");
         assert_eq!(probe.count_of(track), played, "no step was played");
+        // It shows the last step published before the track slept.
+        let last = probe.steps_of(track).into_iter().max();
+        assert!(last.is_some());
+        assert_eq!(
+            shown.all().last().and_then(|drawn| drawn.newest),
+            last,
+            "the image shows the last step published"
+        );
         assert!(asleep(&rig), "the track still sleeps");
         for step in 1..10 {
             rig.settle(Nanos(later + step * STEP_120));
