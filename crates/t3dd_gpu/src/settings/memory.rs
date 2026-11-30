@@ -19,7 +19,7 @@ use crate::module::GPU_CHANNEL;
 /// Carries to the open `device` what `values` changed of the settings that take effect at
 /// once: `gpu.heap.dedicated_min_*` and `gpu.memory.*`; any other set is left to its own
 /// taking of effect. A value the device refuses leaves the former one, said in the journal.
-/// Off the frame: once per change, at node S3, from the module.
+/// Off the frame, from the module: once at its installation, then once per change, at node S3.
 pub(crate) fn carry_memory_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(heap) = value_as::<GpuHeapSettings>(values) {
         let carried =
@@ -530,11 +530,8 @@ impl ObjectOptions {
                 let share = budget / PERMILLE * u64::from(table_permille);
                 share
                     .checked_div(descriptor)
-                    .map_or(limits.resource_slots, |slots| {
-                        u32::try_from(slots).map_or(limits.resource_slots, |slots| {
-                            slots.min(limits.resource_slots)
-                        })
-                    })
+                    .and_then(|slots| u32::try_from(slots).ok())
+                    .map_or(limits.resource_slots, |slots| slots.min(limits.resource_slots))
             },
         )?;
         let sampler_slots_asked = set_or_rule(

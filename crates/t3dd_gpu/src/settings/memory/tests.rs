@@ -144,11 +144,10 @@ fn the_rules_of_the_sizes_read_the_profile() {
     let strictly_inside = |value: u64, lowest: u64, highest: u64| lowest < value && value < highest;
     // The resource table: the smaller of the limit and the share of the budget, within its
     // bounds.
-    let descriptor = 64;
-    profile.limits.descriptor_bytes = descriptor;
+    profile.limits.descriptor_bytes = DESCRIPTOR_BYTES;
     profile.limits.resource_slots = u32::MAX;
     let share =
-        budget / PERMILLE * u64::from(options.table.memory_permille) / u64::from(descriptor);
+        budget / PERMILLE * u64::from(options.table.memory_permille) / u64::from(DESCRIPTOR_BYTES);
     let bounds = GpuTableSettings::RESOURCE_SLOTS_RANGE;
     assert!(strictly_inside(
         share,

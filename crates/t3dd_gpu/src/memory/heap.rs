@@ -1,11 +1,10 @@
 //! The heaps of a device and the resources made in them. A durable resource under
 //! `gpu.heap.dedicated_min_bytes`, and that an empty block holds, lives in a block of
-//! `gpu.heap.block_bytes` the device makes
-//! itself, sub-allocated in a constant time per block tried, without allocating on the
-//! processor once the block is open; from that
-//! size on, it has an allocation of its own; a resource placed by its owner lives at the offset
-//! of a heap the owner made, its aliasing the owner's (the render graph's). Every resource
-//! carries the account of the module that asks it.
+//! `gpu.heap.block_bytes` the device makes itself, sub-allocated in a constant time per block
+//! tried, without allocating on the processor once the block is open; otherwise, it has an
+//! allocation of its own; a resource placed by its owner lives at the offset of a heap the
+//! owner made, its aliasing the owner's (the render graph's). Every resource carries the
+//! account of the module that asks it.
 //!
 //! What each creation pays: off the frame, one indirect call for the footprint, one for the
 //! creation, one atomic add for the bytes the engine took (a heap, a resource of its own
@@ -69,8 +68,8 @@ pub(crate) struct HeapBlocks {
 pub struct TrimReport {
     /// The bytes of the empty blocks destroyed: given back once the counters pass them.
     pub given_back_bytes: u64,
-    /// The empty blocks whose destruction was refused (the queue of retirements full): they
-    /// stay open, and a later trim takes them again.
+    /// The empty blocks whose destruction was refused (the queue of retirements full, or the
+    /// realization): they stay open, and a later trim takes them again.
     pub refused_blocks: u32,
 }
 
@@ -189,7 +188,8 @@ impl HeapBlocks {
     /// What the refusal `error` of the destruction of the empty block `block` leaves: the
     /// block open and empty either way; the queue of retirements full, the flag raised, so
     /// that the next service point under a critical pressure tries again; any other refusal,
-    /// lasting, said in the journal once, and tried again only once another block empties.
+    /// lasting, said in the journal at each try, and tried again only by a later trim (once
+    /// another block empties, or when asked).
     fn refused(&self, error: &GpuError, block: u32) {
         if matches!(error, GpuError::RetireFull { .. }) {
             // Release: the trim the flag asks sees the block left open.
@@ -398,10 +398,10 @@ impl GpuDevice {
     /// Makes the native resource `resource` of `kind`: at the placement its owner gives, of its
     /// own allocation from `gpu.heap.dedicated_min_bytes` on or when no empty block holds it,
     /// sub-allocated in a block below.
-    /// A placed resource takes its dependant on its heap before it is made; the native calls
-    /// are made outside the lock of the blocks, so that a service point never waits behind
-    /// one. With what the engine took for it: the footprint of an allocation of its own, nothing
-    /// in a heap.
+    /// A placed resource takes its dependant on its heap before it is made; the native
+    /// creations are made outside the lock of the blocks, so that a service point never waits
+    /// behind one. With what the engine took for it: the footprint of an allocation of its own,
+    /// nothing in a heap.
     fn place<'d>(
         &self,
         resource: ResourceDesc<'_>,
@@ -621,7 +621,8 @@ impl GpuDevice {
 
     /// Gives back the empty blocks of the device's own heaps: each is destroyed first, and
     /// closed and counted only once its destruction is taken; refused (the queue of
-    /// retirements full), it stays open, counted apart, and a later trim takes it again. With
+    /// retirements full, or the realization), it stays open, counted apart, and a later trim
+    /// takes it again (see `HeapBlocks::refused`). With
     /// `dry_run`, counted only, nothing changed. Off the frame: a walk of the empty blocks
     /// alone, nothing freed under the lock (a block keeps its lists for the next of its
     /// number).
