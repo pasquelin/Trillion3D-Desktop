@@ -4,21 +4,22 @@
 //! module that offered it.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler, serve,
-    values, world,
+    DIRECTORY, Inert, Outcome, TRACK, ask, commands, install_launch, prepared_host, present,
+    scheduler, serve, switch_and_serve, until, values, world,
 };
+use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, ModuleState, OfferLease,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
-    StopContext, Switch, codes,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, OfferLease, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
+    codes,
 };
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
+use t3dd_tasks::DedicatedThread;
 
 /// The name of the offer of the tests.
 const RING: &str = "ring";
@@ -98,16 +99,16 @@ impl ModuleDefinition for Offerer {
                 dropped: &self.seen.dropped,
             }),
         )?;
-        Ok(Box::new(Quiet { _lease: None }))
+        Ok(Box::new(Inert))
     }
 }
 
-/// A module prepared or running that holds, perhaps, a lease.
-struct Quiet {
-    _lease: Option<OfferLease>,
+/// A taker prepared, then running, that holds its lease.
+struct Leasing {
+    _lease: OfferLease,
 }
 
-impl PreparedModule for Quiet {
+impl PreparedModule for Leasing {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
@@ -117,7 +118,7 @@ impl PreparedModule for Quiet {
     }
 }
 
-impl RunningModule for Quiet {
+impl RunningModule for Leasing {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
@@ -164,41 +165,19 @@ impl ModuleDefinition for Taker {
                 .release
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(release);
-            let thread = hold_on_a_thread(context.opener(), lease, released)?;
+            // The lease stays on the thread until `released` closes.
+            let thread = open_thread(
+                context.opener(),
+                "test-holder",
+                Box::new(move |_context| {
+                    let _ = released.recv();
+                    drop(lease);
+                }),
+            )?;
             return Ok(Box::new(Holder { _thread: thread }));
         }
-        Ok(Box::new(Quiet {
-            _lease: Some(lease),
-        }))
+        Ok(Box::new(Leasing { _lease: lease }))
     }
-}
-
-/// Keeps `lease` on a thread of the module until `released` closes.
-fn hold_on_a_thread(
-    opener: &ModuleOpener,
-    lease: OfferLease,
-    released: Receiver<()>,
-) -> Result<DedicatedThread, EngineError> {
-    opener
-        .spawn_dedicated(
-            DedicatedSpec {
-                name: "test-holder",
-                role: DedicatedRole::Service,
-                class: None,
-                stack_bytes: None,
-                occupancy: CoreOccupancy::Sleeping,
-            },
-            Box::new(move |_context| {
-                let _ = released.recv();
-                drop(lease);
-            }),
-        )
-        .map_err(|error| {
-            EngineError::new(
-                t3dd_base::HasErrorCode::code(&error),
-                t3dd_base::message!("the holder thread did not start"),
-            )
-        })
 }
 
 /// A taker that gave its lease to a thread.
@@ -220,33 +199,6 @@ impl RunningModule for Holder {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
-}
-
-/// Switches `name` on or off by the board, as `cascade` says, then serves until it is there.
-fn switch(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    name: &str,
-    on: bool,
-    cascade: bool,
-) -> Outcome {
-    let switch = Switch {
-        on,
-        cascade,
-        dry_run: false,
-        invocation: 3,
-    };
-    host.board().request(name, switch)?;
-    let wanted = if on {
-        ModuleState::On
-    } else {
-        ModuleState::Off
-    };
-    while host.state_of(name) != Some(wanted) {
-        serve(host, ctx);
-        std::thread::yield_now();
-    }
-    Ok(())
 }
 
 static REACH_SEEN: Seen = Seen::new();
@@ -310,8 +262,8 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    switch(&mut host, &mut ctx, "back_window", false, false)?;
-    switch(&mut host, &mut ctx, "back_window", true, false)?;
+    switch_and_serve(&mut host, &mut ctx, "back_window", false)?;
+    switch_and_serve(&mut host, &mut ctx, "back_window", true)?;
     assert_eq!(BACK_SEEN.found(), [vec![], vec![0]]);
     assert_eq!(BACK_SEEN.dropped.load(Ordering::Relaxed), 0);
     scheduler.stop();
@@ -346,14 +298,24 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    switch(&mut host, &mut ctx, "thread_window", false, false)?;
+    switch_and_serve(&mut host, &mut ctx, "thread_window", false)?;
     THREAD_SEEN.release();
-    switch(&mut host, &mut ctx, "thread_window", true, false)?;
+    switch_and_serve(&mut host, &mut ctx, "thread_window", true)?;
     assert_eq!(THREAD_SEEN.found(), [vec![], vec![0]]);
     THREAD_SEEN.release();
     scheduler.stop();
     Ok(())
 }
+
+static WAIT_SEEN: Seen = Seen::new();
+static WAIT_OFFERER: Offerer = Offerer { seen: &WAIT_SEEN };
+static WAIT_TAKER: Taker = Taker {
+    from: "wait_ring",
+    seen: &WAIT_SEEN,
+    on_thread: true,
+};
+static P_WAIT_OFFERER: PresentModule = present("wait_ring", &[], &WAIT_OFFERER);
+static P_WAIT_TAKER: PresentModule = present("wait_window", &["wait_ring"], &WAIT_TAKER);
 
 /// A taker switched on again while a thread of its earlier life still holds the value waits,
 /// unprepared, the work of the board kept up for the time its stop gives that thread; the
@@ -374,14 +336,8 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    switch(&mut host, &mut ctx, "wait_window", false, false)?;
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 6,
-    };
-    host.board().request("wait_window", on)?;
+    switch_and_serve(&mut host, &mut ctx, "wait_window", false)?;
+    ask(&host, "wait_window", true, 6)?;
     serve(&mut host, &mut ctx);
     serve(&mut host, &mut ctx);
     assert_eq!(
@@ -394,26 +350,16 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         "a wait for a lease of an earlier life is not served again before its time"
     );
     WAIT_SEEN.release();
-    while host.state_of("wait_window") == Some(ModuleState::Starting) {
+    assert!(until(|| {
         serve(&mut host, &mut ctx);
-        std::thread::yield_now();
-    }
+        host.state_of("wait_window") != Some(ModuleState::Starting)
+    }));
     assert_eq!(host.state_of("wait_window"), Some(ModuleState::On));
     assert_eq!(WAIT_SEEN.found().len(), 2);
     WAIT_SEEN.release();
     scheduler.stop();
     Ok(())
 }
-
-static WAIT_SEEN: Seen = Seen::new();
-static WAIT_OFFERER: Offerer = Offerer { seen: &WAIT_SEEN };
-static WAIT_TAKER: Taker = Taker {
-    from: "wait_ring",
-    seen: &WAIT_SEEN,
-    on_thread: true,
-};
-static P_WAIT_OFFERER: PresentModule = present("wait_ring", &[], &WAIT_OFFERER);
-static P_WAIT_TAKER: PresentModule = present("wait_window", &["wait_ring"], &WAIT_TAKER);
 
 static PANIC_SEEN: Seen = Seen::new();
 static PANIC_OFFERER: Offerer = Offerer { seen: &PANIC_SEEN };
@@ -442,22 +388,12 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    switch(&mut host, &mut ctx, "panic_ring", true, false)?;
+    switch_and_serve(&mut host, &mut ctx, "panic_ring", true)?;
     PANIC_SEEN.panics.store(true, Ordering::Relaxed);
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 8,
-    };
-    host.board().request("panic_window", on)?;
-    let mut failed = 0;
-    while failed == 0 {
-        failed = serve(&mut host, &mut ctx).failed;
-        std::thread::yield_now();
-    }
+    ask(&host, "panic_window", true, 8)?;
+    assert!(until(|| serve(&mut host, &mut ctx).failed > 0));
     assert_eq!(host.state_of("panic_window"), Some(ModuleState::Off));
-    switch(&mut host, &mut ctx, "panic_window", true, false)?;
+    switch_and_serve(&mut host, &mut ctx, "panic_window", true)?;
     assert_eq!(PANIC_SEEN.found().last(), Some(&vec![0]));
     scheduler.stop();
     Ok(())
@@ -492,7 +428,17 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
-    switch(&mut host, &mut ctx, "dies_ring", false, true)?;
+    let off = Switch {
+        on: false,
+        cascade: true,
+        dry_run: false,
+        invocation: 3,
+    };
+    host.board().request("dies_ring", off)?;
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        host.state_of("dies_ring") == Some(ModuleState::Off)
+    }));
     assert_eq!(host.state_of("dies_window"), Some(ModuleState::Off));
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 1);
     scheduler.stop();

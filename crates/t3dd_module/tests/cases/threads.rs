@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::common::{
-    Heard, Outcome, TRACK, commands, head_of, prepared_host, present, result, said_host, scheduler,
-    serve_with, settings_service, until, world,
+    Heard, Outcome, TRACK, ask, commands, head_of, prepared_host, present, result, said_host,
+    scheduler, serve_with, settings_service, until, world,
 };
+use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
@@ -21,14 +22,13 @@ use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     ModuleStateSettings, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport,
-    ServiceContext, StartOutput, StopContext, Switch, codes,
+    ServiceContext, StartOutput, StopContext, codes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     CommandLineSetting, EntryValue, FactSet, SettingSetDecl, SettingValue, Settings,
 };
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
 
 /// The settings of the lingering modules of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -97,31 +97,17 @@ impl ModuleDefinition for Lingering {
         seen.prepared.fetch_add(1, Ordering::Relaxed);
         let closed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&closed);
-        context
-            .opener()
-            .spawn_dedicated(
-                DedicatedSpec {
-                    name: "test-linger",
-                    role: DedicatedRole::Service,
-                    class: None,
-                    stack_bytes: None,
-                    occupancy: CoreOccupancy::Sleeping,
-                },
-                Box::new(move |_thread| {
-                    // Never its stop: the end of its channel, then the test.
-                    while !(watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire))
-                    {
-                        std::thread::yield_now();
-                    }
-                    seen.ended.fetch_add(1, Ordering::Relaxed);
-                }),
-            )
-            .map_err(|error| {
-                EngineError::new(
-                    t3dd_base::HasErrorCode::code(&error),
-                    t3dd_base::message!("the thread of the lingering module did not start"),
-                )
-            })?;
+        open_thread(
+            context.opener(),
+            "test-linger",
+            Box::new(move |_thread| {
+                // Never its stop: the end of its channel, then the test.
+                while !(watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire)) {
+                    std::thread::yield_now();
+                }
+                seen.ended.fetch_add(1, Ordering::Relaxed);
+            }),
+        )?;
         Ok(Box::new(Holding { closed }))
     }
 }
@@ -173,18 +159,6 @@ fn service(grace_ms: u64) -> Outcome<SettingsService> {
     };
     // No module of the tests is switched on by its key: the keys of `module.*` are none.
     settings_service(&sets, &[("modules", &[])], FactSet::new(), &[grace])
-}
-
-/// Asks `name` on or off for the invocation `invocation`.
-fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
-        invocation,
-    };
-    host.board().request(name, switch)?;
-    Ok(())
 }
 
 /// Serves, lent `service`, until `name` is in `state`.

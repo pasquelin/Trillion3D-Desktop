@@ -7,20 +7,20 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler,
-    scheduler_with, serve, until, values, world,
+    Inert, Outcome, TRACK, ask, commands, install_launch, prepared_host, prepared_host_on, present,
+    scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
-    PrepareInputs, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
-    StopContext, Switch,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
+    StopContext,
 };
-use t3dd_settings::FactSet;
 use t3dd_tasks::{
     Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, LaneSpec,
-    NativeThreads, TaskContext, TaskError, TaskKind, TaskPayload, ThreadProvider, TimerSpec,
+    NativeThreads, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload, ThreadProvider,
+    TimerSpec,
 };
 
 /// The name of the thread the keeper opens at its installation.
@@ -29,7 +29,8 @@ const AT_INSTALL: &str = "test-keeper-install";
 /// What the openings of the keeper at its installation answered.
 static OPENED: Mutex<Vec<Result<(), TaskError>>> = Mutex::new(Vec::new());
 
-/// The spec of a thread of the keeper named `name`.
+/// The spec of a thread named `name` of a module of the tests: a thread of service, which
+/// sleeps.
 fn spec(name: &'static str) -> DedicatedSpec {
     DedicatedSpec {
         name,
@@ -38,6 +39,29 @@ fn spec(name: &'static str) -> DedicatedSpec {
         stack_bytes: None,
         occupancy: CoreOccupancy::Sleeping,
     }
+}
+
+/// Opens through `opener` the thread `name` of a module of the tests, running `body`: a refusal
+/// is the error of the preparation that opened it.
+pub(super) fn open_thread(
+    opener: &ModuleOpener,
+    name: &'static str,
+    body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+) -> Result<DedicatedThread, EngineError> {
+    opener.spawn_dedicated(spec(name), body).map_err(|error| {
+        EngineError::new(
+            t3dd_base::HasErrorCode::code(&error),
+            t3dd_base::message!("a thread of a module of the tests did not start"),
+        )
+    })
+}
+
+/// Whether `scheduler` lists a thread named `name`.
+fn listed(scheduler: &Scheduler, name: &str) -> bool {
+    scheduler
+        .thread_list()
+        .iter()
+        .any(|record| record.name == name)
 }
 
 /// A module that keeps the handle of its preparation and opens a thread at its installation.
@@ -74,14 +98,7 @@ impl PreparedModule for KeptHandle {
         _ctx: &mut ServiceContext<'_>,
         _output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        let opened = self.opener.spawn_dedicated(
-            spec(AT_INSTALL),
-            Box::new(|context| {
-                while !context.should_stop() {
-                    std::thread::yield_now();
-                }
-            }),
-        );
+        let opened = self.opener.spawn_dedicated(spec(AT_INSTALL), until_asked());
         let (answer, thread) = match opened {
             Ok(thread) => (Ok(()), Some(thread)),
             Err(error) => (Err(error), None),
@@ -122,20 +139,9 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     let opened = core::mem::take(&mut *OPENED.lock().unwrap_or_else(PoisonError::into_inner));
     assert_eq!(opened, [Ok(())]);
-    assert!(
-        scheduler
-            .thread_list()
-            .iter()
-            .any(|record| record.name == AT_INSTALL)
-    );
+    assert!(listed(&scheduler, AT_INSTALL));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    while scheduler
-        .thread_list()
-        .iter()
-        .any(|record| record.name == AT_INSTALL)
-    {
-        std::thread::yield_now();
-    }
+    assert!(until(|| !listed(&scheduler, AT_INSTALL)));
     scheduler.stop();
     Ok(())
 }
@@ -346,18 +352,12 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 5,
-    };
-    host.board().request("early", on)?;
-    let mut report = serve(&mut host, &mut ctx);
-    while report.installed == 0 {
-        std::thread::yield_now();
+    ask(&host, "early", true, 5)?;
+    let mut report = ServeReport::default();
+    assert!(until(|| {
         report = serve(&mut host, &mut ctx);
-    }
+        report.installed > 0
+    }));
     assert_eq!(report.served, 1, "{report:?}");
     assert_eq!(EARLY_SEEN.served(), 1);
     scheduler.stop();
@@ -380,9 +380,7 @@ impl ModuleDefinition for Timed {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         *TIMED_CLOCK.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clock());
-        Ok(Box::new(Serving {
-            seen: &AT_REST_SEEN,
-        }))
+        Ok(Box::new(Inert))
     }
 }
 
@@ -396,14 +394,7 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
     let engine = MonotonicClock::start();
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let mut host = ModuleHost::declare(&[&P_TIMED], DIRECTORY, values(), engine)?;
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), engine),
-        &mut |_| {},
-    )?;
+    let _host = prepared_host_on(&[&P_TIMED], true, &scheduler, &commands, engine)?;
     let kept = TIMED_CLOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -434,9 +425,7 @@ impl ModuleDefinition for Lender {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.opener().clone());
-        Ok(Box::new(Serving {
-            seen: &AT_REST_SEEN,
-        }))
+        Ok(Box::new(Inert))
     }
 }
 
@@ -614,10 +603,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
         .join()
         .map_err(|_| "the thread that opened panicked")?;
     assert_eq!(opened, Err(TaskError::OwnerRevoked));
-    assert!(until(|| !scheduler
-        .thread_list()
-        .iter()
-        .any(|record| record.name == RACING)));
+    assert!(until(|| !listed(&scheduler, RACING)));
     scheduler.stop();
     Ok(())
 }
@@ -654,7 +640,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
         period: None,
         tolerance_ns: None,
     })?;
-    let armed = |scheduler: &t3dd_tasks::Scheduler| {
+    let armed = |scheduler: &Scheduler| {
         scheduler
             .timer_list()
             .iter()
@@ -690,22 +676,7 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     DEAD_SEEN.opener()?.request_service();
     for on in [false, true] {
-        let switch = Switch {
-            on,
-            cascade: false,
-            dry_run: false,
-            invocation: 13,
-        };
-        host.board().request("dead_request", switch)?;
-        let wanted = if on {
-            t3dd_module::ModuleState::On
-        } else {
-            t3dd_module::ModuleState::Off
-        };
-        assert!(until(|| {
-            serve(&mut host, &mut ctx);
-            host.state_of("dead_request") == Some(wanted)
-        }));
+        switch_and_serve(&mut host, &mut ctx, "dead_request", on)?;
     }
     for _ in 0..3 {
         serve(&mut host, &mut ctx);

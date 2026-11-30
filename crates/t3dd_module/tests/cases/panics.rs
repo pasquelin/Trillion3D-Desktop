@@ -8,20 +8,20 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Log, Outcome, Step, TRACK, Witness, commands, head_of, install_launch, prepared_host,
-    present, said_host, scheduler, serve, serve_with, settings_service, until, witness, world,
+    Heard, Log, Outcome, Step, TRACK, Witness, ask, commands, head_of, history, install_launch,
+    prepared_host, present, present_now, said_host, scheduler, serve, serve_with, settings_service,
+    until, witness, world,
 };
+use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_ecs::World;
 use t3dd_module::{
-    ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener,
-    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext,
-    StartOutput, StopContext, Switch, codes,
+    ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
+    StopContext, codes,
 };
-use t3dd_tasks::{
-    Band, CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread, LaneSpec, TaskError,
-};
+use t3dd_tasks::{Band, DedicatedThread, LaneSpec, TaskError};
 
 /// Where a fragile module panics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,29 +84,16 @@ impl ModuleDefinition for Fragile {
         let held = self.held;
         *held.opener.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(context.opener().clone());
-        let thread = context
-            .opener()
-            .spawn_dedicated(
-                DedicatedSpec {
-                    name: "test-fragile",
-                    role: DedicatedRole::Service,
-                    class: None,
-                    stack_bytes: None,
-                    occupancy: CoreOccupancy::Sleeping,
-                },
-                Box::new(move |thread| {
-                    while !thread.should_stop() {
-                        std::thread::yield_now();
-                    }
-                    held.thread_ended.fetch_add(1, Ordering::Relaxed);
-                }),
-            )
-            .map_err(|error| {
-                EngineError::new(
-                    t3dd_base::HasErrorCode::code(&error),
-                    t3dd_base::message!("the thread of the fragile module did not start"),
-                )
-            })?;
+        let thread = open_thread(
+            context.opener(),
+            "test-fragile",
+            Box::new(move |thread| {
+                while !thread.should_stop() {
+                    std::thread::yield_now();
+                }
+                held.thread_ended.fetch_add(1, Ordering::Relaxed);
+            }),
+        )?;
         Ok(Box::new(Shaky {
             remove: self.remove,
             panics_in: self.panics_in,
@@ -164,21 +151,6 @@ fn revoked(opener: &ModuleOpener) -> bool {
         band: Band::Deferred,
     });
     matches!(lane, Err(TaskError::OwnerRevoked))
-}
-
-/// The causes of the changes the history holds, place by place, in order.
-fn history(host: &ModuleHost) -> Vec<(u32, ChangeCause)> {
-    let mut changes = Vec::new();
-    host.board()
-        .history()
-        .read_after(0, |_, change| changes.push((change.place, change.cause)));
-    changes
-}
-
-/// Whether the systems of the module `name` play: its flag of presence.
-fn present_now(host: &ModuleHost, name: &str) -> bool {
-    host.presence(name)
-        .is_some_and(t3dd_tasks::ModulePresence::is_present)
 }
 
 static SERVE_HELD: Held = Held::new();
@@ -289,18 +261,8 @@ fn a_panicking_install_fails_the_start() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    for (name, invocation) in [
-        ("steady", PANICKING_INSTALL_INVOCATION - 1),
-        ("fragile", PANICKING_INSTALL_INVOCATION),
-    ] {
-        let on = Switch {
-            on: true,
-            cascade: false,
-            dry_run: false,
-            invocation,
-        };
-        host.board().request(name, on)?;
-    }
+    ask(&host, "steady", true, PANICKING_INSTALL_INVOCATION - 1)?;
+    ask(&host, "fragile", true, PANICKING_INSTALL_INVOCATION)?;
     let mut failed = 0;
     assert!(until(|| {
         failed += serve(&mut host, &mut ctx).failed;
