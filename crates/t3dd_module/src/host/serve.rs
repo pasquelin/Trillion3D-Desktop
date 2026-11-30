@@ -147,6 +147,7 @@ impl ModuleHost {
         let ranks = self.board.entries.iter().map(|entry| entry.rank).max();
         for rank in 0..=ranks.unwrap_or(0) {
             let mut posted = 0_usize;
+            let mut failure = None;
             for place in 0..self.modules.len() {
                 let in_rank = self
                     .board
@@ -162,12 +163,13 @@ impl ModuleHost {
                     entry.set_mark(generation);
                 }
                 if let Err(error) = self.post(place, inputs(name), false) {
-                    self.drop_prepared();
-                    return Err(error);
+                    // Refused, it goes back off; those of its rank posted are awaited first.
+                    self.fail_start(place, ChangeCause::Failure, error.code, None);
+                    failure = Some(error);
+                    break;
                 }
                 posted += 1;
             }
-            let mut failure = None;
             while posted > 0 {
                 let Some(outcome) = self.outcomes.results.pop() else {
                     std::thread::park();
@@ -317,7 +319,7 @@ impl ModuleHost {
             }
         }
         if failed {
-            self.board.raise_wanted();
+            self.want_another_set();
         } else if self.failed_said != generation {
             self.failed_said = generation;
             t3dd_journal::journal!(
@@ -374,8 +376,8 @@ impl ModuleHost {
         if had_work {
             for place in 0..self.modules.len() {
                 if core::mem::take(&mut self.modules[place].trim_panicked) {
-                    let facts = facts_of(settings.as_deref());
-                    self.fail_running(place, ctx, facts, "trim");
+                    let registry = settings.as_deref().map(SettingsService::registry);
+                    self.fail_running(place, ctx, registry, "trim");
                     report.failed += 1;
                 }
             }
@@ -399,7 +401,17 @@ impl ModuleHost {
         if facts_moved && let Some(service) = settings.as_deref() {
             self.tell_facts(ctx, service.registry(), &mut report);
         }
-        if had_work && !report.unfinished && !self.serve_asked(ctx, &mut share, &mut report) {
+        // A module installed by this pass was told of its sets by its installation already.
+        if report.installed > 0 {
+            for module in &mut self.modules {
+                module.installed_now = false;
+            }
+        }
+        let registry = settings.as_deref().map(SettingsService::registry);
+        if had_work
+            && !report.unfinished
+            && !self.serve_asked(ctx, registry, &mut share, &mut report)
+        {
             report.unfinished = true;
             self.board.wake();
         }
@@ -500,12 +512,15 @@ impl ModuleHost {
                 }
                 Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
                     // Asked on, then off, before this pass: the switch-on is said cancelled,
-                    // the switch-off said done, the module had not run.
-                    let started = entry.take_start();
+                    // the switch-off said done, the module had not run. A switch-off alone —
+                    // a module that went off since it was asked — says no switch-on.
+                    let started = entry.start_pending().then(|| entry.take_start());
                     let stopped = entry.take_stop();
                     entry.set_byte(StateByte::Off);
                     self.modules[place].starting = false;
-                    self.say_start_failed(place, started, codes::START_CANCELLED);
+                    if let Some(started) = started {
+                        self.say_start_failed(place, started, codes::START_CANCELLED);
+                    }
                     self.say_without_record(
                         place,
                         RecordedState::Off,
@@ -672,6 +687,7 @@ impl ModuleHost {
     fn serve_asked(
         &mut self,
         ctx: &mut ServiceContext<'_>,
+        registry: Option<&SettingsRegistry>,
         share: &mut Share,
         report: &mut ServeReport,
     ) -> bool {
@@ -698,7 +714,7 @@ impl ModuleHost {
                 continue;
             };
             if caught(|| running.serve(ctx)).is_none() {
-                self.fail_running(place, ctx, None, "serve");
+                self.fail_running(place, ctx, registry, "serve");
                 report.failed += 1;
             } else {
                 report.served += 1;
@@ -735,6 +751,7 @@ impl ModuleHost {
                 .counts
                 .settings_missed
                 .store(false, Ordering::Release);
+            self.read_grace(registry);
             self.tell_every_set(ctx, registry, report);
         } else {
             for &rank in &ranks {
@@ -743,8 +760,8 @@ impl ModuleHost {
                     self.tell_set(ctx, registry, (set, changed, values), owner, report);
                 }
             }
-            self.check_passes(registry);
         }
+        self.check_passes(registry);
         self.ranks = ranks;
     }
 
@@ -817,11 +834,14 @@ impl ModuleHost {
         let Some(place) = owner else {
             return;
         };
+        if self.modules[place].installed_now {
+            return;
+        }
         let Phase::On(running) = &mut self.modules[place].phase else {
             return;
         };
         if caught(|| running.settings_changed(set, fields, values, ctx)).is_none() {
-            self.fail_running(place, ctx, Some(registry.facts()), "settings_changed");
+            self.fail_running(place, ctx, Some(registry), "settings_changed");
             report.failed += 1;
             return;
         }
@@ -862,7 +882,7 @@ impl ModuleHost {
                 continue;
             }
             if caught(|| running.facts_changed(changed, facts, ctx)).is_none() {
-                self.fail_running(place, ctx, Some(facts), "facts_changed");
+                self.fail_running(place, ctx, Some(registry), "facts_changed");
                 report.failed += 1;
             } else {
                 report.facts_told += 1;
@@ -910,7 +930,9 @@ impl ModuleHost {
             {
                 trimmed = true;
                 if caught(|| running.trim(scope, report)).is_none() {
-                    // Torn down at the next pass of node S3, which has the world.
+                    // Absent at once, so that its systems no longer play on what the panic
+                    // left; torn down at the next pass of node S3, which has the world.
+                    module.presence.set_absent();
                     module.trim_panicked = true;
                     self.board.wake();
                 }
@@ -1071,6 +1093,7 @@ impl ModuleHost {
             };
             self.lives = next;
             self.modules[place].instance = next;
+            self.modules[place].cancelled = None;
         }
         let instance = self.modules[place].instance;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
@@ -1113,11 +1136,9 @@ impl ModuleHost {
             blocking: true,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);
-        if spawned.is_err()
-            && !again
-            && let Some(entry) = self.board.entries.get(place)
-        {
-            entry.end_life();
+        if spawned.is_err() && !again {
+            // The absences an earlier life left in the box are said again by the end.
+            self.end_life(place, None);
         }
         spawned.map_err(|error| {
             let code = t3dd_base::HasErrorCode::code(&error);
@@ -1174,16 +1195,21 @@ impl ModuleHost {
             .get(place)
             .is_some_and(BoardEntry::asked_on);
         if !asked_on {
-            // Asked off while it was prepared: what it prepared, offered or kept drops here.
+            // Asked off while it was prepared, or failed by the host meanwhile: what it
+            // prepared, offered or kept drops here, recorded with the cause and the code of
+            // that end.
             module.phase = Phase::Off;
             drop((prepared, offered, blocked));
-            let cause = cause_of(
-                self.board
-                    .entries
-                    .get(place)
-                    .map_or(0, BoardEntry::take_stop),
-            );
-            self.fail_start(place, cause, codes::START_CANCELLED, facts);
+            let stopped = self
+                .board
+                .entries
+                .get(place)
+                .map_or(0, BoardEntry::take_stop);
+            let (cause, code) = self.modules[place]
+                .cancelled
+                .take()
+                .unwrap_or((cause_of(stopped), codes::START_CANCELLED));
+            self.fail_start(place, cause, code, facts);
             return Ok(());
         }
         match prepared {
@@ -1270,6 +1296,10 @@ impl ModuleHost {
                 // What it prepared or kept drops before its life ends.
                 drop(core::mem::replace(&mut module.phase, Phase::Off));
             }
+            if preparing {
+                // Its outcome, which comes later, is recorded with this cause and this code.
+                module.cancelled = Some((cause, code));
+            }
             // Said once: a switch-on posted, or asked by a command and not posted yet — one
             // that waits for a thread or an offer of an earlier life.
             let said = core::mem::take(&mut module.starting)
@@ -1325,9 +1355,18 @@ impl ModuleHost {
         &mut self,
         place: usize,
         ctx: &mut ServiceContext<'_>,
-        facts: Option<&FactSet>,
+        registry: Option<&SettingsRegistry>,
         step: &str,
     ) {
+        if !matches!(self.modules[place].phase, Phase::On(_)) {
+            // Stopped already, with a module it requires that panicked in the same pass.
+            return;
+        }
+        let facts = registry.map(SettingsRegistry::facts);
+        if let Some(registry) = registry {
+            // The margin in force, for its threads and those of the modules stopped with it.
+            self.read_grace(registry);
+        }
         let name = self.modules[place].present.name;
         t3dd_journal::journal!(
             error,
@@ -1381,12 +1420,20 @@ impl ModuleHost {
         self.end_life(place, facts);
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
-        self.board.raise_wanted();
+        self.want_another_set();
         let said = ChangeSaid {
             unchanged: false,
             code: Some(codes::PANICKED),
         };
         self.record_change(place, RecordedState::Off, ChangeCause::Failure, said);
+    }
+
+    /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
+    /// is woken, so that the recipe of the set left is built at its next pass even when this
+    /// one built its recipe already.
+    fn want_another_set(&self) {
+        self.board.raise_wanted();
+        self.board.wake();
     }
 
     /// Marks in `dependents` each module that requires the module at `place`, at any depth: one
@@ -1451,13 +1498,7 @@ impl ModuleHost {
                     None => Ok(running),
                 }
             }),
-            None => Err(EngineError::new(
-                codes::PANICKED,
-                t3dd_base::message!(
-                    "the installation of the module {module} panicked",
-                    module = name.0
-                ),
-            )),
+            None => Err(panicked(name)),
         };
         let running = match installed {
             Ok(running) => running,
@@ -1474,7 +1515,7 @@ impl ModuleHost {
                 );
                 // The prepared value is gone; its life ends with the failure.
                 self.fail_start(place, ChangeCause::Failure, error.code, facts);
-                self.board.raise_wanted();
+                self.want_another_set();
                 return Err(failed);
             }
         };
@@ -1483,6 +1524,7 @@ impl ModuleHost {
         module.presence.set_present();
         module.phase = Phase::On(running);
         module.starting = false;
+        module.installed_now = true;
         if let Some(service) = settings.as_deref_mut() {
             service.registry_mut().set_module_on(name, true);
         }
@@ -1509,7 +1551,8 @@ impl ModuleHost {
         if let Some(service) = settings.as_deref() {
             self.read_stop_wait(place, service.registry());
         }
-        let facts = facts_of(settings.as_deref());
+        let registry = settings.as_deref().map(SettingsService::registry);
+        let facts = registry.map(SettingsRegistry::facts);
         let sets = self.modules[place].declarations.setting_sets().len();
         for set_at in 0..sets {
             let set = self.modules[place].declarations.setting_sets()[set_at];
@@ -1521,8 +1564,8 @@ impl ModuleHost {
                 return Ok(());
             };
             if caught(|| running.settings_changed(set, &every, &*copy, ctx)).is_none() {
-                self.fail_running(place, ctx, facts, "settings_changed");
-                return Ok(());
+                self.fail_running(place, ctx, registry, "settings_changed");
+                return Err(step_failed("settings_changed", name, &panicked(name)));
             }
         }
         if let Some(facts) = facts {
@@ -1531,7 +1574,8 @@ impl ModuleHost {
                 && let Phase::On(running) = &mut self.modules[place].phase
                 && caught(|| running.facts_changed(changed, facts, ctx)).is_none()
             {
-                self.fail_running(place, ctx, Some(facts), "facts_changed");
+                self.fail_running(place, ctx, registry, "facts_changed");
+                return Err(step_failed("facts_changed", name, &panicked(name)));
             }
         }
         Ok(())
@@ -1586,6 +1630,8 @@ impl ModuleHost {
         let module = &mut self.modules[place];
         let name = module.present.name;
         module.presence.set_absent();
+        // Stopped, it is not torn down for a panic of its trim as well.
+        module.trim_panicked = false;
         let Phase::On(running) = core::mem::replace(&mut module.phase, Phase::Off) else {
             return None;
         };
@@ -1833,9 +1879,11 @@ impl ModuleHost {
         if let Some(entry) = self.board.entries.get(place) {
             entry.end_life();
         }
-        // The places of its offers go: a lease still out keeps its own, until it drops.
+        // The places of its offers go: a lease still out keeps its own, until it drops. The next
+        // life starts as never blocked.
         if let Some(module) = self.modules.get_mut(place) {
             module.offered.clear();
+            module.was_blocked = false;
         }
         if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {
             let life = TaskOwner {
@@ -1961,6 +2009,18 @@ fn capability_unknown(module: ModuleName, capability: &str) -> EngineError {
             module = module.0,
             capability = capability;
             hint = "declare the capability with ModuleDeclarations::capability"
+        ),
+    )
+}
+
+/// The error of a step of `module` that panicked at its installation: its installation, or what
+/// it was told there.
+fn panicked(module: ModuleName) -> EngineError {
+    EngineError::new(
+        codes::PANICKED,
+        t3dd_base::message!(
+            "the installation of the module {module} panicked",
+            module = module.0
         ),
     )
 }

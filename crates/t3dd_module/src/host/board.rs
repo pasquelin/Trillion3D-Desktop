@@ -1209,8 +1209,20 @@ mod tests {
         }
     }
 
+    /// The settings of the module of the tests that keeps a set.
+    #[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    #[reflect(name = "keeper.settings", version = 1, default)]
+    #[settings(domain = "keeper", group = none)]
+    pub(crate) struct KeeperSettings {
+        /// A width of the tests
+        #[reflect(range(1..=64), unit = "none")]
+        #[setting(default = 8, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author, takes_effect = next_boundary)]
+        pub(crate) width: u32,
+    }
+
     static KEEPER: Declaring = Declaring {
-        sets: &[crate::settings::ModuleStateSettings::DECL],
+        sets: &[KeeperSettings::DECL],
         systems: &[],
     };
     static KEEPER_TOLD: SetsTold = SetsTold::new();
@@ -1223,6 +1235,9 @@ mod tests {
         sets: &[],
         systems: &[&IDLE_SYSTEM],
     };
+
+    /// The margin of the threads the test writes, in milliseconds: not the default.
+    const WRITTEN_GRACE_MS: u64 = 9;
 
     /// Fixed (structure): the invocation and the source of the write of the test.
     const WRITE_INVOCATION: u64 = 1;
@@ -1244,6 +1259,7 @@ mod tests {
             ModuleName("module"),
             crate::settings::ModuleStateSettings::DECL,
         )?;
+        builder.add_set(ModuleName("keeper"), KeeperSettings::DECL)?;
         let (registry, _) = builder.freeze()?;
         let compiler = registry.profile_compiler();
         let mut service = t3dd_settings::commands::SettingsService::new(
@@ -1264,7 +1280,7 @@ mod tests {
             WRITE_INVOCATION,
             SettingsEntry::Write(t3dd_settings::WriteRequest {
                 target: SettingTarget::Name(Box::from("module.thread_stop_grace_ms")),
-                value: EntryValue::Value(SettingValue::Unsigned(9)),
+                value: EntryValue::Value(SettingValue::Unsigned(WRITTEN_GRACE_MS)),
                 source: Source::Session,
                 dry_run: false,
             }),
@@ -1295,6 +1311,8 @@ mod tests {
         // The module running is told of its one set, every field marked.
         assert_eq!(KEEPER_TOLD.calls.load(Ordering::Acquire), 1);
         assert!(KEEPER_TOLD.every_field.load(Ordering::Acquire));
+        // The margin of the threads the lot without the host changed is in force.
+        assert_eq!(host.grace, super::super::waiting::millis(WRITTEN_GRACE_MS));
         assert!(!counts.settings_missed.load(Ordering::Acquire));
         Ok(())
     }
