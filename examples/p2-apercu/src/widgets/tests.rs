@@ -129,6 +129,43 @@ fn a_press_under_the_threshold_is_a_click_that_edits() {
 }
 
 #[test]
+fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 2);
+    let mut field = NumberField::new(12.0);
+    let inside = (40.0, 20.0);
+    let intents = play_number(
+        &mut field,
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text("7"),
+            Event::Key(Key::Backspace, NONE),
+            Event::Key(Key::Enter, NONE),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    assert_eq!(
+        intents.last(),
+        Some(&Intent::Cancelled(12.0)),
+        "never a 7 no longer seen: {intents:?}"
+    );
+    assert_eq!(field.value(), 12.0);
+}
+
+#[test]
+fn a_number_too_long_to_be_written_whole_is_written_with_its_exponent() {
+    let look = Look::chart(1.0);
+    let spec = NumberSpec::new(0.01, 2);
+    let written = number::format(1e70, &spec, &look);
+    assert!(!written.as_str().is_empty());
+    assert!(written.as_str().contains('e'), "{written:?}");
+}
+
+#[test]
 fn escape_puts_back_the_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);
