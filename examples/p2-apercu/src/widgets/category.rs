@@ -464,6 +464,36 @@ impl Shelves {
         start.and(self.lit)
     }
 
+    /// What lies under `point` in the body at `body` showing `catalog`: a head or a thing.
+    fn under<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        (catalog, body): (&C, Rect),
+        point: (f32, f32),
+    ) -> Option<Place> {
+        let mut under = None;
+        self.walk(look, (catalog, body, false), |place, rect| {
+            if body.contains(point) && rect.contains(point) {
+                under = Some(place);
+            }
+            under.is_some()
+        });
+        under
+    }
+
+    /// Follows `catalog` as it changes: a category added has its head (folded open), and what is
+    /// lit or under the pointer is let go when its thing is gone.
+    fn follow<C: Catalog + ?Sized>(&mut self, catalog: &C) {
+        let categories = catalog.categories();
+        if self.heads.len() < categories {
+            // Only when the catalog grows: its heads are made once.
+            self.heads.resize(categories, SectionHead::new(true));
+        }
+        let holds = |at: &(usize, usize)| at.0 < categories && at.1 < catalog.count(at.0);
+        self.lit = self.lit.filter(holds);
+        self.hover = self.hover.filter(holds);
+    }
+
     /// The offset that brings the thing `at` wholly into view.
     fn reveal<C: Catalog + ?Sized>(
         &self,
@@ -583,6 +613,7 @@ impl Shelves {
         (rect, all): (Rect, Option<&str>),
         catalog: &C,
     ) -> ShelfIntent {
+        self.follow(catalog);
         let (field, list, body) = Self::parts(look, rect, all.is_some());
         if let (Some(list), Some(all)) = (list, all) {
             let lines = self.lines(catalog, all);
@@ -600,7 +631,18 @@ impl Shelves {
         }
         let content = self.walk(look, (catalog, body, false), |_, _| false);
         if self.scroll.event(event, look, body, content) {
+            // Scrolled under a pointer that stays: the line under it is another one.
+            if let Event::Wheel(point, _) = event {
+                self.hover = match self.under(look, (catalog, body), point) {
+                    Some(Place::Item(category, index)) => Some((category, index)),
+                    _ => None,
+                };
+            }
             return ShelfIntent::None;
+        }
+        if event == Event::FocusLost {
+            self.pressed = None;
+            self.hover = None;
         }
         match event {
             Event::Key(key @ (Key::Up | Key::Down), _) => {
@@ -634,13 +676,7 @@ impl Shelves {
         let (Event::Down(point, _) | Event::Move(point, _) | Event::Up(point, _)) = event else {
             return ShelfIntent::None;
         };
-        let mut under = None;
-        self.walk(look, (catalog, body, false), |place, rect| {
-            if body.contains(point) && rect.contains(point) {
-                under = Some(place);
-            }
-            under.is_some()
-        });
+        let under = self.under(look, (catalog, body), point);
         // A head folds on a click released on the head it went down on; none folds while a search
         // holds every section open.
         let head = match under {

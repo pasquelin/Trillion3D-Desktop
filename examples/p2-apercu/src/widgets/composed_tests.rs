@@ -659,6 +659,69 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
 }
 
 #[test]
+fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    // A catalog of one category of many, then of three: the new heads fold.
+    let many = shelf(40);
+    let mut panel = Shelves::new(1, 64);
+    let line = |index: i64| {
+        (
+            150.0,
+            (body + look.control + index * look.tile_row + 2) as f32,
+        )
+    };
+    panel.event(Event::Down(line(30), NONE), (&text, &look), rect, &many);
+    panel.event(Event::Wheel(line(0), 0.0), (&text, &look), rect, &many);
+    // Scrolled under a pointer that stays: the line under it is the one seen there now.
+    panel.event(Event::Move(line(1), NONE), (&text, &look), rect, &many);
+    assert_eq!(panel.hovered(), Some((0, 1)));
+    let rows = look.tile_row as f32 * 3.0;
+    panel.event(Event::Wheel(line(1), rows), (&text, &look), rect, &many);
+    assert_eq!(panel.hovered(), Some((0, 4)), "three lines on");
+    // Lit, then gone from the catalog: let go, Enter takes nothing.
+    panel.event(Event::Down(line(1), NONE), (&text, &look), rect, &many);
+    assert_eq!(panel.lit(), Some((0, 4)));
+    let few = shelf(2);
+    assert_eq!(
+        panel.event(Event::Key(Key::Enter, NONE), (&text, &look), rect, &few),
+        ShelfIntent::Changed,
+        "nothing taken; the light let go is seen"
+    );
+    assert_eq!(panel.lit(), None);
+    // Three categories now: the head of the third folds and unfolds.
+    let three = shelf(0);
+    let mut grown = Shelves::new(1, 64);
+    grown.event(Event::Move((0.0, 0.0), NONE), (&text, &look), rect, &three);
+    let mut sizes = Vec::new();
+    let Some(third) = grown.part_rect(&look, (rect, false), &three, ShelfPart::Head(2)) else {
+        panic!("the third head is seen");
+    };
+    let head = center(third);
+    for _ in 0..2 {
+        for event in click(head) {
+            grown.event(event, (&text, &look), rect, &three);
+        }
+        let mut canvas = canvas(300, 600);
+        grown.draw(&mut canvas, (&text, &look), rect, &three, "");
+        sizes.push(canvas.bytes().to_vec());
+    }
+    assert!(sizes[0] != sizes[1], "the third head folds and unfolds");
+    // The focus lost lets go of the head pressed: a release then folds nothing.
+    let before = {
+        let mut canvas = canvas(300, 600);
+        grown.draw(&mut canvas, (&text, &look), rect, &three, "");
+        canvas.bytes().to_vec()
+    };
+    grown.event(Event::Down(head, NONE), (&text, &look), rect, &three);
+    grown.event(Event::FocusLost, (&text, &look), rect, &three);
+    grown.event(Event::Up(head, NONE), (&text, &look), rect, &three);
+    let mut canvas = canvas(300, 600);
+    grown.draw(&mut canvas, (&text, &look), rect, &three, "");
+    assert!(canvas.bytes() == before.as_slice(), "nothing folded");
+}
+
+#[test]
 fn a_panel_says_when_what_is_seen_changed_and_only_then() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
