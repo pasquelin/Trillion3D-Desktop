@@ -60,7 +60,7 @@ mod set {
     use crate::commands::status::{
         AdapterList, CapabilityEntry, CapabilityList, CapabilityState, GpuStatus,
     };
-    use crate::model::path::CAPABILITY_NAME_MAX_BYTES;
+    use crate::model::path::{CAPABILITY_NAME_MAX_BYTES, Technique};
 
     /// The device of the module: its state, realization, generation, adapter and choice.
     ///
@@ -222,12 +222,14 @@ mod set {
         args: &CapabilityGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CapabilityEntry, CommandError> {
+        // The table names it, once; the list of the state follows the order of the table.
+        let technique =
+            Technique::named(&args.name).ok_or_else(|| unknown_capability(&args.name))?;
         ctx.with_module_state::<GpuState, _>(|state| {
             state
                 .capabilities
                 .capabilities
-                .iter()
-                .find(|entry| entry.name == args.name)
+                .get(technique.rank())
                 .cloned()
         })?
         .ok_or_else(|| unknown_capability(&args.name))
