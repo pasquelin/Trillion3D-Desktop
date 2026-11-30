@@ -4182,6 +4182,8 @@ mod tests {
                 )
                 .must();
             let uploaded = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
+            // The texture a buffer is copied into.
+            let painted = target(device, TextureUsage::COPY_DESTINATION);
             opened.service.service(&opened.device).must();
             let Some(other) = metal3() else {
                 return;
@@ -4189,6 +4191,7 @@ mod tests {
             crate::prime_this_thread();
             let device = &opened.device;
             let queue = device.queue(0).must();
+            let far = device.queue(1).must();
             let (slot_a, slot_b) = (
                 device.readback_slot(0).must(),
                 device.readback_slot(1).must(),
@@ -4196,6 +4199,12 @@ mod tests {
             // The pool of a worker of a frame, reserved at the start of each image.
             let mut frames = [device.create_frame_pool(queue).must()];
             let copy = whole_copy(from, to);
+            let to_texture = BufferToTexture {
+                source: from,
+                source_offset: 0,
+                bytes_per_row: u64::from(SIDE) * TextureFormat::Rgba8Unorm.texel_bytes(),
+                destination: painted,
+            };
             let mut last = 0;
             // The lists of a submission, reserved once, as a worker does.
             let mut batches = Vec::with_capacity(1);
@@ -4264,6 +4273,10 @@ mod tests {
                 let (count, copied) = allocations(|| batch.copy_buffer(device, &upload));
                 counted(count, "copy_buffer from the upload ring");
                 copied.must();
+                let (count, copied) =
+                    allocations(|| batch.copy_buffer_to_texture(device, &to_texture));
+                counted(count, "copy_buffer_to_texture");
+                copied.must();
                 batches.push(batch);
                 let (count, refused) =
                     allocations(|| other.device.submit(&mut batches, &[], &mut spent));
@@ -4300,7 +4313,15 @@ mod tests {
                 // A spent batch let go: its parts come home by the box of their pool, and the
                 // next opening takes them from it.
                 batches.push(device.open_batch(&mut frames[0], BatchKind::Frame).must());
-                let value = device.submit(&mut batches, &[], &mut spent).must();
+                // With a wait towards the other queue, at the last value submitted on it.
+                let across = [NativeWait {
+                    queue: far,
+                    value: device.submitted(far),
+                }];
+                let (count, value) =
+                    allocations(|| device.submit(&mut batches, &across, &mut spent));
+                counted(count, "submit with a wait");
+                let value = value.must();
                 let done = spent.pop().must();
                 let (count, ()) = allocations(|| drop(done));
                 counted(count, "a spent batch let go");
@@ -4314,7 +4335,6 @@ mod tests {
                 // into the guard of the device; a service point reads it empty, then holding them.
                 let (count, ()) = allocations(|| device.pool_home().serve_guard());
                 counted(count, "the service of an empty guard");
-                let far = device.queue(1).must();
                 let mut lone = device.create_pool(far).must();
                 let batch = device.open_batch(&mut lone, BatchKind::Frame).must();
                 let held = batch.hold_on_gpu(device);
