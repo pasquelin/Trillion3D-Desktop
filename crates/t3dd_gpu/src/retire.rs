@@ -255,8 +255,9 @@ impl<I: Copy> ObjectSlots<I> {
         self.device.store(native.device(), Ordering::Relaxed);
         // Release: a reader of an old handle whose acquire load sees this native slot then
         // sees the word of the slot past its generation (`live`): the release of the slot by
-        // the former occupant wrote that word before it put the slot in the free queue, from
-        // which this thread took it. The word below publishes the slot to every other reader.
+        // the former occupant wrote that word before it put the slot in the free queue, whose
+        // push happens before the take of this thread that read it. The word below publishes
+        // the slot to every other reader.
         self.natives[slot].store(
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
             Ordering::Release,
@@ -325,11 +326,13 @@ impl<I: Copy> ObjectSlots<I> {
     ///
     /// Why no fence is needed: the native slot of a next occupant is stored with release,
     /// after the release of this generation wrote the word past it and put the slot in the
-    /// free queue, which orders the push before the take of the next publication. An acquire
-    /// load that reads that native slot synchronizes with its store, so the release of this
-    /// generation happens before it, and before the second load of the word, which then reads
-    /// the generation changed, by the coherence of one atomic: the handle is refused. These
-    /// two rules of the language alone hold it, on any machine.
+    /// free queue, whose push of an index happens before the take that reads it, as any safe
+    /// queue holds. An acquire load that reads that native slot synchronizes with its store,
+    /// so the release of this generation happens before it, and before the second load of the
+    /// word, which then reads the generation changed, by the coherence of one atomic: the
+    /// handle is refused. A read-modify-write of the word (the count of its dependants)
+    /// continues the release sequence of the store it changes. These three rules of the
+    /// language alone hold it, on any machine.
     #[inline]
     pub(crate) fn live(
         &self,
