@@ -32,7 +32,7 @@ use mio::{Events, Interest, Poll, Token, Waker};
 use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, MAIN_TRACK, NearestWait, OutboundWaker, PlayKind, Registry, Scope,
+    InvocationId, MAIN_TRACK, NearestWait, OutboundWaker, PlayKind, Registry,
     codes as command_codes, source_ended,
 };
 
@@ -528,6 +528,9 @@ pub struct Endpoint {
     /// Where an answer no call waits for on its connection is measured before it is kept
     /// under its key: after a cut alone; given back down to the room of a connection.
     measure: Vec<u8>,
+    /// The acceptances a test has the system refuse, the connections left in its queue.
+    #[cfg(all(test, unix))]
+    accepts_to_refuse: u32,
     /// The files it made, removed when it goes: declared last, so that the sockets close first.
     _files: MadeFiles,
 }
@@ -623,6 +626,8 @@ impl Endpoint {
             connections: Vec::new(),
             retired: VecDeque::new(),
             measure: Vec::new(),
+            #[cfg(all(test, unix))]
+            accepts_to_refuse: 0,
             _files: made,
         })
     }
@@ -786,7 +791,9 @@ impl Endpoint {
     /// Accepts every connection that waits, at `now`.
     pub(crate) fn accept_all(&mut self, now: Instant) {
         loop {
+            let refused = self.refuses_an_accept();
             let accepted = match &self.listener {
+                _ if refused => Err(io::Error::other("refused by a test")),
                 #[cfg(unix)]
                 Listener::Unix(listener) => {
                     listener.accept().map(|(stream, _)| Stream::Unix(stream))
@@ -818,6 +825,53 @@ impl Endpoint {
                 }
             }
         }
+    }
+
+    /// Whether a test has the system refuse this acceptance: one of those it asked.
+    #[cfg(all(test, unix))]
+    fn refuses_an_accept(&mut self) -> bool {
+        let refused = self.accepts_to_refuse > 0;
+        self.accepts_to_refuse = self.accepts_to_refuse.saturating_sub(1);
+        refused
+    }
+
+    /// No test: the system decides alone.
+    #[cfg(not(all(test, unix)))]
+    fn refuses_an_accept(&mut self) -> bool {
+        false
+    }
+
+    /// Has the system refuse the next `count` acceptances, for the tests of a refusal.
+    #[cfg(all(test, unix))]
+    pub(crate) fn refuse_accepts(&mut self, count: u32) {
+        self.accepts_to_refuse = count;
+    }
+
+    /// The acceptances still to refuse, for the tests of a refusal.
+    #[cfg(all(test, unix))]
+    pub(crate) fn accepts_to_refuse(&self) -> u32 {
+        self.accepts_to_refuse
+    }
+
+    /// Closes every connection and forgets every source, as the end of the loop does, for the
+    /// tests that look at what a source forgotten leaves.
+    #[cfg(all(test, unix))]
+    pub(crate) fn close_every_connection(&mut self) {
+        self.close_all();
+    }
+
+    /// The most tracks a source of a connection, or of one gone, notes, for the tests that look
+    /// at the marks of the end of a source.
+    #[cfg(all(test, unix))]
+    pub(crate) fn tracks_noted(&self) -> usize {
+        let open = self
+            .connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.tracks.len());
+        open.chain(self.retired.iter().map(|retired| retired.tracks.len()))
+            .max()
+            .unwrap_or(0)
     }
 
     /// Takes a connection accepted at `now`: its peer checked first, before any exchange; then a
@@ -1028,9 +1082,10 @@ impl Endpoint {
     }
 
     /// Reads what the connection in `slot` sent, at most one whole message ahead — of the bound
-    /// of a greeting until it greeted —, and takes every whole message, at `now`. Nothing is
-    /// read while its client takes nothing of what it is sent: what waits to be read is read
-    /// once the socket takes more (`write_then_read`), the loop saying nothing more of it.
+    /// of a greeting until it greeted —, and takes every whole message, at `now`. While its
+    /// client takes nothing of what it is sent, what it sends is still read, up to one whole
+    /// message ahead, so that a client that writes before it reads never blocks with the host;
+    /// nothing of it runs until the socket takes more (`write_then_read`).
     fn read_from(&mut self, slot: usize, now: Instant) {
         let bounds = self.message_bounds();
         let prefix = u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0);
@@ -1038,13 +1093,16 @@ impl Endpoint {
             let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
                 return;
             };
-            if connection.closing || connection.gone || connection.blocked_since.is_some() {
+            if connection.closing || connection.gone {
                 return;
             }
+            let blocked = connection.blocked_since.is_some();
             if connection.input_ended {
                 // What its client sent before its last byte, left while its client took
                 // nothing.
-                self.take_messages(slot, now);
+                if !blocked {
+                    self.take_messages(slot, now);
+                }
                 return;
             }
             let whole = bounds.of(connection).saturating_add(prefix);
@@ -1054,6 +1112,9 @@ impl Endpoint {
                 // A whole message is held, left while its client took nothing; or a message as
                 // long as the bound allows is held and not whole, the bound of a greeting lowered
                 // under it, which the bound now refuses.
+                if blocked {
+                    return;
+                }
                 self.take_messages(slot, now);
                 continue;
             }
@@ -1062,9 +1123,12 @@ impl Endpoint {
                 .read_to_end(&mut connection.inbox);
             match read {
                 Ok(0) => connection.input_ended = true,
+                Ok(_) if blocked => {}
                 Ok(_) => self.take_messages(slot, now),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.take_messages(slot, now);
+                    if !blocked {
+                        self.take_messages(slot, now);
+                    }
                     return;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -1662,16 +1726,12 @@ fn measured(
     (Some(too_large_in_place_of(envelope, past)), past.bytes())
 }
 
-/// The track whose queue took a call of `name` asked on `track`, when it is a game action: the
-/// main track for a command of the whole session. Its source holds places there, given back
-/// when it is forgotten.
+/// The track whose queue took a call of `name` asked on `track`, when it is a game action, of
+/// the scope of a track always: its source holds places in the windows of duplicates there,
+/// given back when it is forgotten. A command of another kind holds none.
 fn game_action_track(registry: &Registry, name: &str, track: TrackId) -> Option<TrackId> {
     let decl = registry.find(name).and_then(|id| registry.decl(id))?;
-    (decl.play == PlayKind::Input).then_some(if decl.scope == Scope::Global {
-        MAIN_TRACK
-    } else {
-        track
-    })
+    (decl.play == PlayKind::Input).then_some(track)
 }
 
 /// The room a connection keeps once empty: `asked` (`link.socket_buffer_bytes`), or, at 0, the

@@ -274,9 +274,10 @@ impl LinkClient {
             })?;
         }
         // A host that refused the connection (every place taken) may have closed it before the
-        // greeting came: what it said before closing is read all the same. Whatever breaks
-        // before the welcome, no call was made.
-        let _sent = client.send_bytes(&hello);
+        // greeting came: what it said before closing is read all the same, the connection left
+        // open to be read when the greeting cannot be written. Whatever breaks before the
+        // welcome, no call was made.
+        let _sent = client.stream.writer().write_all(&hello);
         let welcome = client.read_message().map_err(|_| LinkError::NotWelcomed)?;
         match wire::read_to_client(&welcome) {
             Ok(ToClient::Welcome {

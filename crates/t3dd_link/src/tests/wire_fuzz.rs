@@ -111,20 +111,31 @@ fn malformed_wire_is_refused_by_its_fault() {
         Some((WireFault::BadField("name"), Some(1)))
     );
     assert_eq!(
-        refused(r#"{"kind":"hello","wire":"t3dd.link.v1"}"#),
+        refused(&format!(r#"{{"kind":"hello","wire":"{WIRE}"}}"#)),
         Some((WireFault::BadField("token"), None))
     );
     assert_eq!(
-        refused(r#"{"kind":"hello","wire":"t3dd.link.v1","token":"t","resume":-1}"#),
+        refused(&format!(
+            r#"{{"kind":"hello","wire":"{WIRE}","token":"t","resume":-1}}"#
+        )),
         Some((WireFault::BadField("resume"), None))
     );
-    // A header nested past what the reader descends: refused, the stack never past its depth.
-    let deep = "[".repeat(DEEPER_THAN_READ);
+    // A header well formed, one field of it nested past what the reader descends: refused,
+    // the stack never past its depth; the same header nested less is read.
+    let nested = |depth: usize| {
+        format!(
+            r#"{{"kind":"call","id":1,"name":"a","x":{}{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    };
+    let deep = nested(DEEPER_THAN_READ);
     assert_eq!(refused(&deep), Some((WireFault::NotAnObject, None)));
     assert_eq!(
         wire::read_to_client(deep.as_bytes()),
         Err(WireFault::NotAnObject)
     );
+    assert_eq!(refused(&nested(1)), None);
     // A length past the bound: refused from its prefix alone, before any byte of it.
     let mut prefix = Vec::new();
     wire::prefix(&mut prefix, u32::MAX);

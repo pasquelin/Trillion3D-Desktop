@@ -2,6 +2,7 @@
 //! answer, and it is cut only when it takes nothing for `link.write_timeout_ms`. The deadlines
 //! are reached by the clock of the test, never waited for.
 
+use std::cell::Cell;
 use std::io::Read as _;
 
 use super::*;
@@ -62,19 +63,65 @@ fn a_client_that_reads_nothing_holds_one_answer() -> Outcome {
     )?;
     // Blocked: an answer waits unread, its deadline the bound of the setting.
     let start = Instant::now();
+    let held = Cell::new(0);
+    let watch = |endpoint: &Endpoint| held.set(held.get().max(endpoint.largest_unsent()));
     stepped.turn_until(start, |endpoint| {
+        watch(endpoint);
         endpoint.next_timeout(start) == Some(unread)
     })?;
-    let held = stepped.endpoint.largest_unsent();
-    // Every answer read, none lost: while its client read nothing, the endpoint held no more
-    // than about one answer.
-    let answer = read_while_turning(&mut stepped, &raw, Vec::new(), CALLS_UNREAD, start)?;
+    // Every answer read, none lost: while its client read nothing, and at every turn while it
+    // read, the endpoint held no more than one answer, and the welcome it had not taken yet.
+    let answer = while_turning_watched(
+        &mut stepped,
+        &raw,
+        start,
+        |raw| {
+            read_raw(raw)?;
+            let mut longest = 0;
+            for _ in 0..CALLS_UNREAD {
+                longest = longest.max(read_raw(raw)?.len());
+            }
+            Ok(longest)
+        },
+        watch,
+    )?;
+    let mut welcome = Vec::new();
+    wire::write_welcome(&mut welcome, u32::MAX, true, u64::MAX);
+    let one = answer + wire::LENGTH_PREFIX_BYTES + welcome.len();
     assert!(
-        held <= 2 * answer,
-        "{held} bytes held for answers of {answer}"
+        held.get() <= one,
+        "{} bytes held for one of {one}",
+        held.get()
     );
     assert_eq!(stepped.endpoint.handle().status().cut_slow, 0);
     drop(raw);
+    Ok(())
+}
+
+#[test]
+fn a_blocked_connection_still_reads_the_next_call() -> Outcome {
+    let settings = small_buffers(60_000);
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, settings)?;
+    let raw = stepped.raw()?;
+    // A call whose answer the buffers cannot hold, then a call longer than them, both written
+    // before anything is read, as a relay of several agents does: the host reads the second
+    // while its answer to the first waits.
+    let long = 16 * ANSWER_TEXT_BYTES;
+    let mut sent = greeting_and_texts(&stepped.token, 1, long);
+    let spaces = " ".repeat(usize::try_from(long)?);
+    push_call(
+        &mut sent,
+        1,
+        "probe.text.get",
+        &format!(r#"{{"bytes":1}}{spaces}"#),
+    );
+    let start = Instant::now();
+    while_turning(&mut stepped, &raw, start, move |raw| send_raw(raw, &sent))?;
+    // Both answered, in order, and the client never cut.
+    let answer = read_while_turning(&mut stepped, &raw, Vec::new(), 2, start)?;
+    assert!(answer > usize::try_from(long)?);
+    assert_eq!(stepped.endpoint.handle().status().cut_slow, 0);
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! The module `probe` of the tests: a call whose answer comes later, from a job the test steps
-//! itself, and a call whose answer has the length the test asks.
+//! itself; a call whose answer has the length the test asks; a call whose answer cannot be
+//! written; a game action, queued for the boundary of its track.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::{
-    BackgroundRunner, JobPoll, JobTask, Registry, RegistryBuilder, SpawnRefused, command_args,
-    command_result, command_set,
+    BackgroundRunner, CommandSettingsValues, JobPoll, JobTask, Registry, RegistryBuilder,
+    SpawnRefused, command_args, command_result, command_set,
 };
 
 use super::{command_settings, host};
@@ -16,7 +17,7 @@ use super::{command_settings, host};
 /// The arguments of the calls of `probe`.
 #[command_args]
 #[reflect(name = "probe.args", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ProbeArgs {
     /// The length of the text given back.
     pub bytes: u32,
@@ -31,12 +32,21 @@ pub struct ProbeText {
     pub text: String,
 }
 
+/// What the call of `probe` whose answer cannot be written gives back.
+#[command_result]
+#[reflect(name = "probe.number", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProbeNumber {
+    /// A number that is not finite: it has no text in JSON.
+    pub value: f64,
+}
+
 /// The module `probe`.
 #[command_set(module = "probe")]
 pub mod commands {
-    use t3dd_command::{CommandError, JobCtx, JobStep, ObserveCtx};
+    use t3dd_command::{CommandError, JobCtx, JobStep, NoResult, ObserveCtx, Plan, PlayCtx};
 
-    use super::{ProbeArgs, ProbeText, text_of};
+    use super::{ProbeArgs, ProbeNumber, ProbeText, text_of};
 
     /// Give back a text of the length asked, at once.
     #[command(name = "probe.text.get", effect = observe, phase = immediate,
@@ -57,6 +67,31 @@ pub mod commands {
     ) -> Result<JobStep, CommandError> {
         result.text = text_of(args.bytes);
         Ok(JobStep::Done)
+    }
+
+    /// Give back a number that is not finite, from a job the test steps.
+    #[command(name = "probe.number.run", effect = observe, phase = background,
+              example(args = r#"{"bytes": 1}"#))]
+    fn not_finite(
+        _args: &ProbeArgs,
+        result: &mut ProbeNumber,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        result.value = f64::NAN;
+        Ok(JobStep::Done)
+    }
+
+    /// Do nothing, as a game action queued for the boundary of its track.
+    #[command(name = "probe.step.run", play = input, alloc_free,
+              example(args = r#"{"bytes": 1}"#))]
+    fn step(_args: ProbeArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+
+    /// What `probe.step.run` would change: nothing.
+    #[plan]
+    fn step_plan(_args: &ProbeArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
     }
 }
 
@@ -118,7 +153,14 @@ impl BackgroundRunner for SharedJobs {
 
 /// A registry of the foundation and of `probe`, its jobs held for the test.
 pub(super) fn registry() -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, &command_settings(), host());
+    registry_with(&command_settings())
+}
+
+/// [`registry`], with the settings of the commands `settings`.
+pub(super) fn registry_with(
+    settings: &CommandSettingsValues,
+) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&commands::SET)?;
     let registry = Arc::new(builder.freeze()?);

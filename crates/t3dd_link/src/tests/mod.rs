@@ -6,7 +6,7 @@ use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ mod loopback;
 mod probe;
 mod resume;
 mod slow;
+mod tracks;
 mod wire_fuzz;
 
 type Outcome = Result<(), Box<dyn Error>>;
@@ -36,6 +37,11 @@ type Outcome = Result<(), Box<dyn Error>>;
 /// Fixed (structure): a read that never waits for ever: a test that fails fails, it does not
 /// hang. Not a measure: every test waits for a fact, this bounds a fact that never comes.
 const READ_GUARD: Duration = Duration::from_secs(30);
+
+/// Fixed (structure): how long a call of a job of the tests waits for it: past every deadline
+/// the clock of a test reaches, and past the time a test takes, so that its answer is the end
+/// of its job.
+const WAITS_FOR_ITS_JOB_MS: u32 = 60_000;
 
 /// Fixed (structure): the events one turn of a test takes at most.
 const EVENTS_OF_A_TURN: usize = 16;
@@ -93,11 +99,9 @@ impl Served {
         }
     }
 
-    /// A client greeted as `identity`, its reads bounded.
+    /// A client greeted as `identity`.
     fn client_as(&self, identity: &ClientIdentity) -> Result<LinkClient, LinkError> {
-        let client = LinkClient::attach_as(&self.announcement, &self.token, identity)?;
-        client.set_read_timeout(Some(READ_GUARD))?;
-        Ok(client)
+        attach_bounded(&self.announcement, &self.token, identity)
     }
 
     /// A client, nameless.
@@ -277,9 +281,15 @@ fn hello(token: &SessionToken) -> Vec<u8> {
 
 /// A greeting with `token`, of an agent, taking back `resume` when it names a source.
 fn hello_with(token: &SessionToken, resume: Option<u32>) -> Vec<u8> {
+    hello_of(WIRE, token, resume)
+}
+
+/// A greeting of the wire `wire`, with `token`, of an agent, taking back `resume` when it names
+/// a source.
+fn hello_of(wire: &str, token: &SessionToken, resume: Option<u32>) -> Vec<u8> {
     let mut out = Vec::new();
     let greeting = Hello {
-        wire: WIRE.to_owned(),
+        wire: wire.to_owned(),
         token: token.to_text(),
         client: "test".to_owned(),
         terminal: false,
@@ -287,6 +297,11 @@ fn hello_with(token: &SessionToken, resume: Option<u32>) -> Vec<u8> {
     };
     assert!(wire::write_hello(&mut out, &greeting, u64::MAX));
     out
+}
+
+/// A wire this host does not speak.
+fn other_wire() -> String {
+    format!("{WIRE}.other")
 }
 
 /// Writes after `out` the call `id` of `name` with `args`: on the main track, without a key.
@@ -305,6 +320,59 @@ fn push_call_with(
     let mut call = ClientCall::new(name, args);
     adjust(&mut call);
     assert!(wire::write_call(out, id, &call, u64::MAX).is_ok());
+}
+
+/// The places of the inbound queue of a track the tests of game actions open: the least.
+const TRACK_PLACES: u32 = t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST;
+
+/// A registry of the foundation and of `probe` whose tracks take `TRACK_PLACES` calls, its
+/// jobs held for the test, and its main track open with the track `other`: their queues.
+fn two_tracks(
+    other: u16,
+) -> Result<
+    (
+        Arc<Registry>,
+        t3dd_command::TrackCommands,
+        t3dd_command::TrackCommands,
+    ),
+    Box<dyn Error>,
+> {
+    let mut settings = command_settings();
+    settings.inbound_capacity = TRACK_PLACES;
+    let (registry, _jobs) = probe::registry_with(&settings)?;
+    let rate = core::num::NonZeroU32::new(host().steps_per_second).ok_or("a rate")?;
+    let limits = t3dd_command::PlayLimits::with_rules(rate);
+    let main = registry.open_track(t3dd_command::MAIN_TRACK, &limits)?;
+    let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;
+    Ok((registry, main, second))
+}
+
+/// How many game actions the inbound queue of `track` still takes: a new connection asks it
+/// `TRACK_PLACES`, and each past the places left is refused `busy` at once.
+fn places_left(stepped: &mut Stepped, start: Instant, track: u16) -> Result<u64, Box<dyn Error>> {
+    let asked = u64::from(TRACK_PLACES);
+    let mut raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    for id in 0..asked {
+        push_call_with(&mut sent, id, "probe.step.run", r#"{"bytes":1}"#, |call| {
+            call.track = Some(track);
+        });
+    }
+    push_call(&mut sent, asked, "command.status", "{}");
+    send_raw(&mut raw, &sent)?;
+    stepped.turn_until(start, |_| readable(&raw))?;
+    welcomed(&mut raw)?;
+    let mut refused = 0;
+    loop {
+        match wire::read_to_client(&read_raw(&mut raw)?)? {
+            ToClient::Answer { id, .. } if id == asked => break,
+            ToClient::Answer { envelope, .. } if text(envelope)?.contains("command.busy") => {
+                refused += 1;
+            }
+            other => return Err(format!("{other:?}").into()),
+        }
+    }
+    Ok(asked - refused)
 }
 
 /// A host played by the test itself, on a socket of a folder of its own: it accepts one
@@ -345,21 +413,55 @@ impl PlayedHost {
         &self,
         then: impl FnOnce(&mut UnixStream) -> std::io::Result<bool> + Send + 'static,
     ) -> JoinHandle<std::io::Result<bool>> {
+        self.serve_unread(move |stream| {
+            read_raw(stream)?;
+            then(stream)
+        })
+    }
+
+    /// Plays the host on a thread of its own: `then` gets the connection, nothing of it read.
+    fn serve_unread(
+        &self,
+        then: impl FnOnce(&mut UnixStream) -> std::io::Result<bool> + Send + 'static,
+    ) -> JoinHandle<std::io::Result<bool>> {
         let listener = self.listener.try_clone();
         std::thread::spawn(move || {
             let (mut stream, _) = listener?.accept()?;
             stream.set_read_timeout(Some(READ_GUARD))?;
-            read_raw(&mut stream)?;
             then(&mut stream)
         })
     }
 
-    /// A client of the host, attached as `identity`, its reads bounded.
+    /// A client of the host, attached as `identity`.
     fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, LinkError> {
-        let client = LinkClient::attach_as(&self.announcement, &self.token, identity)?;
-        client.set_read_timeout(Some(READ_GUARD))?;
-        Ok(client)
+        attach_bounded(&self.announcement, &self.token, identity)
     }
+}
+
+impl Drop for PlayedHost {
+    fn drop(&mut self) {
+        // A thread of the host still in its acceptance takes this connection, reads its end at
+        // once, and ends.
+        if let AnnouncedTransport::Unix(socket) = &self.announcement.transport {
+            let _woken = UnixStream::connect(socket);
+        }
+    }
+}
+
+/// A client of the host of `announcement`, attached as `identity` with `token`: its attach
+/// bounded by the guard of a read when `identity` bounds it not, its reads bounded.
+fn attach_bounded(
+    announcement: &HostAnnouncement,
+    token: &SessionToken,
+    identity: &ClientIdentity,
+) -> Result<LinkClient, LinkError> {
+    let bounded = ClientIdentity {
+        wait: identity.wait.or(Some(READ_GUARD)),
+        ..identity.clone()
+    };
+    let client = LinkClient::attach_as(announcement, token, &bounded)?;
+    client.set_read_timeout(Some(READ_GUARD))?;
+    Ok(client)
 }
 
 /// Welcomes a client on a raw socket, on the source 1.
@@ -389,27 +491,62 @@ fn read_while_turning(
     answers: u64,
     start: Instant,
 ) -> Result<usize, Box<dyn Error>> {
-    let read = Arc::new(AtomicUsize::new(0));
-    let longest = Arc::new(AtomicUsize::new(0));
-    let reader = {
-        let (read, longest) = (Arc::clone(&read), Arc::clone(&longest));
+    while_turning(stepped, raw, start, move |raw| {
+        send_raw(raw, &sent)?;
+        read_raw(raw)?;
+        let mut longest = 0;
+        for _ in 0..answers {
+            longest = longest.max(read_raw(raw)?.len());
+        }
+        Ok(longest)
+    })
+}
+
+/// Does `exchange` on `raw`, on a thread of its own while the endpoint turns at `start`, which
+/// the thread wakes once done: what it gives back. A message longer than the buffers is written
+/// or read while the endpoint reads or writes it.
+fn while_turning<T: Send + 'static>(
+    stepped: &mut Stepped,
+    raw: &UnixStream,
+    start: Instant,
+    exchange: impl FnOnce(&mut UnixStream) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, Box<dyn Error>> {
+    while_turning_watched(stepped, raw, start, exchange, |_| {})
+}
+
+/// [`while_turning`], `watch` given the endpoint between every two turns.
+fn while_turning_watched<T: Send + 'static>(
+    stepped: &mut Stepped,
+    raw: &UnixStream,
+    start: Instant,
+    exchange: impl FnOnce(&mut UnixStream) -> std::io::Result<T> + Send + 'static,
+    watch: impl Fn(&Endpoint),
+) -> Result<T, Box<dyn Error>> {
+    let done = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let done = Arc::clone(&done);
         let mut raw = raw.try_clone()?;
         let waker = stepped.endpoint.handle().outbound_waker();
-        std::thread::spawn(move || -> std::io::Result<()> {
-            send_raw(&mut raw, &sent)?;
-            read_raw(&mut raw)?;
-            for _ in 0..answers {
-                longest.fetch_max(read_raw(&mut raw)?.len(), Ordering::Relaxed);
-                read.fetch_add(1, Ordering::Relaxed);
-            }
+        std::thread::spawn(move || {
+            let outcome = exchange(&mut raw);
+            done.store(true, Ordering::Release);
             waker.wake();
-            Ok(())
+            outcome
         })
     };
-    let all = usize::try_from(answers)?;
-    stepped.turn_until(start, |_| read.load(Ordering::Relaxed) == all)?;
-    reader.join().map_err(|_| "the reader panicked")??;
-    Ok(longest.load(Ordering::Relaxed))
+    let turned = stepped.turn_until(start, |endpoint| {
+        watch(endpoint);
+        done.load(Ordering::Acquire)
+    });
+    if turned.is_err() {
+        // The thread writes or reads no more once the socket of the host is gone.
+        let _shut = raw.shutdown(std::net::Shutdown::Both);
+    }
+    let outcome = thread
+        .join()
+        .map_err(|_| "the thread of the exchange panicked")?;
+    turned?;
+    Ok(outcome?)
 }
 
 /// Whether bytes wait to be read on `stream`, without reading them nor waiting.
@@ -500,16 +637,7 @@ fn link_rejects_bad_token() -> Outcome {
     );
     // Another wire is refused too, and the right token still opens.
     let mut raw = served.raw()?;
-    let mut other = Vec::new();
-    let greeting = Hello {
-        wire: "t3dd.link.v0".to_owned(),
-        token: served.token.to_text(),
-        client: String::new(),
-        terminal: false,
-        resume: None,
-    };
-    assert!(wire::write_hello(&mut other, &greeting, u64::MAX));
-    send_raw(&mut raw, &other)?;
+    send_raw(&mut raw, &hello_of(&other_wire(), &served.token, None))?;
     let answer = read_raw(&mut raw)?;
     assert!(matches!(
         wire::read_to_client(&answer)?,
@@ -602,9 +730,10 @@ fn connections_past_the_bound_are_busy() -> Outcome {
     let mut first = stepped.raw()?;
     send_raw(&mut first, &hello(&stepped.token))?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
-    // Every place taken by a connection that greeted: the next one is refused, then closed.
+    // Every place taken by a connection that greeted: the next one is refused at once, then
+    // closed. It sends nothing: a host that closes a socket with bytes left unread makes some
+    // systems cut it instead of ending it.
     let mut second = stepped.raw()?;
-    send_raw(&mut second, &hello(&stepped.token))?;
     stepped.turn_until(start, |endpoint| {
         endpoint.handle().status().busy_refused == 1
     })?;
@@ -658,13 +787,12 @@ fn a_long_wait_holds_no_call_behind_it() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_client_that_reads_nothing_is_cut() -> Outcome {
-    let settings = small_buffers(10);
-    let unread = Duration::from_millis(u64::from(settings.write_timeout_ms));
-    let mut stepped = Stepped::open(settings)?;
+/// A connection whose buffers are the least, cut once its client leaves an answer unread for
+/// `unread`, sent a greeting, then calls whose answers are far larger than the buffers, never
+/// read: its socket and the instant it is blocked at, an answer waiting unread.
+fn blocked_unread(unread: Duration) -> Result<(Stepped, UnixStream, Instant), Box<dyn Error>> {
+    let mut stepped = Stepped::open(small_buffers(u32::try_from(unread.as_millis())?))?;
     let mut raw = stepped.raw()?;
-    // A greeting, then calls whose answers are far larger than the buffers, never read.
     let mut messages = hello(&stepped.token);
     for id in 0..8 {
         push_call(
@@ -681,12 +809,32 @@ fn a_client_that_reads_nothing_is_cut() -> Outcome {
         endpoint.next_timeout(start) == Some(unread)
     })?;
     assert_eq!(stepped.endpoint.handle().status().cut_slow, 0);
+    Ok((stepped, raw, start))
+}
+
+/// Fixed (structure): how long a client of the tests of a cut may leave an answer unread.
+const UNREAD: Duration = Duration::from_millis(10);
+
+#[test]
+fn a_client_that_reads_nothing_is_cut() -> Outcome {
+    let (mut stepped, mut raw, start) = blocked_unread(UNREAD)?;
     // The bound reached by the clock of the test: the connection is cut.
-    stepped.turn_now(start + unread)?;
+    stepped.turn_now(start + UNREAD)?;
     let status = stepped.endpoint.handle().status();
     assert_eq!((status.cut_slow, status.open), (1, 0));
     // The client reads what was written, then the end.
     assert!(!ended(&mut raw)?);
+    Ok(())
+}
+
+#[test]
+fn a_client_gone_while_blocked_is_not_counted_cut() -> Outcome {
+    let (mut stepped, raw, start) = blocked_unread(UNREAD)?;
+    // The client goes before the bound: the next write finds it gone, never slow.
+    drop(raw);
+    stepped.turn_now(start + UNREAD)?;
+    let status = stepped.endpoint.handle().status();
+    assert_eq!((status.cut_slow, status.open), (0, 0));
     Ok(())
 }
 
@@ -823,13 +971,14 @@ fn link_settings_are_declared_whole() -> Outcome {
         rule(&FactView::of_facts(&facts, reads)),
         SettingValue::Text(Box::from(""))
     );
+    let run = "/run/user/7";
     facts.set(
         t3dd_settings::fact_names::USER_RUNTIME_DIR,
-        FactValue::Text(Box::from("/run/user/7")),
+        FactValue::Text(Box::from(run)),
     );
     assert_eq!(
         rule(&FactView::of_facts(&facts, reads)),
-        SettingValue::Text(Box::from("/run/user/7/t3dd"))
+        SettingValue::Text(format!("{run}/{}", crate::ENGINE_SUBDIR).into_boxed_str())
     );
     Ok(())
 }

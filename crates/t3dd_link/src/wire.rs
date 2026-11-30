@@ -441,13 +441,18 @@ pub fn write_hello(out: &mut Vec<u8>, hello: &Hello, most: u64) -> bool {
 }
 
 /// Writes the call `id` at the end of `out`, its header straight, borrowing its texts, then its
-/// arguments. A call longer than `most` is taken back, and its length comes back.
+/// arguments. A call longer than `most` is taken back, and its length comes back; one whose
+/// arguments alone pass `most` is refused before anything is written, the length of its
+/// arguments coming back.
 pub fn write_call(
     out: &mut Vec<u8>,
     id: u64,
     call: &ClientCall<'_>,
     most: u64,
 ) -> Result<(), usize> {
+    if !u64::try_from(call.args.len()).is_ok_and(|args| args <= most) {
+        return Err(call.args.len());
+    }
     let key = call.request_key.unwrap_or_default();
     // Its whole room asked once: the texts as they are, their quotes, the numbers at their
     // widest; only a text that JSON escapes asks more.
@@ -572,6 +577,22 @@ mod tests {
         let length = write_call(&mut long, 0, &call, 8).err();
         assert!(long.is_empty() && length.is_some_and(|length| length > 8));
         Ok(())
+    }
+
+    #[test]
+    fn a_call_past_the_bound_is_refused_before_it_is_copied() {
+        // Arguments twice as long as the bound: refused, nothing reserved for them.
+        let most = 1 << 16;
+        let args = " ".repeat(2 * most);
+        let mut out = Vec::new();
+        let refused = write_call(
+            &mut out,
+            0,
+            &ClientCall::new("command.status", &args),
+            u64::try_from(most).unwrap_or(u64::MAX),
+        );
+        assert_eq!(refused, Err(args.len()));
+        assert!(out.capacity() < args.len(), "{} reserved", out.capacity());
     }
 
     #[test]

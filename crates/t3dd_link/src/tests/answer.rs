@@ -23,8 +23,8 @@ fn small() -> LinkSettings {
 
 #[test]
 fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
-    let (registry, _jobs) = probe::registry()?;
-    let served = serve_with(registry, small(), |_| {})?;
+    let (registry, jobs) = probe::registry()?;
+    let served = serve_with(Arc::clone(&registry), small(), |_| {})?;
     let mut client = served.client()?;
     let refused = |outcome: Result<crate::ClientEnvelope, LinkError>| match outcome {
         Err(LinkError::Refused { code, message }) => {
@@ -32,14 +32,28 @@ fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
         }
         _ => false,
     };
+    // A job whose answer passes the bound: each one given is a call applied.
     let args = past_the_bound_args();
     let keyed = ClientCall {
         request_key: Some("k-1"),
-        ..ClientCall::new("probe.text.get", &args)
+        wait_ms: WAITS_FOR_ITS_JOB_MS,
+        ..ClientCall::new("probe.text.run", &args)
     };
+    let id = client.send(&keyed)?;
+    let give_up = Instant::now() + READ_GUARD;
+    while jobs.given() == 0 {
+        if Instant::now() >= give_up {
+            return Err("the job never came".into());
+        }
+        std::thread::yield_now();
+    }
+    jobs.finish(&registry);
+    let answer = client.receive()?;
+    assert_eq!(answer.id, Some(id));
+    assert!(refused(answer.outcome));
+    // Called again with its key: the same refusal, from the result kept, never a second job.
     assert!(refused(client.call(&keyed)));
-    // Called again with its key: the same refusal, from the result kept.
-    assert!(refused(client.call(&keyed)));
+    assert_eq!(jobs.given(), 1);
     // The connection goes on.
     client.call(&ClientCall::new("command.status", "{}"))?;
     Ok(())
@@ -120,7 +134,7 @@ fn a_bound_posted_waits_for_the_reload() -> Outcome {
     // bound of the opening, and the endpoint keeps it.
     let lowered = LinkSettings {
         max_message_bytes: SMALL_BOUND,
-        ..opened.clone()
+        ..opened
     };
     stepped.endpoint.handle().post_settings(&lowered);
     stepped.turn_until(start, |endpoint| endpoint.settings_taken() == 1)?;

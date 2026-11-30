@@ -6,7 +6,7 @@
 //! the files of an endpoint go when it goes.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::LinkError;
@@ -245,12 +245,22 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkEr
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(PRIVATE_FILE_MODE);
     }
-    let mut file = options
+    let file = options
         .open(path)
         .map_err(LinkError::io("making a file of the host"))?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    fill_or_remove(path, file, bytes, fs::File::sync_all)
+}
+
+/// Writes `bytes` through `file`, made at `path`, then makes it last (`sync`); a file cut short,
+/// the folder full for one, is closed and removed, never left to be read as a host's.
+fn fill_or_remove<F: Write>(
+    path: &Path,
+    mut file: F,
+    bytes: &[u8],
+    sync: impl FnOnce(&F) -> io::Result<()>,
+) -> Result<(), LinkError> {
+    let written = file.write_all(bytes).and_then(|()| sync(&file));
     if written.is_err() {
-        // A file cut short, the folder full for one, is never left to be read as a host's.
         drop(file);
         let _removed = remove_if_there(path);
     }
@@ -448,6 +458,46 @@ mod tests {
             make_private(&dir),
             Err(LinkError::UnsafeDir { .. })
         ));
+        Ok(())
+    }
+
+    /// A file that takes `left` bytes, then fails as a full folder does.
+    struct FullAfter {
+        file: fs::File,
+        left: usize,
+    }
+
+    impl Write for FullAfter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Err(io::Error::other("the folder is full"));
+            }
+            let taken = bytes.len().min(self.left);
+            self.left -= taken;
+            self.file.write(&bytes[..taken])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_is_removed() -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("cut")?;
+        let path = scratch.0.join("h.token");
+        let file = FullAfter {
+            file: fs::File::create(&path)?,
+            left: 4,
+        };
+        let written = fill_or_remove(&path, file, b"a text longer than four bytes", |full| {
+            full.file.sync_all()
+        });
+        assert!(matches!(written, Err(LinkError::Io { .. })), "{written:?}");
+        assert!(!path.exists());
+        // Written whole, the file stays.
+        write_private_file(&path, b"whole")?;
+        assert_eq!(fs::read(&path)?, b"whole");
         Ok(())
     }
 }

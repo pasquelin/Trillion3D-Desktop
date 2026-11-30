@@ -13,6 +13,10 @@ const SILENT_READ: Duration = Duration::from_millis(10);
 /// Fixed (structure): the length of the envelope of the answers of the played host.
 const ENVELOPE_BYTES: usize = 64;
 
+/// Fixed (structure): the length of a name of a client past what the two buffers of a socket
+/// hold together.
+const GREETING_PAST_THE_SOCKETS: usize = 1 << 20;
+
 /// Writes after `out` an answer to the call `id`, its envelope of `ENVELOPE_BYTES` bytes.
 fn push_answer(out: &mut Vec<u8>, id: u64) {
     let mut answer = wire::start_answer(out, id);
@@ -57,6 +61,31 @@ fn a_read_that_runs_out_within_an_answer_breaks_the_link() -> Outcome {
     // The client closed the connection: the host reads its end while the client still lives.
     assert!(host.join().map_err(|_| "the played host panicked")??);
     drop(client);
+    Ok(())
+}
+
+#[test]
+fn a_busy_refusal_before_the_greeting_is_written_is_read() -> Outcome {
+    let played = PlayedHost::new("busy", LinkSettings::default().max_message_bytes)?;
+    // A host whose every place is taken: it refuses at once, and closes, reading nothing.
+    let host = played.serve_unread(|stream| {
+        let mut refusal = Vec::new();
+        wire::write_refused(&mut refusal, None, "command.busy", "every place is taken");
+        send_raw(stream, &refusal)?;
+        Ok(true)
+    });
+    // A greeting longer than what the sockets hold: its write fails once the host is gone, and
+    // what the host said is read all the same.
+    let identity = ClientIdentity {
+        client: "c".repeat(GREETING_PAST_THE_SOCKETS),
+        ..ClientIdentity::default()
+    };
+    let attached = played.attach(&identity);
+    assert!(host.join().map_err(|_| "the played host panicked")??);
+    assert!(
+        matches!(&attached, Err(LinkError::Refused { code, .. }) if code == "command.busy"),
+        "{attached:?}"
+    );
     Ok(())
 }
 

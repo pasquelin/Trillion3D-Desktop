@@ -162,9 +162,14 @@ impl t3dd_journal::JournalSink for Counts<'_> {
 }
 
 /// The counts the journal said, after the record `after`, in the lines of the channel of the
-/// link that end with `said`; read once the journal took every record written.
-fn journaled_counts(after: u64, said: &str) -> Vec<u64> {
+/// link that end with `said`; read once the journal took every record written, an error when
+/// it has not within the guard of a read (other tests of the process write to it too).
+fn journaled_counts(after: u64, said: &str) -> Result<Vec<u64>, Box<dyn Error>> {
+    let give_up = Instant::now() + READ_GUARD;
     while t3dd_journal::drain().busy || t3dd_journal::any_ring_pending() {
+        if Instant::now() >= give_up {
+            return Err("the journal never took every record".into());
+        }
         std::thread::yield_now();
     }
     let mut counts = Counts(said, Vec::new());
@@ -173,17 +178,15 @@ fn journaled_counts(after: u64, said: &str) -> Vec<u64> {
         ..t3dd_journal::JournalFilter::ALL
     };
     t3dd_journal::read_after(after, &filter, &mut counts);
-    counts.1
+    Ok(counts.1)
 }
 
-/// Whether `counts` holds the powers of two up to `REFUSALS` and no other count past 2: the
-/// other tests of the process say their own first refusals, never three or more.
+/// Whether `counts` holds the powers of two up to `REFUSALS`, and no other count: the other
+/// tests of the process say their own first refusals, never three or more.
 fn said_at_powers_of_two(counts: &[u64]) -> bool {
     counts.contains(&4)
         && counts.contains(&REFUSALS)
-        && counts
-            .iter()
-            .all(|count| *count <= 2 || count.is_power_of_two())
+        && counts.iter().all(|count| count.is_power_of_two())
 }
 
 #[test]
@@ -192,24 +195,16 @@ fn refused_greetings_are_journaled_at_powers_of_two() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     let wrong = SessionToken::draw()?;
     let mut refused = Vec::new();
+    let other = other_wire();
     for count in 0..REFUSALS {
         // Half with a wrong token, half with another wire.
         let (wire_said, token) = if count % 2 == 0 {
             (WIRE, &wrong)
         } else {
-            ("t3dd.link.v0", &stepped.token)
+            (other.as_str(), &stepped.token)
         };
-        let hello = Hello {
-            wire: wire_said.to_owned(),
-            token: token.to_text(),
-            client: String::new(),
-            terminal: false,
-            resume: None,
-        };
-        let mut greeting = Vec::new();
-        assert!(wire::write_hello(&mut greeting, &hello, u64::MAX));
         let mut stream = stepped.raw()?;
-        send_raw(&mut stream, &greeting)?;
+        send_raw(&mut stream, &hello_of(wire_said, token, None))?;
         refused.push(stream);
     }
     let start = Instant::now();
@@ -219,7 +214,7 @@ fn refused_greetings_are_journaled_at_powers_of_two() -> Outcome {
     let counts = journaled_counts(
         after,
         " greetings were refused: a wrong token, or another wire",
-    );
+    )?;
     assert!(said_at_powers_of_two(&counts), "{counts:?}");
     drop(refused);
     Ok(())
@@ -242,8 +237,25 @@ fn refused_peers_are_journaled_at_powers_of_two() -> Outcome {
     let counts = journaled_counts(
         after,
         " connections of another user were refused before any exchange",
-    );
+    )?;
     assert!(said_at_powers_of_two(&counts), "{counts:?}");
     drop(refused);
+    Ok(())
+}
+
+#[test]
+fn a_refused_acceptance_is_taken_again_at_the_next_wake() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    stepped.endpoint.refuse_accepts(1);
+    let start = Instant::now();
+    let mut raw = greet_raw(&stepped)?;
+    // The system refuses to accept it: the connection waits in its queue, and no timer is set.
+    stepped.turn_until(start, |endpoint| endpoint.accepts_to_refuse() == 0)?;
+    assert_eq!(stepped.endpoint.greeted(), 0);
+    assert_eq!(stepped.endpoint.next_timeout(start), None);
+    // Whatever wakes the loop next accepts it, no new connection needed.
+    stepped.endpoint.handle().outbound_waker().wake();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    assert!(welcomed(&mut raw).is_ok());
     Ok(())
 }
