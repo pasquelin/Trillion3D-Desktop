@@ -1,6 +1,7 @@
 //! What waits: the bar of progress (a rail on the surface, 4 points high, small corners, filled
 //! with the accent), the line of a task (its name, its bar, its percentage in digits of one width),
-//! and the spinner for a wait that cannot be measured (dots on a ring, the brightest turning once
+//! its face in the status bar (its words in the small text of the bar, muted, a bar 48 points
+//! wide), and the spinner for a wait that cannot be measured (dots on a ring, the brightest turning once
 //! in a period of the look).
 
 use std::fmt::Write;
@@ -36,13 +37,14 @@ pub(crate) fn percent(into: &mut Small, done: f32) {
     let _ = write!(into, "{} %", (share * 100.0).round() + 0.0);
 }
 
-/// Draws the line of a task at `row`: its `name`, then its bar and its percentage at its end.
-pub(crate) fn draw_task(
+/// Draws at the end of `row` a bar `bar_width` wide and the percentage `done` after it, in
+/// figures, muted; gives where the bar starts.
+fn draw_bar_and_share(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
     row: Rect,
-    (name, done): (&str, f32),
-) {
+    (done, bar_width): (f32, i64),
+) -> i64 {
     let mut written = Small::new();
     percent(&mut written, done);
     let figures = Style::Figures;
@@ -56,7 +58,6 @@ pub(crate) fn draw_task(
         look.muted,
         written.as_str(),
     );
-    let bar_width = look.progress.1.min(row.w / 2);
     let bar_x = row.right() - room - look.gap - bar_width;
     let bar = Rect::new(
         bar_x,
@@ -65,6 +66,18 @@ pub(crate) fn draw_task(
         look.progress.0,
     );
     draw_progress(canvas, look, bar, done);
+    bar_x
+}
+
+/// Draws the line of a task at `row`: its `name`, then its bar and its percentage at its end.
+pub(crate) fn draw_task(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    row: Rect,
+    (name, done): (&str, f32),
+) {
+    let bar_width = look.progress.1.min(row.w / 2);
+    let bar_x = draw_bar_and_share(canvas, (text, look), row, (done, bar_width));
     let name_top = text.centred(Style::Row, row.y, row.h);
     text.draw_within(
         canvas,
@@ -73,6 +86,37 @@ pub(crate) fn draw_task(
         look.text,
         name,
         (bar_x - look.gap - row.x).max(0),
+        Cut::End,
+    );
+}
+
+/// The width of the face of a task in the status bar of `words` ([`draw_status_task`]).
+pub(crate) fn status_task_width(text: &Text, look: &Look, words: &str) -> i64 {
+    text.width(Style::Label, words)
+        + look.gap
+        + look.status_progress
+        + look.gap
+        + text.width(Style::Figures, WIDEST)
+}
+
+/// Draws the face of a task under way in the status bar at `rect`, as wide as
+/// [`status_task_width`] gives: its `words` in the small text of the bar, muted, then its bar at
+/// the width of the status bar and its percentage.
+pub(crate) fn draw_status_task(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    rect: Rect,
+    (words, done): (&str, f32),
+) {
+    let bar_x = draw_bar_and_share(canvas, (text, look), rect, (done, look.status_progress));
+    let top = text.centred(Style::Label, rect.y, rect.h);
+    text.draw_within(
+        canvas,
+        (rect.x, top),
+        Style::Label,
+        look.muted,
+        words,
+        (bar_x - look.gap - rect.x).max(0),
         Cut::End,
     );
 }

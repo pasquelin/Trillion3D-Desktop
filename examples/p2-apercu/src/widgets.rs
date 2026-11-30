@@ -70,6 +70,8 @@
 //! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
 //! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
+//! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
+//! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //!
@@ -117,6 +119,7 @@ mod section;
 mod select;
 mod setting;
 mod slider;
+mod status;
 mod surface;
 mod table;
 mod tabs;
@@ -151,7 +154,9 @@ pub(crate) use monitor::{Monitor, MonitorParts};
 pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
-pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
+pub(crate) use progress::{
+    draw_progress, draw_spinner, draw_status_task, draw_task, status_task_width,
+};
 pub(crate) use property::{
     AlertLine, PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend,
     draw_readout, legend_height,
@@ -162,6 +167,7 @@ pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
+pub(crate) use status::{StatusFlyout, StatusLine};
 pub(crate) use surface::{Closes, Side, Surface, SurfaceKeys};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
@@ -514,6 +520,10 @@ pub(crate) struct Look {
     pub(crate) swatch: (i64, i64),
     /// The height of a bar of progress, and its width in an empty panel.
     pub(crate) progress: (i64, i64),
+    /// The width of the bar of a task in the status bar.
+    pub(crate) status_progress: i64,
+    /// The width of a flyout of the status bar (its height is at most `flyout_height`).
+    pub(crate) flyout_width: i64,
     /// The glyph of an empty panel, and its opacity out of 255.
     pub(crate) empty_glyph: (i64, u8),
     /// The widest a sentence of an empty panel runs.
@@ -658,6 +668,8 @@ impl Look {
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),
             progress: (px(4.0), px(160.0)),
+            status_progress: px(48.0),
+            flyout_width: px(320.0),
             empty_glyph: (px(theme::ICON_EMPTY), 102),
             empty_width: px(224.0),
             sash_step: px(8.0),

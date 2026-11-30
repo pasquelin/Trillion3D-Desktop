@@ -9,7 +9,8 @@ use super::{
     ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
     Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
     Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS,
-    SYSTEM_TIPS, Select, SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    SYSTEM_TIPS, Select, StatusFlyout, StatusLine, SurfaceKeys, Tip, Tooltip, WindowButton,
+    WindowHead, WindowPart, draw_status_task, status_task_width,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -1117,4 +1118,72 @@ fn a_list_of_models_opened_again_allocates_nothing() {
     open_draw_close(&mut choice);
     let counted = allocation_counter::measure(|| open_draw_close(&mut choice));
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+/// The generations under way, as a flyout of the status bar lists them.
+const GENERATIONS: [StatusLine<'static>; 2] = [("Rocher", Some(0.4)), ("Ciel du soir", None)];
+
+#[test]
+fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    // The face of a task: its bar the width of the status bar, its words muted.
+    let words = "1 génération";
+    let width = status_task_width(&text, &look, words);
+    let face = Rect::new(400 - width - 10, 380, width, 20);
+    let mut window = canvas(400, 400);
+    draw_status_task(&mut window, (&text, &look), face, (words, 0.4));
+    let accent = (face.x..face.right())
+        .filter(|x| (face.y..face.bottom()).any(|y| window.pixel(*x, y) == Some(look.accent)))
+        .map(|_| 1)
+        .sum::<i64>();
+    assert!(accent > 0 && accent <= look.status_progress, "{accent}");
+    let mut flyout = StatusFlyout::default();
+    let before = window.bytes().to_vec();
+    let [down, up] = click(center(face));
+    assert_eq!(flyout.event_face(down, face), Intent::Opened);
+    assert_eq!(flyout.event_face(up, face), Intent::None);
+    assert!(
+        window.bytes() == before.as_slice(),
+        "nothing drawn in the window"
+    );
+    let Some(surface) = flyout.surface(&look, &GENERATIONS) else {
+        panic!("open");
+    };
+    assert_eq!(surface.size.0, look.flyout_width);
+    let placed = surface.place(WORK);
+    assert!(placed.bottom() <= face.y, "over its face");
+    let size = (placed.w, placed.h);
+    let mut own = canvas(size.0 as u32, size.1 as u32);
+    flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
+    assert!(holds(&own, look.accent), "the bar of the task in it");
+    let [down, _] = click(line_middle(&look, 1));
+    assert_eq!(
+        flyout.event_surface(down, &look, &GENERATIONS, size),
+        Intent::Chosen(1)
+    );
+    // A press on its face again closes it; Escape too.
+    assert_eq!(flyout.event_face(down_at(face), face), Intent::Closed);
+    assert!(flyout.surface(&look, &GENERATIONS).is_none());
+    flyout.event_face(down_at(face), face);
+    assert_eq!(
+        flyout.event_surface(Event::Key(Key::Escape, NONE), &look, &GENERATIONS, size),
+        Intent::Closed
+    );
+    // Opened and drawn again: nothing allocated.
+    let mut open_draw_close = |flyout: &mut StatusFlyout| {
+        flyout.event_face(down_at(face), face);
+        flyout.event_surface(Event::Move((30.0, 20.0), NONE), &look, &GENERATIONS, size);
+        flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
+        draw_status_task(&mut window, (&text, &look), face, (words, 0.4));
+        flyout.close();
+    };
+    open_draw_close(&mut flyout);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut flyout));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+/// A press at the middle of `rect`.
+fn down_at(rect: Rect) -> Event<'static> {
+    let [down, _] = click(center(rect));
+    down
 }
