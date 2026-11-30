@@ -520,6 +520,39 @@ mod tests {
         }
     }
 
+    /// `a_refused_slice_gives_its_count_back` (F12, P190): a slice refused by a region full gives
+    /// its place in the count of the live slices back, as a slice that ends does: the region, its
+    /// whole room taken and let go, then a slice refused, opens again once its value is reached,
+    /// and its next slice is at its start. On each path.
+    #[test]
+    fn a_refused_slice_gives_its_count_back() {
+        /// The bytes of the slice refused, then of the first slice of the new turn.
+        const SLICE: usize = 8;
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let ring = open_ring(device);
+            let whole = ring.upload_slice(0, ring.region_bytes()).must();
+            let first = whole.offset();
+            drop(whole);
+            assert_eq!(
+                ring.upload_slice(0, SLICE).err(),
+                Some(UploadFull {
+                    requested: SLICE,
+                    remaining: 0,
+                }),
+                "{api:?}: a region full"
+            );
+            let after = Some(reached_value(device));
+            assert_eq!(
+                ring.begin_region(device, 0, after),
+                Ok(RegionOutcome::Opened),
+                "{api:?}: the refused slice kept its count"
+            );
+            assert_eq!(ring.upload_slice(0, SLICE).must().offset(), first);
+        }
+    }
+
     /// The rounds of `begin_region_racing_a_slice_never_overlaps`: each holds a slice while the
     /// other thread tries at least one whole reopening, then takes a second slice. It bounds the
     /// reopenings tried under a live slice that the test sees, from below, at one per round.
