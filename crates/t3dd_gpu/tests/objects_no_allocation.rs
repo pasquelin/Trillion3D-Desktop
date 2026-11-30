@@ -333,8 +333,9 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
             Ok(length_of(bytes))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
-    // A range the region does not hold whole: it leaves in pieces, its first piece, then,
-    // once a full region put the small range last, its rest and the small range.
+    // A range the region does not hold whole: it leaves in pieces. Its first piece leaves at
+    // the head of the send, which puts it last, behind the small range; a full region then
+    // sends nothing and moves no place; the next send gives the small range, then its rest.
     let large = ranges
         .take_range(LARGE_RANGE_BYTES, 16)
         .unwrap_or_else(|| panic!("a large range"));
