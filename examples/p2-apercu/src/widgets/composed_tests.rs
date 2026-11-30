@@ -1557,6 +1557,48 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+#[test]
+fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 1200, 800);
+    let scopes: [Answer<'_>; 2] = [(None, "Tout le projet"), (None, "Cette scène seulement")];
+    let mut window = FloatingWindow::new(Rect::new(100, 100, 600, 400));
+    window.tools = Segmented::total(&text, &look, &scopes);
+    let tools = window.tools_rect(&look);
+    assert_eq!(tools.w, window.tools);
+    let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
+    assert!(
+        tools.right() <= 700 - side,
+        "before the button that closes it"
+    );
+    assert!(
+        tools.y >= 100 && tools.bottom() <= 100 + look.title_bar,
+        "in the bar"
+    );
+    // A press and a drag on them does not move the window; the switch in them chooses.
+    let mut switch = Segmented::default();
+    let second = (tools.right() as f32 - 10.0, center(tools).1);
+    for event in drag(second, (second.0 - 200.0, second.1 + 100.0), NONE) {
+        assert_eq!(window.event(event, &look, bounds), WindowIntent::None);
+    }
+    assert_eq!(window.rect(), Rect::new(100, 100, 600, 400));
+    let [down, up] = click(second);
+    switch.event(down, (&text, &look), tools, (&scopes, 0));
+    assert_eq!(
+        switch.event(up, (&text, &look), tools, (&scopes, 0)),
+        Intent::Chosen(1)
+    );
+    // Elsewhere on the bar, it moves.
+    let bar = (130.0, 120.0);
+    for event in drag(bar, (230.0, 120.0), NONE) {
+        window.event(event, &look, bounds);
+    }
+    assert_eq!(window.rect().x, 200);
+    // Wider than its bar: kept within it.
+    window.tools = 10_000;
+    assert!(window.tools_rect(&look).x >= window.rect().x);
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 
