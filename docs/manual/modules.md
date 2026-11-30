@@ -86,8 +86,8 @@ touch it.
 When the host ends, it lets go of each value; a drop that panics there is caught, counted and
 written to the journal (`module.drop_panicked`), as for every value of yours. A clone that one
 of your threads still holds keeps the value alive: it drops with that clone, on that thread. A
-value replaced by a second call drops at once, in your preparation: a drop that panics there is
-a panic of your preparation (`module.prepare_interrupted`).
+value replaced by a second call drops at once, in your preparation, caught the same way: a drop
+that panics there is counted and written to the journal, and your preparation goes on.
 
 ## Keeping a handle out of the world
 

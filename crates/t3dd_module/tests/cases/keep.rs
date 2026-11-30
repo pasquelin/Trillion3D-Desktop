@@ -361,6 +361,55 @@ fn a_value_kept_for_the_host_drops_caught_at_its_end() -> Outcome {
     Ok(())
 }
 
+/// Whether the preparation of the replacing bomb keeper went on past its second hand-over.
+static WENT_ON: AtomicBool = AtomicBool::new(false);
+
+/// A module whose preparation hands the host a value whose drop panics, then another in its
+/// place.
+struct BombReplacer;
+
+impl ModuleDefinition for BombReplacer {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context.keep_for_host(Arc::new(Bomb));
+        context.keep_for_host(Arc::new(Doorbell { given_by: 1 }));
+        WENT_ON.store(true, Ordering::Release);
+        Ok(Box::new(Inert))
+    }
+}
+
+static BOMB_REPLACER: BombReplacer = BombReplacer;
+static P_BOMB_REPLACER: PresentModule = present("keeper_replaced_bomb", &[], &BOMB_REPLACER);
+
+/// A value replaced by a second hand-over drops caught, as every value of a module the host lets
+/// go: its drop that panics is said in the journal, and the preparation goes on and succeeds.
+#[test]
+fn a_replaced_value_drops_caught() -> Outcome {
+    let after = t3dd_journal::newest_sequence();
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let host = prepared_host(&[&P_BOMB_REPLACER], true, &scheduler, &commands)?;
+    assert!(
+        WENT_ON.load(Ordering::Acquire),
+        "the preparation stopped at the drop"
+    );
+    let said = format!(
+        "{}: a value the module keeper_replaced_bomb made",
+        codes::DROP_PANICKED.as_str()
+    );
+    assert_eq!(journal_lines_after(after, &said)?, 1);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
 /// The registry the preparation of the holder shared with its thread, as the thread read it
 /// once the preparation had ended.
 static HELD_REGISTRY: Mutex<Option<Arc<Registry>>> = Mutex::new(None);

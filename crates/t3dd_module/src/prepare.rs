@@ -233,9 +233,10 @@ impl<'a> PrepareContext<'a> {
     /// Hands `value` to the host, which holds it until its own end, whatever the outcome of
     /// this preparation and of every stop: written at once in the cell the host keeps for the
     /// module, so that a failure, a panic or an abandon after the call leaves it there. One
-    /// value per module: a second call replaces the first, which drops out of the lock. The
-    /// next preparations read it by `kept_for_host`; none takes it. A lock taken without
-    /// contention, in a preparation only.
+    /// value per module: a second call replaces the first, which drops out of the lock, caught
+    /// as every value of a module the host lets go — a drop that panics is counted and said
+    /// (`module.drop_panicked`), the preparation goes on. The next preparations read it by
+    /// `kept_for_host`; none takes it. A lock taken without contention, in a preparation only.
     pub fn keep_for_host(&mut self, value: Arc<dyn Any + Send + Sync>) {
         let former = self
             .share
@@ -243,7 +244,7 @@ impl<'a> PrepareContext<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replace(value);
-        drop(former);
+        crate::host::drop_module_value(self.share.board, self.module, former);
     }
 
     /// The value the module handed the host: the one given in this preparation if it gave one,

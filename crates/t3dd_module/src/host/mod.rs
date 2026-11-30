@@ -601,6 +601,13 @@ impl ModuleHost {
     }
 }
 
+/// Drops `value`, made by the code of the module `module`, out of the host as the host drops its
+/// own: a drop that panics is caught, counted on `board` and said in the journal. For a value a
+/// preparation replaces in the cell it keeps for the host.
+pub(crate) fn drop_module_value<T>(board: &ModuleBoard, module: ModuleName, value: T) {
+    serve::drop_caught(&board.counts, module, value);
+}
+
 /// The shelf of the module `module`, made when the host is born: the cell of the value it keeps
 /// for the host, empty, and the topics its sets of commands declare.
 fn shelf_of(module: &Hosted) -> ModuleShelf {
