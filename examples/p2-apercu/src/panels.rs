@@ -24,8 +24,9 @@ use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
 use crate::widgets::{
-    Answer, Button, ButtonKind, ButtonState, Catalog, Column, ColumnHead, FormField, FormKind,
-    FormValue, Models, Order, TileLay, TileSpec, ToolHost, TreeRow, TreeSpec,
+    Answer, BarLay, BarView, BarWords, Button, ButtonKind, ButtonState, Catalog, Column,
+    ColumnHead, FormField, FormKind, FormValue, Models, Order, TileLay, TileSpec, ToolHost,
+    TreeRow, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -1959,6 +1960,99 @@ fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
+/// The most tiles the content browser shows as icons.
+const FILE_TILES_MOST: usize = 64;
+
+/// Paints the folders of `project` found by `filter` as tiles in `list` (the browser shows icons):
+/// each its glyph and tint, its name, `kind` under it; in the order asked.
+fn files_as_tiles(
+    paint: &mut Paint<'_>,
+    list: Rect,
+    (project, descending): (&Project, bool),
+    (filter, kind): (&str, &str),
+) {
+    let mut specs = [TileSpec {
+        kind: (Icon::Folder, theme::MUTED),
+        title: "",
+        sentence: "",
+    }; FILE_TILES_MOST];
+    let total = project.folders.len();
+    let mut count = 0;
+    for rank in 0..total {
+        let place = if descending { total - 1 - rank } else { rank };
+        let name = &project.folders[place];
+        if !holds(name, filter) {
+            continue;
+        }
+        let Some(slot) = specs.get_mut(count) else {
+            break;
+        };
+        *slot = TileSpec {
+            kind: folder_icon(name),
+            title: name,
+            sentence: kind,
+        };
+        count += 1;
+    }
+    paint.note(list, Hit::FileTiles);
+    let look = paint.inputs.look;
+    let side = paint.inputs.files_tile.unwrap_or(look.tile.0);
+    paint.inputs.files_tiles.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (list.control(), 0),
+        (TileLay::Grid(side), &specs[..count]),
+        None,
+    );
+}
+
+/// How many folders of `project` the content browser shows as tiles when searched by `filter`.
+pub(crate) fn files_shown(project: &Project, filter: &str) -> usize {
+    project
+        .folders
+        .iter()
+        .filter(|name| holds(name, filter))
+        .count()
+        .min(FILE_TILES_MOST)
+}
+
+/// The words of the bar of the content browser in `language`.
+pub(crate) fn browser_words(language: Language) -> BarWords<'static> {
+    BarWords {
+        search: Label::Search.text(language),
+        views: (
+            Label::ViewIcons.text(language),
+            Label::ViewList.text(language),
+        ),
+        sizes: (
+            Label::TilesSmaller.text(language),
+            Label::TilesLarger.text(language),
+        ),
+    }
+}
+
+/// The orders of the content browser in `language`: by name, from A, then from Z.
+pub(crate) fn browser_orders(language: Language) -> [&'static str; 2] {
+    [
+        Label::SortAscending.text(language),
+        Label::SortDescending.text(language),
+    ]
+}
+
+/// What the bar of the content browser shows: its view, the side of its tiles, its order.
+pub(crate) fn browser_view<'a>(
+    inputs: &crate::ui::Inputs,
+    descending: bool,
+    orders: &'a [&'a str; 2],
+) -> BarView<'a> {
+    BarView {
+        grid: inputs.files_grid,
+        tile: inputs.files_tile.unwrap_or(inputs.look.tile.0),
+        orders,
+        order: usize::from(descending),
+    }
+}
+
 /// Paints the files of the project (§7.4) at `rect`: the bar in its line of title, the tree of
 /// the folders on the left, the list of the folder in columns on the right, its count at the
 /// foot.
@@ -1988,37 +2082,10 @@ pub(crate) fn files(
         x += control;
     }
     x += inset;
-    // What the end of the head holds, from the end: close, fold, the list and the icons, the
-    // order, the folders hidden. Before it, the steps of the folders, then the search, which
-    // keeps its width when there is room, shrinks to the room left and gives way when even its
-    // least does not fit; the steps give way too when the panel is narrower still.
-    let tail = paint.p(6.0) + 5 * control + paint.p(theme::SORT_WIDTH) + 4 * inset;
-    let steps = [
-        Icon::ArrowLeft,
-        Icon::ArrowRight,
-        Icon::ArrowUp,
-        Icon::Filter,
-    ];
-    let steps_width = 4 * control + inset;
-    if x + steps_width + tail <= head.right() {
-        for icon in steps {
-            paint.tool(
-                Rect::new(x, y, control, control),
-                Hit::Inert(0),
-                icon,
-                ToolHost::Header,
-                inert,
-            );
-            x += control;
-        }
-        x += inset;
-    }
-    let room = head.right() - tail - inset - x;
-    let search = paint.p(theme::HEADER_SEARCH).min(room);
-    if search >= paint.p(theme::COLUMN_LEAST) {
-        paint.search(Rect::new(x, y, search, control), 3);
-    }
-    // From the end: close, fold, the list (on), the icons, the order, the folders hidden.
+    // What the end of the head holds, from the end: close, fold; before them the bar of the
+    // collection (its search, its order, the switch between icons and list, the sizes of the
+    // tiles; what does not fit folds into its menu « ⋯ »); before it the folders hidden, then the
+    // steps of the folders, which give way first when the panel is narrow.
     let mut right = head.right() - paint.p(6.0);
     right -= control;
     paint.tool(
@@ -2036,49 +2103,42 @@ pub(crate) fn files(
         ToolHost::Header,
         inert,
     );
-    right -= control + inset;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Inert(0),
-        Icon::ListView,
-        ToolHost::Header,
-        Tool {
-            accented: true,
-            inert: true,
-            ..Tool::default()
-        },
-    );
-    right -= control;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Inert(0),
-        Icon::GridView,
-        ToolHost::Header,
-        inert,
-    );
     right -= inset;
-    let descending = session.editor.descending;
-    let order = paint.word(if descending {
-        Label::SortDescending
-    } else {
-        Label::SortAscending
-    });
-    let width = paint.p(theme::SORT_WIDTH);
-    right -= width;
-    let sort = Rect::new(right, y, width, control);
-    paint.note(sort, Hit::Act(Action::Sort(!descending)));
-    paint.select(sort, order, false);
-    right -= control + inset;
-    // The folders hidden, first to give way when the head is too narrow for it.
-    if right >= x {
-        paint.tool(
-            Rect::new(right, y, control, control),
-            Hit::Inert(0),
-            Icon::EyeOff,
-            ToolHost::Header,
-            inert,
-        );
+    let least = paint.inputs.look.header_search.1;
+    let steps = [
+        Icon::ArrowLeft,
+        Icon::ArrowRight,
+        Icon::ArrowUp,
+        Icon::Filter,
+        Icon::EyeOff,
+    ];
+    let steps_width = 5 * control + inset;
+    if x + steps_width + least <= right {
+        for icon in steps {
+            paint.tool(
+                Rect::new(x, y, control, control),
+                Hit::Inert(0),
+                icon,
+                ToolHost::Header,
+                inert,
+            );
+            x += control;
+        }
+        x += inset;
     }
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    paint.note(bar, Hit::Browser);
+    let words = browser_words(paint.language);
+    let orders = browser_orders(paint.language);
+    let view = browser_view(&paint.inputs, session.editor.descending, &orders);
+    let look = paint.inputs.look;
+    paint.inputs.browser.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (bar.control(), BarLay::Header),
+        (&view, &words),
+    );
+    let descending = session.editor.descending;
     // The tree of the folders.
     let foot = paint.p(theme::STATUS_BAR);
     let area = Rect::new(body.x, body.y, body.width, body.height - foot);
@@ -2146,75 +2206,79 @@ pub(crate) fn files(
         area.right() - folders.right() - 2 * inset,
         area.height,
     );
-    let widths: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
-    let column = |title, width, drops| Column {
-        title,
-        width,
-        drops,
-        numeric: false,
-    };
-    let columns = [
-        column(paint.word(Label::ColumnName), widths[2], 0),
-        column(paint.word(Label::ColumnType), widths[0] + widths[1], 3),
-        column(paint.word(Label::ColumnSize), widths[1], 1),
-        column(paint.word(Label::ColumnModified), widths[0], 2),
-    ];
-    let mut head = ColumnHead::default();
-    head.sort = Some((0, if descending { Order::Down } else { Order::Up }));
-    let head_rect = Rect::new(list.x, list.y, list.width, control);
-    head.draw(
-        paint.canvas,
-        paint.text,
-        &paint.inputs.look,
-        head_rect.control(),
-        &columns,
-    );
-    let spans = ColumnHead::spans(&columns, head_rect.control());
     let folder_word = paint.word(Label::Folder);
     let chosen = session.editor.folder;
     let filter = &session.editor.filters[3];
     let total = project.folders.len();
-    let mut y = list.y + control;
-    for rank in 0..total {
-        if y + control > list.bottom() {
-            break;
-        }
-        let place = if descending { total - 1 - rank } else { rank };
-        let name = &project.folders[place];
-        if !holds(name, filter) {
-            continue;
-        }
-        let line = Rect::new(list.x, y, list.width, control);
-        let row = u32::try_from(place).unwrap_or(u32::MAX);
-        paint.note(line, Hit::Act(Action::Folder(row)));
-        let (icon, tint) = folder_icon(name);
-        let (name_x, name_width) = spans[0].unwrap_or((line.x, line.width));
-        let spec = folder_row(0, None, (icon, Some(tint)), name, chosen == Some(row));
-        if spec.chosen {
-            // The whole line chosen: the row of the tree spans every column.
-            tree_row(paint, line, &TreeSpec { name: "", ..spec });
-        }
-        tree_row(
-            paint,
-            Rect::new(name_x, y, name_width, control),
-            &TreeSpec {
-                chosen: false,
-                ..spec
-            },
+    if paint.inputs.files_grid {
+        files_as_tiles(paint, list, (project, descending), (filter, folder_word));
+    } else {
+        let widths: [i64; 3] = theme::FILE_COLUMNS.map(|points| paint.p(points));
+        let column = |title, width, drops| Column {
+            title,
+            width,
+            drops,
+            numeric: false,
+        };
+        let columns = [
+            column(paint.word(Label::ColumnName), widths[2], 0),
+            column(paint.word(Label::ColumnType), widths[0] + widths[1], 3),
+            column(paint.word(Label::ColumnSize), widths[1], 1),
+            column(paint.word(Label::ColumnModified), widths[0], 2),
+        ];
+        let mut head = ColumnHead::default();
+        head.sort = Some((0, if descending { Order::Down } else { Order::Up }));
+        let head_rect = Rect::new(list.x, list.y, list.width, control);
+        head.draw(
+            paint.canvas,
+            paint.text,
+            &paint.inputs.look,
+            head_rect.control(),
+            &columns,
         );
-        let pad = paint.inputs.look.field_padding;
-        for (index, words) in [(1, folder_word), (2, "—"), (3, "—")] {
-            if let Some((left, width)) = spans[index] {
-                paint.write(
-                    (left + pad, y, control),
-                    Style::Label,
-                    theme::MUTED,
-                    words,
-                    width - 2 * pad,
-                );
+        let spans = ColumnHead::spans(&columns, head_rect.control());
+        let mut y = list.y + control;
+        for rank in 0..total {
+            if y + control > list.bottom() {
+                break;
             }
+            let place = if descending { total - 1 - rank } else { rank };
+            let name = &project.folders[place];
+            if !holds(name, filter) {
+                continue;
+            }
+            let line = Rect::new(list.x, y, list.width, control);
+            let row = u32::try_from(place).unwrap_or(u32::MAX);
+            paint.note(line, Hit::Act(Action::Folder(row)));
+            let (icon, tint) = folder_icon(name);
+            let (name_x, name_width) = spans[0].unwrap_or((line.x, line.width));
+            let spec = folder_row(0, None, (icon, Some(tint)), name, chosen == Some(row));
+            if spec.chosen {
+                // The whole line chosen: the row of the tree spans every column.
+                tree_row(paint, line, &TreeSpec { name: "", ..spec });
+            }
+            tree_row(
+                paint,
+                Rect::new(name_x, y, name_width, control),
+                &TreeSpec {
+                    chosen: false,
+                    ..spec
+                },
+            );
+            let pad = paint.inputs.look.field_padding;
+            for (index, words) in [(1, folder_word), (2, "—"), (3, "—")] {
+                if let Some((left, width)) = spans[index] {
+                    paint.write(
+                        (left + pad, y, control),
+                        Style::Label,
+                        theme::MUTED,
+                        words,
+                        width - 2 * pad,
+                    );
+                }
+            }
+            y += control;
         }
-        y += control;
     }
     // The foot: where the browser is, and how many items.
     let foot_rect = Rect::new(body.x, area.bottom(), body.width, foot);

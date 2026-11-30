@@ -35,6 +35,8 @@ pub(crate) enum Owner {
     Tools(crate::view_tools::Bar),
     /// The list of the categories of the panel of things to place.
     Shelves,
+    /// A menu of the bar of the content browser (its order, or « ⋯ »).
+    Browser,
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of

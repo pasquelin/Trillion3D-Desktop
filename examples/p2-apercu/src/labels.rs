@@ -701,6 +701,11 @@ pub(crate) enum Label {
     SurfaceFlat,
     // The list of the categories of the panel of things to place: every category.
     CategoryAll,
+    // The bar of a collection: its two views, the sizes of its tiles.
+    ViewIcons,
+    ViewList,
+    TilesSmaller,
+    TilesLarger,
 }
 
 impl Label {
@@ -1233,6 +1238,10 @@ impl Label {
             L::ModePlants => ["Feuillage", "Foliage", "Blattwerk", "Follaje", "वनस्पति", "Vegetasi", "Fogliame", "フォリッジ", "폴리지", "Folhagem", "Растительность", "Bitki örtüsü", "Thảm thực vật", "植被", "النباتات"],
             L::SurfaceFlat => ["À plat", "Upright", "Aufrecht", "Vertical", "सीधा", "Tegak lurus", "Dritto", "立っている", "수직", "Na vertical", "Вертикально", "Düz", "Thẳng đứng", "直立", "قائم"],
             L::CategoryAll => ["Toutes", "All", "Alle", "Todas", "सभी", "Semua", "Tutte", "すべて", "전체", "Todas", "Все", "Tümü", "Tất cả", "全部", "الكل"],
+            L::ViewIcons => ["Icônes", "Icons", "Symbole", "Iconos", "आइकन", "Ikon", "Icone", "アイコン", "아이콘", "Ícones", "Значки", "Simgeler", "Biểu tượng", "图标", "أيقونات"],
+            L::ViewList => ["Liste", "List", "Liste", "Lista", "सूची", "Daftar", "Elenco", "リスト", "목록", "Lista", "Список", "Liste", "Danh sách", "列表", "قائمة"],
+            L::TilesSmaller => ["Réduire les vignettes", "Smaller thumbnails", "Kleinere Miniaturen", "Reducir las miniaturas", "छोटे थंबनेल", "Perkecil gambar mini", "Riduci le miniature", "サムネイルを小さく", "더 작은 섬네일", "Miniaturas menores", "Уменьшить миниатюры", "Küçük resimleri küçült", "Giảm cỡ ảnh thu nhỏ", "减小缩略图", "تصغير المصغّرات"],
+            L::TilesLarger => ["Agrandir les vignettes", "Larger thumbnails", "Größere Miniaturen", "Agrandar las miniaturas", "बड़े थंबनेल", "Perbesar gambar mini", "Ingrandisci le miniature", "サムネイルを大きく", "더 큰 섬네일", "Miniaturas maiores", "Увеличить миниатюры", "Küçük resimleri büyüt", "Tăng cỡ ảnh thu nhỏ", "增大缩略图", "تكبير المصغّرات"],
         }
     }
 }

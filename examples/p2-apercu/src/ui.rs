@@ -137,6 +137,10 @@ pub(crate) enum Hit {
     Model,
     /// A field of a file of a panel, by its place in [`Inputs::assets`].
     Asset(u8),
+    /// The bar of the content browser: its search, its order, its view, its sizes.
+    Browser,
+    /// The tiles of the content browser shown as icons.
+    FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
     Tools(crate::view_tools::Bar),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
@@ -279,13 +283,6 @@ impl Ui {
     }
 }
 
-/// Where a piece is drawn: under the view's bars (the layer) or over them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Layer {
-    Under,
-    Over,
-}
-
 /// The controls of the window that take the keys (`widgets`): the fields of the position of the
 /// actor chosen and the searches of the panels, and their look.
 pub(crate) struct Inputs {
@@ -319,6 +316,12 @@ pub(crate) struct Inputs {
     pub(crate) library_kinds: widgets::NavList,
     pub(crate) library_kind: usize,
     pub(crate) library_tiles: widgets::Tiles,
+    /// The bar of the content browser (its search, order, view, sizes), whether it shows icons,
+    /// the side of its tiles (none: the style's), and its tiles.
+    pub(crate) browser: widgets::BrowserBar,
+    pub(crate) files_grid: bool,
+    pub(crate) files_tile: Option<i64>,
+    pub(crate) files_tiles: widgets::Tiles,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -343,6 +346,10 @@ impl Inputs {
             }),
             vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
+            browser: widgets::BrowserBar::new(SEARCH_BYTES),
+            files_grid: false,
+            files_tile: None,
+            files_tiles: widgets::Tiles::default(),
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),
@@ -369,7 +376,6 @@ pub(crate) struct Paint<'a> {
     pub(crate) scale: f64,
     pub(crate) language: Language,
     pub(crate) ui: &'a mut Ui,
-    pub(crate) layer: Layer,
     pub(crate) inputs: &'a mut Inputs,
 }
 
@@ -397,12 +403,9 @@ impl Paint<'_> {
         label.text(self.language)
     }
 
-    /// Notes `rect` as playing `hit`.
+    /// Notes `rect`, in the layer, as playing `hit`.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
-        match self.layer {
-            Layer::Under => self.ui.under.push((rect, hit)),
-            Layer::Over => self.ui.over.push((rect, hit)),
-        }
+        self.ui.under.push((rect, hit));
     }
 
     /// Notes `rect` as a control the engine has not yet.
@@ -421,18 +424,6 @@ impl Paint<'_> {
         let radius = self.p(radius);
         self.canvas
             .fill_rounded((rect.x, rect.y, rect.width, rect.height), radius, color);
-    }
-
-    /// Fills `rect` rounded by `radius` points with an edge of one pixel of `edge`.
-    pub(crate) fn edged(&mut self, rect: Rect, radius: f64, ground: Pixel, edge: Pixel) {
-        self.round(rect, radius, edge);
-        let inner = rect.inset(theme::EDGE_PIXELS);
-        let radius = (self.p(radius) - theme::EDGE_PIXELS).max(0);
-        self.canvas.fill_rounded(
-            (inner.x, inner.y, inner.width, inner.height),
-            radius,
-            ground,
-        );
     }
 
     /// A rule across, one pixel high.
@@ -701,21 +692,6 @@ impl Paint<'_> {
                 words,
             );
         }
-    }
-
-    /// A list to choose from at `rect`, closed (§4.2): the component of a list; a list the
-    /// engine cannot change yet reads as the others, does nothing, and its tooltip says why.
-    pub(crate) fn select(&mut self, rect: Rect, words: &str, inert: bool) {
-        if inert {
-            self.note_inert(rect);
-        }
-        widgets::Select::default().draw(
-            self.canvas,
-            self.text,
-            &self.inputs.look,
-            rect.control(),
-            words,
-        );
     }
 
     /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one:

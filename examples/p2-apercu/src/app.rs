@@ -50,7 +50,7 @@ use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
-use crate::ui::{Edge, Hit, Inputs, Layer, Look, Paint, Rect, Ui};
+use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
 use crate::widgets::{self, Intent};
 
@@ -287,7 +287,8 @@ struct Running {
     /// the position under way: the actor, where it was, where it is now.
     inputs: Inputs,
     focus: Option<Hit>,
-    /// Whether the pointer was over the panel of things to place.
+    /// Whether the pointer was over the panel of things to place, over the bar of the browser.
+    over_browser: bool,
     over_shelves: bool,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
@@ -596,6 +597,15 @@ impl Running {
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
         }
+        if let Some(rect) = self.ui.rect_of(Hit::Browser) {
+            let words = panels::browser_words(self.language);
+            let orders = panels::browser_orders(self.language);
+            let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+            let bar = (rect.control(), widgets::BarLay::Header);
+            if let Some(surface) = self.inputs.browser.surface(setup, bar, (&view, &words)) {
+                return Some((Owner::Browser, surface, false));
+            }
+        }
         let colour = (0..)
             .zip(self.inputs.colours.iter())
             .find_map(|(place, field)| {
@@ -778,6 +788,23 @@ impl Running {
                 let ask = self.tools.event_surface(bar, event, &look, (state, size));
                 self.play_tools(ask);
             }
+            Some(Owner::Browser) => {
+                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
+                let words = panels::browser_words(self.language);
+                let orders = panels::browser_orders(self.language);
+                let view =
+                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+                let look = self.inputs.look;
+                let intent = self.inputs.browser.event_surface(
+                    event,
+                    (&self.text, &look),
+                    (rect, widgets::BarLay::Header),
+                    (&view, &words),
+                    size,
+                );
+                self.take_browser(intent);
+                self.layer_stale = true;
+            }
             Some(Owner::Shelves) => {
                 let catalog = panels::Palette(self.language);
                 let all = Label::CategoryAll.text(self.language);
@@ -850,6 +877,23 @@ impl Running {
                     tools.draw_surface(bar, canvas, setup, (state, size));
                 })
             }
+            Some(Owner::Browser) => {
+                let rect = self.ui.rect_of(Hit::Browser).unwrap_or_default().control();
+                let words = panels::browser_words(self.language);
+                let orders = panels::browser_orders(self.language);
+                let view =
+                    panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+                let browser = &self.inputs.browser;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    browser.draw_surface(
+                        canvas,
+                        setup,
+                        (rect, widgets::BarLay::Header),
+                        (&view, &words),
+                        size,
+                    );
+                })
+            }
             Some(Owner::Shelves) => {
                 let catalog = panels::Palette(self.language);
                 let all = Label::CategoryAll.text(self.language);
@@ -859,6 +903,76 @@ impl Running {
                 })
             }
             None => Ok(()),
+        }
+    }
+
+    /// Presses the bar of the content browser from its start, step by step, until a press opens
+    /// a menu of it (its order, the first after its search): the self-test, which knows not
+    /// where the bar lays its parts. A press that changed the view fails it.
+    fn open_browser_menu(&mut self) -> Result<(), String> {
+        let rect = self
+            .ui
+            .rect_of(Hit::Browser)
+            .ok_or("no bar of the browser drawn")?;
+        let grid = self.inputs.files_grid;
+        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
+        let y = (rect.y + rect.height / 2) as f32;
+        let mods = widgets::Mods::default();
+        self.focus = Some(Hit::Browser);
+        for x in (rect.x..rect.right()).step_by(step) {
+            let point = (x as f32, y);
+            self.give_browser(widgets::Event::Down(point, mods));
+            self.give_browser(widgets::Event::Up(point, mods));
+            if self.inputs.files_grid != grid {
+                return Err("a press on the bar of the browser changed its view".to_owned());
+            }
+            if self
+                .surface_asked()
+                .is_some_and(|(owner, ..)| owner == Owner::Browser)
+            {
+                return Ok(());
+            }
+        }
+        Err("no press on the bar of the browser opened a menu".to_owned())
+    }
+
+    /// Gives `event` to the bar of the content browser, and plays what it means.
+    fn give_browser(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Browser) else {
+            return;
+        };
+        let words = panels::browser_words(self.language);
+        let orders = panels::browser_orders(self.language);
+        let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+        let look = self.inputs.look;
+        let intent = self.inputs.browser.event_bar(
+            event,
+            (&self.text, &look),
+            (rect.control(), widgets::BarLay::Header),
+            (&view, &words),
+        );
+        self.take_browser(intent);
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// What the bar of the content browser means: the search kept by its command, the order
+    /// by its command, the view and the side of the tiles kept by the browser.
+    fn take_browser(&mut self, intent: widgets::BarIntent) {
+        match intent {
+            widgets::BarIntent::Searched => {
+                let words = self.inputs.browser.query().to_owned();
+                self.filter(3, words);
+            }
+            widgets::BarIntent::Order(order) => {
+                let descending = order == 1;
+                if descending != self.session.editor.descending {
+                    self.call(Action::Sort(descending), Source::Button);
+                }
+            }
+            widgets::BarIntent::View(grid) => self.inputs.files_grid = grid,
+            widgets::BarIntent::Tile(side) => self.inputs.files_tile = Some(side),
+            widgets::BarIntent::None => {}
         }
     }
 
@@ -1486,6 +1600,23 @@ impl Running {
                 return true;
             }
             Hit::Tools(bar) => return self.give_tools(bar, event),
+            Hit::Browser => {
+                self.give_browser(event);
+                return true;
+            }
+            Hit::FileTiles => {
+                let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
+                let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
+                let _ = self.inputs.files_tiles.event(
+                    event,
+                    (&self.text, &self.inputs.look),
+                    (rect, 0),
+                    (widgets::TileLay::Grid(side), count),
+                );
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
             Hit::Form(place) => {
                 // The forms of the panels hold values of example: what is typed or dragged
                 // stays in the form, which the layer shows again.
@@ -1801,7 +1932,6 @@ impl Running {
             scale,
             language: self.language,
             ui: &mut self.ui,
-            layer: Layer::Under,
             inputs: &mut self.inputs,
         };
         shell::header(&mut paint, zones.header, zones.left_rail.width, &state);
@@ -2046,6 +2176,7 @@ impl App {
             focused: None,
             tools: ViewTools::new(),
             over_tools: None,
+            over_browser: false,
             tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
@@ -2398,6 +2529,14 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // The bar of the content browser, the same (it does not say whether what it
+                // shows changed: it is drawn again while the pointer is over it).
+                let over = running.ui.at(at) == Some(Hit::Browser);
+                if over || running.over_browser {
+                    running.over_browser = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_browser(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
                 // A bar of tools lights its item under the pointer, and lets it go when the
                 // pointer leaves.
                 let tools = match running.ui.at(at) {
@@ -2527,6 +2666,8 @@ impl App {
                     | Hit::List(_)
                     | Hit::Model
                     | Hit::Asset(_)
+                    | Hit::Browser
+                    | Hit::FileTiles
                     | Hit::Tools(_)),
                 ) = under
                 {
@@ -3070,6 +3211,7 @@ impl App {
             Some(("view", item)) => view_tools::ViewTools::item_named(item)
                 .map(|(bar, index)| Gesture::ClickTool(bar, index)),
             Some(("palette", "category")) => Some(Gesture::Categories),
+            Some(("browser", "order")) => Some(Gesture::BrowserMenu),
             _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
         };
         let played = gesture
@@ -3164,6 +3306,10 @@ impl App {
                 running.give_window(index, widgets::Event::Down(point, mods));
                 running.give_window(index, widgets::Event::Up(point, mods));
                 Ok(())
+            }
+            Gesture::BrowserMenu => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.open_browser_menu()
             }
             Gesture::Categories => {
                 let running = self.running.as_ref().ok_or("no window")?;
@@ -3790,6 +3936,8 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Model
         | Hit::Asset(_)
         | Hit::Tools(_)
+        | Hit::Browser
+        | Hit::FileTiles
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);

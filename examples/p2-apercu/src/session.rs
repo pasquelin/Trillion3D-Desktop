@@ -210,8 +210,6 @@ pub(crate) struct Editor {
     /// of its own), and the one being made, if any.
     pub(crate) asked_world: Option<u64>,
     pub(crate) making: Option<u64>,
-    /// The step of a position changed by a key or by the fields, in metres.
-    pub(crate) grid_step: f32,
     /// The words each search keeps, by the place of its panel among the searches.
     pub(crate) filters: [String; SEARCH_COUNT],
     /// Whether the window of settings is open.
@@ -238,9 +236,6 @@ const FILTER_BYTES: usize = 64;
 /// The count of the panels that have a search.
 pub(crate) const SEARCH_COUNT: usize = 5;
 
-/// The step of a position changed by a key, in metres, at the opening.
-pub(crate) const GRID_STEP: f32 = 0.5;
-
 impl Editor {
     /// The editor at the opening, its history keeping `depth` edits.
     pub(crate) fn new(depth: usize) -> Self {
@@ -258,7 +253,6 @@ impl Editor {
             closing: false,
             asked_world: None,
             making: None,
-            grid_step: GRID_STEP,
             filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
             settings_open: false,
             settings_front: false,

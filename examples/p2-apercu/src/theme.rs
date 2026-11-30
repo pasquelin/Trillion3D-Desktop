@@ -138,11 +138,10 @@ pub(crate) const FILE_COLUMNS: [f64; 3] = [100.0, 60.0, 300.0];
 pub(crate) const TRIPOD_HALF: f64 = 24.0;
 pub(crate) const TRIPOD_ARM: f64 = 16.0;
 pub(crate) const TRIPOD_BALL: f64 = 5.5;
-/// The lists to choose from in the bars: the category of the palette, the order of the tree,
-/// the order of the files.
+/// The lists to choose from in the bars: the least width of a list of a line, the order of the
+/// tree.
 pub(crate) const CATEGORY_WIDTH: f64 = 100.0;
 pub(crate) const ORDER_WIDTH: f64 = 140.0;
-pub(crate) const SORT_WIDTH: f64 = 120.0;
 /// The step of a field of a position, in metres per point dragged, and its decimals.
 pub(crate) const POSITION_STEP: f64 = 0.01;
 pub(crate) const POSITION_DECIMALS: usize = 2;

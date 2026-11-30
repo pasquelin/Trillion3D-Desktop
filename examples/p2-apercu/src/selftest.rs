@@ -162,6 +162,8 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// Presses the bar of the content browser until a menu of it opens (its order).
+    BrowserMenu,
     /// Clicks the list of the categories at the end of the bar of the panel of things to place.
     Categories,
     /// Clicks the item of this place of this bar of tools over the view.
@@ -773,6 +775,14 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
             ),
+            // The order of the content browser, in its menu: from Z, then from A again.
+            step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
+            step(
+                Gesture::ChooseInSurface(1),
+                Expect::Played("preview.sort.set"),
+            ),
+            step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
             // The list of the categories of the panel of things to place: one chosen, then all.
             step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
             step(Gesture::ChooseInSurface(2), Expect::Category(Some(1))),
