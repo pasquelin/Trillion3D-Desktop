@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, install_launch,
-    prepared_host, present, scheduler, serve, values, witness, world,
+    prepared_host, present, scheduler, serve, serve_with, settings_service, values, witness, world,
 };
 use super::offers::{Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -479,8 +479,9 @@ static REST_TAKER: Taker = Taker {
 static P_REST_OFFERER: PresentModule = present("rest_ring", &[], &REST_OFFERER);
 static P_REST_TAKER: PresentModule = present("rest_window", &["rest_ring"], &REST_TAKER);
 
-/// Node S3 with nothing asked, no preparation ended and no settings service, in a host that
-/// holds an offer taken by the module that requires it: no allocation, a thousand times over.
+/// Node S3 with nothing asked, no preparation ended, no set changed and no fact moved, in a
+/// host that holds an offer taken by the module that requires it: no allocation, a thousand
+/// times over, without the settings service and lent it.
 #[test]
 fn serving_at_rest_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
@@ -507,6 +508,17 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     let counted = allocation_counter::measure(|| {
         for _ in 0..1_000 {
             served = serve(&mut host, &mut ctx);
+        }
+    });
+    assert_eq!(counted.count_total, 0);
+    assert_eq!(served, ServeReport::default());
+    // Lent the settings service, as every lot of the main track is: no set changed, no fact
+    // moved, nothing allocated either.
+    let mut service = settings_service(&[], &[], t3dd_settings::FactSet::new(), &[])?;
+    serve_with(&mut host, &mut ctx, &mut service);
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..1_000 {
+            served = serve_with(&mut host, &mut ctx, &mut service);
         }
     });
     assert_eq!(counted.count_total, 0);
