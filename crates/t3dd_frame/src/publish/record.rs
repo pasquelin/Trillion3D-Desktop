@@ -135,16 +135,14 @@ mod tests {
 
     #[test]
     fn a_record_is_64_bytes_its_fields_where_the_card_reads_them() {
-        let record = TransformRecord::default();
-        let base = core::ptr::from_ref(&record).addr();
-        let at = |field: usize| field - base;
-        assert_eq!(at(core::ptr::from_ref(&record.instance).addr()), 0);
-        assert_eq!(at(core::ptr::from_ref(&record.flags).addr()), 4);
-        assert_eq!(at(core::ptr::from_ref(&record.position_high).addr()), 8);
-        assert_eq!(at(core::ptr::from_ref(&record.position_low).addr()), 20);
-        assert_eq!(at(core::ptr::from_ref(&record.rotation).addr()), 32);
-        assert_eq!(at(core::ptr::from_ref(&record.scale).addr()), 48);
-        assert_eq!(at(core::ptr::from_ref(&record._reserved).addr()), 60);
+        use core::mem::offset_of;
+        assert_eq!(offset_of!(TransformRecord, instance), 0);
+        assert_eq!(offset_of!(TransformRecord, flags), 4);
+        assert_eq!(offset_of!(TransformRecord, position_high), 8);
+        assert_eq!(offset_of!(TransformRecord, position_low), 20);
+        assert_eq!(offset_of!(TransformRecord, rotation), 32);
+        assert_eq!(offset_of!(TransformRecord, scale), 48);
+        assert_eq!(offset_of!(TransformRecord, _reserved), 60);
     }
 
     #[test]

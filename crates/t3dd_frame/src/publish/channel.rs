@@ -78,16 +78,13 @@ impl ChannelDecls {
     }
 }
 
-/// The lane of one channel in a slot, its type erased.
+/// The lane of one channel in a slot, its type erased; its channel finds its type again by
+/// seeing it as `Any`.
 trait ChannelLane: Any + Send {
     /// The values written.
     fn written(&self) -> usize;
     /// Empties it, its capacity kept.
     fn recycle(&mut self);
-    /// The lane as `Any`, for its channel to find its type.
-    fn as_any(&self) -> &dyn Any;
-    /// The same, to write.
-    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
 impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
@@ -97,14 +94,6 @@ impl<T: Send + 'static> ChannelLane for FrameBuffer<T> {
 
     fn recycle(&mut self) {
         FrameBuffer::recycle(self);
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 
@@ -166,13 +155,14 @@ impl SlotChannels {
                 ends,
             }
         });
-        kept.values.as_any_mut().downcast_mut::<FrameBuffer<T>>()
+        let values: &mut dyn Any = &mut *kept.values;
+        values.downcast_mut::<FrameBuffer<T>>()
     }
 
     /// Everything `channel` published in this slot, every step together; empty when it wrote
     /// nothing.
     pub fn lane<T: Copy + Send + 'static>(&self, channel: PublishChannel<T>) -> &[T] {
-        self.values(channel).unwrap_or(&[])
+        self.kept(channel).map_or(&[], |(_, values)| values)
     }
 
     /// What `channel` published at the step of rank `step` among the steps of the slot
@@ -182,11 +172,7 @@ impl SlotChannels {
         channel: PublishChannel<T>,
         step: usize,
     ) -> &[T] {
-        let Some(kept) = self
-            .lanes
-            .get(usize::from(channel.rank))
-            .and_then(Option::as_ref)
-        else {
+        let Some((kept, values)) = self.kept(channel) else {
             return &[];
         };
         let end = kept.ends.get(step).map_or(0, |&end| end as usize);
@@ -194,18 +180,18 @@ impl SlotChannels {
             .checked_sub(1)
             .and_then(|before| kept.ends.get(before))
             .map_or(0, |&start| start as usize);
-        self.values(channel)
-            .and_then(|values| values.get(start..end))
-            .unwrap_or(&[])
+        values.get(start..end).unwrap_or(&[])
     }
 
-    /// The values of the lane of `channel`, when it was made.
-    fn values<T: Copy + Send + 'static>(&self, channel: PublishChannel<T>) -> Option<&[T]> {
-        self.lanes
-            .get(usize::from(channel.rank))
-            .and_then(Option::as_ref)
-            .and_then(|kept| kept.values.as_any().downcast_ref::<FrameBuffer<T>>())
-            .map(|lane| &lane[..])
+    /// The lane of `channel` and its values, when it was made.
+    fn kept<T: Copy + Send + 'static>(
+        &self,
+        channel: PublishChannel<T>,
+    ) -> Option<(&KeptLane, &[T])> {
+        let kept = self.lanes.get(usize::from(channel.rank))?.as_ref()?;
+        let values: &dyn Any = &*kept.values;
+        let lane = values.downcast_ref::<FrameBuffer<T>>()?;
+        Some((kept, &lane[..]))
     }
 
     /// Closes the step under way: the end of its values in each lane. Within the steps the
