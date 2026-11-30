@@ -1171,10 +1171,29 @@ pub fn settings_service(
     ))
 }
 
+/// The bounds `module.thread_stop_grace_ms` admits, read from its declaration: the least and
+/// the most.
+fn grace_bounds() -> Outcome<(u64, u64)> {
+    let desc = t3dd_reflect::Reflect::type_desc(&ModuleStateSettings::default());
+    let range = desc
+        .field_rank("thread_stop_grace_ms")
+        .and_then(|rank| desc.fields.get(rank))
+        .and_then(|field| field.range);
+    match range {
+        Some(t3dd_reflect::NumericRange::Unsigned { min, max }) => Ok((min, max)),
+        _ => Err("module.thread_stop_grace_ms declares no bounds of its own".into()),
+    }
+}
+
 /// The margin of the tests where a thread must outlive it: the least the setting admits.
-pub const SHORT_GRACE_MS: u64 = 1;
+pub fn short_grace_ms() -> Outcome<u64> {
+    Ok(grace_bounds()?.0)
+}
+
 /// The margin of the tests where no thread may outlive it: the most the setting admits.
-pub const LONG_GRACE_MS: u64 = 600_000;
+pub fn long_grace_ms() -> Outcome<u64> {
+    Ok(grace_bounds()?.1)
+}
 
 /// Waits until `margin_ms` has passed since `since`: whether it did.
 pub fn past(since: Instant, margin_ms: u64) -> bool {

@@ -139,5 +139,8 @@ nothing is stopped.
   blocked, only when its preparation says so (`PrepareContext::blocked`).
 - The copies of the settings of a module switched off stay in each world until a later
   version takes them out.
+- A setting that has a value per world reaches `settings_changed` with its common value, at
+  the installation as at every later change, even when the world of the module has a value of
+  its own.
 - The capabilities the engine says it has are those of the launch: a module that gives one,
   switched on or off later, does not change them yet.

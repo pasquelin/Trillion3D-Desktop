@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, closed,
-    commands, grace_service, head_of, install_launch, open_thread, past, points_with_work,
-    prepared_host, present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
+    DIRECTORY, Heard, Inert, Outcome, TRACK, ask, behind, closed, commands, grace_service, head_of,
+    install_launch, long_grace_ms, open_thread, past, points_with_work, prepared_host, present,
+    said_host, scheduler, serve, serve_until, serve_until_with, serve_with, short_grace_ms,
     switch_and_serve, switch_and_serve_with, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -313,7 +313,7 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
         &scheduler,
         &commands,
     )?;
-    let mut service = grace_service(LONG_GRACE_MS, &[])?;
+    let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -360,7 +360,7 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         &scheduler,
         &commands,
     )?;
-    let mut service = grace_service(LONG_GRACE_MS, &[])?;
+    let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -648,7 +648,7 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
         &scheduler,
         &commands,
     )?;
-    let mut service = grace_service(LONG_GRACE_MS, &[])?;
+    let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -715,7 +715,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_PAST_OFFERER, &P_PAST_TAKER], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
-    let mut service = grace_service(SHORT_GRACE_MS, &[])?;
+    let mut service = grace_service(short_grace_ms()?, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -735,7 +735,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     serve_with(&mut host, &mut ctx, &mut service);
     let waited = Instant::now();
     assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
-    assert!(past(waited, SHORT_GRACE_MS));
+    assert!(past(waited, short_grace_ms()?));
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(host.board().state_of(window), Some(ModuleState::Off));
