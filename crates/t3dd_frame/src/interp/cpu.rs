@@ -72,11 +72,13 @@ impl Pose {
     }
 }
 
-/// A step queued: its clock and the records of the display sets it published.
+/// A step queued: its clock, the records of the display sets it published, and whether it is
+/// a complete publication, which replaces the state.
 #[derive(Clone, Copy, Debug)]
 struct Queued {
     clock: SimClock,
     records: usize,
+    complete: bool,
 }
 
 /// The interpolation on the processor of the entities of one track that carry
@@ -188,7 +190,8 @@ impl CpuInterpolation {
 
     /// Queues the steps of `slot` the interpolation has not seen, with the records of its
     /// display sets: a slot of another track is not read. The steps are applied when the
-    /// instant shown reaches them. The records are copied, the slot goes back to its ring.
+    /// instant shown reaches them; a complete step replaces the whole state when it applies.
+    /// The records are copied, the slot goes back to its ring.
     pub fn apply(&mut self, slot: &FrameSlot) {
         if slot.track() != self.track {
             return;
@@ -205,6 +208,7 @@ impl CpuInterpolation {
             self.queued.push_back(Queued {
                 clock: step.clock,
                 records,
+                complete: step.complete,
             });
             self.last_queued = Some(step.clock.tick);
         }
@@ -325,6 +329,9 @@ impl CpuInterpolation {
                 break;
             }
             self.queued.pop_front();
+            if step.complete {
+                self.forget_all();
+            }
             for _ in 0..step.records {
                 if let Some(record) = self.records.pop_front() {
                     self.take(&record, step.clock.tick);
@@ -332,6 +339,19 @@ impl CpuInterpolation {
             }
             self.shown = Some(step.clock);
         }
+    }
+
+    /// Forgets every entity followed, the columns and the table kept with their capacity: a
+    /// complete publication gives the whole state, each entity entering without sliding from
+    /// an older state.
+    fn forget_all(&mut self) {
+        self.ranks.clear();
+        self.instances.recycle();
+        self.alive.recycle();
+        self.previous.recycle();
+        self.last.recycle();
+        self.moved.recycle();
+        self.free.clear();
     }
 
     /// One record of the step `tick`: the entity enters, moves, jumps or leaves.

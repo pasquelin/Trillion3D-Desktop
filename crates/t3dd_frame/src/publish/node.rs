@@ -13,6 +13,11 @@
 //! - **Nothing on a step where nothing moved.** The plan first compares the versions of the
 //!   three types it watches with the version last published: none moved, no task, no borrow,
 //!   no setting read.
+//! - **Every run of publications opens complete.** A cursor « never » (a feed just made) makes
+//!   the plan walk every placed row by a second query, without a filter of change: a row
+//!   marked at the first version of the world is published too. Its records carry the flags of
+//!   membership, never those of entry or exit, and node 10 marks the step « complete »: its
+//!   consumers replace their state of the track by it.
 //! - **Its settings handed by node 1.** After the version due at the step is applied, node 1
 //!   reads the tolerance of the shear and the threads in the copies of the world when they
 //!   changed, or when it never read them, and posts them under a generation; the plan reads them
@@ -27,7 +32,9 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
 use t3dd_base::HasErrorCode;
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_ecs::query::{AnyRowsChanged, QueryRun, QueryState, Switch, SwitchMut, SwitchRun};
+use t3dd_ecs::query::{
+    AnyRowsChanged, QueryRun, QueryState, RowFilter, Switch, SwitchMut, SwitchRun,
+};
 use t3dd_ecs::settings::SpatialRules;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement};
 use t3dd_ecs::{
@@ -65,6 +72,9 @@ type Moved = AnyRowsChanged<(GlobalPlacement, LatePresented, CpuInterpolated)>;
 
 /// The query of the publication.
 type PublishQuery = QueryState<Walked, Moved>;
+
+/// The query of a complete publication: the same accesses, every row.
+type CompleteQuery = QueryState<Walked>;
 
 /// Fixed (structure): the types whose versions say whether a row to publish moved: the three
 /// whose changes the walk keeps.
@@ -183,6 +193,8 @@ pub(crate) struct PublishFeed {
     output: BlockOutput<PartCase>,
     /// The version node 9 planned to publish at.
     planned: AtomicU64,
+    /// Whether the round planned is a complete publication, which node 10 marks in its step.
+    complete: AtomicBool,
     /// The cursor (`PublishCursor`): the version of the last publication handed over, what the
     /// next walk keeps the rows changed after.
     published: AtomicU64,
@@ -204,7 +216,8 @@ impl PublishFeed {
                 PartCase::new(account)
             }),
             planned: AtomicU64::new(0),
-            published: AtomicU64::new(PublishCursor::at(WorldVersion(0)).raw()),
+            complete: AtomicBool::new(false),
+            published: AtomicU64::new(PublishCursor::NEVER.raw()),
         }
     }
 
@@ -218,6 +231,18 @@ impl PublishFeed {
     #[inline]
     fn move_cursor(&self, cursor: PublishCursor) {
         self.published.store(cursor.raw(), Ordering::Relaxed);
+    }
+
+    /// Opens a round of `parts` parts, one case at least: a plan that has work without a part
+    /// (a complete publication of a world without a placed row) still hands its step over. The
+    /// case no part writes is emptied here: it never gives the records of a round before.
+    #[inline]
+    fn open_round(&self, parts: u32) -> Result<(), OutputError> {
+        self.output.begin(parts.max(1))?;
+        if parts == 0 {
+            self.output.write(0, PartCase::restart)?;
+        }
+        Ok(())
     }
 
     /// Node 1, after the version due at the step is applied: notes whether the step is the last
@@ -256,8 +281,9 @@ impl PublishFeed {
 
     /// Node 10 of the step whose versions are `step`: exchanges the cases node 9 wrote at this
     /// step against the lanes of `slot`, in the order of the parts, each case that holds a
-    /// record one lane of its family, counts the rows published sheared, and makes the version
-    /// planned the version published. A step where node 9 planned nothing costs one atomic
+    /// record one lane of its family, counts the rows published sheared, marks the step
+    /// « complete » when the round is a complete publication, even without a record, and moves
+    /// the cursor to the version planned. A step where node 9 planned nothing costs one atomic
     /// read. Without a slot, the records are dropped and the version published stays: the next
     /// publication gives them again. So are the records of a step that failed after its node 9
     /// and never reached its node 10: planned out of `step`, they are never handed over.
@@ -297,7 +323,10 @@ impl PublishFeed {
         }
         // The round is over: the next step that plans nothing hands over nothing.
         self.output.begin(0)?;
-        if slot.is_some() {
+        if let Some(slot) = slot {
+            if self.complete.load(Ordering::Relaxed) {
+                slot.publication_mut().mark_complete();
+            }
             self.move_cursor(PublishCursor::at(planned));
         }
         Ok(())
@@ -313,6 +342,8 @@ impl PublishFeed {
 /// What a plan that has work leaves to its tasks.
 struct PlanState {
     query: PublishQuery,
+    /// The query of a complete publication, planned only for a cursor « never ».
+    complete: CompleteQuery,
     /// The generation of the settings last taken.
     generation: u64,
     tolerance: f64,
@@ -321,7 +352,8 @@ struct PlanState {
     blocks: u32,
     parts: u32,
     version: WorldVersion,
-    since: WorldVersion,
+    /// The version after which the rows changed are kept; none for a complete publication.
+    since: Option<WorldVersion>,
     /// What the plan failed with: the one task of the run gives it as its fault.
     failure: Option<TaskFault>,
 }
@@ -358,8 +390,11 @@ fn part_blocks(part: u32, parts: u32, blocks: u32) -> Range<u32> {
 }
 
 impl PublishNode {
-    /// The plan of a run at `version`: nothing when no type it watches moved since the last
-    /// publication, or, under `PublishPolicy::LastOfLot`, before the last step of the lot.
+    /// The plan of a run at `version`: nothing when no type it watches moved since the cursor,
+    /// or, under `PublishPolicy::LastOfLot`, before the last step of the lot; every placed row
+    /// when the cursor is « never ». A plan that has work opens the round, with one case at
+    /// least even without a part, and leaves the cursor to node 10; a plan whose types moved
+    /// without a row to publish moves the cursor itself.
     fn plan_at(&self, version: WorldVersion) -> WorkPlan {
         let Some(share) = &self.share else {
             // Unbound: the task runs and gives `ecs.node_not_bound`.
@@ -369,13 +404,17 @@ impl PublishNode {
         if feed.policy == PublishPolicy::LastOfLot && !feed.last_of_lot.load(Ordering::Relaxed) {
             return WorkPlan::default();
         }
-        let since = feed.cursor().since().unwrap_or_default();
-        let moved = self
-            .watched
-            .iter()
-            .any(|&key| share.type_version(key).is_ok_and(|at| at > since));
-        if !moved {
-            return WorkPlan::default();
+        // The word already read decides first: « never » opens a complete publication, before
+        // any version of a type is read.
+        let since = feed.cursor().since();
+        if let Some(since) = since {
+            let moved = self
+                .watched
+                .iter()
+                .any(|&key| share.type_version(key).is_ok_and(|at| at > since));
+            if !moved {
+                return WorkPlan::default();
+            }
         }
         // The plan runs alone for its node: its state is free, or a task of a run before still
         // holds it, a fault of construction, never a wait.
@@ -390,24 +429,29 @@ impl PublishNode {
             state.tolerance = f64::from_bits(feed.tolerance.load(Ordering::Relaxed));
             state.threads = feed.threads.load(Ordering::Relaxed);
         }
-        let blocks = match state.query.plan(share) {
+        let planned = match since {
+            Some(_) => state.query.plan(share),
+            None => state.complete.plan(share),
+        };
+        let blocks = match planned {
             Ok(plan) => plan.blocks,
             Err(error) => {
                 state.failure = Some(TaskFault { code: error.code() });
                 return ONE_BLOCK;
             }
         };
-        let parts = state.threads.min(blocks);
-        if parts == 0 {
-            // No row to publish at all: nothing to hand over, the version is published.
+        let parts = state.threads.min(feed.output.capacity()).min(blocks);
+        if parts == 0 && since.is_some() {
+            // No row to publish at all: nothing to hand over, the cursor moves here.
             feed.move_cursor(PublishCursor::at(version));
             return WorkPlan::default();
         }
-        if let Err(error) = feed.output.begin(parts) {
+        if let Err(error) = feed.open_round(parts) {
             state.failure = Some(TaskFault { code: error.code() });
             return ONE_BLOCK;
         }
         feed.planned.store(version.0, Ordering::Relaxed);
+        feed.complete.store(since.is_none(), Ordering::Relaxed);
         state.blocks = blocks;
         state.parts = parts;
         state.version = version;
@@ -435,34 +479,51 @@ impl PublishNode {
             return Err(failure);
         }
         for part in parts {
-            let run = QueryRun {
-                version: state.version,
-                since: state.since,
-                blocks: part_blocks(part, state.parts, state.blocks),
-            };
-            let mut query = share
-                .query(&state.query, run)
-                .map_err(|error| TaskFault { code: error.code() })?;
-            let walked = self.feed.output.write(part, |case| {
-                case.restart();
-                walk(&mut query, case, state.tolerance, state.since)
-            });
-            walked
-                .map_err(|error| TaskFault { code: error.code() })?
-                .map_err(|error| TaskFault { code: error.code() })?;
+            match state.since {
+                Some(_) => self.run_part(share, &state, &state.query, part),
+                None => self.run_part(share, &state, &state.complete, part),
+            }?;
         }
         Ok(())
+    }
+
+    /// Writes the case of part `part` by one walk of its blocks in `query`.
+    #[inline]
+    fn run_part<F: RowFilter>(
+        &self,
+        share: &StorageShare,
+        state: &PlanState,
+        query: &QueryState<Walked, F>,
+        part: u32,
+    ) -> Result<(), TaskFault> {
+        let run = QueryRun {
+            version: state.version,
+            since: state.since.unwrap_or_default(),
+            blocks: part_blocks(part, state.parts, state.blocks),
+        };
+        let mut query = share
+            .query(query, run)
+            .map_err(|error| TaskFault { code: error.code() })?;
+        let walked = self.feed.output.write(part, |case| {
+            case.restart();
+            walk(&mut query, case, state.tolerance, state.since)
+        });
+        walked
+            .map_err(|error| TaskFault { code: error.code() })?
+            .map_err(|error| TaskFault { code: error.code() })
     }
 }
 
 /// Walks the rows `query` keeps into `case`: the record of each, its flags read with the row,
-/// the jump cleared once the record is written.
+/// the jump cleared once the record is written. `since` is the cursor of the publication: the
+/// flags of entry and exit say a flip after it; none, a complete publication, which says
+/// membership alone.
 #[inline]
-fn walk(
-    query: &mut t3dd_ecs::Query<'_, Walked, Moved>,
+fn walk<F: RowFilter>(
+    query: &mut t3dd_ecs::Query<'_, Walked, F>,
     case: &mut PartCase,
     tolerance: f64,
-    since: WorldVersion,
+    since: Option<WorldVersion>,
 ) -> Result<(), EcsError> {
     query.for_each_run(|view| {
         let entities = view.entities();
@@ -505,8 +566,8 @@ fn walk(
 
 /// Whether a row of the run of `set` may be in it, or have entered or left it after `since`.
 #[inline]
-fn may_hold(set: &SwitchRun<'_>, since: WorldVersion) -> bool {
-    set.any_on() || set.any_marked_since(since)
+fn may_hold(set: &SwitchRun<'_>, since: Option<WorldVersion>) -> bool {
+    set.any_on() || since.is_some_and(|since| set.any_marked_since(since))
 }
 
 /// The flags of one display set in a record.
@@ -532,12 +593,13 @@ const CPU_BITS: SetBits = SetBits {
 
 impl SetBits {
     /// The flags of the row `at` for the set of `run`: a member when its switch is on, entered
-    /// or left when it was flipped after `since`.
+    /// or left when it was flipped after `since`; membership alone for a complete
+    /// publication (`since` none).
     #[inline]
-    fn of(&self, run: &SwitchRun<'_>, at: usize, since: WorldVersion) -> u32 {
+    fn of(&self, run: &SwitchRun<'_>, at: usize, since: Option<WorldVersion>) -> u32 {
         let on = run.is_on(at);
         let mut bits = if on { self.member } else { 0 };
-        if run.marked_since(at, since) {
+        if since.is_some_and(|since| run.marked_since(at, since)) {
             bits |= if on { self.entered } else { self.left };
         }
         bits
@@ -599,14 +661,16 @@ impl Publication {
         if types.key_of::<Placement>().is_none() {
             return Ok(None);
         }
-        let query = PublishQuery::new(types).inspect_err(|error| {
+        let refused = |error: &EcsError| {
             t3dd_journal::journal!(
                 error,
                 "frame",
                 "the publication of a world could not be made: its query was refused ({})",
                 error.code().as_str()
             );
-        })?;
+        };
+        let query = PublishQuery::new(types).inspect_err(refused)?;
+        let complete = CompleteQuery::new(types).inspect_err(refused)?;
         let mut accesses = AccessList::new();
         query.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
         let account = declare_account(PUBLISH_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
@@ -614,13 +678,14 @@ impl Publication {
         let defaults = &*feed;
         let state = PlanState {
             query,
+            complete,
             generation: 0,
             tolerance: f64::from_bits(defaults.tolerance.load(Ordering::Relaxed)),
             threads: defaults.threads.load(Ordering::Relaxed),
             blocks: 0,
             parts: 0,
             version: WorldVersion(0),
-            since: WorldVersion(0),
+            since: None,
             failure: None,
         };
         Ok(Some(Self {

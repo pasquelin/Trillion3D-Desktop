@@ -55,6 +55,8 @@ pub struct SlotStep {
     pub real: Option<RealAnchor>,
     /// Where its segments end in the two families of lanes.
     pub ends: SegmentEnds,
+    /// Whether it is a complete publication, which opens a run of publications.
+    pub complete: bool,
 }
 
 /// A slot of frame: the steps it holds, the index of their segments, and what they published.
@@ -139,6 +141,7 @@ impl FrameSlot {
                     .transforms()
                     .segment(before.transforms..step.ends.transforms),
                 sets: publication.sets().segment(before.sets..step.ends.sets),
+                complete: step.complete,
             }
         })
     }
@@ -189,7 +192,8 @@ impl FrameSlot {
     }
 
     /// Closes the step `clock`: its entry in the index, where its segments end in the lanes
-    /// and its values in the channels, under the anchor of its lot. Refused when the index is
+    /// and its values in the channels, under the anchor of its lot, and whether it is a
+    /// complete publication. Refused when the index is
     /// full, which the back-pressure never lets happen: the index never grows.
     #[inline]
     pub fn close_tick(&mut self, clock: SimClock) -> Result<(), SegmentIndexFull> {
@@ -197,8 +201,13 @@ impl FrameSlot {
             return Err(SegmentIndexFull);
         }
         let real = self.publication.real_anchor();
-        let ends = self.publication.close_step();
-        self.steps.push(SlotStep { clock, real, ends });
+        let (ends, complete) = self.publication.close_step();
+        self.steps.push(SlotStep {
+            clock,
+            real,
+            ends,
+            complete,
+        });
         Ok(())
     }
 }

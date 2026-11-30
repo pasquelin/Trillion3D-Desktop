@@ -113,6 +113,8 @@ pub struct SlotPublication {
     transforms: Lanes,
     sets: Lanes,
     sheared: u64,
+    /// Whether the step under way is a complete publication.
+    complete: bool,
     real: Option<RealAnchor>,
     channels: SlotChannels,
     settings: SlotSettings,
@@ -143,6 +145,9 @@ pub struct PublishedStep<'s> {
     /// The lanes of the entities of the display sets it changed, and of those that entered or
     /// left one.
     pub sets: &'s [FrameBuffer<TransformRecord>],
+    /// Whether it is a complete publication, which opens a run of publications: its consumer
+    /// replaces its whole state of the track by it before taking its records.
+    pub complete: bool,
 }
 
 impl SlotPublication {
@@ -153,6 +158,7 @@ impl SlotPublication {
             transforms: Lanes::default(),
             sets: Lanes::default(),
             sheared: 0,
+            complete: false,
             real: None,
             channels: SlotChannels::new(steps),
             settings: SlotSettings::default(),
@@ -191,6 +197,13 @@ impl SlotPublication {
         self.sheared = self.sheared.saturating_add(rows);
     }
 
+    /// Marks the step under way a complete publication: by the closing node of a step, which
+    /// writes it with the entry of the step.
+    #[inline]
+    pub(crate) fn mark_complete(&mut self) {
+        self.complete = true;
+    }
+
     /// The real anchor of the lot under way, when the conductor gave it at its launch: each
     /// step closed keeps it in the slot's index.
     pub fn real_anchor(&self) -> Option<RealAnchor> {
@@ -225,15 +238,17 @@ impl SlotPublication {
         &mut self.settings
     }
 
-    /// Closes the step under way in the lanes: where its segments end, and the end of its
-    /// values in each channel. By the slot's index alone (`FrameSlot::close_tick`).
+    /// Closes the step under way in the lanes: where its segments end, the end of its values
+    /// in each channel, and whether it is a complete publication. By the slot's index alone
+    /// (`FrameSlot::close_tick`).
     #[inline]
-    pub(crate) fn close_step(&mut self) -> SegmentEnds {
+    pub(crate) fn close_step(&mut self) -> (SegmentEnds, bool) {
         self.channels.close_step();
-        SegmentEnds {
+        let ends = SegmentEnds {
             transforms: self.transforms.used(),
             sets: self.sets.used(),
-        }
+        };
+        (ends, core::mem::take(&mut self.complete))
     }
 
     /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their
@@ -244,6 +259,7 @@ impl SlotPublication {
         self.transforms.restart();
         self.sets.restart();
         self.sheared = 0;
+        self.complete = false;
         self.real = None;
         self.channels.restart();
         if !keep_settings {
