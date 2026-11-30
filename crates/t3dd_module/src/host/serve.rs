@@ -1441,19 +1441,25 @@ impl ModuleHost {
                     .entries
                     .get(at)
                     .is_some_and(BoardEntry::start_pending);
-            self.ask(at, false);
-            if !preparing {
+            // Its switch-on asked is taken before the byte and the demand a command reads: a
+            // command takes the module only once it reads the byte off or the demand down,
+            // both written after this take and published by their release, so what it writes
+            // comes after the take, which never takes its invocation.
+            let invocation = if said {
+                self.board.entries.get(at).map_or(0, BoardEntry::take_start)
+            } else {
+                0
+            };
+            if !preparing && let Some(entry) = self.board.entries.get(at) {
                 // Off before its life ends, which forgets what a blocked module missed: a
                 // reader never sees it blocked by nothing.
-                if let Some(entry) = self.board.entries.get(at) {
-                    entry.set_byte(StateByte::Off);
-                }
-                if alive {
-                    self.end_life(at, facts);
-                }
+                entry.set_byte(StateByte::Off);
+            }
+            self.ask(at, false);
+            if !preparing && alive {
+                self.end_life(at, facts);
             }
             if said {
-                let invocation = self.board.entries.get(at).map_or(0, BoardEntry::take_start);
                 self.say_start_failed(at, invocation, code);
             }
             if !preparing {
