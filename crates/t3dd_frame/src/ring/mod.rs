@@ -35,7 +35,7 @@ use t3dd_base::{TickIndex, TrackId};
 
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
-use crate::publish::{PublishedStep, SegmentEnds, SlotPublication};
+use crate::publish::{PublishedSteps, SegmentEnds, SlotPublication};
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -132,24 +132,9 @@ impl FrameSlot {
     }
 
     /// The steps it holds, in order, as their consumers read them: each with its lanes.
-    pub fn steps(&self) -> impl ExactSizeIterator<Item = PublishedStep<'_>> + '_ {
-        let publication = &*self.publication;
-        self.steps.iter().enumerate().map(move |(rank, step)| {
-            let before = rank
-                .checked_sub(1)
-                .and_then(|before| self.steps.get(before))
-                .map_or(SegmentEnds::default(), |before| before.ends);
-            PublishedStep {
-                clock: step.clock,
-                real: step.real,
-                rank,
-                transforms: publication
-                    .transforms()
-                    .segment(before.transforms..step.ends.transforms),
-                sets: publication.sets().segment(before.sets..step.ends.sets),
-                complete: step.complete,
-            }
-        })
+    #[inline]
+    pub fn steps(&self) -> PublishedSteps<'_> {
+        PublishedSteps::new(&self.steps, &self.publication)
     }
 
     /// What its steps published.

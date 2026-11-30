@@ -109,7 +109,8 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     });
     assert_eq!(alloc.count_total, 0);
     assert_eq!(slot.publication().transforms().grown(), grown);
-    // The steps of the last lot, in the order of their blocks.
+    // The steps of the last lot, in the order of their blocks, counted exactly.
+    assert_eq!(slot.steps().len(), 2);
     let steps: Vec<usize> = slot
         .steps()
         .map(|step| step.transforms.iter().map(|lane| lane.len()).sum())

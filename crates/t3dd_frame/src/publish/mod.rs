@@ -25,7 +25,7 @@ mod sets;
 mod settings_copy;
 
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
-pub use lanes::{Lanes, PublishedStep, SegmentEnds, SlotPublication};
+pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
 pub(crate) use node::{Publication, PublishFeed, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,

@@ -22,6 +22,7 @@ use super::channel::SlotChannels;
 use super::record::TransformRecord;
 use super::settings_copy::SlotSettings;
 use crate::clock::{RealAnchor, SimClock};
+use crate::ring::SlotStep;
 
 /// One family of lanes of a slot: the lanes in use, and those kept with their capacity past
 /// them.
@@ -153,6 +154,61 @@ pub struct PublishedStep<'s> {
     /// replaces its whole state of the track by it before taking its records.
     pub complete: bool,
 }
+
+/// The steps of a slot, in their order, as their consumers read them (`FrameSlot::steps`):
+/// each read from the slot's index of steps, with its segments of the lanes the slot
+/// published. Walks the index once, without allocating.
+#[derive(Clone, Debug)]
+pub struct PublishedSteps<'s> {
+    index: core::slice::Iter<'s, SlotStep>,
+    publication: &'s SlotPublication,
+    rank: usize,
+    /// Where the segments of the step before end: where those of the next one start.
+    before: SegmentEnds,
+}
+
+impl<'s> PublishedSteps<'s> {
+    /// The steps of `index`, whose segments are in the lanes of `publication`.
+    #[inline]
+    pub(crate) fn new(index: &'s [SlotStep], publication: &'s SlotPublication) -> Self {
+        Self {
+            index: index.iter(),
+            publication,
+            rank: 0,
+            before: SegmentEnds::default(),
+        }
+    }
+}
+
+impl<'s> Iterator for PublishedSteps<'s> {
+    type Item = PublishedStep<'s>;
+
+    #[inline]
+    fn next(&mut self) -> Option<PublishedStep<'s>> {
+        let step = self.index.next()?;
+        let before = core::mem::replace(&mut self.before, step.ends);
+        let rank = self.rank;
+        self.rank += 1;
+        Some(PublishedStep {
+            clock: step.clock,
+            real: step.real,
+            rank,
+            transforms: self
+                .publication
+                .transforms()
+                .segment(before.transforms..step.ends.transforms),
+            sets: self.publication.sets().segment(before.sets..step.ends.sets),
+            complete: step.complete,
+        })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.index.size_hint()
+    }
+}
+
+impl ExactSizeIterator for PublishedSteps<'_> {}
 
 impl SlotPublication {
     /// The publication of a slot of `steps` steps, the index of each channel reserved for them
