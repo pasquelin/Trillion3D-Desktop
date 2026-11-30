@@ -25,11 +25,7 @@ fn push_keyed(out: &mut Vec<u8>, id: u64) {
 
 #[test]
 fn a_call_again_after_a_resume_finds_the_answer_that_came_late() -> Outcome {
-    let settings = LinkSettings {
-        write_timeout_ms: 10,
-        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
-        ..LinkSettings::default()
-    };
+    let settings = small_buffers(10);
     let unread = Duration::from_millis(u64::from(settings.write_timeout_ms));
     let (registry, jobs) = probe::registry()?;
     let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
@@ -56,7 +52,7 @@ fn a_call_again_after_a_resume_finds_the_answer_that_came_late() -> Outcome {
     let (source, _) = welcomed(&mut first)?;
     // A new connection takes the source back; then the answer of the job comes.
     let mut back = stepped.raw()?;
-    send_raw(&mut back, &hello_resuming(&stepped.token, source))?;
+    send_raw(&mut back, &hello_with(&stepped.token, Some(source)))?;
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
     assert_eq!(welcomed(&mut back)?, (source, true));
     jobs.finish(&registry);
@@ -94,7 +90,7 @@ fn a_resume_while_the_old_connection_waits_takes_its_source() -> Outcome {
     let (source, _) = welcomed(&mut first)?;
     // The client comes back: its source is taken back, and the connection it left closed.
     let mut back = stepped.raw()?;
-    send_raw(&mut back, &hello_resuming(&stepped.token, source))?;
+    send_raw(&mut back, &hello_with(&stepped.token, Some(source)))?;
     // Accepted, its greeting already there is taken at once.
     stepped.turn_until(start, |endpoint| endpoint.handle().status().accepted == 2)?;
     assert_eq!(welcomed(&mut back)?, (source, true));

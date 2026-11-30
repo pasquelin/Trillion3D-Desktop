@@ -1,8 +1,8 @@
 //! `malformed_wire_never_panics`: bytes drawn from a seed written here, and the bytes of real
-//! messages cut and flipped, through every reader of the wire. `malformed_wire_is_refused_by_its_fault`:
-//! messages of a wrong structure — a value of the wrong type, a number past its bounds, a
-//! header nested past what the reader of JSON descends, a length past the bound — each refused
-//! by its fault.
+//! messages cut and flipped, through every reader of the wire.
+//! `malformed_wire_is_refused_by_its_fault`: messages of a wrong structure — a value of the
+//! wrong type, a number past its bounds, a header nested past what the reader of JSON descends,
+//! a length past the bound — each refused by its fault.
 
 use crate::ClientCall;
 use crate::wire::{self, Hello, WIRE, WireFault};

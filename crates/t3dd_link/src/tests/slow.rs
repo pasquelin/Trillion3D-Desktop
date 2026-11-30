@@ -13,15 +13,6 @@ const ANSWER_TEXT_BYTES: u32 = 64 * 1024;
 /// Fixed (structure): the calls a client that reads nothing sends at once.
 const CALLS_UNREAD: u64 = 16;
 
-/// The settings of a connection whose buffers are the least the setting admits.
-fn small_buffers(write_timeout_ms: u32) -> LinkSettings {
-    LinkSettings {
-        write_timeout_ms,
-        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
-        ..LinkSettings::default()
-    }
-}
-
 /// A greeting, then `calls` calls of a text of `bytes` bytes.
 fn greeting_and_texts(token: &SessionToken, calls: u64, bytes: u32) -> Vec<u8> {
     let mut messages = hello(token);

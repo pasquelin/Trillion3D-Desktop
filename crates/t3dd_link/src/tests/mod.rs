@@ -235,6 +235,16 @@ impl Stepped {
     }
 }
 
+/// The settings of a connection whose buffers are the least the setting admits, cut once its
+/// client leaves an answer unread for `write_timeout_ms`.
+fn small_buffers(write_timeout_ms: u32) -> LinkSettings {
+    LinkSettings {
+        write_timeout_ms,
+        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
+        ..LinkSettings::default()
+    }
+}
+
 /// Serves a registry of the foundation with `settings`.
 fn serve(settings: LinkSettings) -> Result<Served, Box<dyn Error>> {
     serve_with(registry()?, settings, |_| {})
@@ -263,11 +273,6 @@ fn read_raw(stream: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
 /// A greeting with `token`.
 fn hello(token: &SessionToken) -> Vec<u8> {
     hello_with(token, None)
-}
-
-/// A greeting with `token` that takes back the source `source`.
-fn hello_resuming(token: &SessionToken, source: u32) -> Vec<u8> {
-    hello_with(token, Some(source))
 }
 
 /// A greeting with `token`, of an agent, taking back `resume` when it names a source.
@@ -655,11 +660,7 @@ fn a_long_wait_holds_no_call_behind_it() -> Outcome {
 
 #[test]
 fn a_client_that_reads_nothing_is_cut() -> Outcome {
-    let settings = LinkSettings {
-        write_timeout_ms: 10,
-        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
-        ..LinkSettings::default()
-    };
+    let settings = small_buffers(10);
     let unread = Duration::from_millis(u64::from(settings.write_timeout_ms));
     let mut stepped = Stepped::open(settings)?;
     let mut raw = stepped.raw()?;

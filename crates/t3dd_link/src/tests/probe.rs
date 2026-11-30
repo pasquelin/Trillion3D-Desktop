@@ -2,6 +2,7 @@
 //! itself, and a call whose answer has the length the test asks.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
@@ -35,17 +36,14 @@ pub struct ProbeText {
 pub mod commands {
     use t3dd_command::{CommandError, JobCtx, JobStep, ObserveCtx};
 
-    use super::{ProbeArgs, ProbeText};
-
-    /// The letter a text of the tests is made of.
-    const LETTER: char = 'a';
+    use super::{ProbeArgs, ProbeText, text_of};
 
     /// Give back a text of the length asked, at once.
     #[command(name = "probe.text.get", effect = observe, phase = immediate,
               example(args = r#"{"bytes": 1}"#))]
     fn now(args: &ProbeArgs, _ctx: &ObserveCtx<'_>) -> Result<ProbeText, CommandError> {
         Ok(ProbeText {
-            text: core::iter::repeat_n(LETTER, usize::try_from(args.bytes).unwrap_or(0)).collect(),
+            text: text_of(args.bytes),
         })
     }
 
@@ -57,10 +55,17 @@ pub mod commands {
         result: &mut ProbeText,
         _ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        result.text =
-            core::iter::repeat_n(LETTER, usize::try_from(args.bytes).unwrap_or(0)).collect();
+        result.text = text_of(args.bytes);
         Ok(JobStep::Done)
     }
+}
+
+/// The letter a text of the tests is made of.
+const LETTER: char = 'a';
+
+/// A text of `bytes` letters.
+fn text_of(bytes: u32) -> String {
+    core::iter::repeat_n(LETTER, usize::try_from(bytes).unwrap_or(0)).collect()
 }
 
 /// The modules the registry of the tests knows.
@@ -75,13 +80,13 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 #[derive(Default)]
 pub(super) struct HeldJobs {
     held: Mutex<VecDeque<JobTask>>,
-    given: Mutex<usize>,
+    given: AtomicUsize,
 }
 
 impl HeldJobs {
     /// The jobs given so far.
     pub(super) fn given(&self) -> usize {
-        *self.given.lock().unwrap_or_else(PoisonError::into_inner)
+        self.given.load(Ordering::Relaxed)
     }
 
     /// Steps every job held to its end; their envelopes go to the outbound queue.
@@ -101,7 +106,7 @@ struct SharedJobs(Arc<HeldJobs>);
 
 impl BackgroundRunner for SharedJobs {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        *self.0.given.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0.given.fetch_add(1, Ordering::Relaxed);
         self.0
             .held
             .lock()
