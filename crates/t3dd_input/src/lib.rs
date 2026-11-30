@@ -87,8 +87,8 @@ pub mod codes {
         pub DEVICE_TABLE_FULL = "input.device_table_full"
     );
     t3dd_base::error_code!(
-        /// The device does not exist or no longer exists, or, for an injection, is not an
-        /// injected device: `input.device.list` says which exist.
+        /// This device no longer exists, or, for an injection, is not an injected device:
+        /// `input.device.list` says which exist.
         pub UNKNOWN_DEVICE = "input.unknown_device"
     );
     t3dd_base::error_code!(

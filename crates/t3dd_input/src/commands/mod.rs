@@ -37,12 +37,11 @@ pub(crate) const TEXT_ARG_MAX_BYTES: u32 = {
 
 /// The refusal of a device the table does not hold now, by a command that reads every device,
 /// real or injected.
-fn unknown_device(id: &str) -> CommandError {
+fn unknown_device() -> CommandError {
     CommandError::new(
         crate::codes::UNKNOWN_DEVICE,
         t3dd_base::message!(
-            "the device {id} does not exist, or no longer exists",
-            id = id;
+            "this device no longer exists; input.device.list says which exist";
             hint_command = "input.device.list"
         ),
     )
@@ -153,7 +152,7 @@ mod set {
                 state: state.state_of(&view),
             })
         })?
-        .ok_or_else(|| unknown_device(&args.id))
+        .ok_or_else(unknown_device)
     }
 
     /// The arguments of `input.state.get`.
@@ -189,7 +188,7 @@ mod set {
                 .map(|view| StateList {
                     devices: vec![state.state_of(&view)],
                 })
-                .ok_or_else(|| unknown_device(id)),
+                .ok_or_else(unknown_device),
             None => Ok(StateList {
                 devices: state
                     .devices(None)
@@ -321,11 +320,11 @@ mod tests {
     fn a_reading_command_refuses_a_device_without_naming_the_injection() {
         // `input.device.get` and `input.state.get` read every device, real or injected: their
         // refusal says only that the device is not there, with the code of the injection's.
-        let refused = super::unknown_device("0v1");
+        let refused = super::unknown_device();
         assert_eq!(refused.code(), codes::UNKNOWN_DEVICE);
-        let said = refused.0.message.to_string();
-        assert!(said.contains("the device 0v1"), "{said}");
-        assert!(said.contains("no longer exists"), "{said}");
-        assert!(!said.contains("inject"), "{said}");
+        assert_eq!(
+            refused.0.message.to_string(),
+            "this device no longer exists; input.device.list says which exist"
+        );
     }
 }
