@@ -187,18 +187,23 @@ web_target() {
 # of the engine that carry code of Apple's phone and tablet systems (the Metal layer among
 # them), with their tests, compiled and analysed for iOS, then again with the options behind
 # which such code sits. Each selection is followed by the test that shows it refuses a call
-# of one system left unguarded. Both run even when one fails: the part of iOS needs neither
-# the Android kit nor the Android target. The step fails at the end if one failed.
+# of one system left unguarded. The four parts run, each whatever the others give: the part of
+# iOS needs neither the Android kit nor the Android target, and the test of a selection runs on
+# witnesses of its own, so it runs even when the selection fails on the workspace. The step
+# fails at the end if one part failed, and names each one that did.
 mobile_targets() {
     local failed=""
-    { cargo xtask call dev.target.check --arg selection socle \
-        && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call; } \
+    cargo xtask call dev.target.check --arg selection socle \
         || failed="$failed socle"
-    { cargo xtask call dev.target.check --arg selection apple_mobile \
-        && run_ignored_test xtask features::tests::apple_mobile_target_refuses_an_unguarded_system_call; } \
+    run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call \
+        || failed="$failed socle-test"
+    cargo xtask call dev.target.check --arg selection apple_mobile \
         || failed="$failed apple_mobile"
+    run_ignored_test xtask features::tests::apple_mobile_target_refuses_an_unguarded_system_call \
+        || failed="$failed apple_mobile-test"
     if [ -n "$failed" ]; then
-        printf 'mobile-targets failed for the selections:%s\n' "$failed" >&2
+        printf 'mobile-targets failed for:%s (a selection, or the test of a selection: -test)\n' \
+            "$failed" >&2
         return 1
     fi
 }
@@ -351,7 +356,7 @@ step() {
             set -- web_target ;;
         mobile-targets)
             description="the libraries of the crates of the foundation compiled for an iOS and an Android target; the crates of the engine with code of Apple's phones and tablets (the Metal layer among them), with their tests, compiled and analysed for iOS, then again with the options behind which such code sits (targets not installed by the tooling: the CI installs them; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI, for the foundation only)"
-            shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask; cargo xtask call dev.target.check (apple_mobile); dev.ignored_test.run, test features::tests::apple_mobile_target_refuses_an_unguarded_system_call of xtask"
+            shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask; cargo xtask call dev.target.check (apple_mobile); dev.ignored_test.run, test features::tests::apple_mobile_target_refuses_an_unguarded_system_call of xtask; the four run, each whatever the others give, and those that failed are named"
             set -- mobile_targets ;;
         profiler-capture)
             description="a capture by tracy-capture started after the start of a run that records on demand receives zones (tracy-capture and tracy-csvexport on the PATH)"
