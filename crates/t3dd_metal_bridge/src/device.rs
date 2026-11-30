@@ -4494,6 +4494,38 @@ mod tests {
         }
     }
 
+    /// `pool_let_go_with_a_batch_open_keeps_its_place` (§3.10, P209): under Metal 4, a pool let go
+    /// while a batch of it is open leaves its place to no other pool while those parts live, so
+    /// that no other parts arm its mark; once the parts are sent, done and let go, the place is
+    /// given back.
+    #[test]
+    fn pool_let_go_with_a_batch_open_keeps_its_place() {
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let place = pool.place_index().must();
+        let orphan = device.open_batch(&mut pool, BatchKind::Frame).must();
+        drop(pool);
+        let other = device.create_pool(queue).must();
+        assert_ne!(
+            other.place_index(),
+            Some(place),
+            "the place of parts alive given to another pool"
+        );
+        let Sent { value, spent } = send(device, orphan, &[]);
+        wait_done(&opened, queue, value);
+        drop(spent);
+        let again = opened.device.create_pool(queue).must();
+        assert_eq!(
+            again.place_index(),
+            Some(place),
+            "given back with the last parts"
+        );
+    }
+
     /// `metal4_parts_reopen_only_after_their_commit_feedback` (§3.10, P38): under Metal 4, two
     /// pools of one queue, a batch of each, the first held on the GPU, both sent by one
     /// submission. The test sets the value of that submission on the queue's event from the
@@ -4575,9 +4607,10 @@ mod tests {
     /// `submission_array_never_grows_in_an_image` (F18, §3.11): under Metal 4, the array of the
     /// token is reserved at the opening, at the bound of the pools of its queue, and its capacity
     /// changes neither through a thousand images nor through creations of pools, the token home or
-    /// held. More open batches than places, which only a fault of the caller makes (pools let go
-    /// under their open batches, and replaced), are refused before any native call, the batches as
-    /// they were.
+    /// held. Pools let go under their open batches, and replaced, never give more open batches
+    /// than places: the parts of each hold its place, so the creation past the places is refused
+    /// (`gpu.table_full`), and the submission of every batch open fits in the array, which stays
+    /// as it was.
     #[test]
     fn submission_array_never_grows_in_an_image() {
         /// The images of the test.
@@ -4625,22 +4658,22 @@ mod tests {
             "through the creations"
         );
         drop(created);
-        let mut batches: Vec<NativeBatch> = (0..=places)
-            .map(|_| {
-                let mut pool = device.create_pool(queue).must();
-                device.open_batch(&mut pool, BatchKind::Frame).must()
-            })
-            .collect();
-        let submitted = device.submitted(queue);
+        let mut batches = Vec::with_capacity(places + 1);
+        let refused = loop {
+            match device.create_pool(queue) {
+                Ok(mut pool) => batches.push(device.open_batch(&mut pool, BatchKind::Frame).must()),
+                Err(refused) => break refused,
+            }
+            assert!(batches.len() <= places, "more open batches than places");
+        };
+        assert_eq!(refused, BridgeError::TableFull);
+        let mut spent = Vec::with_capacity(batches.len());
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        wait_done(&opened, queue, value);
         assert_eq!(
-            device.submit(&mut batches, &[], &mut spent),
-            Err(BridgeError::InvalidDescription),
-            "one batch more than the places"
-        );
-        assert_eq!(
-            (batches.len(), device.submitted(queue)),
-            (places + 1, submitted),
-            "refused before any native call"
+            opened.device.timelines().array_capacity(queue),
+            places,
+            "through a submission of every batch open"
         );
     }
 

@@ -329,7 +329,9 @@ pub(crate) fn feedback_block_work(marks: &FeedbackMarks, index: usize) {
 pub(crate) type FeedbackMarks = Arc<[FeedbackMark]>;
 
 /// The place of a command pool among the places of its queue (Metal 4): an index in the table of
-/// the queue's marks, given back once, when the pool, and what it shares with its parts, dies. One
+/// the queue's marks. The pool and each set of its parts hold it (an `Arc`, counted once per pool
+/// and once per set of parts, off the image): it is given back once, when the last of them dies,
+/// so that no other parts arm its mark while parts of this pool live, even past the pool. One
 /// store.
 #[derive(Debug)]
 pub(crate) struct PoolPlace {
@@ -344,9 +346,16 @@ impl PoolPlace {
         self.index
     }
 
-    /// A count of the table of its queue's marks, for the parts of the pool and their block.
-    pub(crate) fn marks(&self) -> FeedbackMarks {
-        Arc::clone(&self.marks)
+    /// The table of its queue's marks.
+    #[inline]
+    pub(crate) fn marks(&self) -> &FeedbackMarks {
+        &self.marks
+    }
+
+    /// The mark of the place.
+    #[inline]
+    pub(crate) fn mark(&self) -> Option<&FeedbackMark> {
+        self.marks.get(self.index)
     }
 }
 
@@ -354,7 +363,7 @@ impl Drop for PoolPlace {
     /// `Release`: pairs with the `Acquire` of the next taking of the place, which then reads the
     /// mark as this pool's parts left it.
     fn drop(&mut self) {
-        if let Some(mark) = self.marks.get(self.index) {
+        if let Some(mark) = self.mark() {
             mark.taken.store(false, Ordering::Release);
         }
     }

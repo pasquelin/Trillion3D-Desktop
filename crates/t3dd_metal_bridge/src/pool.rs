@@ -821,6 +821,36 @@ mod tests {
         );
     }
 
+    /// `own_pool_let_go_by_a_full_way_back_keeps_its_place` (§3.10, P209): under Metal 4, a
+    /// worker's own pool, busy with a batch open, exchanged by the reservation while the way back
+    /// is full, is let go with that batch still open: its place goes to no new pool while those
+    /// parts live.
+    #[test]
+    fn own_pool_let_go_by_a_full_way_back_keeps_its_place() {
+        let Some(adapter) = metal4_adapter() else {
+            return;
+        };
+        let opened = open(adapter, &options(ApiPath::Metal4)).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut frames = [device.create_frame_pool(queue).must()];
+        let place = frames[0].place_index().must();
+        let open_batch = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+        let home = device.pool_home();
+        while !home.returning.is_full() {
+            home.send_back(device.create_pool(queue).must(), Origin::Spare);
+        }
+        device.reserve_frame_pools(&mut frames).must();
+        assert_ne!(frames[0].place_index(), Some(place), "exchanged");
+        let created = device.create_pool(queue).must();
+        assert_ne!(
+            created.place_index(),
+            Some(place),
+            "the place of parts alive given to another pool"
+        );
+        drop(open_batch);
+    }
+
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
     /// holding a background pool, and a frame pool that took a spare one, lets them go as it
     /// unwinds; the service point after puts them back in their reservoirs, and the worker's own
