@@ -406,6 +406,17 @@ impl DeviceTable {
             .ok_or(DeviceRefusal::Stale)
     }
 
+    /// Whether `id` is attached at its whole generation: the check of a producer before it
+    /// writes for a device, one load of the word of the slot. A detached device is refused,
+    /// unlike `holds_compact`, which the boundary keeps for the records still in a ring.
+    #[inline]
+    pub(crate) fn is_attached(&self, id: InputDeviceId) -> bool {
+        self.slots.get(id.slot()).is_some_and(|slot| {
+            slot.word.load(Ordering::Acquire)
+                == slot_word(DeviceState::Attached, id.raw().generation())
+        })
+    }
+
     /// Whether a record of compact device `compact` belongs to the device that holds its
     /// slot now, attached or detached: one load of the word of the slot.
     #[inline]
