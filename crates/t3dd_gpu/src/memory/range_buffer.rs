@@ -14,9 +14,14 @@
 //! and one comparison (the bytes taken against the span); and, when the span leaving left
 //! whole, a `min`, a `max` and a test of each piece for no byte, for that cut, so that no
 //! byte leaves twice in one send. A span the image does not hold whole leaves in pieces: its
-//! start only moves on, no mark widens it (marks go to the fresh span), and its place is put
-//! last in the list, so that it never holds back the spans after it. So the end of a range
-//! rewritten at every image leaves too, and no byte leaves twice unless it was marked again.
+//! start only moves on, no mark widens it (marks go to the fresh span), and, at the head of a
+//! send, its place is put last in the list, so that it never holds back the spans after it.
+//! The span leaving goes on to the end of the range before it starts again from its start:
+//! from its mark, a byte waits for at most L − 1 bytes of its range, and at most
+//! (k + 1) × ⌈L ÷ R⌉ sends, L the length of its range, R the fewest bytes a send takes of it
+//! when it is at the head and takes something, k the most other ranges listed meanwhile; a
+//! range alone, ⌈L ÷ R⌉. So the end of a range rewritten at every image leaves too, and no
+//! byte leaves twice unless it was marked again.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact; and 72 bytes per range for its send, its two nodes each holding two
@@ -92,7 +97,9 @@ impl Span {
     /// which no mark changes during a send. Nothing leaves twice in one send: the piece before
     /// ends at or before the start of `gone`, and the piece after starts at or after its end.
     /// The start of the span leaving only moves on: from the end of `gone` to the start of the
-    /// piece after, over bytes outside this span, so never over a byte marked that waits.
+    /// piece after, over bytes outside this span, so never over a byte marked that waits; with
+    /// no piece after, it goes round to the start of the piece before, which then holds every
+    /// byte marked that waits.
     fn around(self, gone: Span) -> (Span, Span) {
         let before = Span {
             start: self.start,
@@ -114,11 +121,12 @@ impl Span {
 }
 
 /// What waits to be sent of the range of one node, in two spans. `sending`, the span leaving:
-/// its start only moves on, nothing widens it; it is also the state of the node, `start > end`
-/// not in the list of the ranges marked, `start == end` listed with nothing leaving. `fresh`,
-/// the span of the marks since it left: empty, it is `FRESH_EMPTY`, so that a mark widens it
-/// without a branch. No default: a state of zeros would read as listed. Aligned on
-/// `PENDING_ALIGN_BYTES`, its size, so that a mark touches one line of cache, never two.
+/// its start only moves on, nothing widens it, and once it left whole the piece of the fresh
+/// span after it takes its place; it is also the state of the node, `start > end` not in the
+/// list of the ranges marked, `start == end` listed with nothing leaving. `fresh`, the span of
+/// the marks since it left: empty, it is `FRESH_EMPTY`, so that a mark widens it without a
+/// branch. No default: a state of zeros would read as listed. Aligned on `PENDING_ALIGN_BYTES`,
+/// its size, so that a mark touches one line of cache, never two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(align(32))]
 struct Pending {
