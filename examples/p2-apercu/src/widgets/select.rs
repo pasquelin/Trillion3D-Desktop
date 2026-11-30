@@ -28,11 +28,7 @@ impl Select {
 
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
-        if self.disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        }
+        Cursor::hand(self.disabled)
     }
 
     /// Opens the list under the field at `rect`, `chosen` lit, at a press on the field, or at

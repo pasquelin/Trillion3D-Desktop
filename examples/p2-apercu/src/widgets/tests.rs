@@ -65,6 +65,34 @@ fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
 }
 
 #[test]
+fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
+    let mut slider = Slider::default();
+    let mut toggle = Toggle::new();
+    let mut select = Select::default();
+    let mut color = ColorField::new(crate::canvas::rgb(1, 2, 3), None);
+    for disabled in [false, true] {
+        (
+            slider.disabled,
+            toggle.disabled,
+            select.disabled,
+            color.disabled,
+        ) = (disabled, disabled, disabled, disabled);
+        let wanted = Cursor::hand(disabled);
+        assert_eq!(
+            [
+                slider.cursor(),
+                toggle.cursor(),
+                select.cursor(),
+                color.cursor()
+            ],
+            [wanted; 4]
+        );
+    }
+    assert_eq!(Cursor::hand(true), Cursor::NotAllowed);
+    assert_eq!(Cursor::hand(false), Cursor::Pointer);
+}
+
+#[test]
 fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
     let all = Mods::NONE
         .with_shift(true)

@@ -407,6 +407,18 @@ pub(crate) enum Cursor {
     NotAllowed,
 }
 
+impl Cursor {
+    /// Over a control that is pressed or dragged: the hand, or not allowed when it cannot be
+    /// played. The one writing for every such control.
+    pub(crate) const fn hand(disabled: bool) -> Self {
+        if disabled {
+            Self::NotAllowed
+        } else {
+            Self::Pointer
+        }
+    }
+}
+
 /// The look of the controls: colors and measures, in pixels at one density. The caller fills it
 /// from its settings; [`Look::chart`] gives the values of the chart of the interface.
 #[derive(Clone, Copy, Debug, PartialEq)]

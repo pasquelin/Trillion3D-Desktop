@@ -161,11 +161,7 @@ impl ColorField {
 
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
-        if self.disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        }
+        Cursor::hand(self.disabled)
     }
 
     /// Takes `color` as the color, its hue kept when it has none.

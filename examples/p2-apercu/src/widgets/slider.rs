@@ -92,11 +92,7 @@ pub(crate) struct Slider {
 impl Slider {
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
-        if self.disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        }
+        Cursor::hand(self.disabled)
     }
 
     /// The value under the point `x` of the slider at `rect`.
