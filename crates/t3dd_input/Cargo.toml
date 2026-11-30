@@ -13,9 +13,10 @@ chantier = "P2"
 couche = 2
 design = "docs/design/presentation.md"
 # t3dd_base is public: the handle of a device and the instants of the records are its types.
-# t3dd_tasks through the dedicated thread whose stop request a producer reads. t3dd_settings
-# and t3dd_reflect through the sets of settings `input.*`, each a reflected value.
-public-deps = ["t3dd_base", "t3dd_tasks", "t3dd_settings", "t3dd_reflect"]
+# t3dd_collections through the interned name of a device (`NameId`). t3dd_tasks through the
+# dedicated thread whose stop request a producer reads. t3dd_settings and t3dd_reflect through
+# the sets of settings `input.*`, each a reflected value.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_settings", "t3dd_reflect"]
 
 # The suite every producer of input plays (docs/design/presentation.md §3.20): turned on by
 # the tests of a realisation only, never in a shipped game.
