@@ -312,7 +312,7 @@ pub struct Registry {
     pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
     /// The last number given to a live source (`take_source_number`), 0 before the first:
     /// the one authority on these numbers. Moved once per source, never by a frame.
-    pub(crate) source_numbers: AtomicU32,
+    source_numbers: AtomicU32,
     /// The reads node 1 plays, by number.
     pub(crate) node1_reads: [Option<CommandId>; crate::commands::NODE1_READS.len()],
     /// The commands by the address of their declaration: a command sent by a system is
