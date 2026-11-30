@@ -484,7 +484,7 @@ pub(crate) struct MemoryLimits {
 /// may ask; marked as an upload ring, of a kind the processor sees and without a use the GPU
 /// writes by (F6, P30). Off the image: the only comparison the mark costs, the encoding then
 /// refuses any write by the GPU to the buffer by the comparison of uses it makes already (P56).
-pub(crate) fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
+fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
     if desc.bytes == 0 || desc.bytes > limits.max_buffer_bytes || desc.kind == MemoryKind::Readback
     {
         return Err(BridgeError::InvalidDescription);
