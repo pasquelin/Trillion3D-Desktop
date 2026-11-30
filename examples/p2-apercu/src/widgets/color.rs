@@ -15,7 +15,9 @@
 
 use std::fmt::Write;
 
+use super::empty::Align;
 use super::pointer::Pointer;
+use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{
     Cursor, Event, FieldKind, Intent, Key, Look, NumberField, NumberSpec, Rect, ResetButton, Small,
     TextField, paint,
@@ -188,25 +190,43 @@ impl ColorField {
         )
     }
 
-    /// The parts of the picker of the field at `rect`, within `bounds`.
-    fn picker(look: &Look, rect: Rect, bounds: Rect) -> Picker {
+    /// The size of the picker: its width, and its height with its square, its band and its
+    /// fields.
+    fn picker_size(look: &Look) -> (i64, i64) {
+        let px = |points: f64| crate::theme::px(points, look.scale);
+        let height = look.gap * 4 + px(PICKER.1) + px(PICKER.2) + look.control;
+        (px(PICKER.0), height)
+    }
+
+    /// What the picker of the field at `rect` (in the pixels of its window) opens over the
+    /// content, when it is open: under the field, over it when only the room above holds it; it
+    /// takes the keys (its values are typed).
+    pub(crate) fn surface(&self, look: &Look, rect: Rect) -> Option<Surface> {
+        if !self.open {
+            return None;
+        }
+        let size = Self::picker_size(look);
+        Some(Surface {
+            anchor: rect,
+            side: Side::Below,
+            align: Align::Start,
+            gap: look.menu_gap,
+            size,
+            least: size,
+            keys: SurfaceKeys::Takes,
+            pointer_through: false,
+            closes: Closes::ALL,
+        })
+    }
+
+    /// The parts of the picker at `frame`.
+    fn picker(look: &Look, frame: Rect) -> Picker {
         let px = |points: f64| crate::theme::px(points, look.scale);
         let inset = look.gap;
-        let width = px(PICKER.0);
-        let inner = width - 2 * inset;
+        let (x, y) = (frame.x, frame.y);
+        let inner = frame.w - 2 * inset;
         let square_height = px(PICKER.1);
         let hue_height = px(PICKER.2);
-        let height = inset * 4 + square_height + hue_height + look.control;
-        let below = rect.bottom() + look.menu_gap;
-        let y = if below + height > bounds.bottom() && rect.y - look.menu_gap - height >= bounds.y {
-            rect.y - look.menu_gap - height
-        } else {
-            below
-        };
-        let x = rect
-            .x
-            .clamp(bounds.x, (bounds.right() - width).max(bounds.x));
-        let frame = Rect::new(x, y, width, height);
         let square = Rect::new(x + inset, y + inset, inner, square_height);
         let hue = Rect::new(x + inset, square.bottom() + inset, inner, hue_height);
         let third = (inner - 2 * look.gap) / 3;
@@ -239,8 +259,64 @@ impl ColorField {
             return ColorIntent::None;
         }
         if self.open {
-            return self.picker_event(event, rect, look, text, bounds);
+            let Some(surface) = self.surface(look, rect) else {
+                return ColorIntent::None;
+            };
+            let picker = Self::picker(look, surface.place(bounds));
+            let (swatch, _, _) = self.parts(look, rect);
+            return self.picker_event(event, (text, look), picker, Some(swatch));
         }
+        self.field_event(event, rect, look, text)
+    }
+
+    /// Takes `event` of the window the field at `rect` is in, its picker in a surface of its own:
+    /// closed, as [`Self::event`]; open, a press, the wheel, Escape or the loss of the focus there
+    /// close it.
+    pub(crate) fn event_field(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        look: &Look,
+        text: &Text,
+    ) -> ColorIntent {
+        if self.disabled {
+            return ColorIntent::None;
+        }
+        if self.open {
+            return match event {
+                Event::Down(..)
+                | Event::Secondary(..)
+                | Event::Wheel(..)
+                | Event::Key(Key::Escape, _)
+                | Event::FocusLost => self.close(),
+                _ => ColorIntent::None,
+            };
+        }
+        self.field_event(event, rect, look, text)
+    }
+
+    /// Takes `event`, in the pixels of the surface of its picker (`size` large).
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+    ) -> ColorIntent {
+        if !self.open {
+            return ColorIntent::None;
+        }
+        let picker = Self::picker(look, Rect::new(0, 0, size.0, size.1));
+        self.picker_event(event, (text, look), picker, None)
+    }
+
+    /// Takes `event` for the field at `rect`, its picker closed.
+    fn field_event(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        look: &Look,
+        text: &Text,
+    ) -> ColorIntent {
         let (swatch, hex_rect, reset) = self.parts(look, rect);
         if let (Some(reset_rect), Some(default)) = (reset, self.default)
             && event.is_pointer()
@@ -285,16 +361,15 @@ impl ColorField {
         ColorIntent::None
     }
 
-    /// Takes `event` while the picker is open.
+    /// Takes `event` for the picker at `picker` while it is open, its swatch at `swatch` when the
+    /// two are in the same pixels.
     fn picker_event(
         &mut self,
         event: Event<'_>,
-        rect: Rect,
-        look: &Look,
-        text: &Text,
-        bounds: Rect,
+        (text, look): (&Text, &Look),
+        picker: Picker,
+        swatch: Option<Rect>,
     ) -> ColorIntent {
-        let picker = Self::picker(look, rect, bounds);
         for (index, field_rect) in picker.channels.iter().enumerate() {
             let spec = channel_spec(index);
             match self.channels[index].event(event, *field_rect, &spec, look, text) {
@@ -315,8 +390,7 @@ impl ColorField {
                     self.drag = Some(Drag::Hue);
                     return self.dragged(&picker, point);
                 }
-                let (swatch, _, _) = self.parts(look, rect);
-                if picker.frame.contains(point) || swatch.contains(point) {
+                if picker.frame.contains(point) || swatch.is_some_and(|rect| rect.contains(point)) {
                     return ColorIntent::None;
                 }
                 self.close()
@@ -406,11 +480,31 @@ impl ColorField {
         rect: Rect,
         bounds: Rect,
     ) {
+        let Some(surface) = self.surface(look, rect) else {
+            return;
+        };
+        let picker = Self::picker(look, surface.place(bounds));
+        paint::floating(canvas, look, picker.frame, look.radius_large);
+        self.draw_parts(canvas, (text, look), picker);
+    }
+
+    /// Draws its picker at (0, 0) of the canvas of its surface, `size` large, when it is open.
+    pub(crate) fn draw_surface(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+    ) {
         if !self.open {
             return;
         }
-        let picker = Self::picker(look, rect, bounds);
-        paint::floating(canvas, look, picker.frame, look.radius_large);
+        let picker = Self::picker(look, Rect::new(0, 0, size.0, size.1));
+        paint::surface_frame(canvas, look, picker.frame);
+        self.draw_parts(canvas, (text, look), picker);
+    }
+
+    /// Draws the parts of the picker at `picker`: its square, its band, its markers, its fields.
+    fn draw_parts(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look), picker: Picker) {
         self.draw_square(canvas, picker.square);
         draw_hues(canvas, picker.hue);
         // The markers: a ring on the square at the color, a bar on the band at the hue.

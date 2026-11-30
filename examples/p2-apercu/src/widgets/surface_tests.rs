@@ -3,10 +3,10 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, canvas, center, click, text};
+use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
-    Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Placement, Rect, Select,
-    SurfaceKeys, Tip, Tooltip,
+    ColorField, ColorIntent, Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem,
+    Placement, Rect, Select, SurfaceKeys, Tip, Tooltip,
 };
 use crate::canvas::Canvas;
 
@@ -322,4 +322,92 @@ fn a_tooltip_closed_stays_closed_over_the_same_control_and_says_when_it_opens() 
     tip.hover(Some(9), 40_000);
     tip.event(Event::Tick(40_000 + delay), &look);
     assert_eq!(tip.shown(), Some(9), "another control opens it again");
+}
+
+#[test]
+fn a_color_opens_its_picker_in_a_surface_that_takes_the_keys_and_draws_nothing_in_its_window() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
+    let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
+    let [down, up] = click(center(swatch));
+    field.event_field(down, rect, &look, &text);
+    assert_eq!(
+        field.event_field(up, rect, &look, &text),
+        ColorIntent::Opened
+    );
+    let mut window = canvas(400, 400);
+    let ground = window.pixel(0, 399);
+    field.draw(&mut window, &text, &look, rect);
+    let below = (rect.bottom()..400).all(|y| (0..400).all(|x| window.pixel(x, y) == ground));
+    assert!(below, "nothing of the picker in its window");
+    let Some(surface) = field.surface(&look, rect) else {
+        panic!("open");
+    };
+    assert_eq!(surface.keys, SurfaceKeys::Takes);
+    let placed = surface.place(WORK);
+    assert_eq!(
+        (placed.x, placed.y),
+        (rect.x, rect.bottom() + look.menu_gap)
+    );
+    let size = (placed.w, placed.h);
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    field.draw_surface(&mut own, (&text, &look), size);
+    assert_eq!(own.pixel(0, 0), Some(look.border), "its frame from (0, 0)");
+    // A drag in its square, in its own pixels, to the top right: a full color.
+    let inset = look.gap;
+    let middle = ((placed.w / 2) as f32, (inset + 40) as f32);
+    let corner = ((placed.w - inset - 1) as f32, inset as f32);
+    let intents: Vec<ColorIntent> = drag(middle, corner, NONE)
+        .into_iter()
+        .map(|event| field.event_surface(event, (&text, &look), size))
+        .collect();
+    let [
+        ColorIntent::Changed(_),
+        ColorIntent::Changed(_),
+        ColorIntent::Committed(picked),
+    ] = intents[..]
+    else {
+        panic!("{intents:?}");
+    };
+    let most = picked[0].max(picked[1]).max(picked[2]);
+    let least = picked[0].min(picked[1]).min(picked[2]);
+    assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
+    for closing in [
+        Event::Key(Key::Escape, NONE),
+        Event::Down((300.0, 300.0), NONE),
+    ] {
+        assert_eq!(
+            field.event_field(closing, rect, &look, &text),
+            ColorIntent::Closed
+        );
+        assert!(field.surface(&look, rect).is_none());
+        for event in click(center(swatch)) {
+            field.event_field(event, rect, &look, &text);
+        }
+    }
+}
+
+#[test]
+fn a_picker_opened_again_allocates_nothing() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let swatch = center(Rect::new(rect.x, rect.y, look.swatch.0, rect.h));
+    let mut own = canvas(400, 400);
+    let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
+    let mut open_draw_close = |field: &mut ColorField| {
+        for event in click(swatch) {
+            field.event_field(event, rect, &look, &text);
+        }
+        if let Some(surface) = field.surface(&look, rect) {
+            let placed = surface.place(WORK);
+            let size = (placed.w, placed.h);
+            field.event_surface(Event::Move((10.0, 10.0), NONE), (&text, &look), size);
+            field.draw_surface(&mut own, (&text, &look), size);
+        }
+        field.event_field(Event::Key(Key::Escape, NONE), rect, &look, &text);
+    };
+    open_draw_close(&mut field);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut field));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }
