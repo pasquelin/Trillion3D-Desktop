@@ -402,6 +402,46 @@ const TABS: [Tab<'static>; 3] = [
 ];
 
 #[test]
+fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_its_name() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let band = Rect::new(0, 0, 600, look.tab_band);
+    let mut canvas = canvas(600, look.tab_band as u32);
+    // The second tab chosen: the first, not saved, is neither chosen nor under the pointer.
+    TabStrip::default().draw(
+        &mut canvas,
+        &text,
+        &look,
+        (band, TabKind::Documents { focused: true }),
+        (&TABS, 1),
+    );
+    let (down, across) = look.tab_margin;
+    let width = 2 * look.tab_padding
+        + look.glyph_row
+        + look.gap / 2
+        + text.width(Style::Row, TABS[0].label)
+        + look.modified_mark
+        + look.gap / 2
+        + look.gap / 2
+        + look.tab_close;
+    let right = band.x + look.gutter + across + width;
+    let cross = (
+        right - look.tab_padding - look.tab_close / 2,
+        band.y + down + (band.h - 2 * down) / 2,
+    );
+    let at = canvas.pixel(cross.0, cross.1);
+    assert_ne!(at, Some(look.panel), "the cross is drawn at rest");
+    assert_ne!(
+        at,
+        Some(look.warning),
+        "the mark not saved is no longer in its place"
+    );
+    let marked = (band.x..right - look.tab_padding - look.tab_close)
+        .flat_map(|x| (band.y..band.bottom()).map(move |y| (x, y)))
+        .any(|(x, y)| canvas.pixel(x, y) == Some(look.warning));
+    assert!(marked, "the mark follows the name");
+}
+
+#[test]
 fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let band = Rect::new(0, 0, 600, look.title_bar);
