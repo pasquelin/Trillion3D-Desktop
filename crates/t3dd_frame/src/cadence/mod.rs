@@ -35,8 +35,8 @@ struct Blend {
     /// The simulated nanoseconds the former rule was ahead (positive) or behind, measured at
     /// the first image placed after the change: none before it.
     offset_ns: Option<i128>,
-    /// Whether the former case showed the step just published: its rule is then the end of
-    /// the newest step, never carried past it.
+    /// Whether the image placed last showed the step just published, not a blend toward
+    /// it: the former rule is then the end of the newest step, never carried past it.
     from_latest: bool,
     /// The real instant the case changed.
     from: Nanos,
@@ -126,7 +126,7 @@ impl OutputCadence {
             self.changes += 1;
             self.blend = Some(Blend {
                 offset_ns: None,
-                from_latest: shows_latest(self.choice.mode),
+                from_latest: shows_latest(self.drawn),
                 from: now,
                 span_ns: self.meter.step_ns().saturating_mul(u64::from(blend_ticks)),
             });

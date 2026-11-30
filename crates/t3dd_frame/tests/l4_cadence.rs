@@ -457,13 +457,27 @@ fn interpolation_blend_from_a_locked_display_starves_no_image() {
     let first = 100 * STEP_NS + 1_000_000;
     let measured = inputs(144.0, InterpolationMode::Auto);
     assert!(cadence.choose(&measured, 8, Nanos(first)).is_ok());
-    for image in 0..24_u64 {
-        let (tau, starved) = show(&mut cadence, first + image * period(144.0));
-        assert_eq!(starved, 0, "image {image} starved");
-        assert!(tau >= before, "image {image}: {} after {}", tau.0, before.0);
+    let image = period(144.0);
+    for at in 0..24_u64 {
+        let (tau, starved) = show(&mut cadence, first + at * image);
+        assert_eq!(starved, 0, "image {at} starved");
+        assert!(tau >= before, "image {at}: {} after {}", tau.0, before.0);
         before = tau;
     }
     assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
+    // Locked again, then left before its blend ended: the image before showed an instant of
+    // the blend, not the step just published, so the former rule goes on from that image.
+    let locked = first + 24 * image;
+    assert!(
+        cadence
+            .choose(&inputs(120.0, InterpolationMode::Auto), 8, Nanos(locked))
+            .is_ok()
+    );
+    (before, _) = show(&mut cadence, locked);
+    assert!(cadence.choose(&measured, 8, Nanos(locked + image)).is_ok());
+    let (tau, starved) = show(&mut cadence, locked + image);
+    assert_eq!(tau, SimInstant(before.0 + image));
+    assert_eq!(starved, 0);
 }
 
 #[test]
