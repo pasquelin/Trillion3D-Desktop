@@ -74,6 +74,30 @@ awake, and so does a system that asks to be called back. A setting changed wakes
 steps the sleep would skip and says in the journal each one that wrote — a system that
 should have kept its track awake.
 
+## Images the system asks for
+
+Some images are needed although no step changed anything: a window shown again, resized,
+moved to another screen or to another scale, a surface made again, a resource of the
+graphics card that became ready. They all take one route, the loop's. A module receives a
+handle to it when it is installed (`FrameConductor::image_requests`) and asks for an image
+of one output stage (`request`) or of every stage (`request_all`), from any thread.
+
+- The conductor looks once per cycle at whether anything was asked: when nothing is, that is
+  all the route costs. It then tells each stage asked (`OutputStage::system_image_requested`)
+  before it asks the stage for its image, at most once per stage and per cycle.
+- The next image of that stage is drawn again (`redraw`), from the last state the steps
+  published. However many requests come, and from however many sources, a stage draws at
+  most one image for them between two of its images.
+- A request never wakes the simulation of a sleeping track: the image shows what is
+  already published.
+- When the loop rests — no work out, no track awake — a request wakes it, once while
+  requests are waiting. While the game plays, it wakes nothing: the next cycle, which the
+  next step, a lot coming back or a stage's own cadence brings, serves it.
+- An image asked for that the scheduler refuses is asked again at the next cycle: a request
+  is never lost.
+
+`frame.status` counts the cycles that found an image asked for (`system_image_requests`).
+
 ## Swapping the game code
 
 When the game code is swapped while the game runs, the steps stop for the time of the swap.
@@ -93,7 +117,7 @@ the centiles of the precision of the wait — is computed by the reading, not by
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card. The conductor: its cycles and wakes, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, and the swaps of the game code. |
+| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card. The conductor: its cycles and wakes, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, and the cycles that found an image asked for by the system. |
 | `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
 | `frame.track.describe` | one track, by its number or its name: what `frame.status` says of it, with the entries of its dated queue |
 
