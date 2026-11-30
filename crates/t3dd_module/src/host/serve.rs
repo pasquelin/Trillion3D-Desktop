@@ -1022,9 +1022,15 @@ impl ModuleHost {
                     self.fail_start(place, cause, codes::START_CANCELLED, None);
                 }
                 Phase::Preparing => {
-                    // No longer the preparation under way: its outcome drops when it comes.
-                    self.modules[place].phase = Phase::Off;
-                    self.fail_start(place, cause, codes::START_CANCELLED, None);
+                    // No longer the preparation under way: its outcome drops when it comes. An
+                    // end kept for it — a failure while it prepared — is the one recorded.
+                    let module = &mut self.modules[place];
+                    module.phase = Phase::Off;
+                    let (cause, code) = module
+                        .cancelled
+                        .take()
+                        .unwrap_or((cause, codes::START_CANCELLED));
+                    self.fail_start(place, cause, code, None);
                 }
                 Phase::Off => {}
             }
