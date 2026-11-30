@@ -1040,8 +1040,36 @@ mod tests {
         watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
     }
 
-    /// Opens a device on `api` with `close_wait`, sends a batch the GPU holds, and lets its pool
-    /// go with its parts home: they go to the guard, counted once.
+    /// A set of parts let go in flight by [`let_one_go`]: the event that holds the GPU on their
+    /// batch, their objects, and the value of their submission.
+    struct OneLetGo {
+        held: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLSharedEvent>>,
+        watched: Vec<objc2::rc::Weak<objc2::runtime::AnyObject>>,
+        value: u64,
+    }
+
+    /// Makes a pool of `queue`, sends a batch of it that the GPU holds, and lets the pool go with
+    /// its parts home: they die while the GPU runs, so they go to the guard of the device.
+    fn let_one_go(device: &BridgeDevice, queue: NativeQueue) -> OneLetGo {
+        let mut pool = device.create_pool(queue).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        let mut batches = vec![batch];
+        let mut spent = Vec::with_capacity(batches.len());
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        let spent = spent.pop().must();
+        let watched = spent.watch();
+        pool.recycle(spent).must();
+        drop(pool);
+        OneLetGo {
+            held,
+            watched,
+            value,
+        }
+    }
+
+    /// Opens a device on `api` with `close_wait` and lets one set of parts go in flight
+    /// ([`let_one_go`]): into the guard, counted once.
     fn let_go_in_flight(adapter: u64, api: ApiPath, close_wait: Duration) -> LetGoInFlight {
         let opened = open(
             adapter,
@@ -1054,16 +1082,7 @@ mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let guard = device.pool_home().in_flight_parts();
-        let mut pool = device.create_pool(queue).must();
-        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
-        let held = batch.hold_on_gpu(device);
-        let mut batches = vec![batch];
-        let mut spent = Vec::with_capacity(batches.len());
-        device.submit(&mut batches, &[], &mut spent).must();
-        let spent = spent.pop().must();
-        let watched = spent.watch();
-        pool.recycle(spent).must();
-        drop(pool);
+        let OneLetGo { held, watched, .. } = let_one_go(device, queue);
         assert_eq!(guard.sets(), 1, "{api:?}: let go in flight, into the guard");
         LetGoInFlight {
             opened,
@@ -1212,16 +1231,10 @@ mod tests {
         let mut watched = Vec::with_capacity(LET_GO);
         let mut last = 0;
         for _ in 0..LET_GO {
-            let mut pool = device.create_pool(queue).must();
-            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
-            held.push(batch.hold_on_gpu(device));
-            let mut batches = vec![batch];
-            let mut spent = Vec::with_capacity(batches.len());
-            last = device.submit(&mut batches, &[], &mut spent).must();
-            let spent = spent.pop().must();
-            watched.push(spent.watch());
-            pool.recycle(spent).must();
-            drop(pool);
+            let one = let_one_go(device, queue);
+            held.push(one.held);
+            watched.push(one.watched);
+            last = one.value;
         }
         assert_eq!(
             (
