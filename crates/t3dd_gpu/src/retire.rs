@@ -772,9 +772,14 @@ impl GpuDevice {
     pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
         if let DeviceObject::Heap(heap) = object {
             let objects = &self.objects;
-            if objects.blocks.is_block(heap.raw().index())
-                && objects.heaps.live(heap.raw(), "heap").is_ok()
-            {
+            // The word first (acquire), then the flag: set before the heap's publication
+            // (release), the flag read is that of this generation, or of a later one, whose
+            // heap the mark of the retirement then refuses.
+            let live = objects
+                .heaps
+                .word(heap.raw())
+                .is_some_and(|(_, word)| state_of(word) == LIVE);
+            if live && objects.blocks.is_block(heap.raw().index()) {
                 return Err(GpuError::UsageMismatch {
                     what: "a destruction of a block of the device's own",
                 });
