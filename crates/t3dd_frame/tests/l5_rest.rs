@@ -23,7 +23,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 #[test]
 fn idle_wake_sees_write_during_arming() {
     let wakes = CountedWakes::new(None);
-    give_waker(&wakes);
+    let _waker = give_waker(&wakes);
     let started = Instant::now();
     // One writer, alive through every round, so that no ring is made nor ended in a round:
     // only its record races the arming.

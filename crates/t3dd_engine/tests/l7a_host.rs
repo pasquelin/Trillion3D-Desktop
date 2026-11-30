@@ -8,8 +8,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
@@ -22,13 +22,16 @@ use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSe
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
-use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, StopReport, start};
+use t3dd_engine::{BootStep, HostState, RunningHost, ServiceOnlyLoop, StopReport, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
-use self::common::{Project, text, wait_for, wait_for_line, wait_for_value};
+use self::common::{
+    Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
+    counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
+};
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -40,14 +43,6 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
         Some(values) => values.clone(),
         None => panic!("{} is inscribed", set.type_name),
     }
-}
-
-/// The hosts share the globals of the foundation: one test at a time.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-/// The guard of the test that runs.
-fn alone() -> MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A source of calls of a person at the interface.
@@ -619,60 +614,227 @@ fn energy_state_follows_power_facts() {
     assert!(started.scheduler().status().jobs.paused_for_low_power);
 }
 
+impl Served {
+    /// Ends the loop and gives the host back.
+    fn end(mut self) -> RunningHost {
+        match self.stop() {
+            Some(Ok(host)) => host,
+            _ => panic!("the loop ends"),
+        }
+    }
+}
+
+/// What a loop did between two rests woken by hand: each lot follows a sleep it woke from. A
+/// loop that turns without a sleep, or that runs a lot too many for a wake, fails here.
+fn assert_one_lot_per_sleep(before: RestCounts, after: RestCounts) {
+    let lots = after.lots - before.lots;
+    let sleeps = after.sleeps - before.sleeps;
+    assert!(
+        lots <= sleeps,
+        "at most one lot per sleep: {lots} lots, {sleeps} sleeps"
+    );
+}
+
+/// What a loop did between two rests the journal woke: it was woken, and ran no lot and
+/// counted no sleep; its drain was posted on its way back to sleep, and took the record. A wake
+/// of the journal that raises the mark of the loop runs a lot, and fails here.
+fn assert_woken_by_the_journal_alone(before: RestCounts, after: RestCounts, record: RecordAtRest) {
+    assert!(
+        after.journal_wakes > before.journal_wakes,
+        "the journal woke the loop: {before:?} then {after:?}"
+    );
+    assert_eq!(
+        (after.lots, after.sleeps),
+        (before.lots, before.sleeps),
+        "a wake of the journal runs no lot and counts no sleep: {before:?} then {after:?}"
+    );
+    assert!(
+        record.in_history(),
+        "a loss: the loop rests, and the record is not in the history: {after:?}"
+    );
+}
+
+/// The rounds of the test of the rest: a wake of the loop by hand, then a record of the
+/// journal, by turns.
+const REST_ROUNDS: usize = 6;
+
 #[test]
 fn service_only_loop_sleeps_at_rest() {
     let _alone = alone();
-    // The journal never wakes this loop: its wake, given once in a process, is taken here by
-    // a waker that does nothing, unless an earlier host holds it already. Otherwise a wake of
-    // the journal could be on its way while the test reads the loop at rest, and its lot be
-    // counted with the one of the test.
-    let _journal_wake = t3dd_journal::set_idle_waker(std::task::Waker::noop().clone());
     let project = Project::new(None);
     let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
     // Nothing is due: no period wakes the loop, only a wake runs a lot.
     assert_eq!(host.service_loop().next_due(), None);
-    let state = Arc::clone(host.state());
-    let waker = Arc::clone(host.service_loop_waker());
-    let done = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&done);
-    let serving = std::thread::spawn(move || {
-        let mut host = host;
-        host.service_loop()
-            .run_until(&|_| stop.load(Ordering::Acquire));
-    });
-    // At rest: asleep, and no record of the journal left for its next lot. The rest is
-    // judged on this loop alone: other threads of the test process may write to the journal
-    // while it sleeps, and the journal does not wake it: the test moves those records itself
-    // before it looks.
-    let at_rest = || {
-        state.asleep() && {
-            let _drained = t3dd_journal::drain();
-            !t3dd_journal::any_ring_pending()
+    let served = Served::start(host);
+    for round in 0..REST_ROUNDS {
+        if round % 2 == 0 {
+            let before = counts_at_rest(&served.state, "the rest of the loop");
+            served.waker.wake();
+            wait_for("the lot of the wake", || served.state.lots() > before.lots);
+            let after = counts_at_rest(&served.state, "the rest after the lot of the wake");
+            assert_one_lot_per_sleep(before, after);
+        } else {
+            // The journal wakes the loop of the host that runs, which posts the drain and
+            // sleeps again: its own records (its drain) never wake it into a lot.
+            let (before, record) =
+                a_record_wakes_the_loop_at_rest(&served.state, "the rest of the loop");
+            let after = counts_at_rest(&served.state, "the rest after the record, drained");
+            assert_woken_by_the_journal_alone(before, after, record);
         }
-    };
-    for _ in 0..3 {
-        wait_for("the rest of the loop", at_rest);
-        // The sleeps read before the lots, then the lots before the sleeps: a sleep counted
-        // between two readings only widens the margin.
-        let sleeps = state.sleeps();
-        let lots = state.lots();
-        waker.wake();
-        wait_for("the lot of the wake, then the rest", || {
-            state.lots() > lots && at_rest()
+    }
+    drop(served.end());
+}
+
+#[test]
+fn a_host_launched_after_another_is_woken_by_the_journal() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
+    // A first host, served, then stopped: its hold of the waker of the journal is let go.
+    let first = Served::start(project.launch(&arguments, &[]));
+    let _rested = counts_at_rest(&first.state, "the rest of the first host");
+    drop(first.end());
+    // The next host of the process. Records of its own wait at its first lot: a loop that
+    // falls asleep leaving them in the rings never comes to rest.
+    let next = project.launch(&arguments, &[]);
+    t3dd_journal::journal!(
+        info,
+        "test.next",
+        "a record written before the next host serves"
+    );
+    let next = Served::start(next);
+    // Asleep, nothing due: only the journal can wake it now.
+    let (before, record) = a_record_wakes_the_loop_at_rest(
+        &next.state,
+        "the rest of the next host, its records drained",
+    );
+    // Back at rest, the record drained, by the drain the loop posted on its way back to sleep
+    // or by the one still on its way, and no lot run.
+    let after = counts_at_rest(&next.state, "the rest of the next host after the record");
+    assert_woken_by_the_journal_alone(before, after, record);
+    drop(next.end());
+}
+
+/// A record from a thread of its own: its ring is new and empty, so that the record takes the
+/// wake of the journal when it is armed.
+fn write_from_a_new_ring() {
+    let writer = std::thread::spawn(|| {
+        t3dd_journal::journal!(info, "test.next", "a record of a new ring");
+    });
+    assert!(writer.join().is_ok(), "the writer ends");
+}
+
+/// Once the loop of `state` rests, raises `flag` and gives the loop, which runs on the thread
+/// that calls this, a return of its park with nothing to do, as the system may give one: the
+/// loop leaves its park without a lot, the wake of the journal still armed. The loop runs on
+/// the thread of the test, which lives on once the loop ends: the end of a thread that wrote a
+/// record takes the armed wake of the journal, and would hide one left armed. The thread
+/// returned says whether the loop came to rest.
+fn at_rest_raise_and_return_from_park(
+    state: &Arc<HostState>,
+    flag: &Arc<AtomicBool>,
+) -> std::thread::JoinHandle<bool> {
+    let (state, flag) = (Arc::clone(state), Arc::clone(flag));
+    let loop_thread = std::thread::current();
+    std::thread::spawn(move || {
+        let rested = look_for(|| RestLook::of(&state).at_rest().then_some(())).is_some();
+        flag.store(true, Ordering::Release);
+        loop_thread.unpark();
+        rested
+    })
+}
+
+#[test]
+fn a_loop_that_ends_at_rest_leaves_the_wake_disarmed() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
+    let mut first = project.launch(&arguments, &[]);
+    let done = Arc::new(AtomicBool::new(false));
+    // The end asked at rest: the loop leaves from its rest, without a lot.
+    let ending = at_rest_raise_and_return_from_park(first.state(), &done);
+    first
+        .service_loop()
+        .run_until(&|_| done.load(Ordering::Acquire));
+    assert!(
+        matches!(ending.join(), Ok(true)),
+        "the first host came to rest"
+    );
+    assert!(
+        !t3dd_journal::idle_wake_armed(),
+        "a loop that ended at rest leaves the wake of the journal armed"
+    );
+    drop(first);
+    // The next host of the process, not served yet: a record written before its first rest
+    // wakes nothing and counts nothing.
+    let next = project.launch(&arguments, &[]);
+    write_from_a_new_ring();
+    assert_eq!(
+        next.state().journal_wakes(),
+        0,
+        "a record written before the first rest of the next host woke it"
+    );
+    let next = Served::start(next);
+    let _rested = counts_at_rest(&next.state, "the first rest of the next host");
+    drop(next.end());
+}
+
+#[test]
+fn a_loop_that_panics_at_rest_leaves_the_wake_disarmed() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
+    let mut host = project.launch(&arguments, &[]);
+    let panics = Arc::new(AtomicBool::new(false));
+    // At rest, the question of the end panics at the return of the park: the loop unwinds from
+    // its rest, without a lot.
+    let panicking = at_rest_raise_and_return_from_park(host.state(), &panics);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.service_loop().run_until(&|_| {
+            assert!(
+                !panics.load(Ordering::Acquire),
+                "the end of the loop panics at rest"
+            );
+            false
         });
-        let lots = state.lots() - lots;
-        let sleeps = state.sleeps() - sleeps;
-        // Each lot run at rest follows a sleep the loop woke from: it never spins.
-        assert!(
-            lots <= sleeps,
-            "at most one lot per sleep: {lots} lots, {sleeps} sleeps"
-        );
-    }
-    done.store(true, Ordering::Release);
-    waker.wake();
-    if serving.join().is_err() {
-        panic!("the loop ends");
-    }
+    }));
+    assert!(
+        matches!(panicking.join(), Ok(true)),
+        "the host came to rest"
+    );
+    assert!(unwound.is_err(), "the loop unwound");
+    assert!(
+        !t3dd_journal::idle_wake_armed(),
+        "a loop that panicked at rest leaves the wake of the journal armed"
+    );
+    drop(host);
+}
+
+#[test]
+fn a_second_running_host_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
+    let running = Served::start(project.launch(&arguments, &[]));
+    let _rested = counts_at_rest(&running.state, "the rest of the running host");
+    let said = match start(project.launching(&arguments, &[])) {
+        Ok(_) => panic!("a second host starts while one runs"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(
+        said.contains("engine.host_already_running") && said.contains("tool, headless"),
+        "the refusal names the host that runs: {said}"
+    );
+    // Nothing of the running host was touched: the journal still wakes its loop.
+    let (before, record) = a_record_wakes_the_loop_at_rest(
+        &running.state,
+        "the rest of the running host after the refusal",
+    );
+    let after = counts_at_rest(&running.state, "the rest after the record");
+    assert_woken_by_the_journal_alone(before, after, record);
+    // Once it stops, the next host starts.
+    drop(running.end());
+    drop(project.launch(&arguments, &[]));
 }
 
 /// The calls a test deposits one after the other while the loop goes to sleep: each one that
@@ -686,15 +848,7 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     // No reading of the pressure, no due: only a deposit can wake the loop.
     let host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
     let commands = Arc::clone(host.commands());
-    let state = Arc::clone(host.state());
-    let waker = Arc::clone(host.service_loop_waker());
-    let done = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&done);
-    let serving = std::thread::spawn(move || {
-        let mut host = host;
-        host.service_loop()
-            .run_until(&|_| stop.load(Ordering::Acquire));
-    });
+    let served = Served::start(host);
     let mut source = person();
     for _ in 0..DEPOSITS {
         // Asleep before each deposit, or about to be: the deposit races the sleep.
@@ -713,12 +867,11 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
             found
         });
     }
-    assert!(state.sleeps() >= 1, "the loop slept between the deposits");
-    done.store(true, Ordering::Release);
-    waker.wake();
-    if serving.join().is_err() {
-        panic!("the loop ends");
-    }
+    assert!(
+        served.state.sleeps() >= 1,
+        "the loop slept between the deposits"
+    );
+    drop(served.end());
 }
 
 #[test]
@@ -811,7 +964,7 @@ fn service_only_lot_budget_follows_its_setting() {
     let mut host = project.launch(&[], &[]);
     assert_eq!(
         host.service_loop().lot_budget(),
-        ServiceOnlyLoop::lot_budget_us(LOT_BUDGET_US_UNTIL_RATE)
+        ServiceOnlyLoop::duration_of_us(LOT_BUDGET_US_UNTIL_RATE)
     );
     drop(host);
     let budget_us = 500_u64;

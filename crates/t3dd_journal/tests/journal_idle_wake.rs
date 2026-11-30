@@ -1,7 +1,7 @@
 //! The wake of the idle loop: armed, the record that fills an empty ring wakes the loop, once;
 //! disarmed, or when the ring held records already, nothing wakes it.
 //!
-//! One test in its own process: the waker of the journal is the process's.
+//! One test in its own process: the hold of the waker of the journal is the process's.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -9,7 +9,8 @@ use std::task::{Wake, Waker};
 use std::time::{Duration, Instant};
 
 use t3dd_journal::{
-    JournalError, any_ring_pending, arm_idle_wake, disarm_idle_wake, drain, journal, set_idle_waker,
+    JournalError, any_ring_pending, arm_idle_wake, disarm_idle_wake, drain, hold_idle_waker,
+    journal,
 };
 
 /// Counts the wakes of the loop.
@@ -39,10 +40,15 @@ fn drain_everything() {
 #[test]
 fn the_idle_loop_is_woken_once_by_a_record() {
     let wakes = Arc::new(CountedWakes(AtomicU32::new(0)));
-    assert_eq!(set_idle_waker(Waker::from(Arc::clone(&wakes))), Ok(()));
+    let hold = match hold_idle_waker(HOLDER) {
+        Ok(hold) => hold,
+        Err(refused) => panic!("the first hold is taken: {refused}"),
+    };
+    hold.set_waker(Waker::from(Arc::clone(&wakes)));
+    // One hold at a time: a second is refused, its refusal naming the first.
     assert_eq!(
-        set_idle_waker(Waker::from(Arc::clone(&wakes))),
-        Err(JournalError::IdleWakerAlreadySet)
+        hold_idle_waker("a second host").map(|second| second.holder()),
+        Err(JournalError::IdleWakerAlreadySet { holder: HOLDER })
     );
     let woken = || wakes.0.load(Ordering::Relaxed);
     // The ring of this thread exists, and is empty.
@@ -97,7 +103,25 @@ fn the_idle_loop_is_woken_once_by_a_record() {
     drain_everything();
     released += drain().rings_released;
     assert_eq!(released, 1);
+
+    // The hold let go, its waker leaves with it: a record wakes the waker of the next hold,
+    // never the one let go.
+    drop(hold);
+    let next = Arc::new(CountedWakes(AtomicU32::new(0)));
+    let next_hold = match hold_idle_waker(HOLDER) {
+        Ok(hold) => hold,
+        Err(refused) => panic!("a hold let go frees its place: {refused}"),
+    };
+    next_hold.set_waker(Waker::from(Arc::clone(&next)));
+    arm_idle_wake();
+    journal!(info, "test.idle", "wakes the next hold's loop");
+    assert_eq!(next.0.load(Ordering::Relaxed), 1);
+    assert_eq!(woken(), 3);
+    disarm_idle_wake();
 }
+
+/// The holder of the waker in this test.
+const HOLDER: &str = "the test of the idle wake";
 
 /// The longest the test waits for a ring to be given back.
 const DEADLINE: Duration = Duration::from_secs(60);
