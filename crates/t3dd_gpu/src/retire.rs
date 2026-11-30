@@ -709,8 +709,25 @@ impl GpuDevice {
     /// (nothing marked); `gpu.retire_full` when the queue of retirements is full (nothing
     /// marked: destroy it again after the next service point, or raise `gpu.retire.capacity`);
     /// what the realization refused: the mark undone and the place given back, the object
-    /// live, nothing queued.
+    /// live, nothing queued; `gpu.usage_mismatch` for a block of the device's own heaps, which
+    /// the device gives back itself (nothing changed).
     pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
+        if let DeviceObject::Heap(heap) = object {
+            let objects = &self.objects;
+            if objects.blocks.is_block(heap.raw().index())
+                && objects.heaps.live(heap.raw(), "heap").is_ok()
+            {
+                return Err(GpuError::UsageMismatch {
+                    what: "a destruction of a block of the device's own",
+                });
+            }
+        }
+        self.retire_object(object)
+    }
+
+    /// Destroys `object` as `destroy` does, a block of the device's own heaps included: what
+    /// the device calls itself when it gives a block back.
+    pub(crate) fn retire_object(&self, object: DeviceObject) -> Result<(), GpuError> {
         let objects = &self.objects;
         let (kind, handle) = match object {
             DeviceObject::Buffer(id) => (RetiredKind::Buffer, id.raw()),
@@ -784,7 +801,9 @@ impl GpuDevice {
             budget: objects.budget.read(backend.memory()),
             ..ServiceReport::default()
         };
-        if objects.budget.pressure() == MemoryPressure::Critical {
+        // Under a critical pressure, a trim only once a block became empty since the last
+        // one, or one was left open: one exchange otherwise.
+        if objects.budget.pressure() == MemoryPressure::Critical && objects.blocks.take_emptied() {
             report.trim = self.trim(false);
         }
         for _ in 0..objects.aside.len() {

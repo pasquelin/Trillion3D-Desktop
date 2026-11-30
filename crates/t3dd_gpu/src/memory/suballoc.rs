@@ -37,9 +37,11 @@ struct Node {
     next_free: u32,
 }
 
-/// The free lists of one block.
+/// The free lists of one block, kept once made: a block closed keeps them for the next block
+/// of its number, so that a block opens again without allocating.
 #[derive(Clone, Debug)]
-struct Lists {
+pub(crate) struct Lists {
+    open: bool,
     classes: u64,
     subdivisions: [u16; CLASSES],
     heads: [[u32; SUBDIVISIONS]; CLASSES],
@@ -74,8 +76,23 @@ pub(crate) struct SubAllocator {
     /// The nodes given back, to take again first, and their count.
     spare: u32,
     spares: usize,
-    /// The free lists of each open block, made when the block opens.
+    /// The free lists of each number of block, made the first time a block of that number
+    /// opens, outside the lock of the blocks, and kept.
     blocks: Vec<Option<Box<Lists>>>,
+}
+
+impl Lists {
+    /// The lists of a block, empty and closed: made off the lock, given to `open_block`.
+    pub(crate) fn new() -> Box<Self> {
+        Box::new(Self {
+            open: false,
+            classes: 0,
+            subdivisions: [0; CLASSES],
+            heads: [[NONE; SUBDIVISIONS]; CLASSES],
+            bytes: 0,
+            free_bytes: 0,
+        })
+    }
 }
 
 /// The class and the subdivision of a range of `bytes`, not zero.
@@ -145,15 +162,57 @@ impl SubAllocator {
         self.spares += 1;
     }
 
+    /// The nodes it was made for.
+    pub(crate) fn node_capacity(&self) -> u32 {
+        u32::try_from(self.nodes.capacity()).unwrap_or(u32::MAX)
+    }
+
     /// Whether `count` nodes can be taken now.
     fn nodes_left(&self, count: usize) -> bool {
         self.spares + (self.nodes.capacity() - self.nodes.len()) >= count
     }
 
-    /// Opens the block `block` of `bytes`, one free range; false when its number is past the
-    /// blocks reserved or no node is left.
-    pub(crate) fn open_block(&mut self, block: u32, bytes: u64) -> bool {
+    /// Whether a block of the number `block` has no lists yet: `open_block` needs them given.
+    pub(crate) fn needs_lists(&self, block: u32) -> bool {
+        matches!(self.blocks.get(widen(block)), Some(None))
+    }
+
+    /// Whether an empty block of `block_bytes` holds `bytes` aligned on `align`, by the rule a
+    /// take rounds with: the class and subdivision of the one free range of an empty block are
+    /// at least those a take of these bytes asks.
+    pub(crate) fn empty_block_holds(block_bytes: u64, bytes: u64, align: u64) -> bool {
+        if block_bytes == 0 || bytes == 0 || !align.is_power_of_two() {
+            return false;
+        }
+        let Some(asked) = bytes.checked_add(align - 1).and_then(class_holding) else {
+            return false;
+        };
+        class_of(block_bytes) >= asked
+    }
+
+    /// The lists of the open block `block`.
+    fn open_lists(&self, block: u32) -> Option<&Lists> {
+        match self.blocks.get(widen(block)) {
+            Some(Some(lists)) if lists.open => Some(lists),
+            _ => None,
+        }
+    }
+
+    /// Opens the block `block` of `bytes`, one free range, on the lists it kept or on `lists`
+    /// when it has none yet; false when its number is past the blocks reserved, when it has no
+    /// lists, or when no node is left.
+    pub(crate) fn open_block(&mut self, block: u32, bytes: u64, lists: Option<Box<Lists>>) -> bool {
         if bytes == 0 || widen(block) >= self.blocks.len() {
+            return false;
+        }
+        let place = &mut self.blocks[widen(block)];
+        if place.is_none() {
+            *place = lists;
+        }
+        let Some(kept) = place.as_deref_mut() else {
+            return false;
+        };
+        if kept.open {
             return false;
         }
         let Some(node) = self.take_node(Node {
@@ -169,20 +228,22 @@ impl SubAllocator {
         }) else {
             return false;
         };
-        self.blocks[widen(block)] = Some(Box::new(Lists {
-            classes: 0,
-            subdivisions: [0; CLASSES],
-            heads: [[NONE; SUBDIVISIONS]; CLASSES],
-            bytes,
-            free_bytes: 0,
-        }));
+        if let Some(Some(kept)) = self.blocks.get_mut(widen(block)) {
+            kept.open = true;
+            kept.classes = 0;
+            kept.subdivisions = [0; CLASSES];
+            kept.heads = [[NONE; SUBDIVISIONS]; CLASSES];
+            kept.bytes = bytes;
+            kept.free_bytes = 0;
+        }
         self.insert_free(node);
         true
     }
 
-    /// Closes the block `block`, empty: its one free range given back.
+    /// Closes the block `block`, empty: its one free range given back, its lists kept for the
+    /// next block of its number.
     pub(crate) fn close_block(&mut self, block: u32) {
-        let Some(Some(lists)) = self.blocks.get(widen(block)) else {
+        let Some(lists) = self.open_lists(block) else {
             return;
         };
         if lists.free_bytes != lists.bytes {
@@ -198,20 +259,21 @@ impl SubAllocator {
             self.remove_free(node);
             self.give_node(node);
         }
-        self.blocks[widen(block)] = None;
+        if let Some(Some(kept)) = self.blocks.get_mut(widen(block)) {
+            kept.open = false;
+        }
     }
 
     /// Whether the block `block` is open and holds no range taken.
     pub(crate) fn is_empty(&self, block: u32) -> bool {
-        matches!(self.blocks.get(widen(block)), Some(Some(lists)) if lists.free_bytes == lists.bytes)
+        self.open_lists(block)
+            .is_some_and(|lists| lists.free_bytes == lists.bytes)
     }
 
     /// The bytes taken in the block `block`.
     pub(crate) fn taken_bytes(&self, block: u32) -> u64 {
-        match self.blocks.get(widen(block)) {
-            Some(Some(lists)) => lists.bytes - lists.free_bytes,
-            _ => 0,
-        }
+        self.open_lists(block)
+            .map_or(0, |lists| lists.bytes - lists.free_bytes)
     }
 
     /// Takes `bytes` aligned on `align` (a power of two) in the block `block`: a constant time,
@@ -327,7 +389,7 @@ impl SubAllocator {
     /// The first free node of the block `block` in the class `class` and subdivision
     /// `subdivision` or above: two bit searches.
     fn find_free(&self, block: u32, class: usize, subdivision: usize) -> Option<u32> {
-        let lists = self.blocks.get(widen(block))?.as_ref()?;
+        let lists = self.open_lists(block)?;
         let above = u32::try_from(subdivision).ok()?;
         let in_class =
             u32::from(lists.subdivisions[class]) & u32::MAX.checked_shl(above).unwrap_or(0);
@@ -404,7 +466,7 @@ mod tests {
     #[test]
     fn ranges_are_aligned_disjoint_and_merge_back() {
         let mut ranges = SubAllocator::new(2, 64);
-        assert!(ranges.open_block(0, 1 << 20));
+        assert!(ranges.open_block(0, 1 << 20, Some(Lists::new())));
         let a = ranges
             .take(0, 1000, 256)
             .unwrap_or_else(|| panic!("a range"));
@@ -436,13 +498,33 @@ mod tests {
     #[test]
     fn a_block_too_full_refuses_and_takes_no_node() {
         let mut ranges = SubAllocator::new(1, 8);
-        assert!(ranges.open_block(0, 4096));
+        assert!(ranges.needs_lists(0));
+        assert!(ranges.open_block(0, 4096, Some(Lists::new())));
         let a = ranges.take(0, 4000, 1).unwrap_or_else(|| panic!("a range"));
         assert!(ranges.take(0, 200, 1).is_none());
         assert!(ranges.give(a));
         ranges.close_block(0);
         assert!(!ranges.is_empty(0));
-        assert!(ranges.open_block(0, 4096));
+        // Its lists kept: it opens again without being given new ones.
+        assert!(!ranges.needs_lists(0));
+        assert!(ranges.open_block(0, 4096, None));
         assert!(ranges.take(0, 4096, 1).is_some());
+    }
+
+    #[test]
+    fn an_empty_block_holds_what_a_take_finds_in_it() {
+        // A size that is no power of two, as a block set by hand may be.
+        let block = 5_000_000;
+        for align in [1, 256, 4096] {
+            for bytes in [1, 4_096, 4_500_000, 4_700_000, 4_999_000, block] {
+                let mut ranges = SubAllocator::new(1, 4);
+                assert!(ranges.open_block(0, block, Some(Lists::new())));
+                assert_eq!(
+                    SubAllocator::empty_block_holds(block, bytes, align),
+                    ranges.take(0, bytes, align).is_some(),
+                    "{bytes} bytes aligned on {align}"
+                );
+            }
+        }
     }
 }

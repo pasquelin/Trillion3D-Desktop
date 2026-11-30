@@ -26,6 +26,7 @@ use crate::memory::kinds::{
     TextureDesc, TextureFormat, TextureUsage,
 };
 use crate::memory::range_buffer::{RangeBuffer, RangeId};
+use crate::memory::suballoc::SubAllocator;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex};
@@ -37,7 +38,7 @@ use crate::reference::{
 };
 use crate::retire::ObjectSlots;
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
-use crate::settings::memory::RETIRE_CAPACITY_LOWEST;
+use crate::settings::memory::{GpuHeapSettings, RETIRE_CAPACITY_LOWEST};
 use crate::system::GpuSystem;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
@@ -1730,4 +1731,137 @@ fn a_placed_resource_keeps_its_heap() {
     assert_eq!(device.resource(DeviceObject::Buffer(placed)), None);
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+}
+
+#[test]
+fn a_resource_no_empty_block_holds_takes_its_own_allocation() {
+    // A block that is no power of two, and a footprint whose rounding passes it.
+    let mut options = DeviceOptions::default();
+    let block = *GpuHeapSettings::BLOCK_BYTES_RANGE.start() + PROBE_ALIGN * 3 + 7;
+    options.objects.heap.block_bytes = Some(block);
+    options.objects.heap.dedicated_min_bytes =
+        Some(*GpuHeapSettings::DEDICATED_MIN_BYTES_RANGE.end());
+    let device = device_on(
+        Box::new(Probe {
+            inner: reference_backend(),
+            align: PROBE_ALIGN,
+            unread: false,
+            openings: Arc::default(),
+            watch: None,
+        }),
+        &options,
+    );
+    let bytes = block - PROBE_ALIGN;
+    assert!(!SubAllocator::empty_block_holds(block, bytes, PROBE_ALIGN));
+    for _ in 0..2 {
+        let buffer = device
+            .create_buffer(&buffer_desc(bytes), None)
+            .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
+        let entry = device
+            .resource(DeviceObject::Buffer(buffer))
+            .unwrap_or_else(|| panic!("the buffer is listed"));
+        assert_eq!(entry.placement, None, "an allocation of its own");
+    }
+    // No block was born.
+    assert_eq!(device.memory_report().blocks, 0);
+}
+
+#[test]
+fn a_block_of_the_device_is_neither_placed_in_nor_destroyed() {
+    let device = device(&DeviceOptions::default());
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    let block = device
+        .resource(DeviceObject::Buffer(small))
+        .and_then(|entry| entry.placement)
+        .unwrap_or_else(|| panic!("a small buffer lives in a block"));
+    let placed = Placement {
+        heap: block.heap,
+        offset: block.offset,
+    };
+    let refused = |result: Result<(), GpuError>| {
+        assert!(
+            matches!(result, Err(GpuError::UsageMismatch { .. })),
+            "{result:?}"
+        );
+    };
+    refused(
+        device
+            .create_buffer(&buffer_desc(4_096), Some(placed))
+            .map(|_| ()),
+    );
+    refused(device.destroy(DeviceObject::Heap(block.heap)));
+    // Nothing changed: the block is open, listed, and holds its buffer.
+    assert_eq!(device.memory_report().blocks, 1);
+    assert!(
+        device
+            .resource(DeviceObject::Heap(block.heap))
+            .is_some_and(|entry| entry.block && !entry.retiring)
+    );
+    assert_eq!(device.buffer_state(small), ResourceState::Ready);
+}
+
+#[test]
+fn a_critical_pressure_trims_only_once_a_block_empties() {
+    let device = device(&DeviceOptions::default());
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    let used = device
+        .backend_ref()
+        .memory()
+        .used_bytes
+        .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
+    reference(&device).set_budget(used);
+    let walks = || device.objects.blocks.walks.load(Ordering::Relaxed);
+    // Critical, no block empty: no walk of the blocks, service point after service point.
+    for _ in 0..3 {
+        let report = device.serve_objects();
+        assert_eq!(device.objects.budget.pressure(), MemoryPressure::Critical);
+        assert_eq!(report.trim, TrimReport::default());
+    }
+    assert_eq!(walks(), 0);
+    // The block empties: one walk, the block given back, then none again.
+    device
+        .destroy(DeviceObject::Buffer(small))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    for (queue, value) in submit_everywhere(&device) {
+        reference(&device).simulate_progress(queue, value);
+    }
+    assert_eq!(device.serve_objects().released, 1);
+    let report = device.serve_objects();
+    assert_eq!(walks(), 1);
+    assert_eq!(
+        report.trim.given_back_bytes,
+        device.objects.sizes.block_bytes
+    );
+    device.serve_objects();
+    assert_eq!(walks(), 1);
+    assert_eq!(device.memory_report().blocks, 0);
+}
+
+#[test]
+fn a_dry_trim_changes_nothing() {
+    let device = device(&DeviceOptions::default());
+    let small = device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    device
+        .destroy(DeviceObject::Buffer(small))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    for (queue, value) in submit_everywhere(&device) {
+        reference(&device).simulate_progress(queue, value);
+    }
+    assert_eq!(device.serve_objects().released, 1);
+    let before = device.memory_report();
+    let places = device.objects.places.load(Ordering::Relaxed);
+    // Counted, nothing given back.
+    let dry = device.trim(true);
+    assert_eq!(dry.given_back_bytes, device.objects.sizes.block_bytes);
+    assert_eq!(device.memory_report(), before);
+    assert_eq!(device.objects.places.load(Ordering::Relaxed), places);
+    // The same block, given back for real afterwards.
+    assert_eq!(device.trim(false), dry);
+    assert_eq!(device.memory_report().blocks, 0);
 }

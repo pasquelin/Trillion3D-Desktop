@@ -9,14 +9,19 @@
 //! What each creation pays: off the frame, one indirect call for the footprint, one for the
 //! creation, one atomic add for the bytes the engine took (a heap, a resource of its own
 //! allocation), and, for a sub-allocated resource, the lock of the blocks (never taken in a frame)
-//! and two bit searches; a new block costs one more creation and its free lists. No lock and
-//! no allocation in a frame: the frame reads the word of state of a handle only.
+//! and the open blocks of its kind alone tried, two bit searches each; a new block costs one
+//! more creation, and its free lists the first time its number opens, made outside the lock and
+//! kept. No lock and no allocation in a frame: the frame reads the word of state of a handle
+//! only.
 
+#[cfg(test)]
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
 use t3dd_base::RawHandle;
-use t3dd_collections::{NameError, NameId, intern};
+use t3dd_collections::{BitSet, NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, NativePlacement, NativeSlot, ResourceDesc,
@@ -25,7 +30,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::{
     BufferDesc, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState, TextureDesc,
 };
-use crate::memory::suballoc::{Range, SubAllocator};
+use crate::memory::suballoc::{Lists, Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::retire::{Backing, HeapInfo, ObjectSlots, ResourceInfo, RetiredKind, widen};
@@ -42,6 +47,15 @@ pub(crate) struct HeapBlocks {
     block_bytes: u64,
     account: MemoryAccount,
     name: NameId,
+    /// Raised when a block became empty, or a trim left one open: the service point under a
+    /// critical pressure trims only then, and lowers it in the same exchange.
+    emptied: AtomicBool,
+    /// Per slot of the table of heaps, whether its heap is a block of the device's own: set at
+    /// the creation of every heap, read relaxed, never under a lock.
+    is_block: Box<[AtomicBool]>,
+    /// The walks of the blocks a trim made, for the tests.
+    #[cfg(test)]
+    pub(crate) walks: AtomicU32,
 }
 
 /// What a trim gave back.
@@ -59,6 +73,12 @@ struct BlockSet {
     ranges: SubAllocator,
     /// For each number of block, what it is; the index is the block's number.
     open: Vec<BlockSlot>,
+    /// The numbers of block free.
+    free: BitSet,
+    /// The numbers of the blocks open, by kind of memory in the order of `MemoryKind::ALL`.
+    of_kind: [BitSet; MemoryKind::ALL.len()],
+    /// The numbers of the blocks open that hold no range taken.
+    empty: BitSet,
 }
 
 /// A number of block: free, kept while its heap is made outside the lock, or open.
@@ -97,15 +117,54 @@ impl HeapBlocks {
             .saturating_add(resources)
             .saturating_add(sizes.max_heaps);
         let (account, name) = account_and_name(BLOCK_ACCOUNT)?;
+        let numbers = widen(sizes.max_heaps);
+        let mut free = BitSet::with_capacity(numbers);
+        for number in 0..numbers {
+            free.insert(number);
+        }
         Ok(Self {
             inner: Mutex::new(BlockSet {
                 ranges: SubAllocator::new(sizes.max_heaps, nodes),
                 open: (0..sizes.max_heaps).map(|_| BlockSlot::Free).collect(),
+                free,
+                of_kind: core::array::from_fn(|_| BitSet::with_capacity(numbers)),
+                empty: BitSet::with_capacity(numbers),
             }),
             block_bytes: sizes.block_bytes,
             account,
             name,
+            emptied: AtomicBool::new(false),
+            is_block: (0..numbers).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            walks: AtomicU32::new(0),
         })
+    }
+
+    /// Whether the heap of the slot `index` of the table of heaps is a block of the device's
+    /// own: one relaxed load.
+    pub(crate) fn is_block(&self, index: u32) -> bool {
+        // Relaxed: set before the heap's publication (release), which whoever names it read.
+        self.is_block
+            .get(widen(index))
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// Gives `range` back into its block, under the lock: a block left empty is marked so,
+    /// and the flag of the service point raised.
+    fn give_range(&self, set: &mut BlockSet, range: Range) {
+        let _ = set.ranges.give(range);
+        if set.ranges.is_empty(range.block) {
+            set.empty.insert(widen(range.block));
+            // Release: the trim the flag asks sees the range given back.
+            self.emptied.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether a block became empty, or a trim left one open, since the last call: one
+    /// exchange, which lowers it.
+    pub(crate) fn take_emptied(&self) -> bool {
+        // Acquire: the trim that follows sees the ranges given back before it was raised.
+        self.emptied.swap(false, Ordering::Acquire)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BlockSet> {
@@ -126,16 +185,14 @@ impl HeapBlocks {
             .map(|open| open.heap)
     }
 
-    /// The blocks open and the bytes taken in them.
+    /// The blocks open and the bytes taken in them: a walk of the blocks open only.
     pub(crate) fn usage(&self) -> (u32, u64) {
         let set = self.lock();
         let mut blocks = 0;
         let mut taken = 0;
-        for (number, block) in set.open.iter().enumerate() {
-            if block.open().is_some() {
-                blocks += 1;
-                taken += u32::try_from(number).map_or(0, |number| set.ranges.taken_bytes(number));
-            }
+        for number in set.of_kind.iter().flat_map(BitSet::iter) {
+            blocks += 1;
+            taken += u32::try_from(number).map_or(0, |number| set.ranges.taken_bytes(number));
         }
         (blocks, taken)
     }
@@ -180,6 +237,10 @@ impl GpuDevice {
     ) -> Result<(HeapId, NativeSlot), GpuError> {
         let objects = &self.objects;
         let index = objects.heaps.take()?;
+        if let Some(flag) = objects.blocks.is_block.get(widen(index)) {
+            // Relaxed: published with the heap's word (release).
+            flag.store(block.is_some(), Ordering::Relaxed);
+        }
         let native = match self.backend_ref().create(&CreateRequest::Heap(desc)) {
             Ok(native) => native,
             Err(error) => {
@@ -198,7 +259,8 @@ impl GpuDevice {
                 block,
             },
         );
-        // A heap takes its size: the footprint the API gives for it.
+        // A heap takes the size it was made of: the API gives no footprint of a heap of its
+        // own, and one that rounds a heap up is counted short by the rounding.
         objects.budget.take(desc.bytes);
         Ok((HeapId::from_raw(handle), native))
     }
@@ -304,7 +366,14 @@ impl GpuDevice {
         let backend = self.backend_ref();
         let objects = &self.objects;
         if let Some(at) = at {
-            let (_, native) = objects.heaps.take_dependant(at.heap.raw(), "heap")?;
+            let (index, native) = objects.heaps.take_dependant(at.heap.raw(), "heap")?;
+            if objects.blocks.is_block(index) {
+                // A block of the device's own is never lent: its ranges are live.
+                objects.dependant_left(RetiredKind::Heap, at.heap.raw());
+                return Err(GpuError::UsageMismatch {
+                    what: "a placement in a block of the device's own",
+                });
+            }
             return match backend.create(&request(Some(NativePlacement {
                 heap: native,
                 offset: at.offset,
@@ -324,8 +393,14 @@ impl GpuDevice {
             };
         }
         let footprint = backend.footprint(resource)?;
+        // A resource no empty block holds, by the rounding of the sub-allocator, takes an
+        // allocation of its own whatever the threshold.
         if footprint.bytes >= objects.dedicated_min_bytes()
-            || footprint.bytes > objects.blocks.block_bytes()
+            || !SubAllocator::empty_block_holds(
+                objects.blocks.block_bytes(),
+                footprint.bytes,
+                footprint.align,
+            )
         {
             return Ok((
                 backend.create(&request(None))?,
@@ -340,7 +415,9 @@ impl GpuDevice {
         }))) {
             Ok(slot) => Ok((slot, Backing::Block(range), 0)),
             Err(error) => {
-                objects.blocks.lock().ranges.give(range);
+                let mut set = objects.blocks.lock();
+                objects.blocks.give_range(&mut set, range);
+                drop(set);
                 objects.dependant_left(RetiredKind::Heap, block.heap.raw());
                 Err(error)
             }
@@ -348,8 +425,8 @@ impl GpuDevice {
     }
 
     /// A range of `footprint` in an open block of `kind`, its dependant taken on the block: in
-    /// the first block that holds it, or in a block made for it, its heap made outside the
-    /// lock.
+    /// the first block that holds it, or in a block made for it, its heap and its lists made
+    /// outside the lock.
     fn block_range(
         &self,
         kind: MemoryKind,
@@ -357,42 +434,53 @@ impl GpuDevice {
     ) -> Result<(Range, OpenBlock), GpuError> {
         let blocks = &self.objects.blocks;
         let heaps = &self.objects.heaps;
-        let number = {
+        let (number, needs_lists) = {
             let mut set = blocks.lock();
-            let BlockSet { ranges, open } = &mut *set;
-            // Every open block of the kind is tried, in the order of their numbers: a few per
-            // device. The dependant is taken under the lock, so that no trim sees the block
-            // empty in between.
-            let found = open.iter().enumerate().find_map(|(number, slot)| {
-                let block = slot.open().filter(|block| block.kind == kind)?;
-                ranges
-                    .take(
-                        u32::try_from(number).ok()?,
-                        footprint.bytes,
-                        footprint.align,
-                    )
-                    .map(|range| (range, block))
+            let BlockSet {
+                ranges,
+                open,
+                free,
+                of_kind,
+                empty,
+            } = &mut *set;
+            // The open blocks of the kind alone are tried, in the order of their numbers. The
+            // dependant is taken under the lock, so that no trim sees the block empty in
+            // between.
+            let found = of_kind[kind.rank()].iter().find_map(|number| {
+                let block = open.get(number).and_then(|slot| slot.open())?;
+                let range = ranges.take(
+                    u32::try_from(number).ok()?,
+                    footprint.bytes,
+                    footprint.align,
+                )?;
+                Some((number, range, block))
             });
-            if let Some((range, block)) = found {
+            if let Some((number, range, block)) = found {
+                empty.remove(number);
                 return match heaps.take_dependant(block.heap.raw(), "heap") {
                     Ok(_) => Ok((range, block)),
                     Err(error) => {
-                        ranges.give(range);
+                        let _ = ranges.give(range);
                         Err(error)
                     }
                 };
             }
-            let Some(number) = open.iter().position(|slot| matches!(slot, BlockSlot::Free)) else {
+            let Some(number) = free.iter().next() else {
                 return Err(GpuError::TableFull {
                     table: "heaps",
                     capacity: u32::try_from(open.len()).unwrap_or(u32::MAX),
                     setting: "gpu.objects.max_heaps",
                 });
             };
+            free.remove(number);
             open[number] = BlockSlot::Making;
-            number
+            let block = u32::try_from(number).unwrap_or(u32::MAX);
+            (number, ranges.needs_lists(block))
         };
         let block_number = u32::try_from(number).unwrap_or(u32::MAX);
+        // The lists of a number never opened are made here, outside the lock; dropped after
+        // it, when they are not taken.
+        let lists = needs_lists.then(Lists::new);
         let desc = HeapDesc {
             bytes: blocks.block_bytes,
             kind,
@@ -405,28 +493,44 @@ impl GpuDevice {
             Ok(made) => made,
             Err(error) => {
                 set.open[number] = BlockSlot::Free;
+                set.free.insert(number);
                 return Err(error);
             }
         };
         let block = OpenBlock { heap, native, kind };
-        if !set.ranges.open_block(block_number, blocks.block_bytes) {
-            set.open[number] = BlockSlot::Free;
-            drop(set);
-            // The heap holds nothing yet: given back at the next service point.
-            let _ = self.destroy(DeviceObject::Heap(heap));
-            return Err(GpuError::TableFull {
-                table: "ranges of the blocks",
-                capacity: u32::MAX,
-                setting: "gpu.objects.max_buffers",
-            });
-        }
-        set.open[number] = BlockSlot::Open(block);
-        let range = set
+        let opened = set
             .ranges
-            .take(block_number, footprint.bytes, footprint.align)
-            .ok_or(GpuError::OutOfBounds {
-                what: "a resource in a block",
-            })?;
+            .open_block(block_number, blocks.block_bytes, lists);
+        let range = opened
+            .then(|| {
+                set.ranges
+                    .take(block_number, footprint.bytes, footprint.align)
+            })
+            .flatten();
+        let Some(range) = range else {
+            // No node left (the bound of the nodes, two per resource and one per block, keeps
+            // it from happening), or a resource the block does not hold after all: the block
+            // closed, its heap, empty, given back at the next service point.
+            set.ranges.close_block(block_number);
+            set.open[number] = BlockSlot::Free;
+            set.free.insert(number);
+            let capacity = set.ranges.node_capacity();
+            drop(set);
+            let _ = self.retire_object(DeviceObject::Heap(heap));
+            return Err(if opened {
+                GpuError::OutOfBounds {
+                    what: "a resource in a block",
+                }
+            } else {
+                GpuError::TableFull {
+                    table: "ranges of the blocks",
+                    capacity,
+                    setting: "gpu.objects.max_heaps",
+                }
+            });
+        };
+        set.open[number] = BlockSlot::Open(block);
+        set.of_kind[kind.rank()].insert(number);
         // A heap just made, live: the dependant is never refused.
         heaps.take_dependant(heap.raw(), "heap")?;
         Ok((range, block))
@@ -444,7 +548,7 @@ impl GpuDevice {
             Backing::Placed { heap, .. } => heap,
             Backing::Block(range) => {
                 let mut set = objects.blocks.lock();
-                set.ranges.give(range);
+                objects.blocks.give_range(&mut set, range);
                 match set
                     .open
                     .get(widen(range.block))
@@ -461,31 +565,53 @@ impl GpuDevice {
     /// Gives back the empty blocks of the device's own heaps: each is destroyed first, and
     /// closed and counted only once its destruction is taken; refused (the queue of
     /// retirements full), it stays open, counted apart, and a later trim takes it again. With
-    /// `dry_run`, counted only, nothing destroyed. Off the frame.
+    /// `dry_run`, counted only, nothing changed. Off the frame: a walk of the empty blocks
+    /// alone, nothing freed under the lock (a block keeps its lists for the next of its
+    /// number).
     pub fn trim(&self, dry_run: bool) -> TrimReport {
         let objects = &self.objects;
         let mut set = objects.blocks.lock();
+        #[cfg(test)]
+        objects.blocks.walks.fetch_add(1, Ordering::Relaxed);
         let mut report = TrimReport::default();
-        for number in 0..set.open.len() {
-            let Ok(block) = u32::try_from(number) else {
-                break;
-            };
-            let Some(open) = set.open[number].open() else {
+        let BlockSet {
+            ranges,
+            open,
+            free,
+            of_kind,
+            empty,
+        } = &mut *set;
+        for number in empty.iter() {
+            let (Ok(block), Some(slot)) = (u32::try_from(number), open.get(number).copied()) else {
                 continue;
             };
-            if !set.ranges.is_empty(block) {
+            let Some(block_open) = slot.open() else {
+                continue;
+            };
+            if dry_run {
+                report.given_back_bytes += objects.blocks.block_bytes;
                 continue;
             }
             // Destroying takes no lock of the blocks: it is called under this one, so that no
             // creation takes a range of the block in between.
-            if !dry_run && self.destroy(DeviceObject::Heap(open.heap)).is_err() {
+            if self
+                .retire_object(DeviceObject::Heap(block_open.heap))
+                .is_err()
+            {
                 report.refused_blocks += 1;
                 continue;
             }
             report.given_back_bytes += objects.blocks.block_bytes;
-            if !dry_run {
-                set.ranges.close_block(block);
-                set.open[number] = BlockSlot::Free;
+            ranges.close_block(block);
+            open[number] = BlockSlot::Free;
+            of_kind[block_open.kind.rank()].remove(number);
+            free.insert(number);
+        }
+        if !dry_run {
+            // The blocks closed are free now; those refused stay empty, for a later trim.
+            empty.difference_with(free);
+            if report.refused_blocks > 0 {
+                objects.blocks.emptied.store(true, Ordering::Release);
             }
         }
         report

@@ -12,7 +12,7 @@
 
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
-use crate::memory::suballoc::{Range, SubAllocator};
+use crate::memory::suballoc::{Lists, Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::BufferId;
 use crate::retire::widen;
@@ -106,7 +106,7 @@ impl GpuDevice {
         let buffer = self.create_buffer(desc, None)?;
         let nodes = ranges.saturating_mul(NODES_PER_RANGE).saturating_add(1);
         let mut cut = SubAllocator::new(1, nodes);
-        cut.open_block(ONE_BLOCK, desc.bytes);
+        cut.open_block(ONE_BLOCK, desc.bytes, Some(Lists::new()));
         Ok(RangeBuffer {
             buffer,
             ranges: cut,
