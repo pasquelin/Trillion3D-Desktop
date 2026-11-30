@@ -473,6 +473,9 @@ impl ModuleHost {
                 }
                 Phase::Prepared(_) | Phase::Blocked(_) if !asked_on => {
                     let cause = cause_of(entry.take_stop());
+                    if let Some(service) = settings.as_deref() {
+                        self.read_grace(service.registry());
+                    }
                     let facts = settings
                         .as_deref()
                         .map(|service| service.registry().facts());
@@ -1437,6 +1440,18 @@ impl ModuleHost {
         Ok(())
     }
 
+    /// Reads `module.thread_stop_grace_ms` in force in `registry`, before a life ends: the
+    /// value the launch gave counts as one a pass changed since, which `tell_set` reads too.
+    /// At a stop only, never at rest.
+    fn read_grace(&mut self, registry: &SettingsRegistry) {
+        if let Some(own) = registry
+            .current(ModuleStateSettings::DECL, None)
+            .and_then(|values| t3dd_reflect::value_as::<ModuleStateSettings>(values))
+        {
+            self.grace = millis(u64::from(own.thread_stop_grace_ms));
+        }
+    }
+
     /// Reads, in `registry`, the time the threads of the module at `place` may take to end
     /// after its stop: the setting it names by `stop_wait`, in milliseconds, its key found once.
     fn read_stop_wait(&mut self, place: usize, registry: &SettingsRegistry) {
@@ -1485,6 +1500,9 @@ impl ModuleHost {
             );
         }
         let mut left = self.modules[place].record.clear_left_over(ctx.world);
+        if let Some(service) = settings.as_deref() {
+            self.read_grace(service.registry());
+        }
         let facts = settings
             .as_deref()
             .map(|service| service.registry().facts());
