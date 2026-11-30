@@ -1,8 +1,7 @@
 //! Families of systems with a cadence and a budget: the cadence gate, sub-steps, and the
 //! quota computed for each step.
 //!
-//! Written by the lot frame-L3 (`docs/design/frame.md` §3.16 point 9, amendment 10 point 36,
-//! amendment 12 points 67 and 70 (c), (f)).
+//! `docs/design/frame.md` §3.16.
 //!
 //! - **A family** (`SystemFamily`, declared by its module) has a name of one segment, a
 //!   cadence and a default budget, a fraction of the step. A name taken by another family is
@@ -19,10 +18,10 @@
 //!   units for the step, by the mean duration of one unit over the steps before
 //!   (`frame.family.quota_weight`), and shares it, at the opening of the step, among the nodes
 //!   of the family in the step (systems × passes), pass by pass, in the order of the members
-//!   in a pass (amendment 13 point 74), one task each (point 73): never by an
+//!   in a pass, one task each: never by an
 //!   atomic take of the parallel nodes, whose order of arrival would change the world. What
 //!   does not fit waits for the next step: the step never slows down. The quota of a step is
-//!   what the history records (frame-L6).
+//!   what the history records.
 
 mod quota;
 
@@ -33,14 +32,26 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 
 use t3dd_base::{EngineError, NameKey, Rate, message};
-use t3dd_settings::{SettingSetDecl, SettingSetValue};
+use t3dd_settings::{KeyDefault, SettingSetDecl, SettingSetValue};
 
 use crate::track::FrameError;
 
 /// Setting bound (frame.family.*.budget_permille): the budget of a family, in thousandths of
 /// the nominal step, one thousandth at least, the whole step at most; the default a module
 /// declares with its family holds in it.
-pub const FAMILY_BUDGET_PERMILLE: RangeInclusive<u32> = 1..=1_000;
+pub const FAMILY_BUDGET_PERMILLE: RangeInclusive<u32> = FAMILY_BUDGET_LEAST..=FAMILY_BUDGET_MOST;
+
+/// Setting bound (frame.family.*.budget_permille): the least budget of a family, one thousandth
+/// of the step.
+pub const FAMILY_BUDGET_LEAST: u32 = 1;
+
+/// Setting bound (frame.family.*.budget_permille): the most budget of a family, the whole step.
+pub const FAMILY_BUDGET_MOST: u32 = 1_000;
+
+/// Setting default (frame.family.*.budget_permille): the budget of a key whose module gave no
+/// default of its own, a tenth of the step; every family of a module declares its own with
+/// the family (`SystemFamily`), which the host gives its key at the freeze.
+pub const FAMILY_BUDGET_DEFAULT_PERMILLE: u32 = 100;
 
 /// The codes of the domain `frame` the families give.
 pub mod codes {
@@ -109,16 +120,30 @@ impl core::fmt::Debug for FamilyPasses {
 /// A family of systems, declared by its module: its name, its cadence, the default of its
 /// budget, in thousandths of the nominal step, and, for a family of sub-steps, where its
 /// setting `n` is read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SystemFamily {
     /// Its name: one segment, the `<family>` of `frame.family.<family>.budget_permille`.
     pub name: NameKey,
     /// When its systems run.
     pub cadence: FamilyCadence,
-    /// Its budget by default, in thousandths of the nominal step.
-    pub default_budget_permille: u32,
+    /// Its budget by default, in thousandths of the nominal step: the default its module gives
+    /// the key of the family, its value, its module and the constant that gives it, written by
+    /// `t3dd_settings::key_default!`.
+    pub default_budget: KeyDefault,
     /// Where its setting `n` is read; `None`: the bound of its cadence at each step.
     pub passes: Option<FamilyPasses>,
+}
+
+impl SystemFamily {
+    /// Its budget by default, in thousandths of the nominal step: the value of its default,
+    /// which its declaration judged a whole number within `FAMILY_BUDGET_PERMILLE`.
+    pub fn default_budget_permille(&self) -> Option<u32> {
+        self.default_budget
+            .value
+            .as_unsigned()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| FAMILY_BUDGET_PERMILLE.contains(value))
+    }
 }
 
 /// The families declared, in the order of their declarations.
@@ -138,7 +163,8 @@ impl Families {
     /// # Errors
     ///
     /// A family of the same name is declared (`frame.family_duplicate`); its budget by default
-    /// is out of `FAMILY_BUDGET_PERMILLE` (`setting.out_of_range`).
+    /// is not a whole number within `FAMILY_BUDGET_PERMILLE` (`setting.out_of_range`, the
+    /// constant that gives it named).
     pub fn declare(&mut self, family: SystemFamily) -> Result<(), FrameError> {
         if self.get(family.name.as_str()).is_some() {
             return Err(EngineError::new(
@@ -147,13 +173,13 @@ impl Families {
                          hint = "give the family of each module a name of its own"),
             ));
         }
-        if !FAMILY_BUDGET_PERMILLE.contains(&family.default_budget_permille) {
+        if family.default_budget_permille().is_none() {
             return Err(EngineError::new(
                 t3dd_settings::codes::OUT_OF_RANGE,
                 message!(
-                    "the budget of the family {name}, {budget} thousandths of a step, is out of {low} to {high}",
+                    "the budget of the family {name}, {budget} thousandths of a step, is not a whole number of {low} to {high}",
                     name = family.name.as_str(),
-                    budget = family.default_budget_permille,
+                    budget = family.default_budget.text,
                     low = *FAMILY_BUDGET_PERMILLE.start(),
                     high = *FAMILY_BUDGET_PERMILLE.end()
                 ),

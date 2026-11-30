@@ -23,9 +23,12 @@ fn lot_cycle_allocates_nothing() {
         paused: false,
         role: TrackRole::Authority,
     };
+    let defaults = FrameSettings::default();
     let settings = ClockSettings {
         lockstep_substeps: LOCKSTEP_SUBSTEPS,
-        ..FrameSettings::default().clock_settings(rate, None)
+        ..defaults
+            .track_clock()
+            .clock_settings(defaults.clock_mode, rate, None)
     };
     let mut track = SimTrack::new(spec, settings, Nanos(0));
     let speeds = [0.5, 2.0].map(|scale| {

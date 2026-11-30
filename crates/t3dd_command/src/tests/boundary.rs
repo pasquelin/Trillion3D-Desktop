@@ -351,7 +351,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
             waiting: &mut waiting,
             ids: &mut first.commands.ids,
             record: registry.open_global_record().as_mut(),
-            deadline: t3dd_base::Nanos(u64::MAX),
+            budget: None,
         },
     );
     assert_eq!(report.applied, 1);

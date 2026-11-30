@@ -1,7 +1,6 @@
-//! The state the service batch of the main track lends to nodes S1 and S2
-//! (`docs/design/reglages.md`, amendment 16, points 1 to 4 and 9): the registry, owned and
-//! moved, never shared; the entries that come from no command; the output of the pass; the
-//! compiler of the profiles; the files of the player to write.
+//! The state the service batch of the main track lends to nodes S1 and S2: the registry, owned and
+//! moved, never shared; the entries that come from no command; the output of the pass; the compiler
+//! of the profiles; the files of the player to write.
 //!
 //! The order of a service batch: S1 calls `begin_lot`, `apply_waiting` and `start_due_saves`;
 //! S2 runs the commands `setting.*`, each through `apply`, in the total order of the main
@@ -9,7 +8,7 @@
 //! service batch deposits in the dated queue of each track; S3 reads `take_changed_sets`; S5
 //! calls `free_released`, off the step.
 
-use t3dd_base::{Nanos, TickIndex};
+use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
@@ -17,26 +16,42 @@ use t3dd_command::{
     TopicId,
 };
 
-use crate::address::{Address, UserProfileId, split_address};
+use crate::address::{Address, TrackName, UserProfileId, split_address};
 use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
     SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
 };
-use crate::decl::Source;
+use crate::decl::{ReloadTarget, Source};
 use crate::fact::{FactSet, FactValue};
 use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
+    ClearWhat, Note, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
-use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
+use crate::registry::{
+    NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry, WaitStep, release_into,
+};
 use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
 /// The command that writes the file of the player or of one of its profiles.
 const USER_SAVE: &str = "setting.user.save";
+
+/// A wait of a value of a world for the reload of its target (`SettingsService::pending_reloads`):
+/// the world, the setting, and the value resolved that waits, or the end of the wait.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PendingReload {
+    /// The world that waits, by its track.
+    pub track: TrackId,
+    /// The setting.
+    pub key: SettingKey,
+    /// The value that waits to become the running one, when its wait begins or the value that
+    /// waits changes; `None` when the wait ends, by a write that brings the running value back,
+    /// by its reload, or by its context removed: nothing waits any more.
+    pub value: Option<SettingValue>,
+}
 
 /// A file of the player to write: the file of the user (`profile` empty) or that of one user
 /// profile, `setting.user_save_delay_ms` after the last change of its values.
@@ -85,15 +100,20 @@ pub struct SettingsService {
     compiler: Option<ProfileCompiler>,
     /// The identity of the local source by which the service calls `setting.user.save`: the
     /// facade keeps the source itself and lends it to `start_due_saves`, so that the service,
-    /// lent to S2 to every thread, holds nothing that cannot be shared
-    /// (`docs/design/reglages.md`, amendment 17, point 1).
+    /// lent to S2 to every thread, holds nothing that cannot be shared.
     saves: SourceId,
     users: Vec<UserSave>,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
-    /// The values that began or ended to wait, taken from the registry at the end of each
-    /// entry.
+    /// The values that began to wait, changed while they wait, or ended to wait, taken from the
+    /// registry at the end of each entry.
     waits: Vec<crate::registry::Wait>,
+    /// The waits of the values of a world for the reload of their target that began, changed
+    /// or ended since the start of the lot, grouped by target (`pending_reloads`); the start of
+    /// the next lot releases them.
+    reloads: Vec<PendingReload>,
+    /// The target each of `reloads` waits for, at the same rank.
+    reload_targets: Vec<ReloadTarget>,
     /// The last world, output or profile an event named, with its word: a name is hashed
     /// once for a run of events about it.
     last_place: Option<(PublishTarget, u64)>,
@@ -128,6 +148,8 @@ impl SettingsService {
             users: Vec::new(),
             posed: Vec::new(),
             waits: Vec::new(),
+            reloads: Vec::new(),
+            reload_targets: Vec::new(),
             last_place: None,
             changed_sets: Vec::new(),
             events: Vec::new(),
@@ -158,6 +180,8 @@ impl SettingsService {
     /// compared.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
+        self.release_former_notes();
+        self.release_former_reloads();
         let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
         let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
         self.listened = Listened {
@@ -243,15 +267,14 @@ impl SettingsService {
     /// Node S2: applies the entry of the call `call` in the pass, as `apply` does with its word
     /// (`invocation_word`). A call replayed (its source derived for a replay) marks no file of
     /// the player to write, neither for its own write nor for what the registry posed because
-    /// of it: a replay writes no file (`docs/design/frame.md`, amendment 7, point 7).
+    /// of it: a replay writes no file.
     pub fn apply_call(&mut self, call: InvocationId, entry: SettingsEntry) -> ReplyOutcome {
         self.apply_entry(invocation_word(call), entry, !replayed(call))
     }
 
-    /// The refusals of the judgment of a change whose command keeps no place for them (the
-    /// session given up after a write to a file, a profile created without its starting
-    /// values): notes of the lot, never dropped (`docs/design/reglages.md`, amendment 19,
-    /// point 51 (c)).
+    /// The refusals of the judgment of a change whose command keeps no place for them (the session
+    /// given up after a write to a file, a profile created without its starting values): notes of
+    /// the lot, never dropped.
     pub(crate) fn note_refused(&mut self, refused: &[(Box<str>, crate::source::FileError)]) {
         for (path, error) in refused {
             self.out
@@ -365,6 +388,93 @@ impl SettingsService {
     /// The answers of the entries applied by S1 since the last pass opened.
     pub fn replies(&self) -> &[SettingsReply] {
         &self.out.replies
+    }
+
+    /// The notes of a series closed since the start of the lot (a refusal no answer took, a
+    /// value brought back within its bounds), which node S2 of the loop writes to the journal
+    /// whenever there are some: empty when no series closed in this lot, or when the one that
+    /// closed left none. A read, nothing allocated; the start of the next lot releases them.
+    pub fn notes(&self) -> &[Note] {
+        &self.out.notes
+    }
+
+    /// The start of a lot: the notes of a series of a lot before go with what the lot frees
+    /// (the list node S5 empties), so that `notes` gives each note once. Nothing allocated
+    /// when there are none.
+    fn release_former_notes(&mut self) {
+        if !self.out.notes.is_empty() {
+            self.out.released_notes.append(&mut self.out.notes);
+        }
+    }
+
+    /// The waits of the values of a world for the reload of `target` that began, changed or
+    /// ended in a series closed since the start of the lot, the last of each world and setting,
+    /// in the order of the writes: what the loop reloads its resource with before it says the
+    /// target reloaded (`Reloaded`), so that the value becomes the running one at the lot
+    /// where it takes effect, never before; a wait that ended (`value` `None`) leaves nothing
+    /// to reload. A read, nothing allocated; the start of the next lot releases them.
+    pub fn pending_reloads(&self, target: ReloadTarget) -> &[PendingReload] {
+        let Some(first) = self.reload_targets.iter().position(|held| *held == target) else {
+            return &[];
+        };
+        let count = self.reload_targets[first..]
+            .iter()
+            .take_while(|held| **held == target)
+            .count();
+        &self.reloads[first..first + count]
+    }
+
+    /// The start of a lot: the values of `pending_reloads` of a lot before go with what the lot
+    /// frees, those that hold memory only. Nothing allocated when there are none.
+    fn release_former_reloads(&mut self) {
+        self.reload_targets.clear();
+        for reload in self.reloads.drain(..) {
+            if let Some(value) = reload.value {
+                release_into(value, &mut self.out.released_values);
+            }
+        }
+    }
+
+    /// The value of `key` for the world `track` began to wait for `target`, or changed while it
+    /// waits (`waits`), or its wait ended: kept for `pending_reloads`, after the waits of its
+    /// target, in place of what the lot said of it before.
+    fn follow_reload(
+        &mut self,
+        track: TrackId,
+        key: SettingKey,
+        target: ReloadTarget,
+        waits: bool,
+    ) {
+        if let Some(at) = self
+            .reloads
+            .iter()
+            .position(|held| held.track == track && held.key == key)
+        {
+            let gone = self.reloads.remove(at);
+            self.reload_targets.remove(at);
+            if let Some(value) = gone.value {
+                release_into(value, &mut self.out.released_values);
+            }
+        }
+        let value = if waits {
+            let Some(value) = self
+                .registry
+                .effective(key, Address::Track(TrackName::Id(track)))
+                .cloned()
+            else {
+                return;
+            };
+            Some(value)
+        } else {
+            None
+        };
+        let at = self
+            .reload_targets
+            .iter()
+            .rposition(|held| *held == target)
+            .map_or(self.reloads.len(), |last| last + 1);
+        self.reloads.insert(at, PendingReload { track, key, value });
+        self.reload_targets.insert(at, target);
     }
 
     /// Node S3: the ranks of the sets whose common values the last pass changed: the modules'
@@ -492,11 +602,11 @@ impl SettingsService {
         }
     }
 
-    /// Node S2: holds the file of `profile` (`None`: the file of the user) while a prepared
-    /// call works on it (`setting.user.save` of any caller, `user.remove`, `file.migrate`,
-    /// `file.reload`), until its end applied: one work on a file of the player at a time, so
-    /// that no write starts on it meanwhile (`docs/design/reglages.md`, amendment 18,
-    /// point 3). `false` while another work holds it: the call then waits for its end.
+    /// Node S2: holds the file of `profile` (`None`: the file of the user) while a prepared call
+    /// works on it (`setting.user.save` of any caller, `user.remove`, `file.migrate`,
+    /// `file.reload`), until its end applied: one work on a file of the player at a time, so that
+    /// no write starts on it meanwhile. `false` while another work holds it: the call then waits
+    /// for its end.
     pub fn hold_user_file(&mut self, profile: Option<UserProfileId>) -> bool {
         match self.users.iter_mut().find(|save| save.profile == profile) {
             Some(save) if save.writing => false,
@@ -586,15 +696,14 @@ impl SettingsService {
         self.let_go_user_file(profile, Some(by));
     }
 
-    /// Node S2, the service's own write of `profile` cannot start for a cause that does not
-    /// change by itself (no place of the files published): its retries stop until the next
-    /// change of the profile; the journal says it, and the failed answer of that call, in the
-    /// record of the calls, says why (`docs/design/reglages.md`, amendment 18, point 4;
-    /// amendment 19, point 21).
+    /// Node S2, the service's own write of `profile` cannot start for a cause that does not change
+    /// by itself (no place of the files published): its retries stop until the next change of the
+    /// profile; the journal says it, and the failed answer of that call, in the record of the
+    /// calls, says why.
     ///
     /// Said once in the life of the service, with its true cause, and only when a write did
-    /// stop (`docs/design/reglages.md`, amendment 19, point 41 (d)): a shipped game on a system
-    /// without a folder of configuration keeps no setting of the player, whatever changes.
+    /// stop: a shipped game on a system without a folder of configuration keeps no setting of
+    /// the player, whatever changes.
     pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
         let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) else {
             return;
@@ -639,8 +748,7 @@ impl SettingsService {
         id: UserProfileId,
     ) -> Result<Vec<(SettingKey, SettingValue)>, SettingsError> {
         self.open_pass();
-        // No owner holds copies of a user profile yet (`docs/design/frame.md`, amendment 7,
-        // point 5): they go at once.
+        // No owner holds copies of a user profile yet: they go at once.
         let (_copies, posed) = self.registry.user_create(id)?;
         if !replayed(call) {
             self.mark_user_changed(Some(id));
@@ -752,17 +860,23 @@ impl SettingsService {
         self.posed.clear();
     }
 
-    /// The values that began or ended to wait: `setting.pending.changed`, once each, with the
-    /// call that made each begin or end (none for an authority or a context removed).
+    /// The values that began to wait, changed while they wait, or ended to wait: each followed
+    /// for `pending_reloads`; `setting.pending.changed` once for a beginning and once for an
+    /// end, with the call that made it (none for an authority or a context removed), never for
+    /// a value that changed while it waits.
     fn take_waits(&mut self) {
         self.registry.take_waits(&mut self.waits);
         let topic = self.listened.pending;
         for at in 0..self.waits.len() {
             let wait = self.waits[at];
-            let state = if wait.begins {
-                PendingState::Waiting
-            } else {
-                PendingState::Ended
+            if let Some(PublishTarget::Track(track)) = wait.place {
+                let waits = wait.step != WaitStep::Ends;
+                self.follow_reload(track, wait.key, wait.target, waits);
+            }
+            let state = match wait.step {
+                WaitStep::Begins => PendingState::Waiting,
+                WaitStep::Ends => PendingState::Ended,
+                WaitStep::Changes => continue,
             };
             let word = place_word(&mut self.last_place, wait.place);
             self.note(
@@ -828,7 +942,7 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
 const CALL_SOURCE_SHIFT: u32 = u32::BITS;
 
 /// Whether `call` is replayed (its source derived for a replay): a replay writes no file of
-/// the player (`docs/design/frame.md`, amendment 7, point 7).
+/// the player.
 pub(crate) fn replayed(call: InvocationId) -> bool {
     call.source.run != 0
 }
@@ -892,9 +1006,220 @@ fn user_target(entry: &SettingsEntry) -> Option<UserTargets> {
 }
 
 /// The service is lent to node S2 as a resource of what the service batch lends
-/// (`GlobalInput::lent`), which threads share: checked when compiling
-/// (`docs/design/reglages.md`, amendment 17, point 1).
+/// (`GlobalInput::lent`), which threads share: checked when compiling.
 const _: fn() = || {
     fn assert_sync<T: Send + Sync>() {}
     assert_sync::<SettingsService>();
 };
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile, Nanos};
+    use t3dd_command::SourceId;
+
+    use super::SettingsService;
+    use crate::commands::declare_sets;
+    use crate::registry::SettingsBuilder;
+    use crate::source::{FileError, FilePosition};
+
+    /// The refusal of a line no answer takes, as a judgment gives it.
+    fn refusal(message: &str) -> (Box<str>, FileError) {
+        (
+            Box::from("settings/user.toml"),
+            FileError {
+                code: crate::codes::OUT_OF_RANGE,
+                at: FilePosition { line: 3, column: 1 },
+                message: Box::from(message),
+                key: None,
+            },
+        )
+    }
+
+    /// The notes a series leaves are read after
+    /// it closes, once: a lot without a series gives none, and the next series replaces them.
+    #[test]
+    fn the_notes_of_a_series_are_read_after_it() {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        assert!(declare_sets(&mut builder).is_ok(), "the sets of the files");
+        let Ok((registry, _)) = builder.freeze() else {
+            panic!("the registry freezes");
+        };
+        let compiler = registry.profile_compiler();
+        let mut service = SettingsService::new(registry, compiler, SourceId::live(1));
+        assert!(service.notes().is_empty(), "no series yet");
+        service.now = Nanos(1);
+        service.open_pass();
+        service.note_refused(&[refusal("out of its bounds")]);
+        // The series closes, as `close_pass` closes it, without a registry of commands.
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+        let notes = service.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code, crate::codes::OUT_OF_RANGE);
+        assert!(notes[0].message.contains("out of its bounds"));
+        // The next lot begins, as `begin_lot` begins it, and opens no series: nothing to read
+        // again, the note goes with what the lot frees.
+        service.release_former_notes();
+        assert!(service.notes().is_empty());
+        assert_eq!(service.out.released_notes.len(), 1);
+        // A series of that lot leaves a note: it is read; the next series opens: it leaves.
+        service.open_pass();
+        service.note_refused(&[refusal("out of its bounds")]);
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+        assert_eq!(service.notes().len(), 1);
+        service.open_pass();
+        assert!(service.notes().is_empty());
+    }
+
+    /// Two settings of a world, each waiting for the reload of its own resource.
+    #[derive(Clone, Debug, PartialEq, crate::Settings, t3dd_reflect::Reflect)]
+    #[reflect(name = "probe.reload_settings", version = 1, default)]
+    #[settings(domain = "probe", group = none)]
+    struct ProbeReloads {
+        /// Reloaded with the ring of the world.
+        #[reflect(range(1..=100), unit = "count(slots)")]
+        #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                  scope = track, sources = "session", writer = author,
+                  takes_effect = reload(resource("probe_ring"), reason = "the ring is reserved again"))]
+        ring: u32,
+        /// Reloaded with the clock of the world.
+        #[reflect(range(1..=100), unit = "ticks")]
+        #[setting(default = 3, machine = none, origin = "reasoning: a test",
+                  scope = track, sources = "session", writer = author,
+                  takes_effect = reload(resource("probe_clock"), reason = "the clock is anchored again"))]
+        steps: u32,
+    }
+
+    /// A write of `value` to `name` in the session.
+    fn session(name: &str, value: u64) -> crate::SettingsEntry {
+        crate::SettingsEntry::Write(crate::WriteRequest {
+            target: crate::SettingTarget::Name(Box::from(name)),
+            value: crate::EntryValue::Value(crate::SettingValue::Unsigned(value)),
+            source: crate::Source::Session,
+            dry_run: false,
+        })
+    }
+
+    /// The worlds of the tests of the waits.
+    const ONE: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(1);
+    const TWO: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(2);
+
+    /// A service of the settings of `ProbeReloads`, in which the worlds `ONE` and `TWO` are
+    /// born under their names.
+    fn probe_service() -> SettingsService {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        assert!(
+            builder
+                .add_set(t3dd_base::ModuleName("probe"), ProbeReloads::DECL)
+                .is_ok()
+        );
+        let Ok((registry, _)) = builder.freeze() else {
+            panic!("the registry freezes");
+        };
+        let compiler = registry.profile_compiler();
+        let mut service = SettingsService::new(registry, compiler, SourceId::live(1));
+        for (track, name) in [(ONE, "one"), (TWO, "two")] {
+            let name = t3dd_base::NameKey::new(name).ok();
+            let _copies = service.registry_mut().track_born(track, name, None);
+        }
+        service.now = Nanos(1);
+        service
+    }
+
+    /// A lot of `service` whose series writes `writes` in the session, in their order: the
+    /// waits of the lot before released first, as `begin_lot` does, and the series closed, as
+    /// `close_pass` closes it, without a registry of commands.
+    fn series(service: &mut SettingsService, writes: &[(&str, u64)]) {
+        service.release_former_reloads();
+        for &(name, value) in writes {
+            assert!(service.push(session(name, value)).is_ok());
+        }
+        service.apply_waiting();
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+    }
+
+    /// The waits of `target` the last series said: each world and the value that waits.
+    fn waits_of(
+        service: &SettingsService,
+        target: crate::ReloadTarget,
+    ) -> Vec<(t3dd_base::TrackId, Option<u64>)> {
+        service
+            .pending_reloads(target)
+            .iter()
+            .map(|reload| {
+                (
+                    reload.track,
+                    reload
+                        .value
+                        .as_ref()
+                        .and_then(crate::SettingValue::as_unsigned),
+                )
+            })
+            .collect()
+    }
+
+    /// The resource of the ring of `ProbeReloads`.
+    const RING: crate::ReloadTarget = crate::ReloadTarget::Resource("probe_ring");
+
+    /// The values of a world whose wait for a target began in the series are read by target
+    /// after it, with their world, their setting and the value that waits; a wait that began
+    /// and ended in the series is said ended; the next lot releases them.
+    #[test]
+    fn the_pending_values_of_a_target_are_read_after_the_series() {
+        let mut service = probe_service();
+        series(
+            &mut service,
+            &[
+                ("probe.ring@one", 5),
+                ("probe.steps@two", 7),
+                ("probe.ring@two", 9),
+                // Written back to its running value: its wait ends in the series.
+                ("probe.ring@two", 2),
+            ],
+        );
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(5)), (TWO, None)]);
+        let clock = crate::ReloadTarget::Resource("probe_clock");
+        assert_eq!(waits_of(&service, clock), [(TWO, Some(7))]);
+        let ring = service.pending_reloads(RING);
+        assert_eq!(
+            ring.first()
+                .map(|reload| service.registry().decl_index().name(reload.key)),
+            Some("probe.ring")
+        );
+        // The next lot begins: nothing to read again.
+        service.release_former_reloads();
+        assert!(service.pending_reloads(RING).is_empty());
+        assert!(service.pending_reloads(clock).is_empty());
+    }
+
+    /// A value that waits, written back to the running one in a later lot: its wait ends
+    /// there, and that lot says it, so that the reader of the waits reloads nothing with the
+    /// value it was told before.
+    #[test]
+    fn a_value_written_then_put_back_ends_its_pending_reload() {
+        let mut service = probe_service();
+        series(&mut service, &[("probe.ring@one", 5)]);
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(5))]);
+        series(&mut service, &[("probe.ring@one", 2)]);
+        assert_eq!(waits_of(&service, RING), [(ONE, None)]);
+    }
+
+    /// A value that waits, written again while it waits, in the same lot or in a later one:
+    /// the lot says the last value that waits.
+    #[test]
+    fn a_value_written_twice_tells_its_last_pending_value() {
+        let mut service = probe_service();
+        series(
+            &mut service,
+            &[("probe.ring@one", 5), ("probe.ring@one", 6)],
+        );
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(6))]);
+        series(&mut service, &[("probe.ring@one", 7)]);
+        assert_eq!(waits_of(&service, RING), [(ONE, Some(7))]);
+        // A lot without a write of it says nothing of it.
+        series(&mut service, &[("probe.steps@two", 4)]);
+        assert!(waits_of(&service, RING).is_empty());
+    }
+}

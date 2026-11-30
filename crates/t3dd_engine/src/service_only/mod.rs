@@ -349,6 +349,9 @@ impl ServiceOnlyLoop {
             FIRST_READ..boundary.reads,
             deadline,
         );
+        // The pass receives what remains of the budget of the lot: what it does not begin by
+        // its end waits for the next lot.
+        let left = NanoDuration(deadline.0.saturating_sub(self.clock.now().0));
         let global = apply_global_writes(
             &self.commands,
             self.global.input(
@@ -356,7 +359,7 @@ impl ServiceOnlyLoop {
                 &mut self.history,
                 TickIndex(self.tick),
                 self.record.as_mut(),
-                deadline,
+                Some(left),
             ),
         );
         self.tick += 1;

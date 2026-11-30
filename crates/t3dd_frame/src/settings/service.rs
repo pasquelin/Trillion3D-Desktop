@@ -1,10 +1,13 @@
-//! The settings the service point and the step read, declared by the lot frame-L3, their
-//! reader (`docs/design/frame.md` §9, amendment 12 point 66): the weight of the quota of the
-//! families, read by node 1 when its copy changes; the caps of the swap of the game code, read
-//! by the node of the hook at each swap. None asks to compile again nor to restart.
+//! The settings the service point and the step read, and their readers
+//! (`docs/design/frame.md` §9): the weight of the quota of the families and the budget of each
+//! family, read by node 1 when their copies change; the caps of the swap of the game code, read
+//! by the node of the hook at each swap; the budget of a lot of service, read by node S1 of the
+//! main track's lot. None asks to compile again nor to restart.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{KeyedSetting, Settings};
+
+use crate::family::{FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_LEAST, FAMILY_BUDGET_MOST};
 
 /// The settings `frame.family.*` common to every family.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -19,6 +22,24 @@ pub struct FrameFamilySettings {
               sources = "project", writer = author,
               takes_effect = next_boundary)]
     pub quota_weight: f64,
+}
+
+/// The budget of each family of systems, `frame.family.<family>.budget_permille`: one key per
+/// family, each with the default its module declares with the family, given at the freeze by
+/// the host (`frame_families`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.family_budgets", version = 1, default)]
+#[settings(domain = "frame.family", group = none)]
+pub struct FrameFamilyBudgets {
+    /// The time a family may spend at each step, in thousandths of the nominal step: what
+    /// does not fit waits for the next step.
+    #[reflect(range(FAMILY_BUDGET_LEAST..=FAMILY_BUDGET_MOST), unit = "count(thousandths)")]
+    #[setting(default = FAMILY_BUDGET_DEFAULT_PERMILLE, machine = none,
+              origin = "to_measure: bench/pnj-… (non-player characters) and bench/physique-… (physics) measure the default each module gives its family; a cost of computing per step is said as a part of the step; a key whose module gave none takes a tenth of the step, so that ten such families fill one step at most",
+              scope = track, sources = "project, platform, session", writer = author,
+              keys = "frame_families", name = "frame.family.*.budget_permille",
+              takes_effect = next_boundary)]
+    pub budget_permille: KeyedSetting<u32>,
 }
 
 /// The settings `frame.reload.*`: the caps of a swap of the game code between two steps.
@@ -44,4 +65,29 @@ pub struct FrameReloadSettings {
               sources = "user, session", writer = author,
               takes_effect = next_boundary)]
     pub snapshot_max_permille: u32,
+}
+
+/// Setting bound (frame.service.budget_fraction): the budget of a lot of service is at most
+/// the whole nominal step.
+pub const SERVICE_BUDGET_FRACTION_LEAST: u32 = 1;
+
+/// Setting bound (frame.service.budget_fraction): the budget of a lot of service is at least a
+/// sixty-fourth of the nominal step.
+pub const SERVICE_BUDGET_FRACTION_MOST: u32 = 64;
+
+/// The settings `frame.service.*`: the budget of a lot of service.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.service_settings", version = 1, default)]
+#[settings(domain = "frame.service", group = none)]
+pub struct FrameServiceSettings {
+    /// The budget of a lot of service: the nominal step of its track divided by this. The global
+    /// commands of its node S2 stop at the end of the budget: what is not begun by then waits
+    /// for the next lot, in its order (the first always begins). What the lot takes up to the
+    /// end of its node S2 is measured against it, and a lot past it is counted.
+    #[reflect(range(SERVICE_BUDGET_FRACTION_LEAST..=SERVICE_BUDGET_FRACTION_MOST), unit = "none")]
+    #[setting(default = 4, machine = none,
+              origin = "to_measure: bench/frame-pipeline (frame.service.deferred_ticks); a lot of a quarter of the nominal step leaves three quarters to the step it delays: a track never takes more than a step of delay from one service, and its catching up absorbs it at the next lot",
+              scope = track, sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub budget_fraction: u32,
 }
