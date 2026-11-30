@@ -6,18 +6,14 @@
 use std::sync::Arc;
 
 use super::common::{
-    CAUSE_COMMAND, DIRECTORY, Fault, Heard, Latch, Latched, Log, Outcome, Step, TRACK, UNCHANGED,
-    Witness, ask, behind, closed, commands, head_of, history, launch_target, prepared_host,
-    present, said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until,
-    until, values, witness, world,
+    CAUSE_COMMAND, Fault, Heard, Latch, Latched, Log, Outcome, TRACK, UNCHANGED, Witness, ask,
+    behind, closed, commands, head_of, history, launch_target, prepared_host, present, said_host,
+    scheduler, serve, serve_only, serve_until, until, witness, world,
 };
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
-use t3dd_module::{
-    ChangeCause, ModuleHost, ModuleState, PrepareInputs, PresentModule, ServiceContext, codes,
-};
-use t3dd_settings::FactSet;
+use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, codes};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
 
 static FAILING_LOG: Log = Log::new();
@@ -205,43 +201,6 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     // Nor posted by the pass that installed it.
     assert!(behind(&scheduler)?);
     assert_eq!((TWICE_LATCH.prepared(), installed), (1, 1));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
-    Ok(())
-}
-
-static REFUSED_LAUNCH_LOG: Log = Log::new();
-/// A short name: the message of the failure, bounded, then holds the code of the refusal whole.
-static REFUSED_LAUNCH: Witness = witness("no_job", &REFUSED_LAUNCH_LOG);
-static P_REFUSED_LAUNCH: PresentModule = present("no_job", &[], &REFUSED_LAUNCH);
-
-/// A preparation the scheduler refuses at the launch fails the launch and leaves its module
-/// off, never starting.
-#[test]
-fn a_preparation_refused_at_the_launch_leaves_its_module_off() -> Outcome {
-    let scheduler = scheduler_refusing_preparations()?;
-    let commands = commands()?;
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_REFUSED_LAUNCH], DIRECTORY, values(), clock)?;
-    let launched = host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| true,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    );
-    // The step failed, for the refusal of the scheduler and no other.
-    let refusal = launched.err().map(|error| (error.code, error.to_string()));
-    let Some((code, text)) = refusal else {
-        return Err("a launch whose preparation is refused succeeded".into());
-    };
-    assert_eq!(code, codes::STEP_FAILED);
-    assert!(
-        text.contains(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str()),
-        "{text}"
-    );
-    assert_eq!(host.board().state_of("no_job"), Some(ModuleState::Off));
-    assert!(REFUSED_LAUNCH_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

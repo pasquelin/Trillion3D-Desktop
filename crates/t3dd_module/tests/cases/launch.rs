@@ -111,9 +111,10 @@ static P_LONG: PresentModule = present(
     &LONG,
 );
 
-/// A preparation the scheduler refuses at the launch fails its switch-on with the code of the
-/// refusal itself, whatever the length of the name of its module: the change it records —
-/// `module.stopped` — says the head of that code, not of a code that wraps it in a message.
+/// A preparation the scheduler refuses at the launch fails the launch and its switch-on with the
+/// code of the refusal itself, whatever the length of the name of its module: the change it
+/// records — `module.stopped` — says the head of that code, not of a code that wraps it in a
+/// message; the module stays off, never prepared.
 #[test]
 fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     let scheduler = scheduler_refusing_preparations()?;
@@ -141,6 +142,11 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     assert_eq!(
         said,
         [head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str())]
+    );
+    assert_eq!(
+        host.board()
+            .state_of("a_module_whose_name_is_long_enough_to_cut_a_message"),
+        Some(ModuleState::Off)
     );
     assert!(LONG_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
