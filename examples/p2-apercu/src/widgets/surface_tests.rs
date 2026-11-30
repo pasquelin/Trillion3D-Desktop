@@ -5,10 +5,10 @@
 
 use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
-    BarIntent, BarLay, BarView, BarWords, BrowserBar, ColorField, ColorIntent, Combo, ComboIntent,
-    Dialog, DialogIntent, DialogKind, DialogWords, Event, FieldKind, Grip, Intent, Key, Level,
-    Look, MenuButton, MenuEntry, MenuItem, Placement, Rect, SYSTEM_BUTTONS, Select, SurfaceKeys,
-    Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
+    ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
+    Event, FieldKind, Grip, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Placement,
+    Rect, SYSTEM_BUTTONS, Select, SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
 use crate::canvas::Canvas;
 
@@ -635,4 +635,116 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     }
     let not_resized = head.part_at(&look, (size, false), side);
     assert_eq!(not_resized, WindowPart::Content);
+}
+
+const FILE: AssetSpec<'static> = AssetSpec {
+    kind: (crate::icons::Icon::File, [0, 160, 255, 255]),
+    name: Some("ciel.hdr"),
+    missing: false,
+    empty: "Aucun",
+    missing_word: "(introuvable)",
+    playable: [false, true, true],
+};
+
+const FILES: [&str; 4] = ["ciel.hdr", "sol.png", "sable.png", "eau.png"];
+
+#[test]
+fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let mut closed = canvas(400, 400);
+    AssetField::new().draw(&mut closed, &text, &look, rect, &FILE);
+    let mut asset = AssetField::new();
+    let play = |asset: &mut AssetField, event| {
+        asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
+    };
+    let field = Rect::new(rect.x, rect.y, 100, rect.h);
+    let [down, up] = click(center(field));
+    play(&mut asset, down);
+    assert_eq!(play(&mut asset, up), AssetIntent::Opened);
+    let mut window = canvas(400, 400);
+    asset.draw(&mut window, &text, &look, rect, &FILE);
+    assert!(
+        window.bytes() == closed.bytes(),
+        "nothing of it in its window"
+    );
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    let head = look.control + look.menu_gap;
+    let lines = 4 * look.control + 3 * look.menu_gap + 2 * look.menu_padding;
+    assert_eq!(
+        surface.size.1,
+        head + lines,
+        "its search and its four files"
+    );
+    let placed = surface.place(WORK);
+    assert_eq!(
+        (placed.x, placed.y),
+        (rect.x, rect.bottom() + look.menu_gap)
+    );
+    let size = (placed.w, placed.h);
+    // What is typed in its window searches; a line in its own pixels is chosen.
+    play(&mut asset, Event::Text("sa"));
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(
+        surface.size.1,
+        head + look.control + 2 * look.menu_padding,
+        "one found"
+    );
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    asset.draw_surface(&mut own, (&text, &look), &FILES, size);
+    assert_eq!(own.pixel(0, 0), Some(look.border));
+    let (x, y) = line_middle(&look, 0);
+    let on_line = (x, y + head as f32);
+    let [down, up] = click(on_line);
+    asset.event_surface(down, (&text, &look), &FILES, size);
+    assert_eq!(
+        asset.event_surface(up, (&text, &look), &FILES, size),
+        AssetIntent::Chosen(2)
+    );
+    // Opened again, a press in its window closes it.
+    let [down, up] = click(center(field));
+    play(&mut asset, down);
+    play(&mut asset, up);
+    assert_eq!(
+        play(&mut asset, Event::Down((390.0, 390.0), NONE)),
+        AssetIntent::Closed
+    );
+}
+
+#[test]
+fn a_list_of_files_opened_again_allocates_nothing() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let field = center(Rect::new(rect.x, rect.y, 100, rect.h));
+    let mut own = canvas(400, 400);
+    let mut asset = AssetField::new();
+    let mut open_draw_close = |asset: &mut AssetField| {
+        for event in click(field) {
+            asset.event_field(event, (&text, &look), (rect, &FILE), &FILES);
+        }
+        if let Some(surface) = asset.surface((&text, &look), rect, &FILES) {
+            let placed = surface.place(WORK);
+            let size = (placed.w, placed.h);
+            asset.event_surface(
+                Event::Move((20.0, 60.0), NONE),
+                (&text, &look),
+                &FILES,
+                size,
+            );
+            asset.draw_surface(&mut own, (&text, &look), &FILES, size);
+        }
+        asset.event_field(
+            Event::Key(Key::Escape, NONE),
+            (&text, &look),
+            (rect, &FILE),
+            &FILES,
+        );
+    };
+    open_draw_close(&mut asset);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut asset));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }

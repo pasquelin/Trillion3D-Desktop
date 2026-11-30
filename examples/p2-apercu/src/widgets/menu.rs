@@ -634,6 +634,31 @@ impl Menu {
         }
     }
 
+    /// Takes the event of the pointer `event` for the list lying at `frame` of a surface that holds
+    /// more than it (a search over it), in the pixels of that surface.
+    pub(crate) fn event_framed<L: Lines + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        lines: &L,
+        frame: Rect,
+    ) -> Intent {
+        let list = self.view(look, lines, frame);
+        self.pointer(event, look, lines, (Some(list), None))
+    }
+
+    /// Draws the lines of `lines` in view at `frame` of a surface that holds more than the list.
+    pub(crate) fn draw_framed<L: Lines + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        lines: &L,
+        frame: Rect,
+    ) {
+        let view = self.view(look, lines, frame);
+        draw_list(canvas, text, look, lines, view, self.lit);
+    }
+
     /// Takes `key`, in the submenu when the keys are there.
     fn key<L: Lines + ?Sized>(&mut self, key: Key, lines: &L) -> Intent {
         if self.in_sub
