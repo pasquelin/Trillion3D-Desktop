@@ -20,6 +20,8 @@ mod model;
 mod model_close;
 #[cfg(test)]
 mod model_milestone;
+#[cfg(test)]
+mod model_retire;
 
 pub use api::{InstallRefused, NodeReading};
 pub use compile::{BindRefused, BoundGraph, CompiledGraph, MOST_NODES};

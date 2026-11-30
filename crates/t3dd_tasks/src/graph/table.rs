@@ -8,7 +8,7 @@
 //! reference is never a participant's.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -773,21 +773,14 @@ impl GraphRuntime {
         // Never refused: every body in the list holds a place reserved, and no more places are
         // reserved than the list has.
         let _kept = self.retired.push(Retired { epoch, body: old });
-        self.post_retirement(shared, None);
+        if raise_posted::<Hardware>(&self.retire_posted, || !self.retired.is_empty()) {
+            self.post_retirement(shared, None);
+        }
     }
 
-    /// Posts the task of service that frees the retired bodies, if none is posted.
+    /// Posts the task of service that frees the retired bodies, `task.graph.retire`: its flag
+    /// raised by the caller (`raise_posted`), lowered again when the post is refused.
     fn post_retirement(&self, shared: &Shared, place: Option<usize>) {
-        // The caller wrote first — a body pushed in the list, or the announcement of a rest —
-        // and reads the list and the flag after this fence. The task of retirement writes first
-        // too — its flag lowered, or a body put back — and reads the announcements after a fence
-        // of its own. Between two strong fences one comes first: the reads after the later one
-        // see the writes before the earlier one. So either this caller sees the body in the list
-        // and the flag lowered, and posts a task, or the task sees what this caller wrote.
-        fence(Ordering::SeqCst);
-        if self.retired.is_empty() || self.retire_posted.swap(true, Ordering::AcqRel) {
-            return;
-        }
         let poster = match place {
             Some(place) => crate::participant::Poster::Participant(place),
             None => crate::participant::Poster::Outside,
@@ -875,52 +868,39 @@ impl GraphRuntime {
             }
         }
         // Written only when it moves: a rest without a new installation writes nothing, and
-        // posts nothing — a participant behind never makes the others turn. Moved, the list is
-        // looked at after a strong fence (`post_retirement`): a rest that does not move pays
-        // nothing for it.
+        // posts nothing — a participant behind never makes the others turn. Moved, it looks at
+        // the list after a strong fence (`rest_posts`): a rest that does not move pays nothing
+        // for it.
         let now = if all { u64::MAX } else { epoch };
-        let moved = self.announced.get(place).is_some_and(|announced| {
-            announced.load(Ordering::Relaxed) != now && {
-                announced.store(now, Ordering::Release);
-                true
-            }
-        });
-        if moved {
+        let moved = self
+            .announced
+            .get(place)
+            .is_some_and(|announced| announce::<Hardware>(announced, now));
+        if moved && rest_posts::<Hardware>(&self.retire_posted, || !self.retired.is_empty()) {
             self.post_retirement(shared, Some(place));
         }
     }
 
-    /// The oldest installation every occupied participant has said its cache is clean of, at
-    /// its last rest: `u64::MAX` when none is occupied.
-    fn least_announced(&self, shared: &Shared) -> u64 {
-        shared
-            .slots
-            .iter()
-            .zip(self.announced.iter())
-            .filter(|(slot, _)| slot.occupant() != Occupant::Free)
-            .map(|(_, announced)| announced.load(Ordering::Acquire))
-            .min()
-            .unwrap_or(u64::MAX)
-    }
-
-    /// The task of retirement: frees the bodies every occupied participant has said its cache
-    /// is clean of; the others wait for the next rest. A body is out of the list while it is
-    /// looked at: a participant that announces its cache clean then finds the list without it
-    /// and posts nothing, so the task reads the announcements again once the bodies are put
-    /// back, and goes round again when one of them may be freed now. It goes round again only
-    /// when a body put back may be freed: the next turn frees it, or a participant took a place
-    /// meanwhile and the announcements read then keep the task from turning once more.
+    /// The task of retirement, `task.graph.retire`: frees the bodies every occupied participant
+    /// has said its cache is clean of; the others wait for the next rest. A body is out of the
+    /// list while it is looked at, and a participant that announces its cache clean then finds
+    /// the list without it and posts nothing: so once the bodies are put back, the task reads
+    /// the announcements again (`round_again`) and, when no occupied participant is behind the
+    /// last installation, goes round again instead of ending. That turn frees every body up to
+    /// that installation, or finds a participant behind — one that took a place meanwhile —
+    /// wakes it and ends: the task never waits, and turns again only as many times as
+    /// installations come while it runs.
     fn retire_now(&self, shared: &Shared) {
         loop {
-            self.retire_posted.store(false, Ordering::Release);
-            // The flag lowered, then the announcements read, after a strong fence: against a
-            // rest that announces, then reads the flag after a fence of its own
-            // (`post_retirement`), either that rest sees the flag lowered and posts a task, or
-            // this task reads its announcement.
-            fence(Ordering::SeqCst);
-            let clean = self.least_announced(shared);
-            // The oldest installation among the bodies put back.
-            let mut kept = u64::MAX;
+            lower_posted::<Hardware>(&self.retire_posted);
+            let clean = shared
+                .slots
+                .iter()
+                .zip(self.announced.iter())
+                .filter(|(slot, _)| slot.occupant() != Occupant::Free)
+                .map(|(_, announced)| announced.load(Ordering::Acquire))
+                .min()
+                .unwrap_or(u64::MAX);
             for _ in 0..self.retired.len() {
                 let Some(retired) = self.retired.pop() else {
                     break;
@@ -931,7 +911,6 @@ impl GraphRuntime {
                     drop(retired.body);
                     self.retired_taken.fetch_sub(1, Ordering::AcqRel);
                 } else {
-                    kept = kept.min(retired.epoch);
                     #[cfg(test)]
                     crate::participant::hold_at_point(&self.hold_put_back, &self.held_put_back);
                     // Put back in the place it just left, still reserved for it: never refused.
@@ -941,28 +920,28 @@ impl GraphRuntime {
             if self.retired.is_empty() {
                 return;
             }
-            // The bodies put back, then the announcements read again, after a strong fence:
-            // against a rest that announces, then looks at the list after a fence of its own
-            // (`post_retirement`), either that rest finds a body in the list and posts a task,
-            // or this task reads its announcement here.
-            fence(Ordering::SeqCst);
-            if kept <= self.least_announced(shared) {
-                continue;
-            }
             // A participant asleep since before the replacement may still hold a body in its
             // cache, and would keep it until it next works: it is woken once, rests at once,
             // and says its cache is clean — a wake per participant behind, only after a
             // replacement, never in steady state.
-            let newest = self.install_epoch.load(Ordering::Acquire);
-            for (place, (slot, announced)) in
-                shared.slots.iter().zip(self.announced.iter()).enumerate()
-            {
-                if slot.occupant() != Occupant::Free && announced.load(Ordering::Acquire) < newest {
-                    self.retire_wakes.fetch_add(1, Ordering::Relaxed);
-                    crate::participant::unpark_participant(shared, place);
+            let again = round_again::<Hardware>(&self.install_epoch, |newest| {
+                let mut behind = false;
+                for (place, (slot, announced)) in
+                    shared.slots.iter().zip(self.announced.iter()).enumerate()
+                {
+                    if slot.occupant() != Occupant::Free
+                        && announced.load(Ordering::Acquire) < newest
+                    {
+                        behind = true;
+                        self.retire_wakes.fetch_add(1, Ordering::Relaxed);
+                        crate::participant::unpark_participant(shared, place);
+                    }
                 }
+                behind
+            });
+            if !again {
+                return;
             }
-            return;
         }
     }
 
@@ -1155,6 +1134,60 @@ pub(crate) struct GraphCache {
     pub(crate) spill: Vec<crate::graph::GraphWork>,
     pub(crate) spill_high: usize,
     pub(crate) sampler: u32,
+}
+
+// The protocol of the retirement of the bodies, written once over the atomics `A`: the
+// hardware's in the engine, the model checker's in its model (`model_retire`). Two writers
+// must each see the other, or one of them is lost: a rest writes its announcement then looks
+// at the list and the flag; the task puts a body back then reads the announcements. Each puts
+// a strong fence between its write and its read: of two such fences one comes first in their
+// single order, and the reads after the later one see the writes before the earlier one. So
+// either the rest finds the body listed — and raises the flag, or finds it raised by a task
+// still to lower it — or the task reads the announcement. The flag is raised and lowered by
+// exchanges only: every exchange reads the one before it, so the task that lowers the flag
+// acquires what was written before every exchange that found it raised — the body an
+// installation listed, an announcement.
+
+/// A participant at rest announces that its cache is clean of the installations up to `now`:
+/// written only when it moves. Whether it moved.
+#[inline]
+pub(crate) fn announce<A: Atomics>(announced: &A::U64, now: u64) -> bool {
+    announced.load(Ordering::Relaxed) != now && {
+        announced.store(now, Ordering::Release);
+        true
+    }
+}
+
+/// A rest whose announcement moved: whether it posts the task of retirement — after a strong
+/// fence, bodies listed (`listed`), and the flag raised by it.
+#[inline]
+pub(crate) fn rest_posts<A: Atomics>(posted: &A::Bool, listed: impl FnOnce() -> bool) -> bool {
+    A::fence(Ordering::SeqCst);
+    raise_posted::<A>(posted, listed)
+}
+
+/// Whether the caller posts the task of retirement: bodies listed (`listed`), and the flag
+/// raised by its exchange — found raised, a task is posted that has not lowered it yet.
+#[inline]
+pub(crate) fn raise_posted<A: Atomics>(posted: &A::Bool, listed: impl FnOnce() -> bool) -> bool {
+    listed() && !posted.swap(true, Ordering::AcqRel)
+}
+
+/// A turn of the task of retirement begins: its flag lowered by an exchange, never a plain
+/// write, which would not acquire a body an installation listed before finding the flag
+/// raised.
+#[inline]
+pub(crate) fn lower_posted<A: Atomics>(posted: &A::Bool) {
+    let _ = posted.swap(false, Ordering::AcqRel);
+}
+
+/// The bodies left in the list put back: after a strong fence, the last installation read
+/// (`newest`) and `behind` given it, which wakes the participants behind it and says whether
+/// there was one. Whether the task goes round again: none behind.
+#[inline]
+pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) -> bool) -> bool {
+    A::fence(Ordering::SeqCst);
+    !behind(newest.load(Ordering::Acquire))
 }
 
 /// The task of service that frees the retired bodies.
