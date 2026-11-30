@@ -88,9 +88,9 @@ pub mod codes {
         pub CASE_TAKEN = "gpu.case_taken"
     );
     t3dd_base::error_code!(
-        /// The region of the upload ring of this image is full: it never grows during an
-        /// image, and grows at the next service point. What to do: send less in this image,
-        /// or raise `gpu.upload.bytes_per_image`.
+        /// The region of the upload ring of this image is full: it never grows while the
+        /// device runs. What to do: send less in this image, or raise
+        /// `gpu.upload.bytes_per_image`, which takes effect when the ring is made again.
         pub UPLOAD_FULL = "gpu.upload_full"
     );
     t3dd_base::error_code!(

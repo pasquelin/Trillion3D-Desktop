@@ -5,8 +5,8 @@
 //! layer keeps what is common: the state of each region for its image, its seal (the value its
 //! image was submitted at), the refusal of a rewrite after the submission
 //! (`gpu.region_submitted`) and the count of the refusals. A region opens again only once the
-//! GPU reached its seal; a full region refuses (`gpu.upload_full`) and never grows during an
-//! image.
+//! GPU reached its seal; a full region refuses (`gpu.upload_full`) and never grows while the
+//! device runs.
 //!
 //! The caller never holds a slice: it gives the function that writes it, and the realization
 //! lends the slice to that function for the time of the call. An upload takes its exact bytes,

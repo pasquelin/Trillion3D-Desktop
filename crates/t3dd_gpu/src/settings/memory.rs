@@ -230,7 +230,7 @@ fn neutral_buffer_valid(set: &dyn SettingSetValue) -> Result<(), CombinationErro
         Some(bytes) if !bytes.is_multiple_of(u64::from(NEUTRAL_BUFFER_STEP)) => {
             Err(CombinationError {
                 settings: NEUTRAL_BUFFER_IN_CAUSE,
-                reason: "gpu.bind.neutral_buffer_bytes is a multiple of 16",
+                reason: "gpu.bind.neutral_buffer_bytes is a multiple of the alignment of a constant a shader reads",
             })
         }
         _ => Ok(()),
