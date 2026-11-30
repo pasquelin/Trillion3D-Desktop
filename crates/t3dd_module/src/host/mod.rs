@@ -233,11 +233,12 @@ impl core::fmt::Debug for ModuleHost {
 impl Drop for ModuleHost {
     /// The recipes of the graphs the board holds drop with the host: each holds the board, which
     /// would otherwise hold itself alive. What the modules made — prepared, running, kept or
-    /// offered values — drops caught: a drop that panics never leaves the host as it goes; the
-    /// outcomes not taken drop caught with their queue.
+    /// offered values — drops caught, in the reverse order of the sort as every teardown goes,
+    /// a module before what it requires: a drop that panics never leaves the host as it goes,
+    /// during another panic too; the outcomes not taken drop caught with their queue.
     fn drop(&mut self) {
         self.board.close_recipes();
-        for module in &mut self.modules {
+        for module in self.modules.iter_mut().rev() {
             serve::drop_caught(core::mem::replace(&mut module.phase, Phase::Off));
             serve::drop_offers(&mut module.offered);
         }

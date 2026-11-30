@@ -420,3 +420,95 @@ fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     assert_eq!(RUNNING_DROPS.load(Ordering::Relaxed), 1);
     Ok(())
 }
+
+/// A running module of the tests that notes its name in `order` as it drops.
+struct Noted {
+    name: &'static str,
+    order: &'static Mutex<Vec<&'static str>>,
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        self.order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.name);
+    }
+}
+
+impl ModuleDefinition for Noted {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Self {
+            name: self.name,
+            order: self.order,
+        }))
+    }
+}
+
+impl PreparedModule for Noted {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Noted {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static DROP_ORDER: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static NOTED_REQUIRED: Noted = Noted {
+    name: "noted_required",
+    order: &DROP_ORDER,
+};
+static NOTED_DEPENDENT: Noted = Noted {
+    name: "noted_dependent",
+    order: &DROP_ORDER,
+};
+static P_NOTED_REQUIRED: PresentModule = present("noted_required", &[], &NOTED_REQUIRED);
+static P_NOTED_DEPENDENT: PresentModule =
+    present("noted_dependent", &["noted_required"], &NOTED_DEPENDENT);
+
+/// A host dropped without its stop drops the values of its modules in the reverse order of the
+/// sort, as every teardown goes: a module before what it requires.
+#[test]
+fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(
+        &[&P_NOTED_REQUIRED, &P_NOTED_DEPENDENT],
+        true,
+        &scheduler,
+        &commands,
+    )?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "noted_dependent",
+        ModuleState::On
+    ));
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        *DROP_ORDER.lock().unwrap_or_else(PoisonError::into_inner),
+        ["noted_dependent", "noted_required"]
+    );
+    Ok(())
+}

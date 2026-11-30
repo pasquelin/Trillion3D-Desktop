@@ -1166,10 +1166,13 @@ impl ModuleHost {
         ctx: &ServiceContext<'_>,
         facts: Option<&FactSet>,
     ) -> Result<(), EngineError> {
-        let Phase::Blocked(kept) = core::mem::replace(&mut self.modules[place].phase, Phase::Off)
-        else {
+        // What it kept is taken out before the phase changes: no other phase is ever replaced,
+        // and so dropped, here.
+        let Phase::Blocked(kept) = &mut self.modules[place].phase else {
             return Ok(());
         };
+        let kept = kept.take();
+        self.modules[place].phase = Phase::Off;
         let mut inputs = match self.inputs_now(place, ctx, facts) {
             Ok(inputs) => inputs,
             Err(error) => {
