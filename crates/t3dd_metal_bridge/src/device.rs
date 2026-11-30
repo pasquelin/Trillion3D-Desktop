@@ -712,17 +712,39 @@ impl BridgeDevice {
 
     /// The one wait of the destruction: whether every queue reaches the last value submitted on
     /// it by `deadline`, each awaited on its event for what remains of the time (P80: bounded).
-    fn wait_all_done(&self, deadline: Instant) -> bool {
+    /// No deadline (`close_wait` past what the clock counts): each awaited for the whole
+    /// `close_wait`, as [`Watcher::wait`] sleeps for its whole timeout.
+    fn wait_all_done(&self, deadline: Option<Instant>) -> bool {
         (0..self.timelines.count()).all(|index| {
             let queue = NativeQueue::from_index(index);
             let submitted = self.timelines.submitted(queue);
             if self.events.completed(queue) >= submitted {
                 return true;
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.map_or(self.close_wait, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
             let milliseconds = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
             self.events.wait_for(queue, submitted, milliseconds)
         })
+    }
+
+    /// A wait of the destruction read again by steps, `wait` to the deadline it is given: by
+    /// `deadline`; with no deadline (`close_wait` past what the clock counts), without an end, as
+    /// [`Watcher::wait`] has none then: read once at each step, sleeping `close_step` between.
+    fn close_steps_done(
+        &self,
+        deadline: Option<Instant>,
+        mut wait: impl FnMut(Instant) -> bool,
+    ) -> bool {
+        let Some(deadline) = deadline else {
+            // A deadline already passed reads once, at once.
+            while !wait(Instant::now()) {
+                std::thread::sleep(self.close_step);
+            }
+            return true;
+        };
+        wait(deadline)
     }
 
     /// The counts of the objects of each kind, against their limits.
@@ -1038,13 +1060,18 @@ impl Drop for BridgeDevice {
         self.watch.stop_arming();
         // What parts keep from now is counted at close, never as a fault.
         self.pools.close();
-        let deadline = Instant::now() + self.close_wait;
+        // By `checked_add`, as `Watcher::wait` computes its own: past what the clock counts, the
+        // wait has no end, never a panic.
+        let deadline = Instant::now().checked_add(self.close_wait);
         let done = self.wait_all_done(deadline)
-            && self
-                .watch
-                .notifications_done_by(deadline, self.close_step, &mut SystemClock)
-            && done_by(deadline, self.close_step, &mut SystemClock, || {
-                self.timelines.all_feedback_came()
+            && self.close_steps_done(deadline, |deadline| {
+                self.watch
+                    .notifications_done_by(deadline, self.close_step, &mut SystemClock)
+            })
+            && self.close_steps_done(deadline, |deadline| {
+                done_by(deadline, self.close_step, &mut SystemClock, || {
+                    self.timelines.all_feedback_came()
+                })
             });
         // What a service point let go held: given back, or kept and counted (P183).
         let mut kept = self.service_home.close(done);
@@ -3982,6 +4009,34 @@ mod tests {
 
         fn sleep(&mut self, duration: Duration) {
             SystemClock.sleep(duration);
+        }
+    }
+
+    /// `close_wait_beyond_the_clock_never_panics` (F3): a device whose `close_wait` is past what
+    /// the clock counts, with a batch it ran, is destroyed without a panic: its deadline is taken
+    /// by `checked_add`, and with none, its waits end as soon as their facts hold; nothing is kept.
+    /// On each path.
+    #[test]
+    fn close_wait_beyond_the_clock_never_panics() {
+        for (adapter, api) in paths() {
+            let endless = OpenOptions {
+                close_wait: Duration::MAX,
+                ..options(api)
+            };
+            let opened = open(adapter, &endless).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let Sent { value, spent } = send(device, batch, &[]);
+            wait_done(&opened, queue, value);
+            pool.recycle(spent).must();
+            drop(pool);
+            let OpenedDevice {
+                device, watcher, ..
+            } = opened;
+            assert_eq!(kept_by(|| drop(device)), 0, "{api:?}");
+            drop(watcher);
         }
     }
 
