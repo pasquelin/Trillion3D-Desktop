@@ -232,9 +232,8 @@ pub mod commands {
     /// the external entry point among them), every target of each, for `aarch64-apple-ios`, then
     /// analysed with the workspace's lints; then, the same way, those with options of their own
     /// behind which such code sits, with them on (`failed_options` says that pass failed).
-    /// `web`: the crates marked
-    /// `web-target = true` for `wasm32-unknown-unknown`, then analysed with
-    /// `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
+    /// `web`: the crates marked `web-target = true` for `wasm32-unknown-unknown`, then analysed
+    /// with `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit
     /// (`c_compiler_missing`), before anything is compiled; the targets are installed by the
     /// CI only. A selection of no crate passes. A step that refuses fails the command with
@@ -255,7 +254,7 @@ pub mod commands {
         if failed {
             Err(CommandError::new(
                 STEP_FAILED,
-                t3dd_base::message!("a step refused the selection"; hint = "the result names, per target, the step, the crates and the calls refused"),
+                t3dd_base::message!("a step refused the selection"; hint = "the result names, per target, the step, the options of its pass, the crates and the calls refused"),
             ))
         } else {
             Ok(t3dd_command::Applied::Done)
