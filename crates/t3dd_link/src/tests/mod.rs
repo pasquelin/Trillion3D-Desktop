@@ -375,21 +375,34 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
     // The link cut, a new connection takes its source back, and its keys with it.
     let source = client.source();
     drop(client);
-    let identity = ClientIdentity {
-        resume: Some(source),
-        ..ClientIdentity::default()
-    };
-    let mut back = served.client_as(&identity)?;
+    let mut back = served.client_as(&identity_of(source))?;
     assert!(back.resumed() && back.source() == source);
     assert_eq!(back.call(&keyed)?, first);
     // A source nobody held is a new one.
-    let identity = ClientIdentity {
-        resume: Some(source + 100),
+    let fresh = served.client_as(&identity_of(source + 100))?;
+    assert!(!fresh.resumed() && fresh.source() != source);
+    // A source is taken back by the same kind alone: a terminal never takes an agent's, and
+    // the source stays for the agent.
+    drop(back);
+    let terminal = ClientIdentity {
+        resume: Some(source),
+        terminal: true,
         ..ClientIdentity::default()
     };
-    let fresh = served.client_as(&identity)?;
-    assert!(!fresh.resumed() && fresh.source() != source);
+    let other = served.client_as(&terminal)?;
+    assert!(!other.resumed() && other.source() != source);
+    let mut agent = served.client_as(&identity_of(source))?;
+    assert!(agent.resumed() && agent.source() == source);
+    assert_eq!(agent.call(&keyed)?, first);
     Ok(())
+}
+
+/// An agent that takes back the source `number`.
+fn identity_of(number: u32) -> ClientIdentity {
+    ClientIdentity {
+        resume: Some(number),
+        ..ClientIdentity::default()
+    }
 }
 
 #[test]

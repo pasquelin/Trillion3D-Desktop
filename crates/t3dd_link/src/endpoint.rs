@@ -291,6 +291,8 @@ struct Connection {
     blocked_since: Option<Instant>,
     /// Its source of calls, once it greeted.
     source: Option<Box<CallSource>>,
+    /// Whether it greeted as a terminal: a source is taken back only by the same kind.
+    terminal: bool,
     /// The nearest deadline of the waits of its source.
     nearest: Option<NearestWait>,
     /// The calls waiting for their envelope: the invocation, and the number its client gave.
@@ -314,6 +316,7 @@ impl Connection {
             sent: 0,
             blocked_since: None,
             source: None,
+            terminal: false,
             nearest: None,
             pending: Vec::new(),
             closing: false,
@@ -401,7 +404,8 @@ pub struct Endpoint {
     next_source: u32,
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
-    retired: VecDeque<Box<CallSource>>,
+    /// Each with whether it was a terminal's.
+    retired: VecDeque<(Box<CallSource>, bool)>,
     /// The files it made, removed when it goes: declared last, so that the sockets close first.
     _files: MadeFiles,
 }
@@ -960,12 +964,13 @@ impl Endpoint {
             return;
         }
         let grants = self.settings.grants_of(hello.terminal);
+        // A source is taken back by a client of the same kind alone: an agent never takes the
+        // source of a terminal, nor its author, and the other way round; it gets a new one.
         let resumed = hello.resume.and_then(|number| {
-            let at = self
-                .retired
-                .iter()
-                .position(|source| source.id().number == number)?;
-            self.retired.remove(at)
+            let at = self.retired.iter().position(|(source, terminal)| {
+                source.id().number == number && *terminal == hello.terminal
+            })?;
+            self.retired.remove(at).map(|(source, _)| source)
         });
         let was_resumed = resumed.is_some();
         let source = match resumed {
@@ -1009,6 +1014,7 @@ impl Endpoint {
             self.registry.generation(),
         );
         connection.source = Some(source);
+        connection.terminal = hello.terminal;
         t3dd_journal::journal!(
             info,
             crate::CHANNEL,
@@ -1097,8 +1103,12 @@ impl Endpoint {
             connection.answer(registry, id, envelope, most);
             return;
         }
-        match self.retired.iter_mut().find(|source| source.id() == owner) {
-            Some(source) => source.remember(envelope),
+        match self
+            .retired
+            .iter_mut()
+            .find(|(source, _)| source.id() == owner)
+        {
+            Some((source, _)) => source.remember(envelope),
             None => {
                 unclaimed.fetch_add(1, Ordering::Relaxed);
             }
@@ -1185,9 +1195,9 @@ impl Endpoint {
         self.shared.counters.open.fetch_sub(1, Ordering::Relaxed);
         if let Some(mut source) = connection.source.take() {
             self.registry.end_source(&mut source);
-            self.retired.push_back(source);
+            self.retired.push_back((source, connection.terminal));
             while self.retired.len() > self.places() {
-                if let Some(source) = self.retired.pop_front() {
+                if let Some((source, _)) = self.retired.pop_front() {
                     self.forget(&source);
                 }
             }
@@ -1205,7 +1215,7 @@ impl Endpoint {
         for slot in 0..self.connections.len() {
             self.close(slot);
         }
-        while let Some(source) = self.retired.pop_front() {
+        while let Some((source, _)) = self.retired.pop_front() {
             self.forget(&source);
         }
     }

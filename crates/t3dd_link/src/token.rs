@@ -23,9 +23,11 @@ const DIGIT_BITS: u32 = 4;
 /// Fixed (math): the mask of the low digit of a byte.
 const LOW_DIGIT: u8 = 0x0f;
 
-/// The token of a session.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SessionToken([u8; TOKEN_BYTES]);
+/// The token of a session, kept as its text: the digits its file holds and a client sends,
+/// written once, so that a greeting is compared without a copy. It offers no `==`: a
+/// comparison goes through [`SessionToken::matches`], in constant time.
+#[derive(Clone)]
+pub struct SessionToken([u8; TOKEN_TEXT_BYTES]);
 
 /// The system gave no random bytes: the endpoint cannot open without a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,47 +46,42 @@ impl SessionToken {
     pub fn draw() -> Result<Self, NoRandom> {
         let mut bytes = [0_u8; TOKEN_BYTES];
         getrandom::fill(&mut bytes).map_err(|_| NoRandom)?;
-        Ok(Self(bytes))
+        let mut text = [0_u8; TOKEN_TEXT_BYTES];
+        for ([high, low], byte) in text
+            .as_chunks_mut::<DIGITS_PER_BYTE>()
+            .0
+            .iter_mut()
+            .zip(bytes)
+        {
+            *high = HEX_DIGITS[usize::from(byte >> DIGIT_BITS)];
+            *low = HEX_DIGITS[usize::from(byte & LOW_DIGIT)];
+        }
+        Ok(Self(text))
     }
 
     /// The token of `text`, its 64 digits of base 16 in small letters; `None` for any other
     /// text, which never says what it read.
     pub fn from_text(text: &str) -> Option<Self> {
-        let digits = text.as_bytes();
-        if digits.len() != TOKEN_TEXT_BYTES {
-            return None;
-        }
-        let mut bytes = [0_u8; TOKEN_BYTES];
-        for (byte, [high, low]) in bytes
-            .iter_mut()
-            .zip(digits.as_chunks::<DIGITS_PER_BYTE>().0)
-        {
-            let high = digit_value(*high)?;
-            let low = digit_value(*low)?;
-            *byte = (high << DIGIT_BITS) | low;
-        }
-        Some(Self(bytes))
+        let digits: [u8; TOKEN_TEXT_BYTES] = text.as_bytes().try_into().ok()?;
+        digits
+            .iter()
+            .all(|digit| HEX_DIGITS.contains(digit))
+            .then_some(Self(digits))
     }
 
     /// The text of the token: what its file holds and what a client sends.
     pub fn to_text(&self) -> String {
-        let mut text = String::with_capacity(TOKEN_TEXT_BYTES);
-        for byte in self.0 {
-            text.push(char::from(HEX_DIGITS[usize::from(byte >> DIGIT_BITS)]));
-            text.push(char::from(HEX_DIGITS[usize::from(byte & LOW_DIGIT)]));
-        }
-        text
+        self.0.iter().copied().map(char::from).collect()
     }
 
     /// Whether `text` is this token, in a time that does not depend on where they differ:
     /// every digit is read, whatever the first difference.
     pub fn matches(&self, text: &[u8]) -> bool {
-        let ours = self.to_text();
-        let ours = ours.as_bytes();
-        if text.len() != ours.len() {
+        if text.len() != self.0.len() {
             return false;
         }
-        let differ = ours
+        let differ = self
+            .0
             .iter()
             .zip(text)
             .fold(0_u8, |differ, (a, b)| differ | (a ^ b));
@@ -98,14 +95,6 @@ impl fmt::Debug for SessionToken {
     }
 }
 
-/// The value of a digit of base 16 in small letters.
-fn digit_value(digit: u8) -> Option<u8> {
-    HEX_DIGITS
-        .iter()
-        .position(|known| *known == digit)
-        .and_then(|value| u8::try_from(value).ok())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,7 +104,7 @@ mod tests {
         let token = SessionToken::draw()?;
         let text = token.to_text();
         assert_eq!(text.len(), TOKEN_TEXT_BYTES);
-        assert_eq!(SessionToken::from_text(&text), Some(token.clone()));
+        assert!(SessionToken::from_text(&text).is_some_and(|read| read.matches(text.as_bytes())));
         assert!(token.matches(text.as_bytes()));
         assert!(!format!("{token:?}").contains(&text[..8]));
         // One digit changed, a shorter text, a capital letter: refused.
@@ -127,11 +116,8 @@ mod tests {
         };
         assert!(!token.matches(&other));
         assert!(!token.matches(&text.as_bytes()[1..]));
-        assert_eq!(
-            SessionToken::from_text(&text.to_uppercase().replace('A', "G")),
-            None
-        );
-        assert_ne!(SessionToken::draw()?, token);
+        assert!(SessionToken::from_text(&text.to_uppercase().replace('A', "G")).is_none());
+        assert!(!token.matches(SessionToken::draw()?.to_text().as_bytes()));
         Ok(())
     }
 }
