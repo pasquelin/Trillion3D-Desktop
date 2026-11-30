@@ -3576,8 +3576,8 @@ mod tests {
 
     /// `pool_destroyed_in_flight_keeps_its_commands` (P4): the parts of a batch the GPU has not
     /// finished, let go with their pool or with their spent batch once their pool is dead, keep
-    /// their command buffer and, under Metal 4, their allocator, until the end of the process;
-    /// once the GPU is done, they go.
+    /// their command buffer and, under Metal 4, their allocator, until the end of the process, and
+    /// are counted once (`gpu.pool_dropped_in_flight`); once the GPU is done, they go, uncounted.
     #[test]
     fn pool_destroyed_in_flight_keeps_its_commands() {
         for (_, api) in paths() {
@@ -3594,6 +3594,7 @@ mod tests {
                     wait_done(&opened, queue, value);
                 }
                 let watched = submitted.spent.watch();
+                let before = device.pool_counts().dropped_in_flight;
                 if through_pool {
                     pool.recycle(submitted.spent).must();
                     drop(pool);
@@ -3601,6 +3602,11 @@ mod tests {
                     drop(pool);
                     drop(submitted);
                 }
+                assert_eq!(
+                    device.pool_counts().dropped_in_flight - before,
+                    u64::from(in_flight),
+                    "{api:?}: the parts let go in flight, counted"
+                );
                 for object in &watched {
                     if in_flight {
                         assert!(object.load().is_some(), "{api:?}");

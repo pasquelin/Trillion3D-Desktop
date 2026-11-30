@@ -319,6 +319,9 @@ struct BatchParts {
     /// their value, never given back to its surface as an image to present (P153); then sent
     /// back to it, to be kept until its time (P149).
     shown: Option<PresentedImage>,
+    /// The device's count of the sets of parts let go in flight (`gpu.pool_dropped_in_flight`),
+    /// added to by their death alone.
+    dropped_in_flight: Arc<AtomicU64>,
 }
 
 impl BatchParts {
@@ -514,12 +517,15 @@ impl Drop for BatchParts {
     /// the device, which keeps it while the GPU works (F3). One message to the queue's event. Under
     /// Metal 4, parts let go while a commit made with their options awaits its feedback keep the
     /// options and the block until the end of the process: Metal may still call the block (P209);
-    /// two atomic reads.
+    /// two atomic reads. Parts that keep anything are counted once (`gpu.pool_dropped_in_flight`,
+    /// in the counts of the reservoirs): one atomic addition.
     fn drop(&mut self) {
+        let mut kept = false;
         if let Parts::Metal4 { feedback, .. } = &self.native.parts
             && feedback.awaited()
         {
             feedback.keep();
+            kept = true;
         }
         if self.open {
             self.discard();
@@ -529,6 +535,7 @@ impl Drop for BatchParts {
                 pool.parts_out.store(false, Ordering::Release);
             }
         } else if !self.reached() {
+            kept = true;
             match &self.native.parts {
                 Parts::Metal4 {
                     allocator, buffer, ..
@@ -555,6 +562,10 @@ impl Drop for BatchParts {
         } else if let Some(shown) = self.shown.take() {
             // The GPU reached their value: back to its surface.
             shown.done();
+        }
+        if kept {
+            // Read by `gpu.status` alone: `Relaxed`.
+            self.dropped_in_flight.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -1851,6 +1862,7 @@ impl BridgeDevice {
             value: NOTHING_SUBMITTED,
             presenting: None,
             shown: None,
+            dropped_in_flight: self.pool_home().dropped_in_flight(),
         }))
     }
 

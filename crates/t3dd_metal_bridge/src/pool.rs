@@ -88,6 +88,9 @@ pub struct PoolCounts {
     pub background_refused: u64,
     /// Pools added by the growth of a reservoir (`gpu.pools.grown`).
     pub grown: u64,
+    /// Sets of parts of batches let go while the GPU or Metal may still use them, whose native
+    /// objects are kept until the end of the process (`gpu.pool_dropped_in_flight`).
+    pub dropped_in_flight: u64,
 }
 
 /// Where a pool goes back once let go or replaced.
@@ -137,6 +140,9 @@ pub(crate) struct PoolHome {
     spare_refused: AtomicU64,
     background_refused: AtomicU64,
     grown: AtomicU64,
+    /// The sets of parts let go in flight; shared with each set of parts, not with the pools, so
+    /// that no pool on the way back holds the home that holds it.
+    dropped_in_flight: Arc<AtomicU64>,
 }
 
 /// The sizes of the reservoirs, from the settings (`gpu.pools.spare`, `gpu.pools.background`,
@@ -192,7 +198,13 @@ impl PoolHome {
             spare_refused: AtomicU64::new(0),
             background_refused: AtomicU64::new(0),
             grown: AtomicU64::new(0),
+            dropped_in_flight: Arc::new(AtomicU64::new(0)),
         }))
+    }
+
+    /// A count of the counter of the parts let go in flight, for a set of parts: off the image.
+    pub(crate) fn dropped_in_flight(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.dropped_in_flight)
     }
 
     /// Fills the reservoirs of every family to their starting sizes, each pool with its parts
@@ -322,6 +334,7 @@ impl PoolHome {
             spare_refused: self.spare_refused.load(Ordering::Relaxed),
             background_refused: self.background_refused.load(Ordering::Relaxed),
             grown: self.grown.load(Ordering::Relaxed),
+            dropped_in_flight: self.dropped_in_flight.load(Ordering::Relaxed),
         }
     }
 
@@ -811,6 +824,7 @@ mod tests {
                 spare_refused: 0,
                 background_refused: 1,
                 grown: 0,
+                dropped_in_flight: 0,
             },
             "the refusal counted, not served again"
         );
