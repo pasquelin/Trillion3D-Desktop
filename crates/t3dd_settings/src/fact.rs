@@ -194,7 +194,7 @@ impl FactSet {
     /// that reading a family costs its members, not every fact. A name that is not a family —
     /// one that does not end in `.*`, as `name_matches` reads it — gives the fact of that name,
     /// when the set holds it.
-    pub fn members(&self, pattern: &'static str) -> FactMembers<'_> {
+    pub fn members<'a>(&'a self, pattern: &'a str) -> FactMembers<'a> {
         let family = pattern
             .strip_suffix('*')
             .filter(|prefix| prefix.ends_with('.'));
@@ -220,7 +220,7 @@ impl FactSet {
 #[derive(Clone, Debug)]
 pub struct FactMembers<'a> {
     rest: core::slice::Iter<'a, (Box<str>, FactValue)>,
-    prefix: &'static str,
+    prefix: &'a str,
     exact: bool,
 }
 
@@ -771,6 +771,9 @@ mod tests {
             .with("os", FactValue::Unsigned(5));
         let names: Vec<&str> = facts.members("gpu.*").map(|(name, _)| name).collect();
         assert_eq!(names, ["gpu.memory", "gpu.name"]);
+        // A pattern made at run time reads the same family.
+        let made = String::from("gpu.*");
+        assert_eq!(facts.members(&made).count(), names.len());
         let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
         assert_eq!(exact, ["os"]);
         assert_eq!(facts.members("audio.*").count(), 0);
