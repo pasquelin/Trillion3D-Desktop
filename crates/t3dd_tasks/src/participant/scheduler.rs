@@ -1145,7 +1145,9 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` when every place of attached thread is taken.
+    /// `task.too_many_threads` when every place of attached thread is taken;
+    /// `task.wait_inside_task` from inside a task, `task.wait_on_worker` on a worker outside a
+    /// task: at once, nothing taken.
     pub fn attach_current_thread(
         &self,
         role: AttachedRole,
@@ -1499,9 +1501,12 @@ impl Scheduler {
             // Nobody waits any more: a worker of service that leaves later wakes no one.
             shared.waiter_waits.store(false, Ordering::SeqCst);
             // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
-            // not with the shared state, which one of them may hold.
+            // not with the shared state, which one of them may hold; whoever waits for a boxed
+            // task dropped is woken, and reads it finished.
             crate::job::drop_left(shared);
-            shared.pool.drop_left();
+            shared
+                .pool
+                .drop_left(|waiter| super::unpark_participant(shared, waiter));
         }
         StopReport {
             workers_left: workers_in_place(shared),

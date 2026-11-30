@@ -44,6 +44,14 @@ pub struct HostState {
     /// The times the loop slept, counted once it woke to work: a return of its park that
     /// finds nothing to do is no sleep.
     pub(crate) sleeps: AtomicU64,
+    /// The wakes given by the journal: a writer, the end of a thread or a request of the file
+    /// that took the armed wake, a wake given again for a rest missed, one given before the loop
+    /// first ran. Such a wake runs no lot and counts no sleep: the loop posts the drain where it
+    /// decides to sleep. Shared with the waker of the journal, which holds nothing else of this
+    /// state.
+    pub(crate) journal_wakes: Arc<AtomicU64>,
+    /// The drains of the journal the loop posted.
+    pub(crate) drains_posted: AtomicU64,
     /// Whether the loop is parked, or about to be, nothing to do.
     pub(crate) asleep: AtomicBool,
     /// The times the registry called the wake of the loop, those that found it awake already
@@ -65,6 +73,8 @@ impl HostState {
             lots: AtomicU64::new(0),
             changed_lots: AtomicU64::new(0),
             sleeps: AtomicU64::new(0),
+            journal_wakes: Arc::new(AtomicU64::new(0)),
+            drains_posted: AtomicU64::new(0),
             asleep: AtomicBool::new(false),
             wakes: Arc::new(AtomicU64::new(0)),
             serving: AtomicBool::new(false),
@@ -81,6 +91,18 @@ impl HostState {
     /// The times the loop slept so far, each counted once it woke to work.
     pub fn sleeps(&self) -> u64 {
         self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// The wakes given by the journal so far: none of them ran a lot.
+    pub fn journal_wakes(&self) -> u64 {
+        // Relaxed: a count, ordering nothing.
+        self.journal_wakes.load(Ordering::Relaxed)
+    }
+
+    /// The drains of the journal the loop posted so far.
+    pub fn drains_posted(&self) -> u64 {
+        // Relaxed: a count, ordering nothing.
+        self.drains_posted.load(Ordering::Relaxed)
     }
 
     /// Whether the loop is parked, or about to be, nothing to do.

@@ -1778,11 +1778,12 @@ mod tests {
     /// its index; nothing for a thread of no module.
     #[test]
     fn listed_threads_say_their_module_life_and_index() {
-        let config = SchedulerConfig {
+        let mut config = SchedulerConfig {
             frame_workers: crate::participant::Count::Set(1),
             service_workers: crate::participant::Count::Set(1),
             ..SchedulerConfig::default()
         };
+        config.throttle.probe = false;
         let scheduler = match Scheduler::start(&config, &machine(&["Performance"])) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("{error}"),
@@ -1828,9 +1829,10 @@ mod tests {
             "a thread of no module names none"
         );
         thread.request_stop();
-        while !thread.is_finished() {
-            std::thread::yield_now();
-        }
+        assert!(
+            crate::participant::until(|| thread.is_finished()),
+            "the thread asked to stop never ended"
+        );
         let _ = scheduler.stop();
     }
 

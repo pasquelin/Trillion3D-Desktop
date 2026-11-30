@@ -6,17 +6,20 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, install_launch,
-    prepared_host, present, scheduler, serve, serve_with, settings_service, values, witness, world,
+    DIRECTORY, Fault, Heard, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
+    closed, commands, head_of, history, install_launch, prepared_host, present, present_now,
+    said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
+    serve_with, settings_service, switch_and_serve, switch_of, until, values, witness, world,
 };
-use super::offers::{Offerer, Seen, Taker};
+use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::MonotonicClock;
+use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
-    PresentModule, ServeReport, ServiceContext, Switch, codes,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
+    StartOutput, StopContext, codes,
 };
 use t3dd_tasks::{Band, JobTraits, LaneSpec, SteppedJob, TaskContext, TaskError, TaskOpener};
 
@@ -33,10 +36,10 @@ static P_VOICE: PresentModule = present("voice", &["net", "audio"], &VOICE);
 static ORDER_SET: [&PresentModule; 4] = [&P_VOICE, &P_BASE, &P_AUDIO, &P_NET];
 
 /// The order of the start, by rank then name, and of the stop, its reverse, the same at each of
-/// 100 launches whose preparations end in an order drawn at each launch.
+/// 100 launches whose preparations, two at once, last lengths drawn at each launch.
 #[test]
 fn start_order_holds_over_a_hundred_launches() -> Outcome {
-    let scheduler = scheduler()?;
+    let scheduler = scheduler_of_two_services()?;
     let commands = commands()?;
     for launch in 0..100 {
         ORDER_LOG.restart(launch);
@@ -53,21 +56,88 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         );
         let names: Vec<&str> = host.declarations().map(|(name, _)| name.0).collect();
         assert_eq!(names, ["audio", "base", "net", "voice"]);
-        assert_eq!(host.state_of("voice"), Some(ModuleState::On));
+        assert_eq!(host.board().state_of("voice"), Some(ModuleState::On));
         let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(left.is_empty());
         assert_eq!(ORDER_LOG.of(Step::Stop), ["voice", "net", "base", "audio"]);
-        assert_eq!(host.state_of("base"), Some(ModuleState::Off));
+        assert_eq!(host.board().state_of("base"), Some(ModuleState::Off));
+        assert!(closed(host), "launch {launch}: the host kept its board");
     }
     scheduler.stop();
+    Ok(())
+}
+
+/// A witness whose preparation waits until the witness `after` of the same log prepared: it
+/// ends after it, whatever their order.
+struct Trailing {
+    witness: Witness,
+    after: &'static str,
+}
+
+impl ModuleDefinition for Trailing {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        self.witness.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let log = self.witness.log;
+        if !until(|| log.of(Step::Prepare).contains(&self.after)) {
+            return Err(EngineError::new(
+                codes::STEP_FAILED,
+                t3dd_base::message!("the witness it trails never prepared"),
+            ));
+        }
+        self.witness.prepare(context)
+    }
+}
+
+static TRAIL_LOG: Log = Log::new();
+static TRAILING: Trailing = Trailing {
+    witness: witness("a_trailing", &TRAIL_LOG),
+    after: "b_leading",
+};
+static LEADING: Witness = witness("b_leading", &TRAIL_LOG);
+static P_TRAILING: PresentModule = present("a_trailing", &[], &TRAILING);
+static P_LEADING: PresentModule = present("b_leading", &[], &LEADING);
+
+/// Two modules of one rank whose preparations end against the order of their names, on two
+/// workers of service, are installed in that order all the same.
+#[test]
+fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
+    let scheduler = scheduler_of_two_services()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_LEADING, &P_TRAILING], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    assert_eq!(TRAIL_LOG.of(Step::Prepare), ["b_leading", "a_trailing"]);
+    assert_eq!(TRAIL_LOG.of(Step::Install), ["a_trailing", "b_leading"]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
 static FAIL_LOG: Log = Log::new();
 static FIRST: Witness = witness("first", &FAIL_LOG);
 static SECOND: Witness = witness("second", &FAIL_LOG);
+/// The resources of the broken witness taken out of the world.
+static BROKEN_REMOVED: AtomicUsize = AtomicUsize::new(0);
+
+fn remove_broken(_world: &mut World) -> bool {
+    BROKEN_REMOVED.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
 static BROKEN: Witness = Witness {
     fault: Fault::Install,
+    remove: remove_broken,
     ..witness("third", &FAIL_LOG)
 };
 static P_FIRST: PresentModule = present("first", &[], &FIRST);
@@ -76,14 +146,14 @@ static P_BROKEN: PresentModule = present("third", &["second"], &BROKEN);
 static FAIL_SET: [&PresentModule; 3] = [&P_FIRST, &P_SECOND, &P_BROKEN];
 
 /// A launch whose third installation fails: that module alone goes off, the resource its
-/// installation registered removed and its life closed, recorded off by a failure; the two
-/// it requires, installed before it, run on.
+/// installation registered removed by the host, recorded off by a failure and said failed with
+/// the code of its installation; the two it requires, installed before it, run on.
 #[test]
 fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
     FAIL_LOG.restart(1);
-    let mut host = prepared_host(&FAIL_SET, true, &scheduler, &commands)?;
+    let (mut host, commands) = said_host(&FAIL_SET, true, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -93,18 +163,32 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     assert_eq!((report.installed, report.failed), (2, 1));
     assert_eq!(FAIL_LOG.of(Step::Install), ["first", "second", "third"]);
     assert!(FAIL_LOG.of(Step::Stop).is_empty());
-    assert_eq!(host.state_of("third"), Some(ModuleState::Off));
+    assert_eq!(
+        BROKEN_REMOVED.load(Ordering::Relaxed),
+        1,
+        "its resource left"
+    );
+    let said: Vec<[u64; 4]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, words)| [words[0], words[1], words[2], words[3]])
+        .collect();
+    assert_eq!(
+        said,
+        [[2, head_of("third"), 0, head_of("witness.failed")]],
+        "the launch asked it, with no invocation"
+    );
+    assert_eq!(host.board().state_of("third"), Some(ModuleState::Off));
     for name in ["first", "second"] {
-        assert_eq!(host.state_of(name), Some(ModuleState::On));
+        assert_eq!(host.board().state_of(name), Some(ModuleState::On));
     }
-    let mut changes = Vec::new();
-    host.board()
-        .history()
-        .read_after(0, |_, change| changes.push(change));
+    let changes = history(&host);
     let last = changes.last().ok_or("no change recorded")?;
-    assert_eq!((last.place, last.cause), (2, ChangeCause::Failure));
+    assert_eq!(*last, (2, ChangeCause::Failure));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -140,8 +224,8 @@ static P_PANICKING: PresentModule = present("panicking", &[], &PANICKING);
 static AFTER_PANIC: Witness = witness("after_panic", &PANIC_LOG);
 static P_AFTER_PANIC: PresentModule = present("after_panic", &[], &AFTER_PANIC);
 
-/// A preparation that panics: the start fails, naming the module; the one worker of service that ran it lives on — the next preparation runs
-/// on it — and the scheduler stops.
+/// A preparation that panics: the start fails, naming the module; the one worker of service
+/// that ran it lives on — the next preparation runs on it — and the scheduler stops.
 #[test]
 fn panicking_preparation_fails_the_start() -> Outcome {
     let scheduler = scheduler()?;
@@ -152,6 +236,11 @@ fn panicking_preparation_fails_the_start() -> Outcome {
     };
     assert_eq!(error.code, codes::STEP_FAILED);
     assert!(error.to_string().contains("panicking"), "{error}");
+    // The worker runs a job again: the next preparation cannot wait without end.
+    assert!(
+        behind(&scheduler)?,
+        "the worker of service died with the panic"
+    );
     prepared_host(&[&P_AFTER_PANIC], true, &scheduler, &commands)?;
     assert_eq!(PANIC_LOG.of(Step::Prepare), ["panicking", "after_panic"]);
     scheduler.stop();
@@ -207,30 +296,25 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
         }),
         blocking,
     )?;
-    while !began.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
+    assert!(
+        until(|| began.load(Ordering::Acquire)),
+        "the holding job never ran"
+    );
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    let on = Switch {
-        on: true,
-        cascade: false,
-        dry_run: false,
-        invocation: 9,
-    };
-    host.board().request("queued", on)?;
+    ask(&host, "queued", true, 9)?;
     serve(&mut host, &mut ctx);
-    assert_eq!(host.state_of("queued"), Some(ModuleState::Starting));
+    assert_eq!(host.board().state_of("queued"), Some(ModuleState::Starting));
     let stopper = std::thread::spawn(move || scheduler.stop());
     if stopper.join().is_err() {
         return Err("the stop of the scheduler panicked".into());
     }
     let report = serve(&mut host, &mut ctx);
     assert_eq!(report.failed, 1, "{report:?}");
-    assert_eq!(host.state_of("queued"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("queued"), Some(ModuleState::Off));
     assert!(QUEUED_LOG.of(Step::Prepare).is_empty());
     Ok(())
 }
@@ -301,41 +385,6 @@ static LEAKY: Witness = Witness {
 static P_PULSE: PresentModule = present("pulse", &[], &PULSE);
 static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
 
-/// Whether the systems of the module `name` play: its flag of presence, which each of its
-/// nodes carries.
-fn present_now(host: &ModuleHost, name: &str) -> bool {
-    host.presence(name)
-        .is_some_and(t3dd_tasks::ModulePresence::is_present)
-}
-
-/// Switches `name` by the board, then serves until it reaches `state`, its preparation running
-/// in the background: what the host had to remove after a stop.
-fn switch_and_serve(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    name: &str,
-    on: bool,
-) -> Outcome<LeftOver> {
-    let switch = Switch {
-        on,
-        cascade: false,
-        dry_run: false,
-        invocation: 7,
-    };
-    host.board().request(name, switch)?;
-    let wanted = if on {
-        ModuleState::On
-    } else {
-        ModuleState::Off
-    };
-    let mut left = LeftOver::default();
-    while host.state_of(name) != Some(wanted) {
-        left = left.with(serve(host, ctx).left_over);
-        std::thread::yield_now();
-    }
-    Ok(left)
-}
-
 /// A witness stopped and started again a hundred times leaves nothing: its record is empty
 /// after each stop, and its systems leave the step with it; a witness that gives nothing back
 /// at its stop has its resource removed by the host, which says so.
@@ -374,6 +423,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     assert_eq!(PULSE_REMOVED.load(Ordering::Relaxed), 100);
     assert_eq!(LEAKY_REMOVED.load(Ordering::Relaxed), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -398,21 +448,16 @@ fn switches_follow_requirements() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    assert_eq!(host.state_of("leaf"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("leaf"), Some(ModuleState::Off));
     assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
     switch_and_serve(&mut host, &mut ctx, "leaf", true)?;
-    assert_eq!(host.state_of("root"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("root"), Some(ModuleState::On));
     assert_eq!(SWITCH_LOG.of(Step::Install), ["root", "leaf"]);
-    let refused = host.board().request(
-        "root",
-        Switch {
-            on: false,
-            cascade: false,
-            dry_run: false,
-            invocation: 8,
-        },
-    );
-    let text = refused
+    // The dry run refuses with the dependent named; the request itself is refused by the host
+    // at its pass, and nothing stops.
+    let text = host
+        .board()
+        .plan("root", switch_of(false, false, 8))
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -420,32 +465,18 @@ fn switches_follow_requirements() -> Outcome {
         text.contains("module.required") && text.contains("leaf"),
         "{text}"
     );
-    let planned = host.board().request(
-        "root",
-        Switch {
-            on: false,
-            cascade: true,
-            dry_run: true,
-            invocation: 9,
-        },
-    )?;
+    ask(&host, "root", false, 8)?;
+    assert_eq!(serve(&mut host, &mut ctx).stopped, 0);
+    let planned = host.board().plan("root", switch_of(false, true, 9))?;
     assert_eq!(
         planned.iter().map(|name| name.0).collect::<Vec<_>>(),
         ["leaf", "root"]
     );
-    assert_eq!(host.state_of("root"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("root"), Some(ModuleState::On));
     let mut report = TrimReport::new();
     host.trim(TrimScope::All, &mut report, None);
     assert_eq!(SWITCH_LOG.of(Step::Trim), ["root", "leaf"]);
-    host.board().request(
-        "root",
-        Switch {
-            on: false,
-            cascade: true,
-            dry_run: false,
-            invocation: 10,
-        },
-    )?;
+    drop(host.board().request("root", switch_of(false, true, 10))?);
     let served = serve(&mut host, &mut ctx);
     assert_eq!(served.stopped, 2);
     assert_eq!(SWITCH_LOG.of(Step::Stop), ["leaf", "root"]);
@@ -456,13 +487,11 @@ fn switches_follow_requirements() -> Outcome {
         "a module off is not trimmed"
     );
     assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
-    let mut changes = Vec::new();
-    host.board()
-        .history()
-        .read_after(0, |_, change| changes.push(change));
+    let changes = history(&host);
     let last = changes.last().ok_or("no change recorded")?;
-    assert_eq!(last.cause, ChangeCause::Command { invocation: 10 });
+    assert_eq!(last.1, ChangeCause::Command { invocation: 10 });
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -474,7 +503,7 @@ static REST_OFFERER: Offerer = Offerer { seen: &REST_SEEN };
 static REST_TAKER: Taker = Taker {
     from: "rest_ring",
     seen: &REST_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_REST_OFFERER: PresentModule = present("rest_ring", &[], &REST_OFFERER);
 static P_REST_TAKER: PresentModule = present("rest_window", &["rest_ring"], &REST_TAKER);
@@ -524,6 +553,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     assert_eq!(counted.count_total, 0);
     assert_eq!(served, ServeReport::default());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -535,10 +565,6 @@ static BRITTLE: Witness = Witness {
 static CHILD: Witness = witness("child", &BRITTLE_LOG);
 static P_BRITTLE: PresentModule = present("brittle", &[], &BRITTLE);
 static P_CHILD: PresentModule = present("child", &["brittle"], &CHILD);
-
-/// Fixed (structure): the service points the test of a failed requirement serves at most, far
-/// more than two preparations take; a host that waits for a requirement that failed never ends.
-const MOST_SERVICE_POINTS: u32 = 10_000_000;
 
 /// A module switched on whose requirement fails its preparation does not wait for it: both end
 /// off, nothing is installed.
@@ -553,27 +579,18 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.board().request(
-        "child",
-        Switch {
-            on: true,
-            cascade: false,
-            dry_run: false,
-            invocation: 11,
-        },
-    )?;
-    let off = |host: &ModuleHost, name| host.state_of(name) == Some(ModuleState::Off);
-    let mut served = 0_u32;
-    while !(off(&host, "brittle") && off(&host, "child")) {
-        served += 1;
-        if served > MOST_SERVICE_POINTS {
-            return Err("the dependent waits for a requirement that failed".into());
-        }
+    ask(&host, "child", true, 11)?;
+    let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
+    let both_off = until(|| {
         serve(&mut host, &mut ctx);
-        std::thread::yield_now();
+        off(&host, "brittle") && off(&host, "child")
+    });
+    if !both_off {
+        return Err("the dependent waits for a requirement that failed".into());
     }
     assert!(BRITTLE_LOG.of(Step::Install).is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -584,7 +601,7 @@ struct Capable {
 }
 
 impl ModuleDefinition for Capable {
-    fn declare(&self) -> Result<ModuleDeclarations, t3dd_base::EngineError> {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         for &capability in self.gives {
             declared.capability(capability);
@@ -594,8 +611,8 @@ impl ModuleDefinition for Capable {
 
     fn prepare(
         &self,
-        _context: &mut t3dd_module::PrepareContext<'_>,
-    ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
         Ok(Box::new(Capable {
             gives: self.gives,
             withholds: self.withholds,
@@ -603,21 +620,21 @@ impl ModuleDefinition for Capable {
     }
 }
 
-impl t3dd_module::PreparedModule for Capable {
+impl PreparedModule for Capable {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
-        output: &mut t3dd_module::StartOutput,
-    ) -> Result<Box<dyn t3dd_module::RunningModule>, t3dd_base::EngineError> {
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
         output.withhold_capability(self.withholds);
         Ok(self)
     }
 }
 
-impl t3dd_module::RunningModule for Capable {
+impl RunningModule for Capable {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
-    fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
 /// The capabilities the capable modules of the tests give.
@@ -659,8 +676,12 @@ fn a_withheld_capability_is_absent() -> Outcome {
     let mut host = prepared_host(&[&P_OVERREACHING], true, &scheduler, &commands)?;
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (0, 1));
-    assert_eq!(host.state_of("overreaching"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of("overreaching"),
+        Some(ModuleState::Off)
+    );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -682,4 +703,176 @@ fn an_unknown_capability_is_refused_at_launch() {
     };
     assert_eq!(code, codes::CAPABILITY_UNKNOWN);
     assert!(text.contains("mistyped") && text.contains("gpus"), "{text}");
+}
+
+static REFUSED_JOB_LOG: Log = Log::new();
+static REFUSED_JOB: Witness = witness("refused_job", &REFUSED_JOB_LOG);
+static P_REFUSED_JOB: PresentModule = present("refused_job", &[], &REFUSED_JOB);
+
+/// A preparation the scheduler refuses gives « interrupted » as its job drops: that outcome is
+/// not the one of a preparation under way, and it drops without a word. The history holds one
+/// stop per refusal, and a switch-on asked again fails with the code of its own refusal: that
+/// of the scheduler, which `module.start_failed`, after the invocation, and `module.stopped`
+/// say, never a code that wraps it in a message.
+#[test]
+fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
+    let scheduler = scheduler_refusing_preparations()?;
+    let (mut host, commands) = said_host(&[&P_REFUSED_JOB], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
+    let mut asked_by = Vec::new();
+    for (asked, invocation) in [(1, 41), (2, 42)] {
+        ask(&host, "refused_job", true, invocation)?;
+        // The refusal leaves its job's « interrupted », which wakes node S3; the next pass
+        // drops it, unsaid.
+        serve(&mut host, &mut ctx);
+        assert!(
+            host.board().pending(),
+            "switch-on {asked}: the refused job woke nobody"
+        );
+        serve(&mut host, &mut ctx);
+        assert!(
+            !host.board().pending(),
+            "switch-on {asked}: an outcome is left"
+        );
+        asked_by.push([invocation, refused]);
+        let said = heard.switches(&commands);
+        let failed: Vec<[u64; 2]> = said
+            .iter()
+            .filter(|said| said.topic == 0)
+            .map(|said| [said.invocation, said.code])
+            .collect();
+        let stopped: Vec<u64> = said
+            .iter()
+            .filter(|said| said.topic == 1)
+            .map(|said| said.code)
+            .collect();
+        assert_eq!(failed, asked_by, "switch-on {asked}");
+        assert_eq!(stopped, vec![refused; asked], "switch-on {asked}");
+        let stops = history(&host);
+        assert_eq!(stops.len(), asked, "{stops:?}");
+        assert!(
+            stops
+                .iter()
+                .all(|(_, cause)| *cause == ChangeCause::Failure)
+        );
+    }
+    assert!(REFUSED_JOB_LOG.of(Step::Prepare).is_empty());
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// Fixed (format): the places a receipt can name, the rank of a place on 16 bits.
+const PLACES_A_RECEIPT_NAMES: usize = 1 << 16;
+
+/// A module of the tests that counts the calls of its `declare`.
+struct CountsDeclares {
+    declared: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for CountsDeclares {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        self.declared.fetch_add(1, Ordering::Relaxed);
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(super::common::Inert))
+    }
+}
+
+static RESERVE_DECLARED: AtomicUsize = AtomicUsize::new(0);
+static RESERVE_COUNTED: CountsDeclares = CountsDeclares {
+    declared: &RESERVE_DECLARED,
+};
+static P_RESERVE: PresentModule = present("reserve_counted", &[], &RESERVE_COUNTED);
+
+/// A reserve of places past what a receipt can name is refused at the birth of the host, before
+/// the code of any module runs, with the largest value admitted said; at that largest value, the
+/// host is born. One module present: 2 × 1 × k + 1 places, at most `PLACES_A_RECEIPT_NAMES`.
+#[test]
+fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
+    let largest = (PLACES_A_RECEIPT_NAMES - 1) / 2;
+    let at = |bound: usize| -> Outcome<t3dd_module::ModuleHostValues> {
+        Ok(t3dd_module::ModuleHostValues {
+            switch_requests_per_module: u32::try_from(bound)?,
+            ..values()
+        })
+    };
+    let refused = ModuleHost::declare(
+        &[&P_RESERVE],
+        DIRECTORY,
+        at(largest + 1)?,
+        MonotonicClock::start(),
+    )
+    .err()
+    .ok_or("a reserve past the receipt was made")?;
+    assert_eq!(refused.code, codes::RESERVE_TOO_LARGE);
+    assert_eq!(
+        RESERVE_DECLARED.load(Ordering::Relaxed),
+        0,
+        "a module declared for a host that is not born"
+    );
+    let text = refused.to_string();
+    assert!(text.contains(&largest.to_string()), "{text}");
+    assert!(text.contains("module.switch_requests_per_module"), "{text}");
+    let born = ModuleHost::declare(
+        &[&P_RESERVE],
+        DIRECTORY,
+        at(largest)?,
+        MonotonicClock::start(),
+    )?;
+    assert_eq!(RESERVE_DECLARED.load(Ordering::Relaxed), 1);
+    assert!(closed(born), "the host kept its board");
+    Ok(())
+}
+
+static KEPT_APART_LOG: Log = Log::new();
+static KEPT_APART: Witness = witness("kept_apart", &KEPT_APART_LOG);
+static P_KEPT_APART: PresentModule = present("kept_apart", &[], &KEPT_APART);
+
+/// The commands never take a place kept for the reopening: one module present, its reserve
+/// 2 × 1 × k + 1 places; 2 × k switches deposited without a pass take every place the
+/// commands may take, and the next is refused `module.switches_busy`, its message giving 2 × k
+/// and saying what holds them.
+#[test]
+fn a_command_never_takes_a_place_kept_for_the_reopening() -> Outcome {
+    let values = values();
+    let for_commands = 2 * usize::try_from(values.switch_requests_per_module)?;
+    let host = ModuleHost::declare(&[&P_KEPT_APART], DIRECTORY, values, MonotonicClock::start())?;
+    let board = host.board();
+    let mut held = Vec::new();
+    for at in 0..for_commands {
+        let invocation = u64::try_from(at)? + 1;
+        held.push(board.request("kept_apart", switch_of(at % 2 == 0, false, invocation))?);
+    }
+    let refused = board
+        .request("kept_apart", switch_of(true, false, 9_999))
+        .err()
+        .ok_or("a command took a place kept for the reopening")?;
+    assert_eq!(refused.code, codes::SWITCHES_BUSY);
+    let text = refused.to_string();
+    assert!(
+        text.contains(&format!("the {for_commands} places")),
+        "{text}"
+    );
+    // A place is held from its deposit to the end of its wait: the message names both.
+    assert!(
+        text.contains("by switches not answered yet or whose answer is not read yet"),
+        "{text}"
+    );
+    drop(held);
+    drop(board);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
 }

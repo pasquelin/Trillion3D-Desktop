@@ -61,6 +61,10 @@ mod apple {
     /// The rounds an allocation test counts, once primed.
     const ROUNDS: usize = 16;
 
+    /// The batches of a submission that a batch which presents cuts: one before it, itself, one
+    /// after it.
+    const CUT_SUBMISSION: usize = 3;
+
     /// A description of a layer on the path of the copy.
     const COPY_LAYER: LayerDesc = LayerDesc {
         format: TextureFormat::Bgra8Unorm,
@@ -548,8 +552,8 @@ mod apple {
             Ok(Self {
                 pool: must(opened.device.create_pool(queue), "a pool")?,
                 texture,
-                batches: Vec::with_capacity(1),
-                spent: Vec::with_capacity(1),
+                batches: Vec::with_capacity(CUT_SUBMISSION),
+                spent: Vec::with_capacity(CUT_SUBMISSION),
             })
         }
 
@@ -574,16 +578,7 @@ mod apple {
         /// Metal 3, the pool is free once the value is reached, which the submission waited for:
         /// a refusal fails at once.
         fn open(&mut self, device: &BridgeDevice) -> Result<NativeBatch, String> {
-            let start = Instant::now();
-            let feedback = device.api() == ApiPath::Metal4;
-            let mut batch = loop {
-                match device.open_batch(&mut self.pool, BatchKind::Frame) {
-                    Err(BridgeError::PoolBusy) if feedback && start.elapsed() < FAULT_DELAY => {
-                        std::thread::yield_now();
-                    }
-                    opened => break must(opened, "a batch")?,
-                }
-            };
+            let mut batch = open_in(device, &mut self.pool)?;
             must(batch.clear(device, self.texture, CLEAR), "the clear")?;
             let cut = Cut {
                 before: PassStages::RENDER,
@@ -596,6 +591,16 @@ mod apple {
         /// Submits `batch`, waits for the GPU at most `FAULT_DELAY`, and takes its parts back.
         fn submit(&mut self, device: &BridgeDevice, batch: NativeBatch) -> Result<(), String> {
             self.batches.push(batch);
+            self.submit_and_wait(device)?;
+            while let Some(parts) = self.spent.pop() {
+                must(self.pool.recycle(parts), "the parts back to their pool")?;
+            }
+            Ok(())
+        }
+
+        /// Submits the batches of the list, and waits for the GPU at most `FAULT_DELAY`; their
+        /// parts are left in the list of the spent batches.
+        fn submit_and_wait(&mut self, device: &BridgeDevice) -> Result<(), String> {
             let value = must(
                 device.submit(&mut self.batches, &[], &mut self.spent),
                 "the submission",
@@ -609,10 +614,48 @@ mod apple {
                 )?;
                 std::thread::yield_now();
             }
-            while let Some(parts) = self.spent.pop() {
-                must(self.pool.recycle(parts), "the parts back to their pool")?;
-            }
             Ok(())
+        }
+
+        /// Presents `image` in one submission of three batches that the batch which presents
+        /// cuts: an empty batch of `pools[0]`, the presenter's, an empty batch of `pools[1]`
+        /// (under Metal 4, the run before it, its own commit, the run after it); waits for the GPU
+        /// and gives each set of parts back to its pool. Gives the refusal of `present`, if any.
+        fn present_between(
+            &mut self,
+            device: &BridgeDevice,
+            surface: &mut BridgeSurface,
+            image: SurfaceImage,
+            pools: &mut [CommandPool; 2],
+        ) -> Result<Result<(), BridgeError>, String> {
+            let [before, after] = pools;
+            let first = open_in(device, before)?;
+            let mut shown = self.open(device)?;
+            let presented = shown.present(device, surface, self.texture, image, None);
+            let last = open_in(device, after)?;
+            self.batches.extend([first, shown, last]);
+            self.submit_and_wait(device)?;
+            for (parts, pool) in self.spent.drain(..).zip([before, &mut self.pool, after]) {
+                must(pool.recycle(parts), "the parts back to their pool")?;
+            }
+            Ok(presented)
+        }
+    }
+
+    /// A batch of `pool`. Under Metal 4, the pool is busy from the GPU's end of its last batch
+    /// until Metal's feedback of its commit: the opening is tried again, yielding the core, the
+    /// delay bounding a fault alone. Under Metal 3, the pool is free once the value is reached,
+    /// which the submission waited for: a refusal fails at once.
+    fn open_in(device: &BridgeDevice, pool: &mut CommandPool) -> Result<NativeBatch, String> {
+        let start = Instant::now();
+        let feedback = device.api() == ApiPath::Metal4;
+        loop {
+            match device.open_batch(pool, BatchKind::Frame) {
+                Err(BridgeError::PoolBusy) if feedback && start.elapsed() < FAULT_DELAY => {
+                    std::thread::yield_now();
+                }
+                opened => return must(opened, "a batch"),
+            }
         }
     }
 
@@ -1766,9 +1809,10 @@ mod apple {
     }
 
     /// Every branch of `acquire`, and a presentation after each, counted once primed: without a
-    /// link, a new image of the layer (`nextDrawable`), then the image held; with a link, the image
-    /// `link_update` took, then the one waiting in the sink. The delegate runs on the counted
-    /// thread.
+    /// link, a new image of the layer (`nextDrawable`), then the image held; a presentation in a
+    /// submission of several batches that it cuts (under Metal 4, the run before it, its own
+    /// commit, the run after it); with a link, the image `link_update` took, then the one waiting
+    /// in the sink. The delegate runs on the counted thread.
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -1791,6 +1835,30 @@ mod apple {
         });
         outcome?;
         check(counted == 0, "acquire or present allocated, without a link")?;
+        // A submission that a batch which presents cuts, primed once, then counted.
+        let queue = must(device.queue(0), "the queue")?;
+        let mut pools = [
+            must(device.create_pool(queue), "a pool")?,
+            must(device.create_pool(queue), "a pool")?,
+        ];
+        let mut cut_by_a_presentation = || -> Result<(), String> {
+            let surface = some(made.surface.as_mut(), "the surface")?;
+            let image = some(surface.acquire(), "an image")?;
+            must(
+                presenter.present_between(device, surface, image, &mut pools)?,
+                "present between two batches",
+            )
+        };
+        cut_by_a_presentation()?;
+        let mut outcome = Ok(());
+        let (counted, ()) = allocations(|| {
+            outcome = (0..ROUNDS).try_for_each(|_| cut_by_a_presentation());
+        });
+        outcome?;
+        check(
+            counted == 0,
+            "a submission cut by a batch that presents allocated",
+        )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         check(
             surface

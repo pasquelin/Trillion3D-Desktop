@@ -23,8 +23,8 @@
 //!   steps, their states and history.
 //! - [`commands`]: the commands `module.*`, which read the board of the host and ask its
 //!   switches.
-//! - [`service`]: the nodes of the modules in the service lot of a track, and the graphs of a
-//!   track compiled for its modules.
+//! - The nodes of the modules in the service lot of the main track, which only a recipe of
+//!   graphs places ([`GraphRecipe::compile`]).
 
 pub mod codes;
 pub mod commands;
@@ -38,7 +38,7 @@ pub mod opener;
 mod order;
 pub mod output;
 pub mod prepare;
-pub mod service;
+mod service;
 pub mod settings;
 pub mod state;
 
@@ -51,13 +51,12 @@ pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
     ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
-    ModuleDemand, ModuleHost, ModuleHostValues, PresentNames, RecordedState, ServeLent,
-    ServeReport, Switch,
+    ModuleDemand, ModuleHost, ModuleHostValues, OutcomeRecord, RecordedState, ServeLent,
+    ServeReport, Switch, SwitchDeposit, SwitchOutcome, SwitchSense,
 };
 pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};
 pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
-pub use service::{ModuleServiceNode, ModuleTrimNode};
 pub use settings::{INITIAL_STATE_ORIGIN, InitialChoice, ModuleStateSettings};
 pub use state::ModuleState;

@@ -119,6 +119,10 @@ fn unknown_capability(name: &str) -> CommandError {
     )
 }
 
+// The five commands pass the gate while the module is off (`when_module_off = allow`): the gate
+// would say only how to switch it on, while each of them, finding no state, says where a
+// switch-on that failed is (`refusal_for`); none acts without the state, which only a module on
+// installs.
 #[t3dd_command::command_set(module = "gpu")]
 mod set {
     use t3dd_command::{
@@ -142,6 +146,7 @@ mod set {
         name = "gpu.status",
         effect = observe,
         scope = global,
+        when_module_off = allow,
         idempotent,
         example(args = "{}"),
     )]
@@ -162,6 +167,7 @@ mod set {
         name = "gpu.adapter.list",
         effect = observe,
         scope = global,
+        when_module_off = allow,
         idempotent,
         requires(gpu),
         example(args = "{}"),
@@ -194,6 +200,7 @@ mod set {
         name = "gpu.adapter.reread",
         effect = control,
         scope = global,
+        when_module_off = allow,
         requires(gpu),
         example(args = "{}"),
     )]
@@ -245,6 +252,7 @@ mod set {
         name = "gpu.capability.list",
         effect = observe,
         scope = global,
+        when_module_off = allow,
         idempotent,
         requires(gpu),
         example(args = "{}"),
@@ -287,6 +295,7 @@ mod set {
         name = "gpu.capability.get",
         effect = observe,
         scope = global,
+        when_module_off = allow,
         idempotent,
         requires(gpu),
         example(args = "{\"name\":\"binding\"}"),

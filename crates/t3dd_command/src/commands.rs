@@ -2476,7 +2476,7 @@ mod declared {
     #[event_topic(name = "confirmation.requested")]
     type ConfirmationRequested = WordsPayload;
 
-    /// A confirmation was approved or refused.
+    /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
     #[event_topic(name = "confirmation.resolved")]
     type ConfirmationResolved = WordsPayload;
 

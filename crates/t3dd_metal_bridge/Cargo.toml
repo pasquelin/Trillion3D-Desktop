@@ -30,6 +30,9 @@ arc-swap = { workspace = true }
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
 crossbeam-queue = { workspace = true }
+# A line of cache for each region of the upload ring (`CachePadded`, docs/design/gpu.md §3.8):
+# the size of the line comes from the library, by target, never written here. No feature.
+crossbeam-utils = { workspace = true }
 # The queue of the main thread, in safe Rust (docs/design/gpu.md §10): the end
 # of a surface let go off the main thread, asked of the main queue without waiting. `alloc` alone
 # (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature).

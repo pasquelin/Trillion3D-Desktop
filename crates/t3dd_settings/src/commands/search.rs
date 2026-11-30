@@ -184,9 +184,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         // full name of the key (`docs/design/reglages.md`, amendment 20).
         // A default the manifest of its module gives names no constant.
         if let Some(default) = index.key_default(key)
-            && !default
-                .text
-                .starts_with(super::catalog::MANIFEST_ORIGIN_PREFIX)
+            && !super::catalog::given_by_manifest(default.text)
         {
             for constant in constants_in(default.text) {
                 result

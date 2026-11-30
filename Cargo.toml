@@ -125,6 +125,9 @@ nix = { version = "0.32.0", default-features = false, features = ["socket", "use
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 # Windows only: inherited under `[target.'cfg(windows)'.dependencies]`.
 uds_windows = "1.2.1"
+# Windows only: inherited under `[target.'cfg(windows)'.dependencies]` (the buffers of a
+# connection of the link).
+socket2 = "0.6.5"
 # Pinned exactly: its `unstable-dynamic` option is unstable; a newer version comes through
 # an amendment of the design.
 clap_complete = { version = "=4.6.12", default-features = false, features = ["unstable-dynamic"] }
@@ -229,6 +232,11 @@ block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 # invariant 5; amendment 1, line 25): a slot that holds a counted object, replaced without a
 # lock, read without touching the shared count in the common case. No feature.
 arc-swap = "1.9.5"
+# The line of cache each region of the upload ring of `t3dd_metal_bridge` holds alone
+# (`CachePadded`; docs/design/gpu.md §3.8, amendment 10, lines 162 (b) and 163 (b)): the
+# version `crossbeam-queue` 0.3.14 pulls in already, so no package more. Default features off:
+# `CachePadded` needs none, and `crossbeam-queue` turns `std` on by itself.
+crossbeam-utils = { version = "0.8.23", default-features = false }
 # The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
 # its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
 # extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of

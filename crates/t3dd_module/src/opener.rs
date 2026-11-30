@@ -272,8 +272,8 @@ impl ModuleOpener {
 }
 
 /// What asks the service of one life of a module, and nothing else: it opens nothing and
-/// publishes nothing, so it may be shared — `Clone`, `Send` and `Sync` — and held by the state of
-/// the module in the world, where its commands reach it.
+/// publishes nothing, so it may be shared — `Clone`, `Send` and `Sync` — and held by the state
+/// of the module in the world, where its commands reach it.
 #[derive(Clone)]
 pub struct ServiceRequester {
     board: Arc<ModuleBoard>,
@@ -284,7 +284,7 @@ pub struct ServiceRequester {
 impl ServiceRequester {
     /// Asks the service of the module, as `ModuleOpener::request_service`: nothing, without
     /// error, once the life it was made for ended. Anywhere, a step included: one atomic load,
-    /// two atomic ors, and a wake only when no work was asked yet.
+    /// one atomic store, one atomic or, and a wake only when the word of demand was empty.
     pub fn request(&self) {
         self.board.request_service(self.place, self.instance);
     }

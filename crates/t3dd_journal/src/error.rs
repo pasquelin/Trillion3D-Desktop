@@ -13,7 +13,8 @@ pub mod codes {
         pub CLOCK_ALREADY_SET = "journal.clock_already_set"
     );
     t3dd_base::error_code!(
-        /// The journal already has the waker of the idle loop: it is given once.
+        /// The waker of the idle loop is held already, by the host that runs: one host runs at
+        /// a time in a process.
         pub IDLE_WAKER_ALREADY_SET = "journal.idle_waker_already_set"
     );
     t3dd_base::error_code!(
@@ -56,7 +57,10 @@ pub enum JournalError {
     /// `journal.clock_already_set`: the origin of the records already written stays.
     ClockAlreadySet,
     /// `journal.idle_waker_already_set`.
-    IdleWakerAlreadySet,
+    IdleWakerAlreadySet {
+        /// Who holds the waker: the host that runs, by its kind and profile.
+        holder: &'static str,
+    },
     /// `journal.observer_already_set`.
     ObserverAlreadySet,
     /// `journal.thread_without_ring`.
@@ -76,7 +80,7 @@ impl HasErrorCode for JournalError {
     fn code(&self) -> ErrorCode {
         match self {
             Self::ClockAlreadySet => codes::CLOCK_ALREADY_SET,
-            Self::IdleWakerAlreadySet => codes::IDLE_WAKER_ALREADY_SET,
+            Self::IdleWakerAlreadySet { .. } => codes::IDLE_WAKER_ALREADY_SET,
             Self::ObserverAlreadySet => codes::OBSERVER_ALREADY_SET,
             Self::ThreadWithoutRing => codes::THREAD_WITHOUT_RING,
             Self::ChannelsAlreadyFrozen => codes::CHANNELS_ALREADY_FROZEN,
@@ -92,8 +96,8 @@ impl fmt::Display for JournalError {
             Self::ClockAlreadySet => f.write_str(
                 "the journal has its clock already; the records keep the origin they were written with",
             ),
-            Self::IdleWakerAlreadySet => {
-                f.write_str("the journal has the waker of the idle loop already")
+            Self::IdleWakerAlreadySet { holder } => {
+                write!(f, "the waker of the idle loop is held already, by `{holder}`")
             }
             Self::ObserverAlreadySet => {
                 f.write_str("the journal has the observer of its records already")
@@ -129,7 +133,9 @@ mod tests {
         }
         let every = [
             JournalError::ClockAlreadySet,
-            JournalError::IdleWakerAlreadySet,
+            JournalError::IdleWakerAlreadySet {
+                holder: "game, development",
+            },
             JournalError::ObserverAlreadySet,
             JournalError::ThreadWithoutRing,
             JournalError::ChannelsAlreadyFrozen,

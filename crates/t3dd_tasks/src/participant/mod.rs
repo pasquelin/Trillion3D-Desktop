@@ -4,6 +4,7 @@
 
 mod arena_words;
 mod attached;
+mod caller;
 mod check;
 mod config;
 mod context;
@@ -52,8 +53,10 @@ pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
-pub(crate) use worker::run_pooled;
+#[cfg(test)]
+pub(crate) use worker::tests::{hold_at_point, until};
 pub(crate) use worker::unpark_participant;
+pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;

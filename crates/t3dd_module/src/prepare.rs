@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::TaskScratch;
 use t3dd_base::{EngineError, ErrorMessage, ModuleName, MonotonicClock};
+use t3dd_collections::NameId;
 use t3dd_command::Registry;
 use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::TaskContext;
@@ -54,6 +55,10 @@ pub struct PrepareInputs {
 pub(crate) struct Blocked {
     /// The capability it misses.
     pub(crate) capability: &'static str,
+    /// Its name interned in the preparation, `None` when the table of names refused it.
+    pub(crate) name: Option<NameId>,
+    /// The head of the hash of its name.
+    pub(crate) head: u64,
     /// Why.
     pub(crate) reason: ErrorMessage,
     /// What it keeps for its next preparation.
@@ -81,6 +86,12 @@ impl PrepareInputs {
             to_take: Vec::new(),
             kept: None,
         }
+    }
+
+    /// Takes what a module made among the inputs — what its blocked life kept, the places of
+    /// the offers it may take —, so that the host drops it caught. Nothing allocated.
+    pub(crate) fn take_module_values(&mut self) -> (Option<Box<dyn Any + Send>>, Vec<OfferToTake>) {
+        (self.kept.take(), core::mem::take(&mut self.to_take))
     }
 
     /// The facts as they were when the preparation was posted.
@@ -162,6 +173,9 @@ impl<'a> PrepareContext<'a> {
     /// host posts its preparation again, for the same life, with fresh copies of the facts and
     /// the settings; it takes back what it kept by `take_kept`. Switched off meanwhile, the
     /// life ends and `keep` drops. Nothing on a step; a module blocked costs what it keeps.
+    /// The name of the capability is interned here, in the background, so that the commands
+    /// read it without a lock; a name the table of names refuses leaves the capability unknown
+    /// to them, its head and the journal still saying it.
     pub fn blocked(
         &mut self,
         capability: &'static str,
@@ -171,6 +185,8 @@ impl<'a> PrepareContext<'a> {
         let error = EngineError::new(codes::BLOCKED, reason.clone());
         self.blocked = Some(Blocked {
             capability,
+            name: t3dd_collections::intern(capability).ok(),
+            head: crate::commands::name_head(capability),
             reason,
             keep,
         });

@@ -309,6 +309,10 @@ const RESUME_PLACES: [usize; 5] = [
     DEFERRED_BLOCKING_RESUMES,
 ];
 
+/// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
+/// holds at most: one, the flag of the retirement being lowered once per task.
+const RETIREMENT_TOKENS: usize = 1;
+
 /// The background shelves that have a list of resumes: one per place, each place below
 /// their count and no two shelves on one place (checked when this compiles).
 const RESUMED_SHELVES: usize = {
@@ -347,7 +351,8 @@ pub(crate) trait OverflowShelf {
     fn push_shelf(&self, token: u64) -> Result<(), u64>;
     /// Takes the oldest token of the shelf.
     fn pop_shelf(&self) -> Option<u64>;
-    /// Keeps `token` in the list: never full, a place or a lane being there once at most.
+    /// Keeps `token` in the list: never full, a place, a lane or the retirement being there
+    /// once at most.
     fn push_list(&self, token: u64);
     /// Takes the oldest token of the list.
     fn pop_list(&self) -> Option<u64>;
@@ -569,7 +574,10 @@ impl OverflowShelf for EngineShelf<'_> {
 
     fn push_list(&self, token: u64) {
         let kept = self.list.push(token).is_ok();
-        debug_assert!(kept, "a list of resumes holds a place per job and lane");
+        debug_assert!(
+            kept,
+            "a list of resumes holds a place per job and lane, and one for the retirement"
+        );
     }
 
     fn pop_list(&self) -> Option<u64> {
@@ -669,7 +677,7 @@ impl JobTable {
             respect_energy: AtomicBool::new(config.respect_energy),
             pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
             overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
-            resumes: Resumes::new(total as usize + lanes as usize),
+            resumes: Resumes::new(total as usize + lanes as usize + RETIREMENT_TOKENS),
             overflowed: AtomicU64::new(0),
             registry_gone: AtomicU64::new(0),
             step_overruns: AtomicU64::new(0),
@@ -959,13 +967,9 @@ fn claim(
 /// only: one walk of the places of the jobs in steps.
 pub(crate) fn drop_left(shared: &Shared) {
     let table = &shared.jobs;
-    let total = u32::try_from(table.places.len()).unwrap_or(u32::MAX);
-    for place in table.command_places..total {
-        if let Some(held) = table.place(place)
-            && let Some(work) = held.work.pop()
-        {
-            drop(work);
-        }
+    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
+    for held in table.places.iter().skip(commands) {
+        drop(held.work.pop());
     }
 }
 

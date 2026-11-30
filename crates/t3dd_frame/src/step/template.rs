@@ -9,6 +9,7 @@
 //! boundary, after node 1, and the systems of `simulate` after it.
 
 use core::cmp::Reverse;
+use core::num::NonZeroU32;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ use crate::clock::SimClock;
 use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
 use crate::idle::{AwakeSystems, SleepRule};
+use crate::publish::Publication;
 use crate::track::FrameError;
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
@@ -165,12 +167,13 @@ pub struct StepSystem {
 }
 
 /// The template of the step, with the variant it is compiled in, the families its systems
-/// may be members of, and, when it plays the commands of its tracks, the registry of the
-/// commands and the reader of the settings of the boundary.
+/// may be members of, when it plays the commands of its tracks, the registry of the
+/// commands and the reader of the settings of the boundary, and the cases of its publication.
 pub struct StepTemplate {
     variant: StepVariant,
     families: Families,
     commands: Option<BoundaryCommands>,
+    publish_cases: NonZeroU32,
 }
 
 impl StepTemplate {
@@ -180,6 +183,7 @@ impl StepTemplate {
             variant,
             families: Families::new(),
             commands: None,
+            publish_cases: NonZeroU32::MIN,
         }
     }
 
@@ -200,6 +204,18 @@ impl StepTemplate {
         }
     }
 
+    /// The same template, whose publication holds `cases` cases: the places of the
+    /// participants of the scheduler that plays the graph (`Scheduler::participant_slots`),
+    /// given by whoever compiles it. A template not given them holds one case; the publication
+    /// of a step runs in at most as many parts.
+    #[must_use]
+    pub fn publish_cases(self, cases: NonZeroU32) -> Self {
+        Self {
+            publish_cases: cases,
+            ..self
+        }
+    }
+
     /// The ordinary template: the ordinary variant, without family.
     pub fn ordinary() -> Self {
         Self::new(StepVariant::default())
@@ -211,10 +227,10 @@ impl StepTemplate {
     /// declared in passes once per pass, its count read in the settings of the target), the
     /// points of application after `simulate` and after `react`, the
     /// systems of `publish` and the nodes of the variant beside them, the systems of `send`,
-    /// node 10. It places neither the publication of the template (node 9, its block outputs)
-    /// nor the exchange of its cases against the lanes of the slot at node 10: their places are
-    /// after the systems of `publish` and at node 10. The rules of the classes are checked over
-    /// the graph here (`GraphSystems::check`).
+    /// node 10. A world that holds the placement and the display sets publishes: node 9 after
+    /// the systems of `publish`, before the nodes of the variant, and node 10 exchanges its
+    /// cases against the lanes of the slot. The rules of the classes are checked over the graph
+    /// here (`GraphSystems::check`).
     ///
     /// # Errors
     ///
@@ -248,10 +264,11 @@ impl StepTemplate {
             actions,
             side_nodes: SideNodes(mut side_nodes),
             sleep_decided,
-            publish: _,
+            publish,
         } = self.variant;
         let families = self.families;
         let commands = self.commands;
+        let publish_cases = self.publish_cases;
         let source = commands.as_ref().map(BoundaryCommands::share);
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
@@ -284,6 +301,8 @@ impl StepTemplate {
         let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
         let mut foreign: Vec<usize> = Vec::new();
         let mut written_ranks: Vec<u32> = Vec::new();
+        let mut publication = Publication::of(target.types, id, publish, publish_cases)
+            .map_err(|error| errors::of_code(error.code(), "the publication"))?;
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();
@@ -339,7 +358,14 @@ impl StepTemplate {
                 PhaseName::React => append_point(&mut spec, target, ApplyPoint::AfterReact),
                 // The systems of `publish` are placed, then the nodes of the variant; the place
                 // of the publication of the template is between them.
-                PhaseName::Publish => spec.nodes.append(&mut side_nodes),
+                PhaseName::Publish => {
+                    spec.nodes.extend(
+                        publication
+                            .as_mut()
+                            .and_then(|it| it.node(template_parallel)),
+                    );
+                    spec.nodes.append(&mut side_nodes);
+                }
                 PhaseName::Boundary | PhaseName::Send => {}
             }
             foreign.extend(first_foreign..spec.nodes.len());
@@ -367,6 +393,8 @@ impl StepTemplate {
             Box::new(ClosingNode {
                 executed,
                 sleep: SleepRule::new(sleep_decided, awake),
+                publication: publication.as_ref().map(Publication::feed),
+                clock: target.types.resources().key_of::<SimClock>(),
             }),
         ));
         if let Some(first) = spec.nodes.first_mut() {
@@ -382,6 +410,7 @@ impl StepTemplate {
                         .then(|| target.types.resources().key_of::<FamilySteps>())
                         .flatten()
                         .map(|key| FamilyReads::of(&families, key)),
+                    publication: publication.as_ref().map(Publication::feed),
                     nodes: count,
                 }),
             );
@@ -393,8 +422,11 @@ impl StepTemplate {
             families,
             layout,
             keeping_awake,
+            publish_cases: publication.as_ref().map(|_| publish_cases),
             #[cfg(test)]
             written,
+            #[cfg(test)]
+            publication: publication.as_ref().map(Publication::feed),
         })
     }
 }
@@ -1088,8 +1120,12 @@ pub struct StepGraph {
     families: Families,
     layout: Vec<FamilyNodes>,
     keeping_awake: Vec<&'static str>,
+    /// The cases of its publication, for a world that publishes.
+    publish_cases: Option<NonZeroU32>,
     #[cfg(test)]
     written: NodeSet,
+    #[cfg(test)]
+    publication: Option<Arc<crate::publish::PublishFeed>>,
 }
 
 impl StepGraph {
@@ -1104,6 +1140,12 @@ impl StepGraph {
     #[cfg(test)]
     pub(crate) fn closing_set(&self) -> &NodeSet {
         &self.written
+    }
+
+    /// What nodes 1, 9 and 10 share, for a world that publishes: kept in the tests only.
+    #[cfg(test)]
+    pub(crate) fn publication(&self) -> Option<&Arc<crate::publish::PublishFeed>> {
+        self.publication.as_ref()
     }
 
     /// Where the nodes of each family are: read by the tests of the shares.
@@ -1124,7 +1166,9 @@ impl StepGraph {
 
     /// Compiles the graph, off the frame, once the hook of its track, when one is placed,
     /// accepted it (`TrackHook::validate_graph`): a graph the hook refuses is never compiled,
-    /// nor installed.
+    /// nor installed. A publication of fewer cases than the places of the participants of
+    /// `scheduler` is said once in the journal (`frame.publish_cases_short`): it runs in fewer
+    /// parts.
     ///
     /// # Errors
     ///
@@ -1153,6 +1197,9 @@ impl StepGraph {
         }
         let lanes = u32::try_from(compiler.participant_slots())
             .map_err(|_| errors::of_code(t3dd_ecs::codes::FULL, "the lanes of the participants"))?;
+        if let Some(cases) = self.publish_cases {
+            let _ = crate::publish::say_cases_short(cases, lanes);
+        }
         let graph = compiler
             .compile_graph(self.spec)
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
@@ -1291,7 +1338,8 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 
 #[cfg(test)]
 mod tests {
-    use super::topological;
+    use super::{StepTarget, StepTemplate, topological};
+    use crate::step::tests::{Outcome, scheduler, world};
 
     /// The order of the items, as the walk of every item at each step gave it before the file
     /// of the items ready: kept here only, to show the file gives the same order.
@@ -1354,5 +1402,28 @@ mod tests {
                 "graph {graph}"
             );
         }
+    }
+
+    /// The graph of steps compiled by the handle of compilation holds what the handle reads of
+    /// its scheduler: a lane for each place of a participant, and the clock of the scheduler.
+    #[test]
+    fn compiled_steps_hold_the_lanes_and_the_clock_of_their_compiler() -> Outcome {
+        let (scheduler, _me, _port, _keep) = scheduler()?;
+        let existing = world(0)?;
+        let compiled = StepTemplate::ordinary()
+            .assemble(&StepTarget::of(&existing), &[])?
+            .compile_with(&scheduler.graph_compiler(), None)?;
+        assert_eq!(
+            usize::try_from(compiled.lanes)?,
+            scheduler.participant_slots()
+        );
+        let before = scheduler.clock().now();
+        let read = compiled.clock.now();
+        let after = scheduler.clock().now();
+        assert!(
+            before <= read && read <= after,
+            "the graph holds another clock"
+        );
+        Ok(())
     }
 }

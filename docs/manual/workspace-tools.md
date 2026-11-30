@@ -815,24 +815,32 @@ system it runs on. When the workspace has no feature, `argument` is empty. The s
 
 ```
 cargo xtask call dev.target.check --args '{"selection": "socle"}'
+cargo xtask call dev.target.check --args '{"selection": "apple_mobile"}'
 cargo xtask call dev.target.check --args '{"selection": "web"}'
 ```
 
 | Selection | What it does |
 |-----------|--------------|
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
+| `apple_mobile` | compiles the crates of the engine that carry code of iPhone and iPad (among them `t3dd_metal_bridge`, the Metal layer, and the crates of the foundation that have such code), every target of each, their tests among them, for `aarch64-apple-ios`, without linking; then analyses them with the lints of the workspace, as the `clippy` step does on the machine; then does the same again for the crates with options of their own behind which such code sits, with those options on |
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
-The targets must be installed. They are not installed by the tooling; only the CI installs
-them. A target that is missing is refused before anything is compiled (status `3`,
-`details.reason` = `target_missing`), with the command that installs it. When no crate is
+The targets must be installed. The tooling installs none: the CI installs them; on another
+machine, only the targets whose installation is agreed are installed, by `rustup target add
+<target>` (on the machine of the maintainer, those he has agreed to). A target that is missing
+is refused by its name
+before anything is compiled (status `3`, `details.reason` = `target_missing`), with the
+command that installs it. When no crate is
 selected, the result says so (no crate in `crates`, no target in `targets`) and the command
 succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
 The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
-the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis for
-the web), the `refused_crates`, named by their package (a build script that does not compile
-is its package's), and, for the analysis, the `refused_calls`, each with its file, its line
-and its lint. A build script that compiles but fails when it runs (the C of an allocator
+the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis, for
+the web and for `apple_mobile`), the `failed_options` of the pass that failed first (for
+`apple_mobile`; empty when the pass with the default options failed), the `refused_crates`,
+named by their package (a build script that does not compile is its package's), and, for the
+analysis for the web, the `refused_calls`, each with its file, its line and its lint; a
+refusal of the analysis for `apple_mobile` names its crate only, and the text on standard
+error says where. A build script that compiles but fails when it runs (the C of an allocator
 without the right compiler, for instance) gives no message of the compiler: the step is
 failed, `refused_crates` stays empty, and only the text Cargo writes on standard error names
 the crate. A warning fails its step too, as the ordinary checks refuse one: Cargo does not
@@ -865,6 +873,78 @@ analysis refuses any expectation not met in a crate it analyses, not only those 
 condition: one whose call was removed, one on code that calls nothing, or one met only when
 compiling for another target. The step then fails at `clippy` and names the crate in
 `refused_crates`; such a refusal is not a call, and never appears in `refused_calls`.
+
+The crates of `apple_mobile` are a list kept in the tool (`APPLE_MOBILE_CRATES`, in
+`xtask/src/features.rs`). The selection `socle` compiles the libraries of the foundation only,
+never their tests, so a crate of the foundation with code of iPhone and iPad is in the list
+too. For each crate, the list also names the options of the crate (Cargo features) behind
+which such code sits: after the pass with the default options, a second pass compiles, then
+analyses, those crates with their options on (today `t3dd_profiling` with `instrumentation`,
+the Tracy client). When that pass fails first, `failed_options` names its options in the result.
+
+`apple_mobile` goes on past a crate that fails (Cargo's `--keep-going`): every crate of the list
+that does not depend on it is compiled and analysed all the same, and every step of both passes
+runs. `failed_step` is the step that failed first, and `refused_crates` names every crate a step
+refused. A crate left out because one of its dependencies failed is not named: the dependency
+is. The result names neither the crates left out so, nor the step and the pass that refused
+each crate after the first failure: the text of the compiler on standard error shows where each
+refusal comes from.
+
+State on 2026-11-30, until the lot `alloc-option-par-cible` lifts it: `mimalloc` does not
+compile for iOS with its option `extended`. `t3dd_alloc`, and `t3dd_engine`, `t3dd_gpu`,
+`t3dd_tasks` and `t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named;
+`t3dd_metal_bridge`, `t3dd_topology` and `t3dd_profiling` are compiled and analysed.
+
+A test of the tool reads the manifest and every Rust file of each crate of the engine,
+whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, in the
+manifest only, for the name of an iOS target (`-apple-ios`, as in a table
+`[target.<target>.…]`, but sought anywhere in the manifest, comments included); a condition
+between escaped quotes in a key of a manifest is read too. The marks are read in the whole text
+of a Rust file, its comments and strings included. A crate that names one and is not in the
+list fails it, and so does a crate of the list that names none: the list is exactly the crates
+of the engine with such code. A marked file whose module is declared behind an option the list
+does not turn on fails it too, and so does an option of the list that is none of its crate's.
+The options of a module are read in the condition written before each `mod <name>` of it, or
+of a module that holds it (back to the item before), and in the inner attributes at the head
+of the file (`#![cfg(feature = "…")]`); an option inside a `not(…)`, at any depth, must be off
+and gates nothing. The crates of the tools are left out: they never run on a phone. Apple TV
+and Apple Vision Pro are not compiled by this selection for now.
+
+The test reads the code as text, not as the compiler does. What it does not see:
+
+- a condition written another way: through an alias of configuration (a name that a build
+  script sets for a group of systems, used as `#[cfg(<name>)]`), it is no mark;
+- a condition on an option written elsewhere in a file, around an item rather than a module;
+- in an inner attribute at the head of a file, a raw string holding `"` (`r#"…"#`) or ending
+  with `\`, a character between apostrophes such as `'"'`, `'['` or `']'`, or a comment
+  holding `"` or a bracket: the head is read to the bracket that closes each attribute,
+  skipping ordinary strings only, so it ends too soon (a condition after it is not read) or
+  too late (a condition further down the file is read as the file's);
+- a module whose file is named by `#[path = "…"]`: the condition before its `mod` is not
+  linked to that file;
+- a test, an example or a benchmark that `required-features` keeps out of a build: the
+  selection skips it unless its options are on, and the test does not read that key;
+- a build script (`build.rs`) that tests the target by its environment
+  (`CARGO_CFG_TARGET_OS`, `TARGET`): it is no mark;
+- an option on by default (`default = ["x"]`) under which a module sits behind `not(feature =
+  "x")`: neither pass compiles that module, and the test does not read the default options;
+- an option that turns on another one: only the option written in the condition is asked for;
+- a comment holding `;`, `{` or `}` between a condition and its `mod`: the condition is cut
+  there and lost;
+- two modules of the same name in one crate: each lends its condition to the other's file.
+
+What it refuses, or asks for, that the compiler would not:
+
+- a condition such as `any(test, feature = "x")` or `any(target_os = "ios", feature = "x")`
+  before a marked module asks for `x`, though the pass with the default options compiles that
+  module already: add the option to the crate in the list to lift the refusal;
+- an option named in any inner attribute at the head of a marked file, not only in
+  `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
+  of the file and asked for;
+- a mark in a comment or a string of a Rust file, or a target named in a comment of a
+  manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
+- `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that
+  mark is compiled for iOS too, and is in the list, rightly, since that code compiles there.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
@@ -1534,8 +1614,8 @@ Eight steps are left out of a plain run:
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
 | `bench` | the projects under bench/, outside the workspace: `cargo xtask call dev.bench.check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
-| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
-| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded (`dev.ignored_test.run`) | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
+| `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which the tooling does not install: the CI installs it; on another machine, only where its installation is agreed, by `rustup target add`; a target that is missing is refused by its name |
+| `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded; then `dev.target.check` with the selection `apple_mobile`, then the test that shows it refuses such a call, in a library as in its tests, and a warning of the analysis, and goes on past a crate that fails (`dev.ignored_test.run`); the four run, each whatever the others give (the tests compile witnesses of their own, so they run even when their selection fails on the workspace), and the step fails if one does, naming each part that failed (`socle`, `socle-test`, `apple_mobile`, `apple_mobile-test`) | it needs the phone targets, which the tooling does not install (the CI installs them; on another machine, only those whose installation is agreed, by `rustup target add`; a target that is missing is refused by its name), and, for the foundation, the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the part of the foundation says so and names both, and the part of iOS runs all the same |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 | `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
 | `build-settings` | the tests of each crate that reads a numeric build setting, every one of its build settings at the least value it admits, then at the most: `cargo xtask call dev.build_settings.check` | it builds those crates, and what their tests take, twice more, in a build directory of its own; the CI runs it in a job of its own |

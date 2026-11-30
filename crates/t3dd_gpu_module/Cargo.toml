@@ -12,7 +12,7 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/gpu.md"
-# A module a project chooses (docs/design/gpu.md §3.3, DEC-101): a dedicated server, which
+# A module a project chooses (docs/design/gpu.md §3.3): a dedicated server, which
 # makes no image, takes it out. `t3dd_gpu` stays the library of the model; this crate ties
 # it to the realizations of the platform it is built for.
 kind = "module"
