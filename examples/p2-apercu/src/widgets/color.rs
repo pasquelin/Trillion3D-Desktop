@@ -433,6 +433,9 @@ impl ColorField {
             self.take(default);
             return ColorIntent::Committed(default);
         }
+        // The swatch sees every press, the one that ends the typing of the value too: its click
+        // opens the picker all the same.
+        let opens = self.swatch.click(event, swatch);
         match self.hex.event(event, hex_rect, look, text) {
             Intent::Submitted => {
                 let typed_from = self.typed_from.take();
@@ -463,7 +466,7 @@ impl ColorField {
             }
             _ => {}
         }
-        if self.swatch.click(event, swatch) {
+        if opens {
             // Open, it stays as it is: the host brings its window to the front.
             if !self.open {
                 self.open = true;
@@ -483,27 +486,47 @@ impl ColorField {
         (text, look): (&Text, &Look),
         picker: Picker,
     ) -> ColorIntent {
+        let mut typed = ColorIntent::None;
         for (index, field_rect) in picker.channels.iter().enumerate() {
             let spec = channel_spec(index);
             if let Intent::Changed(value) | Intent::Cancelled(value) | Intent::Committed(value) =
                 self.channels[index].event(event, *field_rect, &spec, look, text)
             {
-                return self.channel(index, value);
+                typed = self.channel(index, value);
+                break;
             }
         }
+        // A press away from a field typed in ends its typing and still plays where it lands: a
+        // drag in the square or the band starts at once.
+        let pressed_away = matches!(event, Event::Down(point, _)
+            if !picker.channels.iter().any(|field| field.contains(point)));
+        if typed != ColorIntent::None && !pressed_away && event != Event::FocusLost {
+            return typed;
+        }
+        let played = self.picker_pointer(event, &picker);
+        if played == ColorIntent::None {
+            typed
+        } else {
+            played
+        }
+    }
+
+    /// Takes `event` of the pointer and the keys for the square and the band of the picker at
+    /// `picker`, its fields left aside.
+    fn picker_pointer(&mut self, event: Event<'_>, picker: &Picker) -> ColorIntent {
         match event {
             Event::Down(point, _) => {
                 if picker.square.contains(point) {
                     self.drag = Some(Drag::Square);
-                    return self.dragged(&picker, point);
+                    return self.dragged(picker, point);
                 }
                 if picker.hue.contains(point) {
                     self.drag = Some(Drag::Hue);
-                    return self.dragged(&picker, point);
+                    return self.dragged(picker, point);
                 }
                 ColorIntent::None
             }
-            Event::Move(point, _) if self.drag.is_some() => self.dragged(&picker, point),
+            Event::Move(point, _) if self.drag.is_some() => self.dragged(picker, point),
             // The end of a drag is no step of undo: the picker is one gesture, final when it
             // closes.
             Event::Up(..) if self.drag.take().is_some() => ColorIntent::Changed(self.color),
@@ -537,7 +560,7 @@ impl ColorField {
                 self.hsv[1] = across(picker.square);
                 self.hsv[2] = 1.0 - down(picker.square);
             }
-            Some(Drag::Hue) => self.hsv[0] = across(picker.hue) * HUE_TURN,
+            Some(Drag::Hue) => self.hsv[0] = hue_at(picker.hue, point.0),
             None => return ColorIntent::None,
         }
         self.color = from_hsv(self.hsv);
@@ -599,7 +622,7 @@ impl ColorField {
         paint::rounded(
             canvas,
             fill,
-            (look.radius_small - inside).max(0),
+            fill_radius(look),
             Some(look.faded(self.color, disabled)),
             None,
         );
@@ -638,7 +661,7 @@ impl ColorField {
         let ring = look.glyph_small as f32 / 2.0;
         paint::disc(canvas, marker, ring, look.accent_content);
         paint::disc(canvas, marker, ring - look.edge as f32 * 2.0, self.color);
-        let hue_x = picker.hue.x + (self.hsv[0] / HUE_TURN * picker.hue.w as f32).round() as i64;
+        let hue_x = hue_column(picker.hue, self.hsv[0]);
         let bar = Rect::new(
             hue_x - look.edge * 2,
             picker.hue.y - look.edge,
@@ -658,11 +681,18 @@ impl ColorField {
         let (picture, made_hue, made_size) = &mut self.square;
         if *made_hue != hue.to_bits() || *made_size != (rect.w, rect.h) {
             let (width, height) = (rect.w.max(1) as usize, rect.h.max(1) as usize);
+            // The pure color of the hue, made once: each pixel is it whitened by its saturation
+            // and darkened by its brightness, `v · (1 − s · (1 − pure))`, one product a channel.
+            let [blue, green, red, _] = from_hsv([hue, 1.0, 1.0]);
+            let pure = [red, green, blue].map(|channel| f32::from(channel) / 255.0);
+            let byte = |share: f32| (share * 255.0).round().clamp(0.0, 255.0) as u8;
             picture.clear();
             picture.extend((0..width * height).map(|at| {
                 let saturation = (at % width) as f32 / (width - 1).max(1) as f32;
                 let value = 1.0 - (at / width) as f32 / (height - 1).max(1) as f32;
-                from_hsv([hue, saturation, value])
+                let [r, g, b] =
+                    pure.map(|channel| byte(value * (1.0 - saturation * (1.0 - channel))));
+                rgb(r, g, b)
             }));
             *made_hue = hue.to_bits();
             *made_size = (rect.w, rect.h);
@@ -679,15 +709,20 @@ impl ColorField {
         let width = rect.w.max(0) as usize;
         if self.hues.len() != width {
             self.hues.clear();
-            self.hues.extend((0..width).map(|column| {
-                let hue = column as f32 / width.saturating_sub(1).max(1) as f32 * HUE_TURN;
-                from_hsv([hue, 1.0, 1.0])
-            }));
+            self.hues.extend(
+                (rect.x..rect.x + rect.w).map(|x| from_hsv([hue_at(rect, x as f32), 1.0, 1.0])),
+            );
         }
         for row in 0..rect.h {
             copy_row(canvas, (rect.x, rect.y + row), &self.hues);
         }
     }
+}
+
+/// The radius of the color inside the swatch: the small radius less the space inside it (4 and 2
+/// at one point a pixel, the chart's), never under none.
+fn fill_radius(look: &Look) -> i64 {
+    (look.radius_small - look.swatch.1).max(0)
 }
 
 /// Copies `pixels` into the row of `canvas` from `x`, `y`, only what is inside its clip.
@@ -714,6 +749,18 @@ fn channel_spec(index: usize) -> NumberSpec {
 /// Fixed (geometry): a whole turn of hue, in degrees.
 const HUE_TURN: f32 = 360.0;
 
+/// The hue at the column `x` of the band of hues at `band`: its first column red, its last a whole
+/// turn, the same reading for the drag and the drawing.
+fn hue_at(band: Rect, x: f32) -> f32 {
+    let last = (band.w - 1).max(1) as f32;
+    ((x - band.x as f32) / last).clamp(0.0, 1.0) * HUE_TURN
+}
+
+/// The column of the band of hues at `band` that shows `hue`.
+fn hue_column(band: Rect, hue: f32) -> i64 {
+    band.x + (hue / HUE_TURN * (band.w - 1).max(1) as f32).round() as i64
+}
+
 /// `color` written in hexadecimal, `#RRGGBB`, in capitals. No allocation.
 pub(crate) fn hex(color: Pixel) -> Small {
     let mut written = Small::new();
@@ -728,6 +775,10 @@ pub(crate) fn hex(color: Pixel) -> Small {
 /// The color written in `text`: `#RRGGBB`, `RRGGBB`, `#RGB` or `RGB`, spaces around it left out.
 pub(crate) fn parse_hex(text: &str) -> Option<Pixel> {
     let digits = text.trim().trim_start_matches('#');
+    // Only digits of base sixteen: a sign the reading of a number would take is refused.
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let value = |at: usize, width: usize| -> Option<u8> {
         let part = digits.get(at..at + width)?;
         let read = u8::from_str_radix(part, 16).ok()?;
@@ -809,6 +860,99 @@ mod tests {
     }
 
     #[test]
+    fn a_square_made_again_for_another_hue_converts_one_color_not_each_pixel() {
+        let mut field = ColorField::new(rgb(0x34, 0x6e, 0xf2), None);
+        let rect = Rect::new(0, 0, 200, 140);
+        let mut canvas = test_kit::canvas(200, 140);
+        field.draw_square(&mut canvas, rect);
+        field.hsv[0] = 200.0;
+        let made = MADE.with(std::cell::Cell::get);
+        field.draw_square(&mut canvas, rect);
+        assert_eq!(MADE.with(std::cell::Cell::get) - made, 1);
+        // As the conversion gives it, to a step of rounding.
+        for (x, y) in [(0, 0), (199, 0), (100, 70), (199, 139), (37, 101)] {
+            let saturation = x as f32 / 199.0;
+            let value = 1.0 - y as f32 / 139.0;
+            let wanted = from_hsv([200.0, saturation, value]);
+            let Some(drawn) = canvas.pixel(x, y) else {
+                panic!("in the canvas");
+            };
+            let near = (0..3).all(|at| drawn[at].abs_diff(wanted[at]) <= 1);
+            assert!(near, "{x}, {y}: {drawn:?} for {wanted:?}");
+        }
+    }
+
+    #[test]
+    fn a_press_that_ends_a_typing_still_plays_where_it_lands() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 220, look.control);
+        let mut field = ColorField::new(rgb(10, 20, 30), None);
+        let (swatch, hex_rect, _) = field.parts(&look, rect);
+        let play = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
+            events
+                .iter()
+                .map(|event| field.event_field(*event, rect, &look, &text))
+                .filter(|intent| *intent != ColorIntent::None)
+                .collect()
+        };
+        // The value typed, then a click on the swatch: kept, and the picker opens.
+        let mut events = test_kit::click(test_kit::center(hex_rect)).to_vec();
+        events.push(Event::Key(Key::Letter('a'), test_kit::COMMAND));
+        events.push(Event::Text("#ff0000"));
+        play(&mut field, &events);
+        let intents = play(&mut field, &test_kit::click(test_kit::center(swatch)));
+        assert_eq!(
+            intents,
+            [ColorIntent::Committed(rgb(255, 0, 0)), ColorIntent::Opened]
+        );
+        // In the picker, a field of a channel typed in, then a press on the square: the drag
+        // starts at once.
+        let words = ("Valider", "Annuler");
+        let size = ColorField::window_size(&look);
+        let (picker, _) = ColorField::window_parts((&text, &look), size, words);
+        let in_picker = |field: &mut ColorField, event| {
+            field.event_window(event, (&text, &look), (size, words))
+        };
+        for event in test_kit::click(test_kit::center(picker.channels[0])) {
+            in_picker(&mut field, event);
+        }
+        in_picker(&mut field, Event::Text("7"));
+        let corner = ((picker.square.right() - 1) as f32, picker.square.y as f32);
+        let ColorIntent::Changed(pressed) =
+            in_picker(&mut field, Event::Down(corner, test_kit::NONE))
+        else {
+            panic!("the press on the square plays");
+        };
+        assert_eq!(pressed, field.color());
+        assert!(field.drag.is_some(), "the drag started");
+    }
+
+    #[test]
+    fn the_color_of_a_swatch_has_the_inner_radius_of_the_chart() {
+        assert_eq!(fill_radius(&Look::chart(1.0)), 2);
+        assert_eq!(fill_radius(&Look::chart(2.0)), 4);
+    }
+
+    #[test]
+    fn the_band_of_hues_is_read_where_it_is_drawn_and_its_marker_stays_on_it() {
+        let band = Rect::new(10, 0, 200, 12);
+        for x in [10, 11, 100, 208, 209] {
+            let hue = hue_at(band, x as f32);
+            assert_eq!(hue_column(band, hue), x, "{x}");
+        }
+        assert_eq!(
+            hue_at(band, 209.0),
+            HUE_TURN,
+            "its last column a whole turn"
+        );
+        assert_eq!(
+            hue_column(band, hue_at(band, 400.0)),
+            209,
+            "past its end, on its end"
+        );
+    }
+
+    #[test]
     fn colors_go_to_hue_saturation_brightness_and_back() {
         for color in [
             rgb(0x33, 0x36, 0x3b),
@@ -817,13 +961,24 @@ mod tests {
             rgb(0, 0, 0),
             rgb(255, 255, 255),
             rgb(18, 182, 0),
+            rgb(128, 128, 128),
+            rgb(255, 0, 1),
+            rgb(255, 255, 0),
+            rgb(0, 255, 255),
+            rgb(1, 0, 255),
         ] {
             assert_eq!(from_hsv(to_hsv(color)), color);
         }
+    }
+
+    #[test]
+    fn a_color_in_hexadecimal_is_read_in_its_forms_and_nothing_else() {
         assert_eq!(parse_hex("#33363b"), Some(rgb(0x33, 0x36, 0x3b)));
         assert_eq!(parse_hex(" fff "), Some(rgb(255, 255, 255)));
         assert_eq!(parse_hex("#12"), None);
         assert_eq!(parse_hex("#zzzzzz"), None);
+        assert_eq!(parse_hex("+1+2+3"), None, "no sign");
+        assert_eq!(parse_hex("#+12345"), None);
         assert_eq!(hex(rgb(0x33, 0x36, 0x3b)).as_str(), "#33363B");
     }
 }
