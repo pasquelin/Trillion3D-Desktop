@@ -42,7 +42,7 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::{self, Gpu, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
-use crate::session::{Host, PanelId, Session, WindowKind};
+use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
 use crate::shell::{self, FrameState, MENUS};
 use crate::snapshot;
 use crate::space::{self, Shot, Space};
@@ -234,7 +234,7 @@ type ChosenShown = ([f32; 3], swarm::Tint, bool);
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PanelsShown {
     chosen: (Option<EntityHandle>, Option<ChosenShown>),
-    panels: [bool; 5],
+    panels: [bool; crate::session::PANEL_COUNT],
     moving: bool,
     tree: usize,
     files: (Option<u32>, bool),
@@ -1356,20 +1356,66 @@ impl Running {
         );
         shell::status(&mut paint, zones.status, &state);
         viewbar::tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
+        let editor = &self.session.editor;
+        let (left, top, start, end) = (
+            editor.open_in(PanelZone::Left),
+            editor.open_in(PanelZone::RightTop),
+            editor.open_in(PanelZone::LowStart),
+            editor.open_in(PanelZone::LowEnd),
+        );
         if let Some(rect) = zones.palette {
-            panels::palette(&mut paint, rect);
+            if left == Some(PanelId::Generation) {
+                panels::empty_panel(
+                    &mut paint,
+                    rect,
+                    (PanelId::Generation, Label::PanelGeneration),
+                    (crate::icons::Icon::Sparkle, Label::GenerationEmpty),
+                );
+            } else {
+                panels::palette(&mut paint, rect);
+            }
         }
         let mut items = texts.items;
         if let Some(rect) = zones.low {
-            if self.session.editor.open(PanelId::Log) {
-                panels::log(&mut paint, rect, &self.log);
+            if start == Some(PanelId::Library) {
+                panels::empty_panel(
+                    &mut paint,
+                    rect,
+                    (PanelId::Library, Label::PanelLibrary),
+                    (crate::icons::Icon::Library, Label::LibraryEmpty),
+                );
             } else {
                 panels::files(&mut paint, rect, &self.project, &self.session, &mut items);
             }
         }
+        if let Some(rect) = zones.log {
+            match end {
+                Some(PanelId::Problems) => panels::empty_panel(
+                    &mut paint,
+                    rect,
+                    (PanelId::Problems, Label::PanelProblems),
+                    (crate::icons::Icon::Alert, Label::ProblemsEmpty),
+                ),
+                Some(PanelId::History) => {
+                    panels::history(&mut paint, rect, &self.session.editor.history);
+                }
+                _ => panels::log(&mut paint, rect, &self.log),
+            }
+        }
         let mut result = Ok(());
         if let Some(rect) = zones.tree {
-            result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+            match top {
+                Some(PanelId::Quality) => panels::quality(&mut paint, rect, &self.session.samples),
+                Some(PanelId::GameMode) => panels::empty_panel(
+                    &mut paint,
+                    rect,
+                    (PanelId::GameMode, Label::PanelGameMode),
+                    (crate::icons::Icon::Gamepad, Label::GameModeEmpty),
+                ),
+                _ => {
+                    result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+                }
+            }
         }
         if let Some(rect) = zones.properties {
             panels::details(
@@ -1400,7 +1446,14 @@ impl Running {
                 Hit::Edge(Edge::Split),
             );
         }
-        if let Some(low) = zones.low {
+        // The edge above the low band, over its start and its end.
+        let band = match (zones.low, zones.log) {
+            (Some(low), Some(log)) => {
+                Some(Rect::new(low.x, low.y, log.right() - low.x, low.height))
+            }
+            (low, log) => low.or(log),
+        };
+        if let Some(low) = band {
             paint.note(
                 Rect::new(low.x, low.y - gutter, low.width, gutter),
                 Hit::Edge(Edge::Low),
@@ -1750,7 +1803,7 @@ impl App {
                     let look = test
                         .watched()
                         .and_then(|action| look_in(&running.ui, &running.frame, action));
-                    let mut panels = [false; 5];
+                    let mut panels = [false; crate::session::PANEL_COUNT];
                     for panel in PanelId::ALL {
                         panels[panel.index()] =
                             running.zones.of(panel).is_some() && running.session.editor.open(panel);
@@ -2954,6 +3007,12 @@ impl ApplicationHandler<Wake> for App {
                     && let Some(running) = self.running.as_mut()
                 {
                     running.call(Action::Settings(true), Source::Menu);
+                }
+                // `--panel`: panels open at the opening.
+                if let Some(running) = self.running.as_mut() {
+                    for panel in &self.options.panels {
+                        running.call(Action::Panel(*panel, true), Source::Menu);
+                    }
                 }
                 // `--window`: a window of the editor open at the opening.
                 if let (Some(kind), Some(running)) = (self.options.window, self.running.as_mut()) {

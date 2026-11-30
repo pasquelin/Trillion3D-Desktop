@@ -83,6 +83,13 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Panel(PanelId::Files),
             Row::Panel(PanelId::Log),
             Row::Separator,
+            Row::Panel(PanelId::Generation),
+            Row::Panel(PanelId::Library),
+            Row::Panel(PanelId::Quality),
+            Row::Panel(PanelId::GameMode),
+            Row::Panel(PanelId::Problems),
+            Row::Panel(PanelId::History),
+            Row::Separator,
             Row::Fullscreen,
         ],
     ),
@@ -276,14 +283,6 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
             ..Tool::default()
         },
     };
-    let inert = |icon: Icon| RailButton {
-        icon,
-        hit: Hit::Inert(0),
-        tool: Tool {
-            inert: true,
-            ..Tool::default()
-        },
-    };
     let button = paint.p(theme::RAIL_BUTTON);
     let create = Rect::new(left.x + (left.width - button) / 2, left.y, button, button);
     paint.note(create, Hit::Act(Action::CreateBox));
@@ -299,14 +298,20 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         paint,
         left,
         create.bottom() + gap * 2,
-        &[panel(PanelId::Palette, Icon::Create), inert(Icon::Sparkle)],
+        &[
+            panel(PanelId::Palette, Icon::Create),
+            panel(PanelId::Generation, Icon::Sparkle),
+        ],
         false,
     );
     column(
         paint,
         left,
         left.bottom(),
-        &[panel(PanelId::Files, Icon::Files), inert(Icon::Library)],
+        &[
+            panel(PanelId::Files, Icon::Files),
+            panel(PanelId::Library, Icon::Library),
+        ],
         true,
     );
     column(
@@ -316,8 +321,8 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         &[
             panel(PanelId::SceneTree, Icon::Tree),
             panel(PanelId::Properties, Icon::Properties),
-            inert(Icon::Gauge),
-            inert(Icon::Gamepad),
+            panel(PanelId::Quality, Icon::Gauge),
+            panel(PanelId::GameMode, Icon::Gamepad),
         ],
         false,
     );
@@ -327,8 +332,8 @@ pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: 
         right.bottom(),
         &[
             panel(PanelId::Log, Icon::Log),
-            inert(Icon::Alert),
-            inert(Icon::History),
+            panel(PanelId::Problems, Icon::Alert),
+            panel(PanelId::History, Icon::History),
         ],
         true,
     );

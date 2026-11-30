@@ -24,7 +24,7 @@ use crate::widgets::{Catalog, Column, ColumnHead, Order, TileSpec, ToolHost, Tre
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Folds {
-    folded: [u16; 5],
+    folded: [u16; crate::session::PANEL_COUNT],
 }
 
 /// The sections of the properties with no entity chosen that are folded at the opening: those
@@ -33,7 +33,11 @@ const DETAILS_FOLDED: u16 = 0b111_1100;
 
 impl Folds {
     pub(crate) const OPENING: Self = Self {
-        folded: [0, 0, DETAILS_FOLDED, 0, 0],
+        folded: {
+            let mut folded = [0; crate::session::PANEL_COUNT];
+            folded[2] = DETAILS_FOLDED;
+            folded
+        },
     };
 
     /// Whether the section `section` of `panel` is open.
@@ -328,6 +332,104 @@ fn bar(
     }
     paint.rule(body.x, bar.bottom() - theme::EDGE_PIXELS, body.width);
     rest
+}
+
+/// Paints the panel `panel` at `rect` titled `title`, holding only its empty state: `icon` and
+/// `sentence` (what fills it, or what it waits for).
+pub(crate) fn empty_panel(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    (panel, title): (PanelId, Label),
+    (icon, sentence): (Icon, Label),
+) {
+    let body = paint.panel(rect, (panel, title), false, None);
+    let look = paint.inputs.look;
+    let words = paint.word(sentence);
+    crate::widgets::EmptyState::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        body.control(),
+        (icon, words, None),
+    );
+}
+
+/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »): the preset and the
+/// level of each group, as the settings of example hold them; their lists are the settings'
+/// own (read only here: they float, and wait for the list to give what floats).
+pub(crate) fn quality(paint: &mut Paint<'_>, rect: Rect, samples: &crate::sample_data::Samples) {
+    use crate::sample_data::{Choice, Kind, PageId, ROWS, Value};
+    let body = paint.panel(rect, (PanelId::Quality, Label::PanelQuality), false, None);
+    let control = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
+    let gap = paint.p(theme::GAP);
+    let mut y = body.y + inset;
+    for (rank, row) in ROWS.iter().enumerate() {
+        if row.page != PageId::Quality {
+            continue;
+        }
+        let Kind::Choice(options) = row.kind else {
+            continue;
+        };
+        if y + control > body.bottom() {
+            return;
+        }
+        let line = Rect::new(body.x + inset, y, body.width - 2 * inset, control);
+        let room = paint.property(line, row.title);
+        let chosen = match samples.value(rank) {
+            Some(Value::Choice(chosen)) => usize::from(*chosen),
+            _ => 0,
+        };
+        let words = match options.get(chosen) {
+            Some(Choice::Word(label)) => paint.word(*label),
+            Some(Choice::Name(name)) => name,
+            None => "",
+        };
+        paint.select(room, words, true);
+        y += control + gap;
+    }
+}
+
+/// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): each edit by what it
+/// did, the oldest first, those undone muted; the newest in view.
+pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::history::History) {
+    use crate::history::Edit;
+    let body = paint.panel(rect, (PanelId::History, Label::PanelHistory), false, None);
+    let (done, undone) = history.depths();
+    if done + undone == 0 {
+        let look = paint.inputs.look;
+        let words = paint.word(Label::HistoryEmpty);
+        crate::widgets::EmptyState::draw(
+            paint.canvas,
+            paint.text,
+            &look,
+            body.control(),
+            (Icon::History, words, None),
+        );
+        return;
+    }
+    let row = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
+    let shown = usize::try_from(((body.height - inset) / row).max(0)).unwrap_or(0);
+    let skip = (done + undone).saturating_sub(shown);
+    for (rank, (edit, is_done)) in (0..).zip(history.steps().skip(skip)) {
+        let label = match edit {
+            Edit::Made(..) => Label::NewCube,
+            Edit::Removed(..) => Label::Delete,
+            Edit::Moved(..) => Label::MoveAlong,
+            Edit::Recoloured(..) => Label::FieldColour,
+            Edit::Shown(..) => Label::ToggleShown,
+        };
+        let ink = if is_done { theme::TEXT } else { theme::MUTED };
+        let words = paint.word(label);
+        paint.write(
+            (body.x + 2 * inset, body.y + rank * row, row),
+            Style::Row,
+            ink,
+            words,
+            body.width - 4 * inset,
+        );
+    }
 }
 
 /// The things to place, by category, as the panel of categories reads them.

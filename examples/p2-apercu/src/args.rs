@@ -58,6 +58,9 @@ Options:
                      debug, compiler, view, devices, shortcuts or mcp
   --window <name>    open a window of the editor at the opening: modules, new-document or
                      licences
+  --panel <name>     open a panel at the opening (again for another): palette, outliner,
+                     details, files, log, generation, library, quality, game-mode, problems
+                     or history
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
@@ -108,6 +111,8 @@ pub(crate) struct Options {
     pub(crate) settings: Option<crate::sample_data::PageId>,
     /// The window of the editor open at the opening, if one is.
     pub(crate) window: Option<crate::session::WindowKind>,
+    /// The panels opened at the opening (each closes the others of its zone).
+    pub(crate) panels: Vec<crate::session::PanelId>,
 }
 
 /// What the command line asks.
@@ -141,6 +146,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         spin: None,
         settings: None,
         window: None,
+        panels: Vec::new(),
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -183,6 +189,16 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.window = Some(
                     crate::editor_windows::named(&named)
                         .ok_or_else(|| format!("{name}: no window {named}"))?,
+                );
+            }
+            "--panel" => {
+                let named = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a panel"))?;
+                let named = named.to_string_lossy();
+                options.panels.push(
+                    crate::session::PanelId::named(&named)
+                        .ok_or_else(|| format!("{name}: no panel {named}"))?,
                 );
             }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),

@@ -177,7 +177,7 @@ pub(crate) struct Seen {
     /// A fingerprint of what the view shows.
     pub(crate) view: Option<u64>,
     /// The panels shown, by their places.
-    pub(crate) panels: [bool; 5],
+    pub(crate) panels: [bool; crate::session::PANEL_COUNT],
     /// Whether the tool of the mouse moves the entity chosen.
     pub(crate) tool_moves: bool,
     pub(crate) chosen: Option<u32>,
@@ -536,6 +536,48 @@ impl SelfTest {
                 Gesture::Setting("settings.scope", None),
                 Expect::Played("preview.setting.clear"),
             ),
+            // The panels that take a zone in turn: each opened by its rail closes the one before;
+            // the panels of the opening given back.
+            step(
+                Gesture::Click(Action::Panel(PanelId::Quality, true)),
+                Expect::Panel(PanelId::Quality, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::GameMode, true)),
+                Expect::Panel(PanelId::GameMode, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
+                Expect::Panel(PanelId::SceneTree, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Generation, true)),
+                Expect::Panel(PanelId::Generation, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Palette, true)),
+                Expect::Panel(PanelId::Palette, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Library, true)),
+                Expect::Panel(PanelId::Library, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Problems, true)),
+                Expect::Panel(PanelId::Problems, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::History, true)),
+                Expect::Panel(PanelId::History, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::History, false)),
+                Expect::Panel(PanelId::History, false),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Files, true)),
+                Expect::Panel(PanelId::Files, true),
+            ),
             // The panel of things to place: searched, its line found taken with Enter places it;
             // undone.
             step(
@@ -849,7 +891,9 @@ mod tests {
             last: None,
             logged: 0,
             view: None,
-            panels: [true, true, true, true, false],
+            panels: [
+                true, true, true, true, false, false, false, false, false, false, false,
+            ],
             tool_moves: true,
             chosen: None,
             rows: 5,

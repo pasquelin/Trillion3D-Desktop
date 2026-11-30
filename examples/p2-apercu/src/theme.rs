@@ -110,6 +110,8 @@ pub(crate) const LOW_ZONE: f64 = 220.0;
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
 /// The share of the right column its top half takes.
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
+/// The share of the low band its start (the files) takes when its end (the log) is open too.
+pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents.
 pub(crate) const TAB: f64 = 36.0;
 /// A row of a name and a line under it (the palette), and the tile of its icon.

@@ -101,7 +101,7 @@ pub struct ModuleArgs {
 #[reflect(name = "preview.panel_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelArgs {
-    #[reflect(range(0..=4))]
+    #[reflect(range(0..=10))]
     pub panel: u32,
     pub open: bool,
 }
@@ -664,16 +664,15 @@ pub mod preview {
     fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
-            editor.panels[panel.index()] = args.open;
-            // The files and the log take the low zone in turn.
-            let other = match panel {
-                PanelId::Files => Some(PanelId::Log),
-                PanelId::Log => Some(PanelId::Files),
-                _ => None,
-            };
-            if let Some(other) = other.filter(|_| args.open) {
-                editor.panels[other.index()] = false;
+            // The panels of one zone take it in turn: one opened closes the others.
+            if args.open {
+                for other in PanelId::ALL {
+                    if other.zone() == panel.zone() {
+                        editor.panels[other.index()] = false;
+                    }
+                }
             }
+            editor.panels[panel.index()] = args.open;
         }
         Ok(NoResult::default())
     }
@@ -1132,6 +1131,12 @@ pub(crate) fn panel_title(panel: PanelId) -> Label {
         PanelId::Properties => Label::PanelDetails,
         PanelId::Files => Label::PanelFiles,
         PanelId::Log => Label::PanelLog,
+        PanelId::Generation => Label::PanelGeneration,
+        PanelId::Library => Label::PanelLibrary,
+        PanelId::Quality => Label::PanelQuality,
+        PanelId::GameMode => Label::PanelGameMode,
+        PanelId::Problems => Label::PanelProblems,
+        PanelId::History => Label::PanelHistory,
     }
 }
 

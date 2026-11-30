@@ -57,19 +57,75 @@ pub(crate) enum PanelId {
     Properties,
     /// The files of the project, in the low zone.
     Files,
-    /// The log of the commands, in the low zone in turn with the files.
+    /// The log of the commands, at the end of the low band.
     Log,
+    /// The generation by AI, in turn with the palette.
+    Generation,
+    /// The templates of the library, in turn with the files.
+    Library,
+    /// The quality of the rendering, in turn with the tree.
+    Quality,
+    /// The game mode of the scene, in turn with the tree.
+    GameMode,
+    /// The problems of the scripts and the files, in turn with the log.
+    Problems,
+    /// The steps of undo, in turn with the log.
+    History,
 }
+
+/// The count of the panels.
+pub(crate) const PANEL_COUNT: usize = 11;
 
 impl PanelId {
     /// Every panel, in the order of [`Editor::panels`].
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; PANEL_COUNT] = [
         Self::Palette,
         Self::SceneTree,
         Self::Properties,
         Self::Files,
         Self::Log,
+        Self::Generation,
+        Self::Library,
+        Self::Quality,
+        Self::GameMode,
+        Self::Problems,
+        Self::History,
     ];
+
+    /// The names of the panels on the command line, in the order of [`Self::ALL`].
+    const NAMES: [&'static str; PANEL_COUNT] = [
+        "palette",
+        "outliner",
+        "details",
+        "files",
+        "log",
+        "generation",
+        "library",
+        "quality",
+        "game-mode",
+        "problems",
+        "history",
+    ];
+
+    /// The panel named `name` on the command line.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .position(|known| *known == name)
+            .map(|place| Self::ALL[place])
+    }
+
+    /// The zone it takes, which the panels of one zone take in turn: the left column, the top
+    /// and the bottom of the right column, the start and the end of the low band.
+    pub(crate) fn zone(self) -> PanelZone {
+        match self {
+            Self::Palette | Self::Generation => PanelZone::Left,
+            Self::SceneTree | Self::Quality | Self::GameMode => PanelZone::RightTop,
+            Self::Properties => PanelZone::RightBottom,
+            Self::Files | Self::Library => PanelZone::LowStart,
+            Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
+        }
+    }
 
     /// Its place.
     pub(crate) fn index(self) -> usize {
@@ -115,6 +171,16 @@ impl WindowKind {
     }
 }
 
+/// A zone of the frame the panels take in turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelZone {
+    Left,
+    RightTop,
+    RightBottom,
+    LowStart,
+    LowEnd,
+}
+
 /// The state of the editor, which the commands change and the window reads.
 #[derive(Debug)]
 pub(crate) struct Editor {
@@ -130,7 +196,7 @@ pub(crate) struct Editor {
     /// The boxes made by a command so far: the number of the next one.
     pub(crate) made: u32,
     /// The panels open, by [`PanelId::index`].
-    pub(crate) panels: [bool; 5],
+    pub(crate) panels: [bool; PANEL_COUNT],
     /// The first row the tree of the scene shows.
     pub(crate) tree_first: usize,
     /// The folder chosen in the files, by its row, and whether its list is sorted from Z to A.
@@ -162,7 +228,9 @@ pub(crate) struct Editor {
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
 /// and the files; not the log.
-const OPENING_PANELS: [bool; 5] = [true, true, true, true, false];
+const OPENING_PANELS: [bool; PANEL_COUNT] = [
+    true, true, true, true, false, false, false, false, false, false, false,
+];
 
 /// The room of the words of a search, in bytes.
 const FILTER_BYTES: usize = 64;
@@ -203,6 +271,13 @@ impl Editor {
     /// Whether `panel` is open.
     pub(crate) fn open(&self, panel: PanelId) -> bool {
         self.panels[panel.index()]
+    }
+
+    /// The panel open in `zone`, if one is.
+    pub(crate) fn open_in(&self, zone: PanelZone) -> Option<PanelId> {
+        PanelId::ALL
+            .into_iter()
+            .find(|panel| panel.zone() == zone && self.open(*panel))
     }
 }
 
