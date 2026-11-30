@@ -183,6 +183,9 @@ Détail : `docs/regles/07-conventions-rust.md`.
   `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
   après une recherche sur le web d'une solution qui s'en passe (DEC-083). Un gain de
   vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
+- L'interface s'écrit en composants (DEC-265) : chaque sorte de champ de saisie, de bouton, de
+  liste ou de ligne n'a qu'une écriture, que tous les panneaux emploient ; un panneau ne dessine
+  jamais un champ à la main, et un composant qui manque se demande, il ne se réécrit pas sur place.
 - Code, identifiants et commentaires en anglais. Documentation de développement en
   français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
 
