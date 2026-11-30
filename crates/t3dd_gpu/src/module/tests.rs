@@ -1474,14 +1474,19 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         (said.state.as_str(), said.detail.as_str()),
         ("blocked", "gpu.adapter")
     );
+    // Where the verdict of each adapter is read; no version of the system, no identity holding
+    // one.
+    assert_eq!(said.hint_command, READ_THE_JOURNAL);
+    assert_eq!(said.os_version, "");
     // Blocked, the commands that read the adapters say where their verdicts are, and how to
     // read them again.
-    for (name, args) in [
+    let readers = [
         ("gpu.adapter.list", "{}"),
         ("gpu.adapter.reread", "{}"),
         ("gpu.capability.list", "{}"),
         ("gpu.capability.get", r#"{"name":"binding"}"#),
-    ] {
+    ];
+    for (name, args) in readers {
         let refused = gate.run(ctx.world, name, args)?;
         assert_eq!(
             refusal_of(&refused),
@@ -1496,7 +1501,20 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         );
     }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    // Switched off: every command says the module is off.
+    // Stopped, the board saying it off and the gate of the commands not yet: the status and
+    // the commands that read the adapters say where a switch-on that failed is.
+    let off = (
+        t3dd_command::codes::MODULE_OFF,
+        String::from(
+            "the module gpu is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
+        ),
+        Some(READ_THE_JOURNAL),
+    );
+    for (name, args) in [("gpu.status", "{}")].into_iter().chain(readers) {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
+    }
+    // Switched off at the gate too: every command says the module is off.
     registry.set_module_on("gpu", false);
     let off = gate.run(ctx.world, "gpu.status", "{}")?;
     assert_eq!(off.error_code(), Some(t3dd_command::codes::MODULE_OFF));

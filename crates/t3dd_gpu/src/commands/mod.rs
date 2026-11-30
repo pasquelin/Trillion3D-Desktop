@@ -22,7 +22,8 @@ pub(crate) use set::SET;
 pub(crate) const MODULE_NAME: &str = "gpu";
 
 /// The status of a module that has no state in the world: blocked, as the board of the modules
-/// says, missing what it names; unavailable otherwise.
+/// says, missing what it names, and where the verdict of each adapter is read; off, the
+/// refusal that says where a switch-on that failed is; `missing` otherwise.
 fn status_without_state(
     registry: &Registry,
     missing: CommandError,
@@ -31,8 +32,10 @@ fn status_without_state(
         Some(ModuleState::Blocked { capability }) => Ok(GpuStatus {
             state: STATE_BLOCKED.to_owned(),
             detail: capability.to_owned(),
+            hint_command: READ_THE_JOURNAL.to_owned(),
             ..GpuStatus::default()
         }),
+        Some(ModuleState::Off) => Err(off_refusal()),
         _ => Err(missing),
     }
 }
@@ -50,7 +53,8 @@ static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
 );
 
 /// The refusal of a command that reads the state of the module when it has none: blocked, the
-/// answer that says where the verdict of each adapter is; `missing` otherwise.
+/// answer that says where the verdict of each adapter is; off, the one of `gpu.status`;
+/// `missing` otherwise.
 fn refusal_without_state(registry: &Registry, missing: CommandError) -> CommandError {
     match module_state(registry) {
         Some(ModuleState::Blocked { .. }) => CommandError::new(
@@ -60,8 +64,29 @@ fn refusal_without_state(registry: &Registry, missing: CommandError) -> CommandE
                 args: MessageArgs::EMPTY,
             },
         ),
+        Some(ModuleState::Off) => off_refusal(),
         _ => missing,
     }
+}
+
+/// What a command that reads the state of the module answers while it is off: a switch-on
+/// that failed is in the journal with its code, and `error.list` says what to do with it.
+static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
+    "the module gpu is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
+    &[],
+    None,
+    Some(READ_THE_JOURNAL),
+);
+
+/// The refusal of a command while the module is off.
+fn off_refusal() -> CommandError {
+    CommandError::new(
+        t3dd_command::codes::MODULE_OFF,
+        ErrorMessage::Encoded {
+            template: &OFF_ANSWER,
+            args: MessageArgs::EMPTY,
+        },
+    )
 }
 
 /// The state of the module, as the board of the modules says it.

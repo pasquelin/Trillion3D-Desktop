@@ -77,9 +77,14 @@ pub(crate) struct GpuStatus {
     #[reflect(trusted)]
     pub(crate) state: String,
     /// Off, why; blocked, the capability it misses (`gpu.adapter`), its reason said by the host
-    /// in its journal as it blocks the module (`module.blocked`); empty when open.
+    /// in its journal as it blocks the module (`module.blocked`), and the verdict of each
+    /// adapter where `hint_command` reads it; empty when open.
     #[reflect(trusted)]
     pub(crate) detail: String,
+    /// Blocked, the command that says more: `journal.read`, the verdict of each adapter on the
+    /// channel `gpu`; empty in the other states.
+    #[reflect(trusted)]
+    pub(crate) hint_command: String,
     /// The realization the device opened on (`metal`, `vulkan`, `d3d12`, `console`,
     /// `reference`); empty without a device.
     #[reflect(trusted)]
@@ -93,7 +98,9 @@ pub(crate) struct GpuStatus {
     /// The choice of adapter that named nothing at the floor, when the rule of `auto` was
     /// taken instead.
     pub(crate) choice_fallback: Option<ChoiceFallback>,
-    /// The version of the system the identities carry, `major.minor.patch`, or `absent`.
+    /// The version of the system the identities carry, `major.minor.patch`, or `absent` when
+    /// the fact `os.version` is; empty when the module holds no state (blocked); the fact
+    /// itself is read by `setting.fact.list`.
     #[reflect(trusted)]
     pub(crate) os_version: String,
 }
@@ -295,6 +302,7 @@ impl GpuState {
             status: GpuStatus {
                 state: STATE_OPEN.to_owned(),
                 detail: String::new(),
+                hint_command: String::new(),
                 realization: opened.realization.to_owned(),
                 api: device.identity().api.as_str().to_owned(),
                 adapter: device.adapter().to_string(),
