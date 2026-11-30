@@ -238,6 +238,9 @@ fn first_preparation_abandoned(
     }
     ask(host, name, false, 2)?;
     serve(host, ctx);
+    // The switch-off taken while the preparation waits: the host abandons it, it does not stop
+    // a module that ran.
+    assert_eq!(host.board().state_of(name), Some(ModuleState::Stopping));
     latch.open();
     if !serve_until(host, ctx, name, ModuleState::Off) {
         return Err(format!("{name} never went off").into());
