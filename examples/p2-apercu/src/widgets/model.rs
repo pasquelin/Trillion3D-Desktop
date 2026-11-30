@@ -6,7 +6,9 @@
 //! drawn.
 
 use super::combo::{holds, searches};
+use super::empty::Align;
 use super::scroll::{Rows, Scroller};
+use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::tile::draw_tile_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
 use crate::canvas::Canvas;
@@ -92,18 +94,34 @@ impl ModelChoice {
     /// view of its lines: as tall as its lines up to the height of the look, over the control when
     /// the room below is short.
     fn list(look: &Look, (rect, bounds): (Rect, Rect), found: usize) -> (Rect, Rect, Rect) {
+        Self::inside(look, Self::surface_of(look, rect, found).place(bounds))
+    }
+
+    /// The surface of a list of `found` lines under the control at `rect`: as tall as its search
+    /// and its lines up to the height of the look, down to one line.
+    fn surface_of(look: &Look, rect: Rect, found: usize) -> Surface {
         let pad = look.menu_padding;
         let found = i64::try_from(found).unwrap_or(i64::MAX);
         let lines = found.saturating_mul(look.tile_row).max(look.tile_row);
-        let height = (look.control + look.gap + lines + 2 * pad).min(look.flyout_height);
+        let head = look.control + look.gap + 2 * pad;
+        let height = (head + lines).min(look.flyout_height);
         let width = rect.w.max(look.menu_min_width);
-        let below = bounds.bottom() - rect.bottom();
-        let y = if below >= height || below >= rect.y - bounds.y {
-            rect.bottom() + look.menu_gap
-        } else {
-            rect.y - look.menu_gap - height
-        };
-        let frame = Rect::new(rect.x, y, width, height.min(bounds.h));
+        Surface {
+            anchor: rect,
+            side: Side::Below,
+            align: Align::Start,
+            gap: look.menu_gap,
+            size: (width, height),
+            least: (width, height.min(head + look.tile_row)),
+            keys: SurfaceKeys::Shares,
+            pointer_through: false,
+            closes: Closes::ALL,
+        }
+    }
+
+    /// The search and the view of the lines of the list at `frame`.
+    fn inside(look: &Look, frame: Rect) -> (Rect, Rect, Rect) {
+        let pad = look.menu_padding;
         let search = Rect::new(
             frame.x + pad,
             frame.y + pad,
@@ -181,18 +199,102 @@ impl ModelChoice {
         bounds: Rect,
     ) -> ModelIntent {
         if !self.open {
-            // Enter, Space, Down or a click open it.
-            let opens = matches!(event, Event::Key(Key::Down, _))
-                || self.button.event(event, rect) == Intent::Pressed;
-            if opens {
-                self.open = true;
-                self.search.start(Rect::default(), look, text, 0.0);
-                return ModelIntent::Opened;
-            }
-            return ModelIntent::None;
+            return self.open_at(event, (text, look), rect);
         }
         let found = self.found_count(models);
-        let (frame, search, view) = Self::list(look, (rect, bounds), found);
+        let parts = Self::list(look, (rect, bounds), found);
+        if let Event::Down(point, _) = event
+            && !parts.0.contains(point)
+        {
+            self.close();
+            // A press on the control closes the list; it does not open it again.
+            self.button.event(Event::FocusLost, rect);
+            return ModelIntent::Closed;
+        }
+        self.play(event, (text, look), models, parts)
+    }
+
+    /// Opens the list at Enter, Space, Down or a click on the control at `rect`.
+    fn open_at(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+    ) -> ModelIntent {
+        let opens = matches!(event, Event::Key(Key::Down, _))
+            || self.button.event(event, rect) == Intent::Pressed;
+        if opens {
+            self.open = true;
+            self.search.start(Rect::default(), look, text, 0.0);
+            return ModelIntent::Opened;
+        }
+        ModelIntent::None
+    }
+
+    /// Takes `event` of the window the control at `rect` is in, its list in a surface of its own
+    /// `size` large when open: closed, Down or a click opens it; open, what is typed searches,
+    /// the arrows, Enter and Escape go to the list, and a press, the wheel or the loss of the
+    /// focus there close it.
+    pub(crate) fn event_field<M: Models + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, models): (Rect, &M),
+        size: (i64, i64),
+    ) -> ModelIntent {
+        if !self.open {
+            return self.open_at(event, (text, look), rect);
+        }
+        match event {
+            Event::Down(..) | Event::Secondary(..) | Event::Wheel(..) | Event::FocusLost => {
+                self.close();
+                self.button.event(Event::FocusLost, rect);
+                ModelIntent::Closed
+            }
+            Event::Key(..) | Event::Text(_) => {
+                let parts = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+                self.play(event, (text, look), models, parts)
+            }
+            _ => ModelIntent::None,
+        }
+    }
+
+    /// What its open list of `models` opens over the content, under the control at `rect`, if
+    /// open.
+    pub(crate) fn surface<M: Models + ?Sized>(
+        &self,
+        look: &Look,
+        rect: Rect,
+        models: &M,
+    ) -> Option<Surface> {
+        self.open
+            .then(|| Self::surface_of(look, rect, self.found_count(models)))
+    }
+
+    /// Takes `event`, in the pixels of the surface of its list (`size` large).
+    pub(crate) fn event_surface<M: Models + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        models: &M,
+        size: (i64, i64),
+    ) -> ModelIntent {
+        if !self.open {
+            return ModelIntent::None;
+        }
+        let parts = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+        self.play(event, (text, look), models, parts)
+    }
+
+    /// Takes `event` for the open list whose frame, search and view of lines are `parts`.
+    fn play<M: Models + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        models: &M,
+        (frame, search, view): (Rect, Rect, Rect),
+    ) -> ModelIntent {
+        let found = self.found_count(models);
         // Already within the content: the bar below brings its place within it the same way.
         let rows = self.rows(look, view, found);
         if self.scroll.event(event, look, view, rows.content()) {
@@ -221,8 +323,6 @@ impl ModelChoice {
             }
             Event::Down(point, _) if !frame.contains(point) => {
                 self.close();
-                // A press on the control closes the list; it does not open it again.
-                self.button.event(Event::FocusLost, rect);
                 return ModelIntent::Closed;
             }
             Event::Down(point, _) if view.contains(point) => {
@@ -310,6 +410,37 @@ impl ModelChoice {
         let found = self.found_count(models);
         let (frame, search, view) = Self::list(look, (rect, bounds), found);
         paint::floating(canvas, look, frame, look.radius_large);
+        self.draw_inside(canvas, (text, look), models, (search, view), placeholder);
+    }
+
+    /// Draws its open list of `models` at (0, 0) of the canvas of its surface, `size` large,
+    /// `placeholder` in its empty search.
+    pub(crate) fn draw_surface<M: Models + ?Sized>(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        models: &M,
+        placeholder: &str,
+        size: (i64, i64),
+    ) {
+        if !self.open {
+            return;
+        }
+        let (frame, search, view) = Self::inside(look, Rect::new(0, 0, size.0, size.1));
+        paint::surface_frame(canvas, look, frame);
+        self.draw_inside(canvas, (text, look), models, (search, view), placeholder);
+    }
+
+    /// Draws the search at `search` and the lines in view at `view` of its open list.
+    fn draw_inside<M: Models + ?Sized>(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        models: &M,
+        (search, view): (Rect, Rect),
+        placeholder: &str,
+    ) {
+        let found = self.found_count(models);
         self.search.draw(canvas, text, look, search, placeholder);
         let rows = self.rows(look, view, found);
         let seen = rows.seen();

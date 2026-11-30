@@ -5,11 +5,13 @@
 
 use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
-    BarIntent, BarLay, BarView, BarWords, BrowserBar, ColorField, ColorIntent, Combo, ComboIntent,
-    Dialog, DialogIntent, DialogKind, DialogWords, Event, FieldKind, Grip, Intent, Key, Level,
-    Look, MenuButton, MenuEntry, MenuItem, Placement, Rect, SYSTEM_BUTTONS, Select, SurfaceKeys,
-    Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
+    ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
+    Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
+    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS, Select,
+    SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
+use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
 
 /// The work area of the screen, in the pixels of the window that opens (the window is 400 by
@@ -635,4 +637,323 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     }
     let not_resized = head.part_at(&look, (size, false), side);
     assert_eq!(not_resized, WindowPart::Content);
+}
+
+const FILE: AssetSpec<'static> = AssetSpec {
+    kind: (crate::icons::Icon::File, [0, 160, 255, 255]),
+    name: Some("ciel.hdr"),
+    missing: false,
+    empty: "Aucun",
+    missing_word: "(introuvable)",
+    playable: [false, true, true],
+};
+
+const FILES: [&str; 4] = ["ciel.hdr", "sol.png", "sable.png", "eau.png"];
+
+#[test]
+fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let mut closed = canvas(400, 400);
+    AssetField::new().draw(&mut closed, &text, &look, rect, &FILE);
+    let mut asset = AssetField::new();
+    let play = |asset: &mut AssetField, event| {
+        asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
+    };
+    let field = Rect::new(rect.x, rect.y, 100, rect.h);
+    let [down, up] = click(center(field));
+    play(&mut asset, down);
+    assert_eq!(play(&mut asset, up), AssetIntent::Opened);
+    let mut window = canvas(400, 400);
+    asset.draw(&mut window, &text, &look, rect, &FILE);
+    assert!(
+        window.bytes() == closed.bytes(),
+        "nothing of it in its window"
+    );
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    let head = look.control + look.menu_gap;
+    let lines = 4 * look.control + 3 * look.menu_gap + 2 * look.menu_padding;
+    assert_eq!(
+        surface.size.1,
+        head + lines,
+        "its search and its four files"
+    );
+    let placed = surface.place(WORK);
+    assert_eq!(
+        (placed.x, placed.y),
+        (rect.x, rect.bottom() + look.menu_gap)
+    );
+    let size = (placed.w, placed.h);
+    // What is typed in its window searches; a line in its own pixels is chosen.
+    play(&mut asset, Event::Text("sa"));
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(
+        surface.size.1,
+        head + look.control + 2 * look.menu_padding,
+        "one found"
+    );
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    asset.draw_surface(&mut own, (&text, &look), &FILES, size);
+    assert_eq!(own.pixel(0, 0), Some(look.border));
+    let (x, y) = line_middle(&look, 0);
+    let on_line = (x, y + head as f32);
+    let [down, up] = click(on_line);
+    asset.event_surface(down, (&text, &look), &FILES, size);
+    assert_eq!(
+        asset.event_surface(up, (&text, &look), &FILES, size),
+        AssetIntent::Chosen(2)
+    );
+    // Opened again, a press in its window closes it.
+    let [down, up] = click(center(field));
+    play(&mut asset, down);
+    play(&mut asset, up);
+    assert_eq!(
+        play(&mut asset, Event::Down((390.0, 390.0), NONE)),
+        AssetIntent::Closed
+    );
+}
+
+#[test]
+fn a_list_of_files_opened_again_allocates_nothing() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let field = center(Rect::new(rect.x, rect.y, 100, rect.h));
+    let mut own = canvas(400, 400);
+    let mut asset = AssetField::new();
+    let mut open_draw_close = |asset: &mut AssetField| {
+        for event in click(field) {
+            asset.event_field(event, (&text, &look), (rect, &FILE), &FILES);
+        }
+        if let Some(surface) = asset.surface((&text, &look), rect, &FILES) {
+            let placed = surface.place(WORK);
+            let size = (placed.w, placed.h);
+            asset.event_surface(
+                Event::Move((20.0, 60.0), NONE),
+                (&text, &look),
+                &FILES,
+                size,
+            );
+            asset.draw_surface(&mut own, (&text, &look), &FILES, size);
+        }
+        asset.event_field(
+            Event::Key(Key::Escape, NONE),
+            (&text, &look),
+            (rect, &FILE),
+            &FILES,
+        );
+    };
+    open_draw_close(&mut asset);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut asset));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+const GRADES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
+
+const FORM: [FormField<'static>; 2] = [
+    FormField {
+        name: "Qualité",
+        kind: FormKind::Choice(&GRADES),
+        required: false,
+        default: FormValue::Choice(1),
+    },
+    FormField {
+        name: "Teinte",
+        kind: FormKind::Color,
+        required: false,
+        default: FormValue::Color([40, 80, 160, 255]),
+    },
+];
+
+#[test]
+fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let place = (Rect::new(0, 0, 360, 200), 0);
+    let line = |index: i64| {
+        let y = index * (look.control + look.gap);
+        PropertyLine::at(&look, Rect::new(0, y, 360, look.control)).control
+    };
+    let mut closed = canvas(400, 400);
+    Form::new(&FORM, &[], &look).draw(&mut closed, (&text, &look), place, &FORM);
+    let mut form = Form::new(&FORM, &[], &look);
+    let [down, up] = click(center(line(0)));
+    form.event_form(down, (&text, &look), place, &FORM);
+    form.event_form(up, (&text, &look), place, &FORM);
+    let mut window = canvas(400, 400);
+    form.draw(&mut window, (&text, &look), place, &FORM);
+    assert!(
+        window.bytes() == closed.bytes(),
+        "nothing of its list in its window"
+    );
+    let Some(surface) = form.surface((&text, &look), place, &FORM) else {
+        panic!("the list of the choice is open");
+    };
+    let placed = surface.place(WORK);
+    assert_eq!(placed.y, line(0).bottom() + look.menu_gap);
+    let size = (placed.w, placed.h);
+    let [down, up] = click(line_middle(&look, 2));
+    form.event_surface(down, (&text, &look), &FORM, size);
+    assert_eq!(
+        form.event_surface(up, (&text, &look), &FORM, size),
+        FormIntent::Committed(0)
+    );
+    assert_eq!(form.value(0), Some(FormValue::Choice(2)));
+    assert!(
+        form.surface((&text, &look), place, &FORM).is_none(),
+        "closed"
+    );
+    // The swatch of the color opens its picker, which takes the keys.
+    let swatch = Rect::new(line(1).x, line(1).y, look.swatch.0, look.control);
+    for event in click(center(swatch)) {
+        form.event_form(event, (&text, &look), place, &FORM);
+    }
+    let Some(picker) = form.surface((&text, &look), place, &FORM) else {
+        panic!("the picker is open");
+    };
+    assert_eq!(picker.keys, SurfaceKeys::Takes);
+    form.event_form(
+        Event::Down((390.0, 390.0), NONE),
+        (&text, &look),
+        place,
+        &FORM,
+    );
+    assert!(
+        form.surface((&text, &look), place, &FORM).is_none(),
+        "a press away closes it"
+    );
+}
+
+/// Three models to choose from, the last refused.
+struct Three;
+
+impl Models for Three {
+    fn count(&self) -> usize {
+        3
+    }
+
+    fn model(&self, index: usize) -> TileSpec<'_> {
+        TileSpec {
+            kind: (crate::icons::Icon::Sparkle, [180, 120, 240, 255]),
+            title: ["Aube", "Brise", "Cime"][index % 3],
+            sentence: "Nuage",
+        }
+    }
+
+    fn refusal(&self, index: usize) -> Option<&str> {
+        (index == 2).then_some("Hors de l'abonnement.")
+    }
+}
+
+#[test]
+fn the_list_of_models_opens_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut choice = ModelChoice::new(64);
+    let none = (0, 0);
+    for event in click(center(rect)) {
+        choice.event_field(event, (&text, &look), (rect, &Three), none);
+    }
+    let Some(surface) = choice.surface(&look, rect, &Three) else {
+        panic!("open");
+    };
+    let pad = look.menu_padding;
+    assert_eq!(
+        surface.size.1,
+        look.control + look.gap + 2 * pad + 3 * look.tile_row,
+        "its search and its three lines"
+    );
+    let placed = surface.place(WORK);
+    assert_eq!(
+        (placed.x, placed.y),
+        (rect.x, rect.bottom() + look.menu_gap)
+    );
+    let size = (placed.w, placed.h);
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    choice.draw_surface(&mut own, (&text, &look), &Three, "Chercher", size);
+    assert_eq!(own.pixel(0, 0), Some(look.border));
+    // The second line, in its own pixels: chosen.
+    let line = (
+        (pad + 20) as f32,
+        (pad + look.control + look.gap + look.tile_row + look.tile_row / 2) as f32,
+    );
+    choice.event_surface(Event::Move(line, NONE), (&text, &look), &Three, size);
+    assert_eq!(
+        choice.event_surface(Event::Down(line, NONE), (&text, &look), &Three, size),
+        ModelIntent::Chosen(1)
+    );
+    // Opened again: Down and Enter in its window choose the first; a press there closes it.
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &Three),
+        none,
+    );
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &Three),
+        size,
+    );
+    assert_eq!(
+        choice.event_field(
+            Event::Key(Key::Enter, NONE),
+            (&text, &look),
+            (rect, &Three),
+            size
+        ),
+        ModelIntent::Chosen(0)
+    );
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &Three),
+        none,
+    );
+    assert_eq!(
+        choice.event_field(
+            Event::Down((390.0, 390.0), NONE),
+            (&text, &look),
+            (rect, &Three),
+            size
+        ),
+        ModelIntent::Closed
+    );
+}
+
+#[test]
+fn a_list_of_models_opened_again_allocates_nothing() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut own = canvas(400, 400);
+    let mut choice = ModelChoice::new(64);
+    let mut open_draw_close = |choice: &mut ModelChoice| {
+        let size = (240, 200);
+        choice.event_field(
+            Event::Key(Key::Down, NONE),
+            (&text, &look),
+            (rect, &Three),
+            size,
+        );
+        if choice.surface(&look, rect, &Three).is_some() {
+            choice.event_surface(
+                Event::Move((30.0, 90.0), NONE),
+                (&text, &look),
+                &Three,
+                size,
+            );
+            choice.draw_surface(&mut own, (&text, &look), &Three, "Chercher", size);
+        }
+        choice.event_field(
+            Event::Key(Key::Escape, NONE),
+            (&text, &look),
+            (rect, &Three),
+            size,
+        );
+    };
+    open_draw_close(&mut choice);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut choice));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }

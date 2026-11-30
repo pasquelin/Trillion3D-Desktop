@@ -11,6 +11,7 @@
 use super::combo::Found;
 use super::menu::Menu;
 use super::pointer::Pointer;
+use super::surface::Surface;
 use super::{
     ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint,
 };
@@ -136,12 +137,12 @@ impl AssetField {
             self.list.close();
             return AssetIntent::None;
         }
-        let (field, buttons) = Self::parts(look, rect);
+        let (field, _) = Self::parts(look, rect);
         let search = Self::search_rect(look, field);
         if self.list.is_open() {
-            let typed = matches!(event, Event::Text(_))
-                || matches!(event, Event::Key(key, _) if !matches!(key, Key::Up | Key::Down | Key::Enter | Key::Escape | Key::Tab));
-            if typed || matches!(event, Event::Down(point, _) if search.contains(point)) {
+            if Self::typed(event)
+                || matches!(event, Event::Down(point, _) if search.contains(point))
+            {
                 self.search.event(event, search, look, text);
                 return AssetIntent::None;
             }
@@ -149,15 +150,152 @@ impl AssetField {
                 all: files,
                 query: self.search.text(),
             };
-            return match self.list.event(event, text, look, &found, bounds) {
-                Intent::Chosen(index) => match found.source(index) {
-                    Some(file) => AssetIntent::Chosen(file),
-                    None => AssetIntent::Closed,
-                },
-                Intent::Closed => AssetIntent::Closed,
-                _ => AssetIntent::None,
-            };
+            let intent = self.list.event(event, text, look, &found, bounds);
+            return Self::meant(intent, &found);
         }
+        self.closed_event(event, (text, look), (rect, spec))
+    }
+
+    /// What `intent` of the list of `found` means.
+    fn meant(intent: Intent, found: &Found<'_>) -> AssetIntent {
+        match intent {
+            Intent::Chosen(index) => match found.source(index) {
+                Some(file) => AssetIntent::Chosen(file),
+                None => AssetIntent::Closed,
+            },
+            Intent::Closed => AssetIntent::Closed,
+            _ => AssetIntent::None,
+        }
+    }
+
+    /// Whether `event` is typed into the search (text, or a key that does not move in the list).
+    fn typed(event: Event<'_>) -> bool {
+        matches!(event, Event::Text(_))
+            || matches!(event, Event::Key(key, _) if !matches!(key, Key::Up | Key::Down | Key::Enter | Key::Escape | Key::Tab))
+    }
+
+    /// Takes `event` of the window the field at `rect` (showing `spec`) is in, its list of
+    /// `files` and its search in a surface of their own: closed, as [`Self::event`]; open, what is
+    /// typed goes to the search, the arrows, Enter and Escape to the list, and a press, the wheel
+    /// or the loss of the focus there close it.
+    pub(crate) fn event_field(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, spec): (Rect, &AssetSpec<'_>),
+        files: &[&str],
+    ) -> AssetIntent {
+        if self.disabled {
+            self.list.close();
+            return AssetIntent::None;
+        }
+        if !self.list.is_open() {
+            return self.closed_event(event, (text, look), (rect, spec));
+        }
+        if Self::typed(event) {
+            let search = Rect::new(0, 0, rect.w, look.control);
+            self.search.event(event, search, look, text);
+            return AssetIntent::None;
+        }
+        let found = Found {
+            all: files,
+            query: self.search.text(),
+        };
+        let intent = self.list.event_opener(event, &found);
+        Self::meant(intent, &found)
+    }
+
+    /// What its open list of `files` and its search open over the content, under the field at
+    /// `rect`, if open.
+    pub(crate) fn surface(
+        &self,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        files: &[&str],
+    ) -> Option<Surface> {
+        let found = Found {
+            all: files,
+            query: self.search.text(),
+        };
+        let list = self.list.surface((text, look), &found)?;
+        let (field, _) = Self::parts(look, rect);
+        let head = look.control + look.menu_gap;
+        Some(Surface {
+            anchor: field,
+            size: (list.size.0, list.size.1 + head),
+            least: (list.least.0, list.least.1 + head),
+            ..list
+        })
+    }
+
+    /// The search and the list in its surface `size` large.
+    fn surface_parts(look: &Look, size: (i64, i64)) -> (Rect, Rect) {
+        let head = look.control + look.menu_gap;
+        (
+            Rect::new(0, 0, size.0, look.control),
+            Rect::new(0, head, size.0, (size.1 - head).max(0)),
+        )
+    }
+
+    /// Takes `event`, in the pixels of its surface (`size` large): its search, then its list.
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        files: &[&str],
+        size: (i64, i64),
+    ) -> AssetIntent {
+        if !self.list.is_open() {
+            return AssetIntent::None;
+        }
+        let (search, list) = Self::surface_parts(look, size);
+        let on_search = matches!(event, Event::Down(point, _) if search.contains(point));
+        if Self::typed(event) || on_search {
+            self.search.event(event, search, look, text);
+            return AssetIntent::None;
+        }
+        let found = Found {
+            all: files,
+            query: self.search.text(),
+        };
+        let intent = match event {
+            Event::Key(..) | Event::FocusLost => self.list.event_opener(event, &found),
+            _ => self.list.event_framed(event, look, &found, list),
+        };
+        Self::meant(intent, &found)
+    }
+
+    /// Draws its search and its list of `files` at (0, 0) of the canvas of its surface, `size`
+    /// large.
+    pub(crate) fn draw_surface(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        files: &[&str],
+        size: (i64, i64),
+    ) {
+        if !self.list.is_open() {
+            return;
+        }
+        let (search, list) = Self::surface_parts(look, size);
+        paint::surface_frame(canvas, look, Rect::new(0, 0, size.0, size.1));
+        self.search.draw(canvas, text, look, search, "");
+        let found = Found {
+            all: files,
+            query: self.search.text(),
+        };
+        self.list.draw_framed(canvas, (text, look), &found, list);
+    }
+
+    /// Takes `event` for the field at `rect` showing `spec`, its list closed.
+    fn closed_event(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, spec): (Rect, &AssetSpec<'_>),
+    ) -> AssetIntent {
+        let (field, buttons) = Self::parts(look, rect);
+        let search = Self::search_rect(look, field);
         if event.is_pointer() {
             let meant = [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
             for (index, button) in self.buttons.iter_mut().enumerate() {
