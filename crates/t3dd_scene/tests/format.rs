@@ -2,7 +2,8 @@
 //! canonical round trip byte for byte, the canonical rewriting of any valid TOML, the
 //! errors with their line and column, the conflict marker, the floats to the bit, the
 //! comments in their place, a block read alone, TOML 1.0 at the writing, the golden files,
-//! the reserved keys, the tracks and their curves, the cell deltas, the thumbnail. The tests
+//! the reserved keys, the tracks and their curves, the cell deltas, the thumbnail, the file of
+//! an object that a rename or a move never changes. The tests
 //! of the syntax need no engine; those of the meaning (`engine`) read and write components.
 
 mod common;
@@ -1192,6 +1193,87 @@ fn shards_hold_their_objects_only_in_the_same_order() -> Outcome {
     let mut every: Vec<StableId> = tree.objects().iter().map(|object| object.id()).collect();
     every.sort();
     assert_eq!(all, every);
+    Ok(())
+}
+
+/// The rank of the first shelf.
+const SHELF_A: u64 = 0x01;
+
+/// The rank of the second shelf: in another file than the first, among four.
+const SHELF_B: u64 = 0x04;
+
+/// The rank of the crate that is renamed and moved: in a file of neither shelf, among four.
+const MOVED_CRATE: u64 = 0x0c;
+
+/// Two shelves and their crates, as an author leaves them: the crate `MOVED_CRATE` named
+/// `name` under the shelf `parent`, the first shelf under `shelf_a_parent` (`None`: a root).
+fn shelves(name: &str, parent: u64, shelf_a_parent: Option<u64>) -> String {
+    let object = |rank: u64, name: &str, parent: Option<u64>, order: &str| {
+        let parent = parent.map_or(String::new(), |parent| {
+            format!("parent = \"1f2c4a1b7e3d5f60-{parent:016x}\"\n")
+        });
+        format!(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\nname = \"{name}\"\n{parent}order = \"{order}\"\n\n[object.\"test.crate@2\"]\nmass = 1.0\n"
+        )
+    };
+    let mut text = String::from(HEAD);
+    text.push_str(&object(SHELF_A, "Shelf A", shelf_a_parent, "a0"));
+    text.push_str(&object(SHELF_B, "Shelf B", None, "a1"));
+    for rank in (SHELF_A + 1..MOVED_CRATE).filter(|&rank| rank != SHELF_B) {
+        let shelf = if rank % 2 == 0 { SHELF_B } else { SHELF_A };
+        let order = format!("a{rank}");
+        text.push_str(&object(rank, &format!("Crate {rank}"), Some(shelf), &order));
+    }
+    text.push_str(&object(MOVED_CRATE, name, Some(parent), "z0"));
+    text
+}
+
+#[test]
+fn move_keeps_file() -> Outcome {
+    /// The count of shards of the test.
+    const SHARDS: usize = 4;
+    let shards_of = |text: &str| -> Result<Vec<String>, SceneError> {
+        let tree = tree_of(text)?;
+        let mut shards = vec![String::new(); SHARDS];
+        TreeWriter::new().write_shards(&tree, &mut shards)?;
+        Ok(shards)
+    };
+    let holding = |shards: &[String], object: &str| {
+        shards
+            .iter()
+            .position(|text| ids_in(text).contains(&object))
+    };
+    let before = shards_of(&shelves("Crate", SHELF_A, None))?;
+    assert!(
+        before.iter().filter(|text| !text.is_empty()).count() > 1,
+        "the objects lie in several files"
+    );
+    // The crate renamed and moved to the other shelf: it stays in its file, and no other file
+    // moves by a byte.
+    let after = shards_of(&shelves("Spare crate", SHELF_B, None))?;
+    let moved = format!("1f2c4a1b7e3d5f60-{MOVED_CRATE:016x}");
+    let home = holding(&before, &moved).ok_or("the file of the crate")?;
+    assert_eq!(holding(&after, &moved), Some(home));
+    for (shard, (old, new)) in before.iter().zip(&after).enumerate() {
+        if shard != home {
+            assert_eq!(old, new, "shard {shard}");
+        }
+    }
+    assert!(
+        after
+            .get(home)
+            .is_some_and(|text| text.contains("name = \"Spare crate\"")),
+        "the change is in the file of the crate"
+    );
+    // A whole shelf moved under the other, its crates with it: every object keeps its file.
+    let nested = shards_of(&shelves("Spare crate", SHELF_B, Some(SHELF_B)))?;
+    for (shard, (old, new)) in before.iter().zip(&nested).enumerate() {
+        let mut was = ids_in(old);
+        let mut is = ids_in(new);
+        was.sort_unstable();
+        is.sort_unstable();
+        assert_eq!(was, is, "shard {shard}");
+    }
     Ok(())
 }
 
