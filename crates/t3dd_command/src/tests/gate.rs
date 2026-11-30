@@ -3,7 +3,7 @@
 use super::*;
 use crate::codes;
 use crate::decl::{CommandRef, Effect};
-use crate::endpoint::Grants;
+use crate::endpoint::{Grants, KeyLookup};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
@@ -625,15 +625,7 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
     let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     track.world.value = 7;
-    let mut agent = CallSource::new(
-        2,
-        CallOrigin::Link,
-        Grants::NONE
-            .grant(Effect::Observe)
-            .under_confirmation(Effect::Destroy),
-        (AuthorKind::Agent, 1),
-        false,
-    );
+    let mut agent = agent_confirming_destroy();
     let asked = ready(registry.call(&mut agent, CallRequest::json("demo.remove", "{}")))?;
     assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
     let token = registry
@@ -706,9 +698,9 @@ fn remember_all(registry: &Registry, source: &mut CallSource) -> Vec<Box<Envelop
     answered
 }
 
-/// An agent whose `destroy` waits for a person, keeping its keys of request.
-fn agent_under_confirmation() -> CallSource {
-    let mut agent = CallSource::new(
+/// An agent whose `destroy` waits for a person.
+fn agent_confirming_destroy() -> CallSource {
+    CallSource::new(
         2,
         CallOrigin::Link,
         Grants::NONE
@@ -716,9 +708,19 @@ fn agent_under_confirmation() -> CallSource {
             .under_confirmation(Effect::Destroy),
         (AuthorKind::Agent, 1),
         false,
-    );
+    )
+}
+
+/// An agent whose `destroy` waits for a person, keeping its keys of request.
+fn agent_under_confirmation() -> CallSource {
+    let mut agent = agent_confirming_destroy();
     agent.keep_request_keys(KEYS, u64::MAX);
     agent
+}
+
+/// The jobs `runner` was given.
+fn jobs_started(runner: &RecordingRunner) -> usize {
+    runner.bands.lock().map_or(0, |bands| bands.len())
 }
 
 #[test]
@@ -763,8 +765,7 @@ fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
         registry.call(&mut source, run()),
         CallTicket::Queued(again) if again == first
     ));
-    let started = || runner.bands.lock().map_or(0, |bands| bands.len());
-    assert_eq!(started(), 1);
+    assert_eq!(jobs_started(&runner), 1);
     while runner.run_once(&registry) > 0 {}
     let answered = remember_all(&registry, &mut source);
     assert!(
@@ -774,7 +775,7 @@ fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
     );
     let kept = ready(registry.call(&mut source, run()))?;
     assert_eq!((kept.invocation, kept.status), (first, Status::Done));
-    assert_eq!(started(), 1);
+    assert_eq!(jobs_started(&runner), 1);
     Ok(())
 }
 
@@ -1009,18 +1010,12 @@ fn kept_answers_stay_within_their_bytes() -> Outcome {
             .ok_or("answered")?;
         source.remember(envelope, bound * 3 / 5);
     }
-    let id = registry.find("demo.set");
-    assert!(matches!(
-        source.look_up_key("old", id),
-        crate::endpoint::KeyLookup::Unknown(_)
-    ));
-    assert!(matches!(
-        source.look_up_key("new", id),
-        crate::endpoint::KeyLookup::Kept(_)
-    ));
+    let id = registry.find("demo.set").ok_or("registered")?;
+    assert!(matches!(source.look_up_key("old", id), KeyLookup::Unknown(_)));
+    assert!(matches!(source.look_up_key("new", id), KeyLookup::Kept(_)));
     assert!(matches!(
         source.look_up_key("flight", id),
-        crate::endpoint::KeyLookup::Running(invocation) if Some(&invocation) == first.first()
+        KeyLookup::Running(invocation) if Some(&invocation) == first.first()
     ));
     assert!(source.request_keys_held <= bound);
     Ok(())
@@ -1118,6 +1113,6 @@ fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
         registry.call(&mut agent, run()),
         CallTicket::Queued(joined) if joined == job
     ));
-    assert_eq!(runner.bands.lock().map_or(0, |bands| bands.len()), 1);
+    assert_eq!(jobs_started(&runner), 1);
     Ok(())
 }

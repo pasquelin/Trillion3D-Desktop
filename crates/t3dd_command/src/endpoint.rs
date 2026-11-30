@@ -194,7 +194,7 @@ pub(crate) struct KeyEntry {
     pub(crate) hash: u64,
     pub(crate) key: Box<str>,
     /// The command its first call named: a call of another command under the key is refused.
-    pub(crate) command: Option<CommandId>,
+    pub(crate) command: CommandId,
     pub(crate) state: KeyState,
 }
 
@@ -372,7 +372,7 @@ impl CallSource {
 
     /// What the table says of `key` for a call of `command`: one hash, then one pass over the
     /// table that compares a word before a key. With no place, every key is unknown.
-    pub(crate) fn look_up_key(&self, key: &str, command: Option<CommandId>) -> KeyLookup {
+    pub(crate) fn look_up_key(&self, key: &str, command: CommandId) -> KeyLookup {
         let hash = key_hash(key);
         if self.request_keys_kept == 0 {
             return KeyLookup::Unknown(hash);
@@ -405,7 +405,7 @@ impl CallSource {
     pub(crate) fn note_running(
         &mut self,
         (hash, key): (u64, &str),
-        command: Option<CommandId>,
+        command: CommandId,
         invocation: InvocationId,
     ) {
         if self.request_keys_kept == 0 {

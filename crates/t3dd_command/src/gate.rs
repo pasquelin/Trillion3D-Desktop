@@ -678,7 +678,7 @@ impl Registry {
         if let Some(key) = request.request_key
             && !request.dry_run
         {
-            match source.look_up_key(key, Some(id)) {
+            match source.look_up_key(key, id) {
                 KeyLookup::Unknown(hash) => noted = Some((hash, key)),
                 KeyLookup::Kept(kept) => return Ok(Checked::Kept(kept)),
                 KeyLookup::Running(first) => return Ok(Checked::Joined(first)),
@@ -723,7 +723,7 @@ impl Registry {
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
         // The key in flight from here: the call is parked or dispatched, its answer to come.
         if let Some(noted) = noted {
-            source.note_running(noted, Some(id), envelope.invocation);
+            source.note_running(noted, id, envelope.invocation);
         }
         // 5. The confirmation.
         if (confirm || new_tool) && !request.dry_run {
