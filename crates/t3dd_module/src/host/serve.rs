@@ -146,6 +146,12 @@ fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
     catch_unwind(AssertUnwindSafe(call)).ok()
 }
 
+/// Drops `value`, which holds what the code of a module made, catching a panic of its drop:
+/// a drop that panics leaves nothing to undo.
+fn drop_caught<T>(value: T) {
+    let _ = caught(move || drop(value));
+}
+
 impl ModuleHost {
     /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
     /// require: the modules of a rank at once, as jobs of the background, each with the inputs
@@ -434,8 +440,7 @@ impl ModuleHost {
             for place in 0..self.modules.len() {
                 if core::mem::take(&mut self.modules[place].trim_panicked) {
                     let registry = settings.as_deref().map(SettingsService::registry);
-                    self.fail_running(place, ctx, registry, "trim");
-                    report.failed += 1;
+                    report.failed += self.fail_running(place, ctx, registry, "trim");
                     share.moved_on();
                 }
             }
@@ -777,8 +782,7 @@ impl ModuleHost {
                 continue;
             };
             if caught(|| running.serve(ctx)).is_none() {
-                self.fail_running(place, ctx, registry, "serve");
-                report.failed += 1;
+                report.failed += self.fail_running(place, ctx, registry, "serve");
             } else {
                 report.served += 1;
             }
@@ -901,8 +905,7 @@ impl ModuleHost {
             return;
         };
         if caught(|| running.settings_changed(set, fields, values, ctx)).is_none() {
-            self.fail_running(place, ctx, Some(registry), "settings_changed");
-            report.failed += 1;
+            report.failed += self.fail_running(place, ctx, Some(registry), "settings_changed");
             return;
         }
         report.settings_told += 1;
@@ -942,8 +945,7 @@ impl ModuleHost {
                 continue;
             }
             if caught(|| running.facts_changed(changed, facts, ctx)).is_none() {
-                self.fail_running(place, ctx, Some(registry), "facts_changed");
-                report.failed += 1;
+                report.failed += self.fail_running(place, ctx, Some(registry), "facts_changed");
             } else {
                 report.facts_told += 1;
             }
@@ -1137,7 +1139,13 @@ impl ModuleHost {
         else {
             return Ok(());
         };
-        let mut inputs = self.inputs_now(place, ctx, facts)?;
+        let mut inputs = match self.inputs_now(place, ctx, facts) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                drop_caught(kept);
+                return Err(error);
+            }
+        };
         inputs.kept = kept;
         let name = self.modules[place].present.name;
         self.post(place, inputs, true)
@@ -1245,7 +1253,7 @@ impl ModuleHost {
             return Ok(false);
         };
         if !matches!(module.phase, Phase::Preparing) || module.instance != instance {
-            drop((prepared, offered, blocked));
+            drop_caught((prepared, offered, blocked));
             return Ok(false);
         }
         let name = module.present.name;
@@ -1268,7 +1276,7 @@ impl ModuleHost {
             // prepared, offered or kept drops here, recorded with the cause and the code of
             // that end.
             module.phase = Phase::Off;
-            drop((prepared, offered, blocked));
+            drop_caught((prepared, offered, blocked));
             let stopped = self
                 .board
                 .entries
@@ -1310,6 +1318,7 @@ impl ModuleHost {
                 Ok(true)
             }
             Err(_) if let Some(blocked) = blocked => {
+                drop_caught(offered);
                 // Its life stays: its handles, its outbox and its threads live on.
                 module.phase = Phase::Blocked(blocked.keep);
                 module.was_blocked = true;
@@ -1334,6 +1343,7 @@ impl ModuleHost {
                 Ok(true)
             }
             Err(error) => {
+                drop_caught((offered, blocked));
                 module.phase = Phase::Off;
                 let failed = step_failed("prepare", name, &error);
                 t3dd_journal::journal!(
@@ -1381,7 +1391,7 @@ impl ModuleHost {
                     .is_some_and(|entry| entry.lives(module.instance));
             if !preparing {
                 // What it prepared or kept drops before its life ends.
-                drop(core::mem::replace(&mut module.phase, Phase::Off));
+                drop_caught(core::mem::replace(&mut module.phase, Phase::Off));
             }
             if preparing {
                 // Its outcome, which comes later, is recorded with this cause and this code.
@@ -1440,17 +1450,19 @@ impl ModuleHost {
     /// those that wait for it fail; then it is dropped without its `stop` — its fields drop: a
     /// lease gives its offer back, a thread kept is asked by the close —, its resources are
     /// removed, its life ends, its facts go absent, and its stop is said with the cause
-    /// `failure`. What it wrote in the world before it panicked stays. The engine goes on.
+    /// `failure`. A module that requires it and whose own trim panicked is not stopped: it is
+    /// torn down for its panic the same way. What it wrote in the world before it panicked
+    /// stays. The engine goes on. The panics torn down: it, and those dependents.
     fn fail_running(
         &mut self,
         place: usize,
         ctx: &mut ServiceContext<'_>,
         registry: Option<&SettingsRegistry>,
         step: &str,
-    ) {
+    ) -> u32 {
         if !matches!(self.modules[place].phase, Phase::On(_)) {
             // Stopped already, with a module it requires that panicked in the same pass.
-            return;
+            return 0;
         }
         let facts = registry.map(SettingsRegistry::facts);
         if let Some(registry) = registry {
@@ -1466,11 +1478,25 @@ impl ModuleHost {
             name.0
         );
         self.mark_dependents(place);
+        let mut torn = 1;
         for dependent in (place + 1..self.modules.len()).rev() {
             if !self.dependents.get(dependent).copied().unwrap_or(false) {
                 continue;
             }
-            if matches!(self.modules[dependent].phase, Phase::On(_)) {
+            if matches!(self.modules[dependent].phase, Phase::On(_))
+                && core::mem::take(&mut self.modules[dependent].trim_panicked)
+            {
+                // Its trim panicked in the same trim: never stopped on what the panic left.
+                t3dd_journal::journal!(
+                    error,
+                    "module",
+                    "module.panicked: the trim of the module {} panicked: it goes off, its requirement {} failed too",
+                    self.modules[dependent].present.name.0,
+                    name.0
+                );
+                self.drop_panicked(dependent, ctx, facts);
+                torn += 1;
+            } else if matches!(self.modules[dependent].phase, Phase::On(_)) {
                 t3dd_journal::journal!(
                     warn,
                     "module",
@@ -1499,12 +1525,25 @@ impl ModuleHost {
                 );
             }
         }
+        self.drop_panicked(place, ctx, facts);
+        torn
+    }
+
+    /// Drops the module running at `place`, whose code panicked, without its `stop`: its fields
+    /// drop — a lease gives its offer back, a thread kept is asked by the close —, its
+    /// resources are removed, its life ends, its facts go absent, and its stop is said with the
+    /// cause `failure` and the code of a panic.
+    fn drop_panicked(
+        &mut self,
+        place: usize,
+        ctx: &mut ServiceContext<'_>,
+        facts: Option<&FactSet>,
+    ) {
         let module = &mut self.modules[place];
         module.presence.set_absent();
         module.trim_panicked = false;
-        let phase = core::mem::replace(&mut module.phase, Phase::Off);
-        // Its fields drop here, caught as well: a drop that panics leaves nothing to undo.
-        let _ = caught(move || drop(phase));
+        // Its fields drop here, caught as well.
+        drop_caught(core::mem::replace(&mut module.phase, Phase::Off));
         let _ = self.modules[place].record.clear_left_over(ctx.world);
         self.ask(place, false);
         self.end_life(place, facts);
@@ -1552,7 +1591,10 @@ impl ModuleHost {
     fn drop_prepared(&mut self) {
         for place in 0..self.modules.len() {
             if matches!(self.modules[place].phase, Phase::Prepared(_)) {
-                self.modules[place].phase = Phase::Off;
+                drop_caught(core::mem::replace(
+                    &mut self.modules[place].phase,
+                    Phase::Off,
+                ));
                 self.modules[place].starting = false;
                 self.end_life(place, None);
                 self.ask(place, false);
