@@ -55,7 +55,12 @@ fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
     slot.restart(TickIndex(first));
     let mut case = FrameBuffer::new(account(), 0);
     for (at, records) in steps.iter().enumerate() {
-        close_step(&mut slot, &mut case, first + at as u64, records.iter().copied());
+        close_step(
+            &mut slot,
+            &mut case,
+            first + at as u64,
+            records.iter().copied(),
+        );
     }
     slot
 }
@@ -73,7 +78,10 @@ fn close_step(
         case.push(record);
     }
     slot.publication_mut().sets_mut().exchange(case);
-    assert!(slot.close_tick(clock(tick)).is_ok(), "the slot holds its steps");
+    assert!(
+        slot.close_tick(clock(tick)).is_ok(),
+        "the slot holds its steps"
+    );
 }
 
 /// A generator of numbers, the same on every machine.

@@ -299,7 +299,8 @@ impl PublishFeed {
         })?;
         self.tolerance.store(tolerance.to_bits(), Ordering::Relaxed);
         self.threads.store(threads, Ordering::Relaxed);
-        self.read_through.store(changed.saturating_add(1), Ordering::Relaxed);
+        self.read_through
+            .store(changed.saturating_add(1), Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
