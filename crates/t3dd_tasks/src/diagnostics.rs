@@ -1,5 +1,5 @@
 //! What the commands `task.*` read of the scheduler (`docs/design/ordonnanceur.md` §9, §3.17,
-//! §3.23, §3.24, §3.25 point 3; lot L5), and the form they give it.
+//! §3.23, §3.24, §3.25), and the form they give it.
 //!
 //! The commands reach the scheduler through the state the facade publishes with the registry
 //! of the commands (`RegistryBuilder::publish`): a `SchedulerHandle`, which holds the scheduler
@@ -72,9 +72,9 @@ impl SchedulerHandle {
 
 // ----- what the sites of the scheduler tell the commands and the topics -------------------
 
-/// A state change the scheduler tells by a topic (§9, amendment 25 point 5): each has a
-/// counter of generations, moved where the change is born, which the pump of the topics
-/// compares at each service point of the facade.
+/// A state change the scheduler tells by a topic (§9): each has a counter of generations, moved
+/// where the change is born, which the pump of the topics compares at each service point of the
+/// facade.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Signal {
     /// A system was suspended after a panic: its slot and node.
@@ -118,13 +118,12 @@ struct SignalEntry {
     last: AtomicU64,
 }
 
-/// The counters of generations of the signals, and the word of the last change of each:
-/// written where the change is born, never on the path of a task in steady state (a panic, the
-/// first overrun of a node in a run, a failure, an installation, a change of settings or of
-/// topology), read by the pump without a lock. And the request of a rereading of the topology,
-/// which the facade serves (`task.topology.reread`, amendment 25 point 2), and the count of
-/// the stacks of panics captured, which the pump writes to the journal (amendment 25 point
-/// 13).
+/// The counters of generations of the signals, and the word of the last change of each: written
+/// where the change is born, never on the path of a task in steady state (a panic, the first
+/// overrun of a node in a run, a failure, an installation, a change of settings or of topology),
+/// read by the pump without a lock. And the request of a rereading of the topology, which the
+/// facade serves, and the count of the stacks of panics captured, which the pump writes to the
+/// journal.
 pub(crate) struct TaskSignals {
     entries: [CacheAligned<SignalEntry>; Signal::ALL.len()],
     /// `task.overflow_report_interval_ms`, in nanoseconds.
@@ -237,7 +236,7 @@ impl Scheduler {
     /// Whether `task.topology.reread` asked a rereading of the topology since the last call,
     /// and forgets the request: the facade, which holds the reader of the topology and the
     /// registry of the settings, calls it at its service point, rereads, pushes the facts
-    /// changed and applies them (amendment 25 point 2).
+    /// changed and applies them.
     pub fn take_reread_request(&self) -> bool {
         self.shared
             .signals
@@ -409,7 +408,7 @@ fn counter_values(read: impl Fn(Counter) -> u64) -> Vec<CounterValue> {
         .collect()
 }
 
-/// A system suspended after a panic (§3.24 point 1).
+/// A system suspended after a panic (§3.24).
 #[t3dd_command::command_result]
 #[reflect(name = "task.suspended_system", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -480,6 +479,9 @@ pub struct StatusReport {
     pub global_queue_slots: u64,
     /// The places of participants: workers and attached threads.
     pub participant_places: u64,
+    /// The cost of one wake calibrated at start, in nanoseconds; none before the calibration
+    /// gave it.
+    pub wake_cost_ns: Option<u64>,
     /// The tasks that wait in the inboxes of the attached threads.
     pub inbox_waiting: u64,
     /// The units the threads that occupy a core during the frame hold (`cpu.occupied_units`).
@@ -525,6 +527,10 @@ pub struct StatusReport {
     pub timers_fired: u64,
     /// The periods a late round skipped.
     pub timer_periods_skipped: u64,
+    /// The priming tasks enlisted and live (`task.priming.list`).
+    pub primings_live: u32,
+    /// Those not played yet by every thread counted.
+    pub primings_pending: u32,
 }
 
 /// `task.status`, read off the frame.
@@ -538,6 +544,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
     if jobs.paused_for_heat {
         paused_for.push("heat".to_owned());
     }
+    let (primings_live, primings_pending) = crate::priming::status(&scheduler.shared);
     StatusReport {
         frame_workers: status.counts.frame,
         service_workers: status.counts.service,
@@ -554,6 +561,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         pool_capacity: wide(status.pool_capacity),
         global_queue_slots: wide(status.global_queue_slots),
         participant_places: wide(status.participant_places),
+        wake_cost_ns: scheduler.wake_cost().map(|cost| cost.0),
         inbox_waiting: wide(status.inbox_waiting),
         occupied_units: status.occupied_units,
         perf_hint: status.perf_hint.name().to_owned(),
@@ -579,6 +587,8 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         timer_rounds: status.timers.rounds,
         timers_fired: status.timers.fired,
         timer_periods_skipped: status.timers.skipped_periods,
+        primings_live,
+        primings_pending,
     }
 }
 
@@ -593,7 +603,7 @@ fn node_timing_on(scheduler: &Scheduler) -> bool {
 }
 
 /// A count of places, as a command writes it.
-fn wide(count: usize) -> u64 {
+pub(crate) fn wide(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
@@ -809,7 +819,7 @@ fn preview(
     }
 }
 
-/// The speed probe and the ratio of the levels (§3.25 point 3).
+/// The speed probe and the ratio of the levels (§3.25).
 #[t3dd_command::command_result]
 #[reflect(name = "task.probe_reading", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -853,7 +863,7 @@ pub struct ProbeEntry {
     pub limits: Vec<String>,
 }
 
-/// The measure of the ratio of the levels (§3.25 point 3).
+/// The measure of the ratio of the levels (§3.25).
 #[t3dd_command::command_result]
 #[reflect(name = "task.level_measure", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -965,9 +975,9 @@ fn tri(value: Option<bool>, absent: &str) -> String {
     }
 }
 
-/// The limits of the probe on this system (§3.25 point 3, table by platform): what it cannot
-/// see. The class of the main thread is a sign only on the Apple systems (amendment 3 point
-/// 16), and only where the main thread is attached, with a service point of ours.
+/// The limits of the probe on this system (§3.25, table by platform): what it cannot see. The
+/// class of the main thread is a sign only on the Apple systems, and only where the main thread
+/// is attached, with a service point of ours.
 fn probe_limits(main_attached: bool) -> Vec<String> {
     let apple = cfg!(target_vendor = "apple");
     let mut limits = Vec::new();
@@ -1287,6 +1297,10 @@ pub struct WorkerEntry {
     pub queue_bytes: u64,
     /// Its counters.
     pub counters: Vec<CounterValue>,
+    /// The number of the last priming task it played, every one before it played or gone.
+    pub last_priming: u64,
+    /// Whether a request of priming waits for it.
+    pub priming_asked: bool,
 }
 
 /// What `task.worker.list` answers.
@@ -1326,6 +1340,7 @@ fn worker_entry(
         slot.occupant(),
         Occupant::FrameWorker | Occupant::ServiceWorker
     );
+    let (last_priming, priming_asked) = crate::priming::of_participant(slot);
     WorkerEntry {
         participant: wide(place),
         role: role.to_owned(),
@@ -1351,6 +1366,8 @@ fn worker_entry(
             .map(|queue| wide(queue.capacity()).saturating_mul(entry_bytes))
             .sum(),
         counters: counter_values(|counter| slot.counters.get(counter)),
+        last_priming,
+        priming_asked,
     }
 }
 
@@ -1577,7 +1594,7 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
         // Read from the times of the nodes this reading gives: a timed run gives every node
         // a time (0 for one that did not run), one not timed none, a body just installed none
         // either. The end of a run writes them one by one: a reading that falls in it may
-        // mix two runs, with no promise of a whole one (amendment 25 point 21).
+        // mix two runs, with no promise of a whole one.
         last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })

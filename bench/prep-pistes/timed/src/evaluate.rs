@@ -261,7 +261,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
         .and_then(|last| last.checked_add(1))
         .ok_or_else(|| format!("{seconds} s at {} pass an i64", frame_rate.text()))?;
     // Read in this process, out of what is timed: the noise rule of the command reads it.
-    let changes = bench_runner::DEFAULT_CLOCK_STEP_CHANGES;
+    let changes = bench_runner::clock_step_changes()?;
     let clock_step_ns = bench_runner::clock_step_ns(changes);
 
     let layout: Vec<(Form, Reading)> = FORMS

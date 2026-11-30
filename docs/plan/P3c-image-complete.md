@@ -165,6 +165,10 @@ la vue 3D, les réglages d'image d'une scène.
 draws indirects pour les vues d'ombre, les formats de profondeur disponibles, et la
 sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vérifier en P3c]`) ; l'absence d'unité de rayons sur le GPU du M2 Max (DEC-138) et ce que le GPU offre à la place pour la lumière indirecte.
 
+## Demandé par le design de la fenêtre (`presentation.md` §13.6, DEC-251)
+
+À `image-finale.md` : remplir le contrat de la passe finale (`presentation.md` §3.13).
+
 ## Déroulé
 
 0. Lire `docs/references/etude-rendu.md` (DEC-138).

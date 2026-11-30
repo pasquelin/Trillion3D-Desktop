@@ -1,7 +1,6 @@
-//! How the commands `setting.*` reach the registry (`docs/design/reglages.md` §9, amendment
-//! 16): the state the service batch lends, the catalogue frozen once, the settings of the
-//! files and of the user profiles, the topics, and the work of the commands that read or
-//! write files, as ordinary functions.
+//! How the commands `setting.*` reach the registry: the state the service batch lends, the
+//! catalogue frozen once, the settings of the files and of the user profiles, the topics, and the
+//! work of the commands that read or write files, as ordinary functions.
 //!
 //! - **`SettingsService`**, the state lent to nodes S1 and S2 of the service batch of the main
 //!   track: it owns the registry, the entries that come from no command (facts, reloads), the
@@ -17,7 +16,7 @@
 //! - **The work** of `setting.schema.generate`, `setting.file.merge` and
 //!   `setting.file.migrate`, without the registry of commands.
 //! - **The commands** `setting.*` (`SETTING_COMMANDS`, with the topics), declared by the
-//!   macro of `t3dd_command`, each where amendment 16 places it (`set.rs`): at once on the
+//!   macro of `t3dd_command`, each where the design places it (`set.rs`): at once on the
 //!   frozen catalogue and its search (`SettingsSearch`), at S2 on the service, or prepared at
 //!   S2, carried out by a job and applied at S2.
 
@@ -41,9 +40,11 @@ mod work;
 pub(crate) use answer::refusal_text;
 pub use catalog::{SchemaBytes, SettingsCatalog, settings_manual};
 pub(crate) use declared::follow_platform_decl;
-pub use declared::{DEV_USER_FOLDER, FileSettings, SETTING_MODULE, UserSettings, declare_sets};
+pub use declared::{
+    DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS, UserSettings, declare_sets,
+};
 pub use search::{SettingsSearch, declaration_lacks};
-pub use service::{SettingsService, UserSave, invocation_of, invocation_word};
+pub use service::{PendingReload, SettingsService, UserSave, invocation_of, invocation_word};
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,

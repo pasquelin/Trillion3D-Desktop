@@ -1,6 +1,7 @@
 //! What a query reads and writes (docs/design/ecs.md §3.7, §3.9): `&T`, `&mut T`,
-//! `Option<&T>`, and their tuples up to eight. The accesses are read through a trait, when the
-//! query is built, never guessed from a text.
+//! `Option<&T>`, the switch of a type (`Switch<T>`, `SwitchMut<T>`), and their tuples up to
+//! eight. The accesses are read through a trait, when the query is built, never guessed from a
+//! text.
 //!
 //! The stores a query borrows are held by the query as a row of erased guards, one per type in
 //! order, never as a type the access projects: so a query is covariant in what it reads, and a
@@ -33,15 +34,16 @@ pub enum AccessMode {
     Write,
 }
 
-/// What a query reads or writes of each row: `&T`, `&mut T`, `Option<&T>`, or a tuple of them
-/// up to eight (past that, a grouping of parameters). Its methods are the query's own.
+/// What a query reads or writes of each row: `&T`, `&mut T`, `Option<&T>`, the switch of a type
+/// declared `toggle` (`Switch<T>` to read it, `SwitchMut<T>` to read and set it), or a tuple of
+/// them up to eight (past that, a grouping of parameters). Its methods are the query's own.
 ///
 /// A keyed type (`Storage::Keyed`) is read, never written by a query: `&T` by handle
 /// (`Query::get`), `Option<&T>` by handle and row by row, its value found by the entity of the
 /// row (one read of a page).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be read by a query",
-    note = "a query reads `&T`, writes `&mut T`, reads `Option<&T>` of a component, or a tuple of them up to eight"
+    note = "a query reads `&T`, writes `&mut T`, reads `Option<&T>` of a component, reads `Switch<T>` or sets `SwitchMut<T>` of a component declared `toggle`, or a tuple of them up to eight"
 )]
 pub trait RowAccess {
     /// What a run of rows gives: a slice to read, a tracked slice to write.
@@ -128,7 +130,7 @@ pub(crate) fn rank_bit(rank: usize) -> u64 {
 }
 
 /// The key of `T`, declared with how it is touched.
-fn declare_one<T: Component>(
+pub(crate) fn declare_one<T: Component>(
     types: &FrozenTypes,
     out: &mut Vec<DataKey>,
     write: bool,
@@ -147,8 +149,18 @@ fn declare_one<T: Component>(
 }
 
 /// The store of the first of `stores`, borrowed by the query.
-fn first<'s, 'w>(stores: &'s [TypedStore<'w>]) -> Result<&'s TypedStore<'w>, EcsError> {
+pub(crate) fn first<'s, 'w>(stores: &'s [TypedStore<'w>]) -> Result<&'s TypedStore<'w>, EcsError> {
     stores.first().ok_or(EcsError::UnknownType)
+}
+
+/// What a borrow in an archetype without a column of the type gives: `None`, any other error
+/// kept. The one reading of an absent type, for an access that is optional.
+pub(crate) fn absent_as_none<C>(borrowed: Result<C, EcsError>) -> Result<Option<C>, EcsError> {
+    match borrowed {
+        Ok(found) => Ok(Some(found)),
+        Err(EcsError::NoComponent) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// A row read by its handle in the store: in its chunk, or by its entity in a keyed store.
@@ -176,8 +188,8 @@ fn keyed_row<T: Reflected>(keyed: &dyn KeyedColumn, entity: EntityHandle) -> Res
 }
 
 /// Fixed (structure): the types one component of a query names, its own, whatever the access
-/// (read, write, or optional read).
-const ONE_TYPE: usize = 1;
+/// (read, write, optional read, or its switch).
+pub(crate) const ONE_TYPE: usize = 1;
 
 impl<T: Component> RowAccess for &T {
     type Run<'r> = &'r [T];
@@ -378,11 +390,10 @@ impl<T: Component> RowAccess for Option<&T> {
             return Ok(OptionalChunk::Keyed(KeyedRead(keyed)));
         }
         // An archetype without the type has no column of it: absent for the whole chunk.
-        match SharedChunk::borrow(store, at) {
-            Ok(chunk) => Ok(OptionalChunk::Present(chunk)),
-            Err(EcsError::NoComponent) => Ok(OptionalChunk::Absent),
-            Err(error) => Err(error),
-        }
+        Ok(match absent_as_none(SharedChunk::borrow(store, at))? {
+            Some(chunk) => OptionalChunk::Present(chunk),
+            None => OptionalChunk::Absent,
+        })
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -447,11 +458,7 @@ impl<T: Component> RowAccess for Option<&T> {
         row: usize,
         entity: EntityHandle,
     ) -> Result<Self::ReadItem<'q>, EcsError> {
-        match read_row(first(stores)?, at, row, entity) {
-            Ok(row) => Ok(Some(row)),
-            Err(EcsError::NoComponent) => Ok(None),
-            Err(error) => Err(error),
-        }
+        absent_as_none(read_row(first(stores)?, at, row, entity))
     }
 }
 

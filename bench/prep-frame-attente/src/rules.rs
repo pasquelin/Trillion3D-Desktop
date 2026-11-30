@@ -4,7 +4,7 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
-use bench_runner::{BELOW_THE_CLOCK, NOISE_IQRS, ONE_STEP_FACTOR, noise_rule_text_with_the_clock};
+use bench_runner::{BELOW_THE_CLOCK, ONE_STEP_FACTOR, noise_iqrs, noise_rule_text_with_the_clock};
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -380,7 +380,7 @@ fn q_w3(b: &Value) -> Value {
 
 /// Q-W4 on the lowest means less the clock pair, the cost Q-W3 reads: below the clock's
 /// resolution when both calls cost no more than the empty pair; then in the noise (DEC-103) when
-/// the means part by at most the common threshold (`bench_runner::noise_threshold`, `NOISE_IQRS`
+/// the means part by at most the common threshold (`bench_runner::noise_threshold`, `noise_iqrs()`
 /// times the larger interquartile range); otherwise the lower mean.
 /// No other clock case: a mean falls between the steps, a gap under one is read
 /// (`noise_gap_of_means`).
@@ -428,7 +428,7 @@ fn q_w4(b: &Value) -> Value {
     );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, and only then: a mean falls between the ticks, true to a small share of one, and a gap under a tick is read; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
+        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, and only then: a mean falls between the ticks, true to a small share of one, and a gap under a tick is read; then 'in the noise' (DEC-103) when the means part by at most {iqrs} times the larger of the two interquartile ranges; otherwise the lower mean", iqrs = noise_iqrs()),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -1261,7 +1261,7 @@ mod tests {
 
     #[test]
     fn the_noise_rule_says_what_q_w4_reads_and_its_factor() {
-        let factor = format!("past {NOISE_IQRS} times");
+        let factor = format!("past {iqrs} times", iqrs = noise_iqrs());
         let rule = noise_rule();
         assert!(
             rule.starts_with(&noise_rule_text_with_the_clock())
@@ -1287,7 +1287,7 @@ mod tests {
         ));
         assert!(
             note.as_str()
-                .is_some_and(|n| n.contains(&format!("at most {NOISE_IQRS} times")))
+                .is_some_and(|n| n.contains(&format!("at most {iqrs} times", iqrs = noise_iqrs())))
         );
     }
 }

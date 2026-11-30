@@ -215,6 +215,10 @@ commande.
 - Bien fait chez Unreal, donc barre à dépasser : le rejet automatique des transactions
   sans effet ; un historique d'annulation unique et cohérent.
 
+## Demandé par le design de la fenêtre (`presentation.md` §13.6, DEC-251)
+
+À `interface-de-jeu.md` : le presse-papiers ; l'allumage de la saisie de texte par champ ; la lecture des faits `platform.a11y.*` et de la zone sûre ; **l'écran de calibration du blanc de papier** (DEC-158, T-LAT-12), qui écrit `present.hdr.paper_white_nits` ; le menu de remappage (sur `input.command.list`, `input.row.*`, `input.shape.set`, `input.element.wait`) ; **trois lots écrits dans `presentation.md` et sans lot en P2** : le stylet, la saisie de texte sous iOS et Android, l'accessibilité sous Linux et Android (table des chemins, `presentation.md` §13.1).
+
 ## Déroulé
 
 1. Compléter la lecture des deux specs (tableau ci-dessus), puis les relire ; remettre à

@@ -38,6 +38,8 @@ What a query names:
 | `&T` | read `T` |
 | `&mut T` | write `T` |
 | `Option<&T>` | read `T` where the entity has it, `None` elsewhere |
+| `Switch<T>` | read the switch of `T`, a type declared `toggle`, and its marks; off where the entity lacks `T` ([Reading switches with the row](#reading-switches-with-the-row)) |
+| `SwitchMut<T>` | read and set the switch of `T`; a write of `T` |
 | a tuple of these, up to eight | all of them |
 
 Its filter, the second type, keeps fewer rows:
@@ -102,6 +104,69 @@ setting a switch to the state it has marks nothing. Through a row (`TrackedMut`)
 `toggle()` reads it; `set_toggle` on a type without a switch is refused when your code
 compiles.
 
+## Reading switches with the row
+
+`Switch<T>` reads the switch of a type declared `toggle` with each row a query walks, beside
+its other data; `SwitchMut<T>` reads it and sets it. One walk then reads several switches at
+once, where a filter `Enabled<T>` would need a walk per switch.
+
+```rust
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::{QueryState, Switch, SwitchMut};
+
+let mut lamps = QueryState::<(&Position, Switch<Lamp>, SwitchMut<Jumped>)>::new(world.types())?;
+
+world.query(&mut lamps, WorldVersion(0))?.for_each_run(|run| {
+    let rows = run.len();
+    let (positions, lamp, mut jumped) = run.split();
+    // One read for the chunk: a chunk without a lamp on costs no test per row.
+    if lamp.any_on() {
+        for at in 0..rows {
+            if lamp.is_on(at) {
+                // … draw positions[at] …
+            }
+        }
+    }
+    // Read and cleared in the same walk.
+    if jumped.any_on() {
+        for at in 0..rows {
+            jumped.set(at, false);
+        }
+    }
+})?;
+```
+
+| Method | Says |
+|--------|------|
+| `present()` | whether the entity's archetype has `T` |
+| `any_on()` | on a run: whether a row of its chunk is on, from one count; `false` means no row of the run is on |
+| `any_marked_since(since)` | on a run: whether a row of its chunk is marked after `since`, from one mark; `false` means none of the run is |
+| `is_on(at)`, `is_on()` | whether the switch of the row is on |
+| `marked_since(at, since)`, `marked_since(since)` | whether the row of `T` is marked after `since`: its switch flipped, its value written, or the row arrived (for a marker, a flip or an arrival only); for a type marked by chunk, every row of a chunk that changed |
+| `set(at, on)`, `set(on)` | with `SwitchMut`: sets the switch and says whether it changed |
+
+On a run, `at` counts from the first row of the run, as the slices of the other types do; a
+rank past the run reads as off and unmarked, and a `set` there does nothing. Row by row
+(`for_each`), and by handle (`get`, `get_mut`), the methods take no rank. `since` is yours:
+give the version you last read at, as for `RowsChanged`.
+
+- **Optional**, like `Option<&T>`: an entity without `T` is walked all the same; its switch
+  reads as off and never marked, and `set` writes nothing there. So the access does not
+  require `T`: a query that names nothing else walks every entity the rest of the query keeps,
+  with or without `T`. Name the type too, with `With<T>` or a type the query requires, to walk
+  only the entities that have it.
+- **One borrow**: the chunk of `T` only, and a filter on the same type (`Enabled<T>`,
+  `RowsChanged<T>`, `AnyRowsChanged<(…, T)>`) reads that chunk too: it costs no second borrow.
+- **Marks**: `set` marks the row only when the switch changes; setting a switch to the state it
+  has marks nothing. The versions of the type go up once, at the end of the walk, as for
+  `&mut T`.
+- **Systems**: `Switch<T>` is a read of `T`, so it runs after any system that writes `T`,
+  including one that flips its switch; `SwitchMut<T>` is a write of `T`. A query that sets the
+  switch cannot also read or write `T`; one that only reads it can read `&T` beside it.
+- **Refused when your code compiles**: either access of a type without a switch, and
+  `SwitchMut<T>` of a type declared `replace_recorded`, which only changes through an
+  application.
+
 ## Versions, steps and the boundary
 
 Inside a step, each node marks what it writes at its own version, the base of the step plus
@@ -115,7 +180,10 @@ A world that never runs a step (a tool, a test) stays at version 0, and every ch
 is marked at 0: a reader since 0 sees none of them, since a change is seen only after the
 version it was made at. A tool that wants
 to read its own changes moves the boundary on with a step of one node: `open_step`, then
-`written_in`.
+`written_in`. `open_step` takes the time of the step (`StepTime`): the step of the track and
+the anchor of its rate; with no track, give the next step at a fixed rate of your choice, for
+instance `StepTime { tick: TickIndex(n), anchor: RateAnchor::at_birth(rate), variable_step: false }`
+with `n` one more at each step.
 
 A query raises the versions of the types it wrote at the end of each walk, so a second walk,
 or another query of the same step, sees what the first wrote.

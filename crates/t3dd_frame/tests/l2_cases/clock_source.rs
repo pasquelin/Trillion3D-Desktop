@@ -7,89 +7,15 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{MonotonicClock, Nanos, Rate, TimecodeFormat};
-use t3dd_collections::SpscRing;
+use t3dd_base::Nanos;
 use t3dd_frame::clock::ClockMode;
-use t3dd_frame::clock_source::{ClockSourceKind, ExternalClockSource, ExternalTick, StopToken};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, WakeHandle};
+use t3dd_frame::clock_source::ClockSourceKind;
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 
+use crate::l2_common::source::{FILM, TestSource, cycle_until, external};
 use crate::l2_common::{
-    INNER_LIMIT, ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, wait_for,
-    within,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, wait_for, within,
 };
-
-/// The film's rate.
-const FILM: Rate = Rate::new_const(24_000, 1_001);
-
-/// A source of the tests: it beats every `period` of real time while `beating`, numbering its
-/// images, until it has given `limit` beats (a test raises it to let beats go one by one).
-struct TestSource {
-    clock: MonotonicClock,
-    beating: Arc<AtomicBool>,
-    given: Arc<AtomicU64>,
-    limit: Arc<AtomicU64>,
-    /// The real time between two beats.
-    period: Duration,
-}
-
-impl ExternalClockSource for TestSource {
-    fn kind(&self) -> ClockSourceKind {
-        ClockSourceKind::Test
-    }
-
-    fn cadence(&self) -> Rate {
-        FILM
-    }
-
-    fn timecode_format(&self) -> Option<TimecodeFormat> {
-        None
-    }
-
-    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken<'_>) {
-        let mut image = 0_u64;
-        while !stop.should_stop() {
-            std::thread::sleep(self.period);
-            if !self.beating.load(Ordering::Acquire) || image >= self.limit.load(Ordering::Acquire)
-            {
-                continue;
-            }
-            let tick = ExternalTick {
-                at: self.clock.now(),
-                image: Some(image),
-                timecode: None,
-                wall: None,
-                display_at: None,
-            };
-            if out.push(tick).is_ok() {
-                image += 1;
-                self.given.store(image, Ordering::Release);
-                wake.wake();
-            }
-        }
-    }
-}
-
-/// The settings of a loop driven by a source. The source of the tests beats far faster in
-/// real time than its cadence says: a lot may cover many beats, and no lag is dropped.
-fn external() -> FrameSettings {
-    FrameSettings {
-        clock_mode: ClockMode::External,
-        max_ticks_per_job: Some(64),
-        max_backlog_ticks: Some(4_096),
-        ..FrameSettings::default()
-    }
-}
-
-/// Cycles at real time until `done`, a millisecond apart.
-fn cycle_until(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
-    let started = Instant::now();
-    while !done(rig) {
-        let now = rig.scheduler.clock().now();
-        rig.settle(now);
-        std::thread::sleep(Duration::from_micros(300));
-        assert!(started.elapsed() < INNER_LIMIT, "the condition never came");
-    }
-}
 
 #[test]
 fn external_clock_drives_steps() {

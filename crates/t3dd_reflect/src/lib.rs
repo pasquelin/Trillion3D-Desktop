@@ -104,6 +104,9 @@ pub use texts::{EditorDisplay, FieldTexts, TypeTexts, VariantTexts};
 pub use unit::Unit;
 pub use visit::ValueVisitor;
 
+/// Whether this build has the option `descriptions`: the build setting `reflect.descriptions`.
+pub const DESCRIPTIONS_BUILT: bool = cfg!(feature = "descriptions");
+
 /// Derives `Reflected` and `Reflect`: the static descriptor of a type and the reading and
 /// writing of its fields by rank. Its attributes are documented in `t3dd_reflect_macros`.
 pub use t3dd_reflect_macros::Reflect;

@@ -1,0 +1,28 @@
+[package]
+name = "p1-settings-host"
+description = "P1 example: a host without a window that serves the settings over MCP on its standard input and output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/design/core.md"
+
+# A host of the kind `tool`, never a game: the facade
+# starts it, the server of MCP of `t3dd_mcp`, without the option `rmcp`, serves its registry on
+# the standard input and output. The sets of `mcp.*` are those the program passes.
+[dependencies]
+t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_engine = { path = "../../crates/t3dd_engine" }
+t3dd_mcp = { path = "../../crates/t3dd_mcp", default-features = false }
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_settings = { path = "../../crates/t3dd_settings" }
+
+# For the tests only: the reader of the messages the program writes.
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

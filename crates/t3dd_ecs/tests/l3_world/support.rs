@@ -1,6 +1,9 @@
 //! The types and the worlds the tests share: components written by hand, as the derivation
 //! will write them, in two modules (`test` and `extra`).
 
+#[path = "../common/type_key.rs"]
+mod type_key;
+
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder,
@@ -10,6 +13,7 @@ use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
     boxed_default, value_as, visit_composite,
 };
+pub use type_key::key;
 
 /// The result of a test that may fail on an error of the world.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -479,11 +483,7 @@ pub fn at(value: f32) -> Position {
 
 /// The position of `entity`, read through the reflection.
 pub fn position_of(world: &World, entity: t3dd_ecs::EntityHandle) -> Result<Position, EcsError> {
-    let key = world
-        .types()
-        .key_of::<Position>()
-        .ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
+    let value = world.read_reflected(entity, key::<Position>(world)?)?;
     value_as::<Position>(&*value)
         .copied()
         .ok_or(EcsError::WrongType)

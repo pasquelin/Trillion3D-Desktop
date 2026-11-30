@@ -146,8 +146,8 @@ pub use ids::{
     InvocationId, JobId, Revision, SourceId, StepGroup, StepNumber, StepScope,
 };
 pub use jobs::{
-    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, SpawnRefused,
-    Waiting,
+    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, NearestWait,
+    SpawnRefused, Waiting,
 };
 #[cfg(feature = "paired-tracks")]
 pub use pair_queue::{PairConsumer, PairQueue, PairSlot};

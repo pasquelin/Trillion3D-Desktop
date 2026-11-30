@@ -38,8 +38,8 @@ pub use table::{GraphSlot, PortId};
 
 pub(crate) use api::{NodeOfTask, spawn_child};
 pub(crate) use run::{
-    RunStart, orphaned, run_closed, run_done, run_failed, run_task, start, start_after,
-    wait_for_run,
+    RunStart, orphaned, panic_message, run_closed, run_done, run_failed, run_task, start,
+    start_after, wait_for_run,
 };
 pub(crate) use spec::NoInput;
 pub(crate) use table::{GraphCache, GraphRuntime};

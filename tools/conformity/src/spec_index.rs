@@ -32,10 +32,31 @@ const OF_P1: &str = "*";
 const WORK_PACKAGE_CELL: &str = "| **Chantier**";
 const SHARED_WORK_PACKAGE: &str = " (transverse)";
 
-/// The number of defaults of the brief, D1 to D16.
-const DEFAULTS: usize = 16;
+/// Fixed (format): the defaults of the brief, D1 to D16, the rows of
+/// `docs/regles/02-defauts-a-eviter.md`: the specs cite them, each design answers them in a row
+/// of its table (`| D<n> |`).
+pub(crate) const DEFAULTS: usize = 16;
 /// What starts the citation of a default in a cell, before its number.
 const DEFAULT_MARK: u8 = b'D';
+
+/// Fixed (format): the files [`generate`] writes, the index of the specs and their head.
+pub const GENERATED_FILES: usize = 2;
+
+/// Fixed (format): the field of the identifier of a defect in its row, counted from 1 as
+/// [`Row::field`] counts them (the first field is empty, before the first `|`): the first cell
+/// of the table of the defects of a spec (`docs/gabarits/spec.md`, section 11).
+const IDENTIFIER_FIELD: usize = 2;
+/// Fixed (format): the field of the defect itself in its row, the second cell of that table.
+const DEFECT_FIELD: usize = 3;
+/// Fixed (format): the field of the defaults a defect cites, counted back from the last one:
+/// the cell before the last one of that table, the last field being empty, after the last `|`.
+const DEFAULTS_FIELD_FROM_END: usize = 2;
+/// Fixed (format): the field of the severity of a defect, counted back from the last one: the
+/// last cell of that table.
+const SEVERITY_FIELD_FROM_END: usize = 1;
+/// Fixed (format): the capitals of the prefix of the identifier of a defect (`<SYS>-F1`,
+/// `docs/gabarits/spec.md`, section 11).
+const PREFIX_CAPITALS: usize = 3;
 
 /// What a serious defect, and a defect outside the defaults of the brief, write in their cells.
 const SERIOUS: &str = "haute";
@@ -63,7 +84,7 @@ pub fn ordered_specs() -> Vec<(&'static str, bool)> {
 
 /// The index and the head of the specs of the repository at `root`: each file, relative to the
 /// root, with its text.
-pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateError> {
+pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES], GenerateError> {
     let order = ordered_specs();
     let mut specs = Vec::with_capacity(order.len());
     for (name, of_p1) in &order {
@@ -122,15 +143,17 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
             serious_defects.push_str("| `");
             serious_defects.extend(
                 defect
-                    .field(2)
+                    .field(IDENTIFIER_FIELD)
                     .trim_matches(' ')
                     .chars()
                     .filter(|character| *character != '`'),
             );
             serious_defects.push_str(&format!(
                 "` | {} | {} | `{name}` |\n",
-                defect.field(3).trim_matches(' '),
-                defect.field_from_end(2).trim_matches(' '),
+                defect.field(DEFECT_FIELD).trim_matches(' '),
+                defect
+                    .field_from_end(DEFAULTS_FIELD_FROM_END)
+                    .trim_matches(' '),
             ));
         }
     }
@@ -171,7 +194,7 @@ fn default_counts(specs: &[Spec<'_>]) -> DefaultCounts {
     for spec in specs {
         let mut in_spec = [false; DEFAULTS + 1];
         for defect in &spec.defects {
-            let cell = defect.field_from_end(2);
+            let cell = defect.field_from_end(DEFAULTS_FIELD_FROM_END);
             // A default the cell cites twice counts once for the defect.
             let mut in_cell = [false; DEFAULTS + 1];
             for number in cited_defaults(cell) {
@@ -244,9 +267,10 @@ impl Row<'_> {
         self.field(self.fields.len().saturating_sub(back))
     }
 
-    /// Whether the defect is serious: its cell before the last one says `haute`.
+    /// Whether the defect is serious: its last cell, the field before the last one
+    /// ([`SEVERITY_FIELD_FROM_END`]), says `haute`.
     fn is_serious(&self) -> bool {
-        contains_ignoring_case(self.field_from_end(1), SERIOUS)
+        contains_ignoring_case(self.field_from_end(SEVERITY_FIELD_FROM_END), SERIOUS)
     }
 }
 
@@ -255,8 +279,8 @@ impl Row<'_> {
 fn defect_prefix(line: &str) -> Option<&str> {
     let rest = line.strip_prefix('|')?.trim_start_matches(' ');
     let rest = rest.strip_prefix('`').unwrap_or(rest);
-    let capitals = rest.get(..3)?;
-    let after = rest.get(3..)?.strip_prefix("-F")?;
+    let capitals = rest.get(..PREFIX_CAPITALS)?;
+    let after = rest.get(PREFIX_CAPITALS..)?.strip_prefix("-F")?;
     (capitals.bytes().all(|byte| byte.is_ascii_uppercase())
         && after
             .bytes()
@@ -270,8 +294,9 @@ fn defect_prefix(line: &str) -> Option<&str> {
 fn work_package(text: &str) -> String {
     numbered_lines(text)
         .map(|(_, line)| line)
-        .find(|line| line.starts_with(WORK_PACKAGE_CELL))
-        .and_then(|line| line.split('|').nth(2))
+        .find_map(|line| line.strip_prefix(WORK_PACKAGE_CELL))
+        // The end of the first cell, then the second.
+        .and_then(|rest| rest.split('|').nth(1))
         .map(|cell| cell.trim_matches(' ').replacen(SHARED_WORK_PACKAGE, "", 1))
         .unwrap_or_default()
 }
@@ -306,8 +331,14 @@ fn distinct(text: &str, start: &str) -> usize {
 /// return, or the byte `0xA0`. That byte ends the encoding of `à` in UTF-8 (`vis-à-vis` counts
 /// as two words): the index keeps the counts its first generator gave.
 fn word_count(text: &str) -> usize {
+    /// Fixed (format): the byte the first generator of the index read as a blank, besides the
+    /// blanks of ASCII.
     const BLANK_BYTE: u8 = 0xA0;
-    let blank = |byte: &u8| byte.is_ascii_whitespace() || *byte == 0x0B || *byte == BLANK_BYTE;
+    /// Fixed (standard): the vertical tab of ASCII, a blank that `is_ascii_whitespace` leaves
+    /// out.
+    const VERTICAL_TAB: u8 = 0x0B;
+    let blank =
+        |byte: &u8| byte.is_ascii_whitespace() || *byte == VERTICAL_TAB || *byte == BLANK_BYTE;
     let bytes = text.as_bytes();
     bytes
         .iter()
@@ -334,11 +365,8 @@ fn cited_defaults(cell: &str) -> impl Iterator<Item = usize> {
             if written.first() == Some(&b'0') {
                 return None;
             }
-            let number = written.iter().try_fold(0usize, |number, digit| {
-                number
-                    .checked_mul(10)?
-                    .checked_add(usize::from(digit - b'0'))
-            })?;
+            // Digits only: a number too large for a count cites no default.
+            let number: usize = std::str::from_utf8(written).ok()?.parse().ok()?;
             (1..=DEFAULTS).contains(&number).then_some(number)
         })
 }

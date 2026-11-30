@@ -1,0 +1,197 @@
+# The settings host
+
+`p1-settings-host` is a program without a window that starts the engine's foundation and serves
+its settings to an MCP client — an agent, an editor, a script — on its standard input and
+output. It is a host of the kind `tool` with the launch profile `headless`: never a game, it
+runs no simulation and opens no window. Every setting the host inscribes can be listed,
+described, read and written through it, with the same rules as anywhere else (bounds, sources,
+who may write, when a value takes effect): those of the registry of settings (`setting.*`), of
+the scheduler (`task.*`), of the engine core (`memory.*`, `journal.*`, `name.*`, `math.*`,
+`profiling.*`, `reflect.*`, the commands — `command.*`, `job.*`, `persist.*`, `history.*`… — and
+`engine.*`), of the world (`ecs.*`) and of the conductor (`frame.*`).
+
+Not served by this host yet: `scene.*`, `project.*`, `utcp.*` and `ecs.spatial.*`, nor
+`frame.idle`, `frame.reload` and `frame.family.quota_weight`.
+
+## Launching it
+
+```sh
+cargo build -p p1-settings-host
+target/debug/p1-settings-host --project path/to/project
+```
+
+`cargo run -p p1-settings-host -- …` works too, from a folder of the workspace only: give a
+client the path of the built program, which runs from any folder.
+
+The program reads requests on its standard input, one JSON-RPC message per line, and writes
+one answer per line on its standard output. **The standard output holds MCP messages only.**
+Everything else the program says — a file it could not read, a refused start — goes to the
+standard error. When the input ends, the program answers the calls still on their way, writes
+the player's settings that wait, stops and returns.
+
+An MCP client launches it as a server over standard input and output (`stdio` transport). For
+instance, in a client that takes a command and its arguments:
+
+```json
+{
+  "command": "/path/to/workspace/target/debug/p1-settings-host",
+  "args": ["--project", "/path/to/project", "--grant", "control"]
+}
+```
+
+## Its arguments
+
+| Argument | Effect |
+|----------|--------|
+| `--project <folder>` | the folder of the project, whose `settings/` holds its files; by default, the working folder. A relative path is made absolute on the working folder, by its text: `--project .` is the working folder, and the project is named by that folder; `engine.project_dir` then says that absolute path. Something that is not a folder there is refused as such. The folder comes from the command line only (`--project`, or `--set engine.project_dir=…`), read before any file: a line of `engine.project_dir` in a file of `--settings-file` is refused by its name (`setting.source_not_allowed`), as any source a setting does not admit |
+| `--set <name>=<value>` | a value of the session, the strongest source; repeated for several settings |
+| `--settings-file <path>` | a file of settings read into the session, TOML or JSON by its extension; a path inside the working folder — relative (`trial.toml`, `./trial.toml`), or absolute, compared to the working folder by its text once both are made absolute (a link is not followed: write it as the system gives the working folder) — or a logical path such as `project:settings/trial.toml`. A path outside is refused, the working folder it was compared to named |
+| `--fact <name>=<value>` | a fact of the machine given instead of the one read (a folder, a count of cores, the low power mode…); it wins over every reading of the start. A fact the engine refuses stops the start (`engine.fact_invalid`): levels of cores the topology refuses, a class of device it does not know |
+| `--grant <scopes>` | the classes of effect granted to the agent's connection without confirmation (`control`, `persist`…, separated by commas), and `admin`; never `approve`. Each `--grant` adds its scopes |
+
+Any other argument is refused, by name: nothing is ignored in silence. Each form also accepts
+`--flag=value`.
+
+## What it reads at the start
+
+In this order, the strongest last:
+
+1. the defaults of every setting, with the facts of the machine read once: memory, cores and
+   their levels, power, the four folders of the user, the resolution of the clock;
+2. `settings/project.toml` of the project, then `settings/platforms/<name>.toml` and
+   `settings/profiles/<name>.toml`, in the order of their names;
+3. the player's file: for a host that is not a shipped game, one file per project, named by the
+   folder of the project, under the folder `setting.dev_user_dir` gives in the user's
+   configuration folder (`setting.describe setting.dev_user_dir` shows its rule). This setting
+   comes from the session alone: written in a file of `--settings-file`, or with `--set`, it
+   moves the player's file; written in a file of the project, it is refused. Its place is
+   computed once the files of the project and of the session are read, as the registry holds
+   them. Empty — a system that gives no configuration folder, or an author who writes it empty
+   — there is no player's file: nothing is read or written, and the journal says so. The
+   project is known by the name of its folder for now: two projects whose folders bear the same
+   name share this file;
+4. the files of `--settings-file`, ranked by their path, the last winning, then the values of
+   `--set`: the session, the strongest source, which wins over the player's file;
+5. after the registry is frozen, the file of given facts `setting.facts_override` names, when
+   it names one (the same kind of path as `--settings-file`): one fact per line,
+   `name=value`; an empty line, and a line that starts with `#`, are left out. A refusal
+   names its line. It is read with the limits `setting.file_max_bytes` and
+   `setting.file_max_depth` resolved; the user's configuration folder
+   (`os.user_config_dir`) is given with `--fact` only, since the player's file is placed
+   before this file is read.
+
+Every file is read through the storage of the host, by a logical path: `project:` for the
+folder of the project, `user:` for the user's configuration folder, `local:` for the working
+folder of the program. A path outside these folders is refused.
+
+A file that cannot be read, or a value out of its bounds, is said on the standard error and in
+the journal, and left out; with `--set setting.strict_files=true`, the start stops instead,
+says the file, the line, the column and the admitted range, and the program returns a failure.
+A start refused writes nothing on the standard output. A player's file that is no file of
+settings at all (past `setting.file_max_bytes` as the project, the session and the command
+line set it, or not UTF-8) is also set aside when the host starts, unless
+`setting.strict_files` stops the start first: renamed next to itself, its name followed by
+`setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`;
+a second one set aside the same day takes a counter after the date, `.1`, then `.2`), never
+read again and never removed; the new name is said on the standard error and in the journal.
+
+## An exchange
+
+What a client sends (`>`) and what the program answers (`<`), shortened. First the session:
+
+```text
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"me","version":"1"}}}
+< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}},"serverInfo":{"name":"t3dd",…},"instructions":"Start with session.info, …"}}
+> {"jsonrpc":"2.0","method":"notifications/initialized"}
+```
+
+The tools the server lists are the core of the surface (`command.search`, `command.describe`,
+`command.call`, `job.wait`…); every command of the engine is reached through them, or called by
+its name. List the settings, one page:
+
+```text
+> {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"setting.list","arguments":{"prefix":"name."}}}
+< {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"format":"t3dd.result.v1","status":"done","result":{"rows":[{"name":"name.intern_shards","kind":"u32",…},{"name":"name.max_bytes","kind":"u32",…}],…}}}}
+```
+
+Read one:
+
+```text
+> {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"setting.get","arguments":{"names":["name.max_bytes"]}}}
+< {"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"status":"unchanged","result":{"states":[{"name":"name.max_bytes","value":"«untrusted:…»","position":"«untrusted:default»",…}]},…}}}
+```
+
+Write one. Without a grant, a write waits for a person to confirm it:
+
+```text
+> {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"setting.set","arguments":{"name":"name.max_bytes","value":"200"}}}
+< {"jsonrpc":"2.0","id":4,"result":{"structuredContent":{"status":"failed","error":{"code":"command.needs_confirmation","message":"setting.set waits for a person to confirm it",…}}}}
+```
+
+Launched with `--grant control`, the same write is done, and read back with its source:
+
+```text
+< {"jsonrpc":"2.0","id":4,"result":{"structuredContent":{"status":"done","result":{"state":{"name":"name.max_bytes","value":"«untrusted:200»","position":"«untrusted:session»",…},"version":"1",…}}}}
+```
+
+Texts the engine does not vouch for are marked `«untrusted:…»`: a value comes from a file or
+a person, never from the engine itself.
+
+## When a value takes effect
+
+| Settings | In this host |
+|----------|--------------|
+| the settings of `memory.*`, `journal.*`, `name.*`, of the commands and `setting.*` that take effect at once (`setting.describe` says it of each) | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once; `name.max_bytes` holds for the names interned after it |
+| `engine.service_only.lot_budget_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, of the boundary and the bounds of the main track of this host |
+| `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once. A critical threshold above the threshold of the warning, however it comes (written, or by a rule that follows a share, a ceiling or the memory allowed), is refused at the write |
+| `task.*` that take effect at once | at the same lot, by the scheduler |
+| a setting that takes effect at the next launch (`reload(host)`, such as `id.session_seed`, `journal.history_records`, `name.intern_shards`) | kept and listed by `setting.pending.list`; in force at the next start when it was written into a file (`setting.project.set`, `setting.user.set`); a value of the session ends with the program |
+| build settings (`math.deterministic`, `memory.allocator`, `reflect.descriptions`, `reflect.pattern.*`, `profiling.*`, `command.envelope.max_warnings`) | read only; a write answers `setting.build_time` |
+| `frame.*`, `ecs.*`, `engine.role`, and `command.play.*` for a track of simulation | checked, kept and read back with their source; they act once the host has a simulation |
+
+## The state of the host
+
+`engine.host.status` answers what the host's loop and its server did: the lots run, those that
+changed a set, the times the loop slept (each counted once it woke to work) and the times the
+registry called its wake, whether it serves, and the counters of the server's gate (envelopes
+no call waited for, rounds and sleeps of its router, calls waiting for a place).
+
+## What it costs
+
+- **At rest**, the program sleeps: no timer runs to see a call. Its service loop runs when a
+  call arrives (the registry wakes it the moment the call is queued), when a job ends or room is
+  made for an answer, when the journal receives a record, when a task of the service gives back
+  what it read, or at its next due: a delayed save of the player's file, and the reading of the
+  memory pressure, whose interval grows while nothing happens (none with
+  `memory.pressure.poll_interval_ms = 0`).
+- **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
+  at the lot the call wakes, within a lot of the loop.
+- **The workers of the service** of this host take the class `economy` where the machine has
+  slower cores: a host that draws no image has no image to keep fast.
+- **A lot where nothing changes** allocates nothing and recomputes nothing. On macOS, the
+  reading of the memory pressure of the system, at its due, allocates in the allocator.
+- **A lot that changes a setting** puts in force only the parts of the engine the changed sets
+  feed; the scheduler takes its configuration again only for a set it reads.
+- **No file is written during a lot**: the journal is drained, and the topology read again
+  (`task.topology.reread`), by tasks of the service, off the lots.
+
+## Its stop
+
+When the input ends, the server answers the calls on their way and its threads are asked to
+stop; then the player's files that wait are written. The stop waits for them no longer than
+`engine.stop.user_files_budget_ms`: past it — a frozen network folder, a disk that no longer
+answers — each file not written is named in the journal, its former file stays whole, and the
+stop goes on. The scheduler stops, the registry of the commands ends (its folder of
+checkpoints, locked while the program runs, is let go: nothing is left behind), and the file
+of the journal the host opened is closed.
+
+## Known limits
+
+- A `job.wait`, or any call that asks to wait, answers `pending` at once for now; follow the job
+  with `job.status`.
+- The drain of the journal runs on a worker of the service of the scheduler: on a machine
+  busy with other work, a record reaches the file of the journal when that worker gets a core.
+  The stop of the program waits only for the workers that are at work, such as a drain on its
+  way; the workers at rest leave on their own.
+- The class of the device is not read yet: every host takes `desktop`, and says so in the
+  journal at its start.

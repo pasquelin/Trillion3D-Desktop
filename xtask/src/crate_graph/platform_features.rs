@@ -157,9 +157,20 @@ impl<'p> Features<'p> {
     /// The features permitted on `platform`, as `<crate>/<feature>`: every feature of the
     /// members, but those tied to other platforms, and those that turn such a feature on.
     pub fn permitted(&self, platform: &str) -> Vec<String> {
+        self.permitted_where(platform, |_| true)
+    }
+
+    /// The features of the member `package` permitted on `platform`, as `<crate>/<feature>`:
+    /// those of [`Features::permitted`] that are its own.
+    pub fn permitted_of(&self, platform: &str, package: &str) -> Vec<String> {
+        self.permitted_where(platform, |member| member == package)
+    }
+
+    /// The features permitted on `platform` of the members `member` keeps.
+    fn permitted_where(&self, platform: &str, member: impl Fn(&str) -> bool) -> Vec<String> {
         self.all
             .iter()
-            .filter(|&&feature| self.permitted_on(feature, platform))
+            .filter(|&&feature| member(feature.0) && self.permitted_on(feature, platform))
             .map(|&feature| feature_path(feature))
             .collect()
     }
@@ -446,6 +457,13 @@ mod tests {
         );
         assert_eq!(features.permitted("linux"), ["gpu/plain", "app/default"]);
         assert_eq!(features.permitted("windows"), ["gpu/plain", "app/default"]);
+        // The features of one member: its own among those, nothing of another member.
+        assert_eq!(
+            features.permitted_of("macos", "app"),
+            ["app/render", "app/default"]
+        );
+        assert_eq!(features.permitted_of("linux", "gpu"), ["gpu/plain"]);
+        assert!(features.permitted_of("linux", "absent").is_empty());
     }
 
     #[test]

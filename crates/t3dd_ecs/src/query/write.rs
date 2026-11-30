@@ -26,11 +26,27 @@ pub struct TrackedMut<'r, T> {
 impl<T> TrackedMut<'_, T> {
     /// Marks the row, once.
     fn mark(&mut self) {
-        if !self.marked {
-            self.marked = true;
-            self.marks.marks_mut().mark(self.row, self.version);
-        }
+        self.marks
+            .mark_once(self.row, self.version, &mut self.marked);
     }
+}
+
+/// The flip of the switch of the row `row` of the chunk by an access (`ChunkMeta::flip_switch`,
+/// the one rule): set to `on`, the row marked at `version`, once (`marked`), only when the bit
+/// changes; whether it did.
+pub(crate) fn set_row_switch(
+    meta: &mut ChunkMeta,
+    row: usize,
+    on: bool,
+    version: u64,
+    marked: &mut bool,
+) -> bool {
+    // The fallback never happens: the row is an offset in its chunk, which a row of the
+    // storage holds in fewer than 32 bits, so it always fits. The row stays a `usize` as the
+    // query hands it, so that a switch costs no conversion where the row is made; and were it
+    // ever too large, `u32::MAX` names no word of the switches: nothing is written.
+    let offset = u32::try_from(row).unwrap_or(u32::MAX);
+    meta.flip_switch(offset, on, version, marked)
 }
 
 impl<T: Component> TrackedMut<'_, T> {
@@ -55,16 +71,7 @@ impl<T: Component> TrackedMut<'_, T> {
                 "`set_toggle` flips the switch of a row: the type is not `toggle`"
             );
         }
-        // The fallback never happens: the row is an offset in its chunk, which a row of the
-        // storage holds in fewer than 32 bits, so it always fits. The row stays a `usize` as
-        // the query hands it, so that a switch costs no conversion where the row is made; and
-        // were it ever too large, `u32::MAX` names no word of the switches: nothing is written.
-        let offset = u32::try_from(self.row).unwrap_or(u32::MAX);
-        let changed = self.marks.set_switch(offset, on);
-        if changed {
-            self.mark();
-        }
-        changed
+        set_row_switch(self.marks, self.row, on, self.version, &mut self.marked)
     }
 
     /// Whether the switch of the row is on; false for a type without one.

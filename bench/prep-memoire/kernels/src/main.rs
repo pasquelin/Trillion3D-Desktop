@@ -397,10 +397,10 @@ fn run(started: Startup) -> Result<(), String> {
 }
 
 /// The step of `Instant` on this machine, in ns, read the one way every bench shares
-/// (`bench_runner::clock_step_ns`, over the changes every bench takes by default,
-/// `bench_runner::DEFAULT_CLOCK_STEP_CHANGES`).
+/// (`bench_runner::clock_step_ns`, over the changes of the setting of every bench,
+/// `bench_runner::clock_step_changes`).
 fn clock_step() -> Result<f64, String> {
-    bench_runner::clock_step_ns(bench_runner::DEFAULT_CLOCK_STEP_CHANGES)
+    bench_runner::clock_step_ns(bench_runner::clock_step_changes()?)
         .ok_or_else(|| "the step of the clock could not be read".to_owned())
 }
 

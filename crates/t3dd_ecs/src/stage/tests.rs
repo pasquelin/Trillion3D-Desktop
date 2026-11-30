@@ -4,10 +4,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use t3dd_base::TickIndex;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::{NodeKind, NodeRank};
 
-use crate::change::step::one_version;
+use crate::change::step::{next_test_time, one_version, test_time};
 use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
 use crate::deferred::{ApplyNodes, ApplyPoint, AuthorityCheck, apply_nodes};
 use crate::entity::ReflectedValues;
@@ -23,7 +24,7 @@ use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
-use crate::{DeferredWriter, World};
+use crate::{DeferredWriter, StepTime, World};
 
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
@@ -238,26 +239,17 @@ fn bound(
     decl: &'static SystemDecl,
     rank: u32,
 ) -> Result<Box<dyn StageTask>, EcsError> {
-    Ok(bound_in(world, decl, rank)?.0)
-}
-
-/// `bound`, with the systems of its graph: what the end of a step reads.
-fn bound_in(
-    world: &mut World,
-    decl: &'static SystemDecl,
-    rank: u32,
-) -> Result<(Box<dyn StageTask>, GraphSystems), EcsError> {
-    let (mut nodes, systems) = bound_all(world, &[(decl, rank)])?;
-    let task = nodes.pop().ok_or(EcsError::WrongType)?;
-    Ok((task, systems))
+    bound_all(world, &[(decl, rank)])?
+        .pop()
+        .ok_or(EcsError::WrongType)
 }
 
 /// The parallel nodes of `decls` for `world`, each at its rank, prepared together for the
-/// graph 0 and bound; with the systems of their graph.
+/// graph 0 and bound.
 fn bound_all(
     world: &mut World,
     decls: &[(&'static SystemDecl, u32)],
-) -> Result<(Vec<Box<dyn StageTask>>, GraphSystems), EcsError> {
+) -> Result<Vec<Box<dyn StageTask>>, EcsError> {
     let types = world.types().clone();
     let mut systems = GraphSystems::new(world.id(), &types);
     let mut built = Vec::new();
@@ -277,7 +269,7 @@ fn bound_all(
         drop(binding);
         nodes.push(task);
     }
-    Ok((nodes, systems))
+    Ok(nodes)
 }
 
 /// The writes of the versions of the types so far.
@@ -289,18 +281,36 @@ fn world_writes(world: &World) -> u64 {
         .load(Ordering::Relaxed)
 }
 
-/// Opens a step of one node after the boundary; its version.
-fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
+/// The step of the track the world was last given: what the tests of the deadlines count from.
+pub(super) fn track_tick(world: &World) -> u64 {
+    world.cells.run_versions.tick().0
+}
+
+/// Opens a step of one node after the boundary, at the step of the track after the one the
+/// world was last given: the tests of the deadlines count the steps one by one; its version.
+pub(super) fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
+    open_in_mode(world, false)
+}
+
+/// `open`, the step of variable length when `variable_step` says so.
+pub(super) fn open_in_mode(
+    world: &mut World,
+    variable_step: bool,
+) -> Result<(VersionRange, WorldVersion), EcsError> {
     let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step)?;
+    let time = StepTime {
+        variable_step,
+        ..test_time(track_tick(world).saturating_add(1))
+    };
+    world.open_step(step, time)?;
     Ok((step, step.start))
 }
 
-/// Closes the step `step`.
-fn close(world: &mut World, step: VersionRange) {
+/// Closes the step `step`, run by the node of rank 0; whether it wrote.
+fn close(world: &mut World, step: VersionRange) -> bool {
     let mut ran = NodeSet::with_capacity(1);
     ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
+    world.written_in(step, &ran)
 }
 
 #[test]
@@ -454,7 +464,7 @@ fn each_activation_plans_as_it_says() -> Result<(), EcsError> {
     // At a deadline: called back two steps after each run, not before.
     assert_eq!(plan(&mut world, &*sleeper)?, 1);
     let asked = sleeper.deadline().ok_or(EcsError::NoSuchRow)?;
-    assert_eq!(asked, world.steps_opened() + 2);
+    assert_eq!(asked, track_tick(&world) + 2);
     assert_eq!(plan(&mut world, &*sleeper)?, 0);
     assert_eq!(plan(&mut world, &*sleeper)?, 1);
     Ok(())
@@ -524,14 +534,14 @@ fn a_parameter_taken_whole_makes_one_task() -> Result<(), EcsError> {
 fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let sleeper = bound(&mut world, &SLEEPER, 0)?;
-    // Its first run asks to be called back two steps of the world later.
+    // Its first run asks to be called back two steps of the track later.
     let (step, version) = open(&mut world)?;
     assert_eq!(sleeper.plan_at(version).blocks, 1);
     sleeper.run_blocks(0, 0..1)?;
     close(&mut world, step);
     let asked = sleeper.deadline();
-    assert_eq!(asked, Some(world.steps_opened() + 2));
-    // Systems run alone open steps of their own, which the world does not count.
+    assert_eq!(asked, Some(track_tick(&world) + 2));
+    // Systems run alone open steps of their own, which never move the step of the track.
     for _ in 0..3 {
         world.run_system_alone(&PULSE)?;
     }
@@ -600,14 +610,14 @@ fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result
 #[test]
 fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     let mut world = world(4)?;
-    let (nap, systems) = bound_in(&mut world, &NAP, 0)?;
+    let nap = bound(&mut world, &NAP, 0)?;
     // Its first run asks for the next step.
     let (step, version) = open(&mut world)?;
     assert_eq!(nap.plan_at(version).blocks, 1);
     nap.run_blocks(0, 0..1)?;
     close(&mut world, step);
-    let asked = systems.next_deadline();
-    assert_eq!(asked, Some(world.steps_opened() + 1));
+    let asked = world.next_deadline(GraphSlot(0));
+    assert_eq!(asked, Some(TickIndex(track_tick(&world) + 1)));
     // At that step it runs and fails, and the step is abandoned: the deadline it had is back
     // at once, before any plan, for the end of the step to read.
     NAP_FAILS.store(true, Ordering::Release);
@@ -615,7 +625,7 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     assert_eq!(nap.plan_at(version).blocks, 1);
     assert!(nap.run_blocks(0, 0..1).is_err());
     world.abandon_step();
-    assert_eq!(systems.next_deadline(), asked);
+    assert_eq!(world.next_deadline(GraphSlot(0)), asked);
     // The next step calls it again.
     let (step, version) = open(&mut world)?;
     assert_eq!(nap.plan_at(version).blocks, 1);
@@ -709,7 +719,7 @@ fn step_of_two(world: &mut World, nodes: &[Box<dyn StageTask>]) -> Result<Versio
         start: WorldVersion(start),
         end: WorldVersion(start.saturating_add(4)),
     };
-    world.open_step(step)?;
+    world.open_step(step, next_test_time(world))?;
     for (node, rank) in nodes.iter().zip(1_u64..) {
         let blocks = node.plan_at(WorldVersion(start + rank)).blocks;
         node.run_blocks(0, 0..blocks)?;
@@ -731,7 +741,7 @@ fn ran_of_two() -> NodeSet {
 fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    let (nodes, _) = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
     // The herald sends an event, the builder makes an entity; the queue of the events read
     // elsewhere, the plan stops at the herald, and the step is abandoned.
@@ -758,7 +768,7 @@ fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), Ecs
 fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    let (nodes, _) = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
     let step = step_of_two(&mut world, &nodes)?;
     {
@@ -929,5 +939,113 @@ fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<()
         plan_binds(&world, other.id(), world.authority_check())?,
         Err(codes::BIND_WRONG_VALUE)
     );
+    Ok(())
+}
+
+/// Builds nothing: a declaration written by hand that is refused before it is built.
+fn never_built(_setup: &SystemSetup<'_>) -> Result<crate::stage::BuiltSystem, EcsError> {
+    Err(EcsError::Busy)
+}
+
+/// Runs nothing: the run of an exclusive system written by hand.
+fn idle(_world: &mut World) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// A declaration of the module `unit` written by hand: exclusive or not, in a family or not,
+/// in the passes of a setting or not.
+const fn by_hand(
+    exclusive: bool,
+    family: Option<&'static str>,
+    passes: Option<&'static str>,
+) -> SystemDecl {
+    SystemDecl {
+        name: "unit.by_hand",
+        module: "unit",
+        build: never_built,
+        exclusive,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: crate::stage::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family,
+        touches: None,
+        destroys_with: None,
+        passes,
+    }
+}
+
+static EXCLUSIVE_IN_PASSES: SystemDecl = by_hand(true, None, Some("unit.passes"));
+static MEMBER_IN_PASSES: SystemDecl = by_hand(false, Some("unit_team"), Some("unit.passes"));
+static KEY_REFUSED: SystemDecl = by_hand(false, None, Some("Unit Passes"));
+static EXCLUSIVE_IN_FAMILY: SystemDecl = by_hand(true, Some("unit_team"), None);
+
+#[test]
+fn a_refusal_by_hand_says_the_text_of_the_derivation() -> Result<(), EcsError> {
+    let world = world(0)?;
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
+    // What the derivation refuses when it compiles, a declaration written by hand is refused
+    // when it is built, with the same text.
+    for (decl, text) in [
+        (
+            &EXCLUSIVE_IN_PASSES,
+            t3dd_ecs_macros::refusal_text!(passes_on_exclusive),
+        ),
+        (
+            &MEMBER_IN_PASSES,
+            t3dd_ecs_macros::refusal_text!(passes_in_family),
+        ),
+        (
+            &KEY_REFUSED,
+            t3dd_ecs_macros::refusal_text!(passes_key_invalid),
+        ),
+    ] {
+        let refused = decl.build_for(&setup).err();
+        assert!(
+            matches!(refused, Some(EcsError::PassesRefused { reason, .. }) if reason == text),
+            "{refused:?}"
+        );
+    }
+    let refused = super::node::build_exclusive(&setup, &EXCLUSIVE_IN_FAMILY, idle).err();
+    assert!(
+        refused.as_ref().is_some_and(|refused| refused
+            .to_string()
+            .ends_with(t3dd_ecs_macros::refusal_text!(family_on_exclusive))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let types = world.types().clone();
+    let made = ADVANCE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(0)))?;
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(0), &ADVANCE, &made)?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    // The freeze the world has: nothing touched, the graph prepared before kept.
+    assert_eq!(
+        world.rekey(&types)?,
+        crate::registry::RekeyReport::default()
+    );
+    let StageNode::Parallel(mut task) = made.node else {
+        return Err(EcsError::WrongType);
+    };
+    let mut binding = world.storage_binding()?;
+    task.bind_to(&mut binding)?;
+    drop(binding);
+    // A step of the graph prepared before, not prepared again: what its node writes is seen
+    // by the write summary of the step.
+    let (step, version) = open(&mut world)?;
+    let blocks = task.plan_at(version).blocks;
+    assert!(blocks > 0);
+    task.run_blocks(0, 0..blocks)?;
+    assert!(close(&mut world, step));
     Ok(())
 }

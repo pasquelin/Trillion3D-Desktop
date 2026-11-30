@@ -12,6 +12,9 @@ use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
 use crate::registry::frozen::UI_MODULE;
 
+/// What `ecs.family_on_exclusive` says: the text the derivation says too.
+const FAMILY_ON_EXCLUSIVE: &str = t3dd_ecs_macros::refusal_text!(family_on_exclusive);
+
 /// The codes of the world: a closed list, and `ALL` holds it.
 pub mod codes {
     use t3dd_base::ErrorCode;
@@ -183,6 +186,9 @@ pub mod codes {
         &UI_TYPE_PREDICTED,
         &RULES_OUT_OF_RANGE,
         &PASSES_REFUSED,
+        &REKEY_REFUSED,
+        &TYPES_CHANGED,
+        &EVENT_READER_NAME_TAKEN,
         &ARCHETYPE_TAIL_FRAGMENTED,
     ];
 
@@ -271,6 +277,25 @@ pub mod codes {
         pub PASSES_REFUSED = "ecs.passes_refused"
     );
     t3dd_base::error_code!(
+        /// The types of a world not given new keys (`World::rekey`), nothing changed: a step
+        /// open, a binding or a share of the storage that lives, a deferred change that waits, a
+        /// type of another shape or declared otherwise in the new types, or a type the new types
+        /// forget that the world still holds (`RekeyRefusal`).
+        pub REKEY_REFUSED = "ecs.rekey_refused"
+    );
+    t3dd_base::error_code!(
+        /// A graph, a node or a query built for the types of another freeze than the world's,
+        /// such as its types before they were given new keys (`World::rekey`), prepared for it,
+        /// bound to it or run on it: build it again from the types of the world.
+        pub TYPES_CHANGED = "ecs.types_changed"
+    );
+    t3dd_base::error_code!(
+        /// A reader of events added by hand under a name a reader added by hand of the same
+        /// type already holds: the name is what finds the reader again after new keys
+        /// (`World::event_reader`), so it is held once per type.
+        pub EVENT_READER_NAME_TAKEN = "ecs.event_reader_name_taken"
+    );
+    t3dd_base::error_code!(
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -326,6 +351,54 @@ impl ParentRefusal {
             Self::Itself => "the parent is the entity itself",
             Self::Descendant => "the parent is one of the descendants of the entity",
             Self::TooDeep => "the tree would be deeper than a depth can say",
+        }
+    }
+}
+
+/// Why the types of a world are not given new keys (`World::rekey`): the world is left as it
+/// was.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RekeyRefusal {
+    /// Shares of the storage live: a graph of the world is still bound, or its nodes kept.
+    SharesAlive {
+        /// The shares that live.
+        shares: u32,
+    },
+    /// Deferred changes or commands wait for an application, or a plan of application is
+    /// begun.
+    DeferredPending,
+    /// The type has another shape, another version or another type of value in the new types:
+    /// its rows cannot keep their columns.
+    LayoutChanged,
+    /// The type is declared otherwise in the new types: its storage, its marks, its switch,
+    /// its role, its classes, its group key, its link, the record of its replacements or its
+    /// companion.
+    DeclarationChanged,
+    /// The type is absent from the new types, and the world still holds it: an archetype, even
+    /// empty, a keyed store or a store of links that holds values, a resource placed, or a queue
+    /// of events that holds events.
+    TypeGone,
+}
+
+impl RekeyRefusal {
+    /// What to do, in messages.
+    const fn remedy(self) -> &'static str {
+        match self {
+            Self::SharesAlive { .. } => {
+                "let go of the graphs bound to the world and of their nodes first"
+            }
+            Self::DeferredPending => {
+                "apply what waits first (`write_queued_now`, or the boundary of the next step)"
+            }
+            Self::LayoutChanged => {
+                "a type whose shape changed is carried by the migration of the scene, never by new keys"
+            }
+            Self::DeclarationChanged => {
+                "declare it as it was, or carry the world by the migration of the scene"
+            }
+            Self::TypeGone => {
+                "declare it again, or take it out of the world (its entities, its values, its resource, its events) first"
+            }
         }
     }
 }
@@ -596,6 +669,23 @@ pub enum EcsError {
         /// What the declaration breaks, and what to write instead.
         reason: &'static str,
     },
+    /// `ecs.rekey_refused`: the type in cause, when the refusal is of one type, and why.
+    RekeyRefused {
+        /// The stable name of the type, in the types of the world before the refusal.
+        ty: Option<&'static str>,
+        /// Why.
+        reason: RekeyRefusal,
+    },
+    /// `ecs.types_changed`.
+    TypesChanged,
+    /// `ecs.event_reader_name_taken`: a reader of the events of `event` added by hand under
+    /// `name`, which a reader added by hand of that type already holds.
+    EventReaderNameTaken {
+        /// The stable name of the type of event.
+        event: &'static str,
+        /// The name of the reader.
+        name: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -678,6 +768,9 @@ impl HasErrorCode for EcsError {
             }
             Self::AuthorityWhileBound => codes::BINDING_OPEN,
             Self::PassesRefused { .. } => codes::PASSES_REFUSED,
+            Self::RekeyRefused { .. } => codes::REKEY_REFUSED,
+            Self::TypesChanged => codes::TYPES_CHANGED,
+            Self::EventReaderNameTaken { .. } => codes::EVENT_READER_NAME_TAKEN,
         }
     }
 }
@@ -810,7 +903,7 @@ impl fmt::Display for EcsError {
             ),
             Self::FamilyOnExclusive { system } => write!(
                 f,
-                "the system `{system}` is exclusive and declared in a family: an exclusive node is a barrier, never cut by a quota; take it out of the family, or make it a parallel system"
+                "the system `{system}` is exclusive and declared in a family: {FAMILY_ON_EXCLUSIVE}"
             ),
             Self::CosmeticReadByPredicted { system, ty } => write!(
                 f,
@@ -872,6 +965,38 @@ impl fmt::Display for EcsError {
             } => write!(
                 f,
                 "the system `{system}` cannot be compiled in the passes of `{setting}`: {reason}"
+            ),
+            Self::RekeyRefused { ty, reason } => {
+                f.write_str("the types of the world keep their keys, nothing changed: ")?;
+                let ty = ty.unwrap_or_default();
+                match reason {
+                    RekeyRefusal::SharesAlive { shares } => {
+                        write!(f, "{shares} shares of its storage live")?;
+                    }
+                    RekeyRefusal::DeferredPending => f.write_str(
+                        "deferred changes or commands wait, or an application is begun",
+                    )?,
+                    RekeyRefusal::LayoutChanged => write!(
+                        f,
+                        "the type `{ty}` has another shape, version or type of value in the new types"
+                    )?,
+                    RekeyRefusal::DeclarationChanged => write!(
+                        f,
+                        "the type `{ty}` is declared otherwise in the new types"
+                    )?,
+                    RekeyRefusal::TypeGone => write!(
+                        f,
+                        "the type `{ty}` is absent from the new types and the world still holds it"
+                    )?,
+                }
+                write!(f, "; {}", reason.remedy())
+            }
+            Self::TypesChanged => f.write_str(
+                "this was built for the types of another freeze than the world's, such as its types before they were given new keys by a reload: build it again from the types of the world, and prepare the world for it again",
+            ),
+            Self::EventReaderNameTaken { event, name } => write!(
+                f,
+                "a reader of the events `{event}` named `{name}` is held already: a name finds its reader again after a reload, so it is held once per type; read through that reader (`World::event_reader`), or give this one another name"
             ),
         }
     }
@@ -977,6 +1102,15 @@ mod tests {
                 system: "a.b",
                 setting: "a.passes",
                 reason: "a reason",
+            },
+            EcsError::RekeyRefused {
+                ty: Some("a.b"),
+                reason: RekeyRefusal::TypeGone,
+            },
+            EcsError::TypesChanged,
+            EcsError::EventReaderNameTaken {
+                event: "a.b",
+                name: "a.reader",
             },
         ];
         // The codes of the errors, then those the world only says.
@@ -1085,6 +1219,25 @@ mod tests {
             assert_eq!(error.code(), code);
             assert!(error.to_string().contains("touches("), "{error}");
             assert!(error.to_string().contains("destroys_with("), "{error}");
+        }
+        // Each refusal of new keys says that nothing changed, names its type when it has one,
+        // and says what to do.
+        for (reason, said) in [
+            (RekeyRefusal::SharesAlive { shares: 3 }, "3 shares"),
+            (RekeyRefusal::DeferredPending, "write_queued_now"),
+            (RekeyRefusal::LayoutChanged, "`a.b`"),
+            (RekeyRefusal::DeclarationChanged, "`a.b`"),
+            (RekeyRefusal::TypeGone, "`a.b`"),
+        ] {
+            let error = EcsError::RekeyRefused {
+                ty: Some("a.b"),
+                reason,
+            };
+            assert_eq!(error.code(), codes::REKEY_REFUSED);
+            let message = error.to_string();
+            assert!(message.contains("nothing changed"), "{message}");
+            assert!(message.contains(said), "{message}");
+            assert!(message.contains(reason.remedy()), "{message}");
         }
         // The bounds of a query, refused under the code of a query refused, said from the
         // value they carry.

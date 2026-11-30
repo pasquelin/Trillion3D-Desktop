@@ -158,14 +158,15 @@ pub struct SystemDecl {
     pub passes: Option<&'static str>,
 }
 
-/// What `ecs.passes_refused` says of an exclusive system.
-const PASSES_ON_EXCLUSIVE: &str = "an exclusive system is a barrier, one node: never in passes; make it a parallel system, or take `passes` off";
+/// What `ecs.passes_refused` says of an exclusive system: the text the derivation says too.
+const PASSES_ON_EXCLUSIVE: &str = t3dd_ecs_macros::refusal_text!(passes_on_exclusive);
 
-/// What `ecs.passes_refused` says of a member of a family.
-const PASSES_IN_FAMILY: &str = "a member of a family is cut by the passes of its family, with their budget: never in passes of its own; take it out of the family, or take `passes` off";
+/// What `ecs.passes_refused` says of a member of a family: the text the derivation says too.
+const PASSES_IN_FAMILY: &str = t3dd_ecs_macros::refusal_text!(passes_in_family);
 
-/// What `ecs.passes_refused` says of a key that breaks the grammar.
-const PASSES_KEY_INVALID: &str = "the key of a setting is segments `[a-z][a-z0-9_]*` joined by dots, a module and a name at least (`ecs.spatial.depth_passes`)";
+/// What `ecs.passes_refused` says of a key that breaks the grammar: the text the derivation
+/// says too.
+const PASSES_KEY_INVALID: &str = t3dd_ecs_macros::refusal_text!(passes_key_invalid);
 
 /// What `ecs.passes_refused` says of a setting the index does not hold.
 const PASSES_UNKNOWN: &str =
@@ -355,8 +356,11 @@ impl BuiltSystem {
         self.left_out
     }
 
-    /// The step it asked to be called back at, if it has `WakeAt` and asked: the least of
-    /// these over a graph is what the end of the step reads (`GraphSystems::next_deadline`).
+    /// The step it asked to be called back at, if it has `WakeAt` and asked: at a fixed step,
+    /// the earlier of the step asked and of the step its instant falls on, the least of these
+    /// over a graph being what the end of the step reads (`World::next_deadline`); under a
+    /// variable step, the step asked alone, or none, while an instant waits (the step it falls
+    /// on is known only when that step comes, and `World::next_deadline` gives the next step).
     pub fn deadline(&self) -> Option<u64> {
         match &self.node {
             StageNode::Parallel(node) => node.deadline(),

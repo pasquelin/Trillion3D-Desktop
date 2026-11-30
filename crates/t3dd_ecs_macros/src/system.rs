@@ -21,6 +21,55 @@ use crate::names::{
 };
 use crate::platform_math;
 
+/// What `ecs.passes_refused` says of an exclusive system.
+const PASSES_ON_EXCLUSIVE: &str = "an exclusive system is a barrier, one node: never in passes; \
+                                   make it a parallel system, or take `passes` off";
+
+/// What `ecs.passes_refused` says of a member of a family.
+const PASSES_IN_FAMILY: &str = "a member of a family is cut by the passes of its family, with \
+                                their budget: never in passes of its own; take it out of the \
+                                family, or take `passes` off";
+
+/// What `ecs.passes_refused` says of a key that breaks the grammar.
+const PASSES_KEY_INVALID: &str = "the key of a setting is segments `[a-z][a-z0-9_]*` joined by \
+                                  dots, a module and a name at least \
+                                  (`ecs.spatial.depth_passes`)";
+
+/// What `ecs.family_on_exclusive` says.
+const FAMILY_ON_EXCLUSIVE: &str = "an exclusive node is a barrier, never cut by a quota; take \
+                                   it out of the family, or make it a parallel system";
+
+/// The texts of the refusals that this derivation and a declaration written by hand both say,
+/// by their names: written here once, read by the derivation and, through `refusal_text!`, by
+/// `t3dd_ecs`.
+const REFUSAL_TEXTS: &[(&str, &str)] = &[
+    ("passes_on_exclusive", PASSES_ON_EXCLUSIVE),
+    ("passes_in_family", PASSES_IN_FAMILY),
+    ("passes_key_invalid", PASSES_KEY_INVALID),
+    ("family_on_exclusive", FAMILY_ON_EXCLUSIVE),
+];
+
+/// `refusal_text!(<name>)`: the text of the refusal `name` of `REFUSAL_TEXTS`, as a literal.
+pub(crate) fn refusal_text(input: TokenStream) -> syn::Result<TokenStream> {
+    let name: syn::Ident = syn::parse2(input)?;
+    let text = REFUSAL_TEXTS
+        .iter()
+        .find(|(known, _)| name == known)
+        .map(|&(_, text)| text)
+        .ok_or_else(|| {
+            let known: Vec<String> = REFUSAL_TEXTS
+                .iter()
+                .map(|(known, _)| format!("`{known}`"))
+                .collect();
+            syn::Error::new(
+                name.span(),
+                format!("no refusal of this name; the names: {}", known.join(", ")),
+            )
+        })?;
+    let text = LitStr::new(text, name.span());
+    Ok(quote!(#text))
+}
+
 /// What `#[system(…)]` says.
 #[derive(Default)]
 struct Attrs {
@@ -144,10 +193,11 @@ impl Attrs {
             return classes(("exclusive", exclusive), ("derived", derived), undeclared);
         }
         if let (Some(exclusive), Some(family)) = (self.exclusive, &self.family) {
-            let message = "an exclusive system is never in a family (`ecs.family_on_exclusive`): \
-                           an exclusive node is a barrier, never cut by a quota; take it out of \
-                           the family, or make it a parallel system";
-            return Err(both(exclusive, family.span(), message));
+            let message = format!(
+                "an exclusive system is never in a family (`ecs.family_on_exclusive`): \
+                 {FAMILY_ON_EXCLUSIVE}"
+            );
+            return Err(both(exclusive, family.span(), &message));
         }
         self.check_passes()?;
         if let Some(family) = &self.family
@@ -171,28 +221,20 @@ impl Attrs {
             return Ok(());
         };
         if let Some(exclusive) = self.exclusive {
-            return Err(both(
-                exclusive,
-                passes.span(),
-                "an exclusive system is a barrier, one node: never in passes \
-                 (`ecs.passes_refused`); make it a parallel system, or take `passes` off",
-            ));
+            let message = format!("{PASSES_ON_EXCLUSIVE} (`ecs.passes_refused`)");
+            return Err(both(exclusive, passes.span(), &message));
         }
         if let Some(family) = &self.family {
-            return Err(both(
-                family.span(),
-                passes.span(),
-                "a member of a family is cut by the passes of its family, with their budget: \
-                 never in passes of its own (`ecs.passes_refused`); take it out of the family, \
-                 or take `passes` off",
-            ));
+            let message = format!("{PASSES_IN_FAMILY} (`ecs.passes_refused`)");
+            return Err(both(family.span(), passes.span(), &message));
         }
         if !t3dd_base::is_dotted_name(&passes.value()) {
             return Err(syn::Error::new(
                 passes.span(),
-                "`passes` names the key of a setting (`ecs.passes_refused`): segments \
-                 `[a-z][a-z0-9_]*` joined by dots, a module and a name at least \
-                 (`ecs.spatial.depth_passes`)",
+                format!(
+                    "`passes` names the key of a setting (`ecs.passes_refused`): \
+                     {PASSES_KEY_INVALID}"
+                ),
             ));
         }
         Ok(())

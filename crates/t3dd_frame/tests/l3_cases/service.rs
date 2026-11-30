@@ -1,12 +1,11 @@
-//! The service lot of the main track (`docs/design/frame.md` §3.8, amendment 7): one version
+//! The service lot of the main track (`docs/design/frame.md` §3.8): one version
 //! at most per lot, published at the end of S2 through the route, dated at the first step not
 //! planned of each track, applied by node 1 of the track, and given back to the service.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
-use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::codes::MAIN_SERVICE_MISSING;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
@@ -17,7 +16,10 @@ use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
 use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
-use super::trial::{SECOND, add_served_track, core, install_copies, service_graph};
+use super::trial::{
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, core, install_copies, main_settings,
+    service_graph,
+};
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
 use crate::l2_common::{
@@ -121,11 +123,8 @@ fn two_tracks_of(
             panic!("the service takes the entry");
         }
     }
-    // The registry of the tests keeps a record of the calls: its ring opens.
-    let Some(record) = registry.open_global_record() else {
-        panic!("the ring of the record of the global commands opens");
-    };
-    assert!(rig.conductor.set_settings_service(settings, record));
+    rig.conductor
+        .set_settings_service(main_settings(&registry, settings));
     (rig, main, other)
 }
 
@@ -211,24 +210,6 @@ fn applied_settings_go_back_to_the_service() {
                 .is_some_and(|load| load.returned.iter().all(|list| list.is_empty()))
         );
     });
-}
-
-/// While set, the step of `trial.holder` waits: its lot stays in flight.
-static HOLD: AtomicBool = AtomicBool::new(false);
-
-/// Set when `trial.holder` began a step held.
-static ENTERED: AtomicBool = AtomicBool::new(false);
-
-/// Holds its step while `HOLD` is set.
-#[system(module = "trial", exclusive)]
-fn holder(_world: &mut World) -> Result<(), EcsError> {
-    if HOLD.load(Ordering::Acquire) {
-        ENTERED.store(true, Ordering::Release);
-    }
-    while HOLD.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
-    Ok(())
 }
 
 #[test]
@@ -343,7 +324,7 @@ fn global_version_dated_for_each_track() {
         rig.settle(start);
         // The second track pauses at its step 1; the main track plays on.
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
-            let _ = sim.pause();
+            let _ = sim.pause(start);
         }
         for step in 1..4 {
             rig.settle(Nanos(start.0 + step * STEP_120));

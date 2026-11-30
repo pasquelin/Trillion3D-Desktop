@@ -143,6 +143,16 @@ pub fn component_set(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// The text of a refusal that the derivation and a declaration written by hand both say,
+/// written once: `refusal_text!(passes_on_exclusive)` gives it as a literal, for `t3dd_ecs`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn refusal_text(input: TokenStream) -> TokenStream {
+    system::refusal_text(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// Declares a system: the function stays, and a `static` of its name in capitals holds its
 /// `SystemDecl`. The attributes are those of the documentation of this crate.
 #[proc_macro_attribute]

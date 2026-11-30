@@ -1,4 +1,4 @@
-//! What a lot carries (`docs/design/frame.md` §3.6, §3.8, amendment 7): the owned input of
+//! What a lot carries (`docs/design/frame.md` §3.6, §3.8): the owned input of
 //! the lots of a track — steps and service — and of the images of an output stage. Each input
 //! is boxed once, when its owner is born, and the box moves between the conductor and the
 //! workers at each lot, without allocation; the nodes reach it in `&mut` through
@@ -6,13 +6,14 @@
 
 use core::any::Any;
 
-use t3dd_base::{FrameIndex, Nanos, TickIndex, TrackId};
+use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
-use t3dd_command::CallRecordEntry;
-use t3dd_ecs::World;
+use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
+use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishedCopies, SettingsPublisher};
-use t3dd_tasks::RunInput;
+use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
+use t3dd_tasks::{BoundGraph, RunInput};
 
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
@@ -21,9 +22,10 @@ use super::mail::{
 use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
-use crate::clock::{LotPlan, RateAnchor, SimStep};
-use crate::ring::FrameSlot;
-use crate::service::ServiceHook;
+use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimStep};
+use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::service::{BornTrack, ServiceHook, SettingsFanout};
+use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
@@ -64,16 +66,25 @@ pub struct TrackLot {
     /// Set by a node of a lot of steps when the track needs its service lot before its next
     /// steps (global commands accepted at its boundary, a graph to install).
     pub wants_service: bool,
+    /// Set by the conductor when a lot of service came back with a mode of authority its world
+    /// still waits for, or with a graph of steps kept: its service is asked again, but leaves
+    /// only once the retry of the track is due.
+    pub(crate) wait_retry: bool,
     /// What a service lot carries; empty in a lot of steps.
     pub service: ServiceLoad,
+    /// The state of the boundary of the track: the table of its commands, the history of its
+    /// documents, the hook of its boundary, and what node 1 read of its settings.
+    pub boundary: TrackBoundary,
 }
 
 impl TrackLot {
-    /// The input of the lots of `track`, with its `world`, a mailbox of `mailbox_slots`
-    /// places and a list of returns of twice as many, reserved now.
+    /// The input of the lots of `track`, with its `world` and the state of its boundary
+    /// `boundary`, a mailbox of `mailbox_slots` places and a list of returns of twice as many,
+    /// reserved now.
     pub(crate) fn new(
         track: TrackId,
         world: World,
+        boundary: TrackBoundary,
         anchor: RateAnchor,
         step: SimStep,
         mailbox_slots: usize,
@@ -90,8 +101,16 @@ impl TrackLot {
             returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             sleep: SleepRequest::Awake,
             wants_service: false,
+            wait_retry: false,
             service: ServiceLoad::default(),
+            boundary,
         }
+    }
+
+    /// Whether the track asks for its lot of service, for any reason.
+    #[inline]
+    pub(crate) fn asks_service(&self) -> bool {
+        self.wants_service || self.wait_retry
     }
 
     /// The track of the lot.
@@ -147,23 +166,70 @@ impl RunInput for TrackLot {
 pub struct ServiceLoad {
     /// What the facade lends the lot for its track (`ServiceSource::take`).
     pub bundle: Option<ServiceBundle>,
+    /// The graph of steps the lot bound (node S6): installed by the conductor on return,
+    /// before the next lot of the track.
+    pub next_step_graph: Option<BoundGraph>,
     /// The graph of service the lot bound (node S6): installed by the conductor on return,
     /// before the next lot of the track.
     pub next_service_graph: Option<crate::service::ServiceGraph>,
+    /// The tracks node S2 made, which the conductor adds at their place, paused.
+    pub born: Vec<BornTrack>,
+    /// The reload of the clock of the track the conductor keeps waiting: node S6 gives its world
+    /// the facts of its step and reserves its ring.
+    pub clock_reload: Option<ClockReload>,
+    /// The ring node S6 reserved for the reload: put in place once the slots of the ring
+    /// before are home.
+    pub new_ring: Option<FrameRing>,
+    /// The mode of authority the world waits for, as node S6 read it.
+    pub authority_waiting: Option<AuthorityCheck>,
+    /// The costs of the propagation measured on this machine: given to
+    /// each track born in the lot, and to the world of the track when `costs_due` says so.
+    pub costs: Option<PropagationCosts>,
+    /// Whether node S6 gives `costs` to the world of the track: the measure changed since its
+    /// world last took one.
+    pub costs_due: bool,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,
 }
 
+/// What the clock of a track changes at its service point: the bounds
+/// of catching up and the steps per image read from its settings, the nominal step its world
+/// counts in, whether the steps the track tolerates late changed (the facts of the world are
+/// given again) and, when the steps pending changed, the shape of the ring that holds them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ClockReload {
+    /// The new bounds of catching up.
+    pub limits: CatchupLimits,
+    /// The new steps per image in lockstep.
+    pub substeps: u32,
+    /// The nominal step of the track.
+    pub step: NanoDuration,
+    /// Whether `max_backlog_ticks` changed: node S6 gives the world the facts of its step.
+    pub facts: bool,
+    /// The slots of the ring to reserve for the new `max_pending_ticks`, and their order;
+    /// none when it did not change.
+    pub ring: Option<(usize, RingOrder)>,
+    /// Whether node S6 took it: the world gave its facts and the ring was reserved. A reload
+    /// refused stays waiting, and goes again with the next lot of service of the track.
+    pub done: bool,
+}
+
 /// The state of the service of the main track, kept by the conductor between two of its
-/// service lots and moved into each (amendment 7): the settings service, the global ring of
+/// service lots and moved into each: the settings service, the global ring of
 /// the record of calls, the route of the next version, the lists of returns of the tracks and
 /// stages at home, the first step not planned of each track, and the deadline the lot gives
-/// back. Filled and used by frame-L3; the conductor only moves it.
+/// back. Filled and used by the nodes of service; the conductor only moves it.
 pub struct MainServiceLoad {
     /// The settings service, boxed: a lot moves its pointer, never the structure.
     pub settings: Option<Box<SettingsService>>,
-    /// The ring of the global commands of the record of calls (frame-L3).
+    /// The ring of the global commands of the record of calls.
     pub global_record: Option<SequencedRing<CallRecordEntry>>,
+    /// What node S2 holds of its own from one pass to the next (`Registry::open_global`).
+    pub global: Option<GlobalCommands>,
+    /// The source the settings service calls `setting.user.save` by, at node S1.
+    pub saves: Option<CallSource>,
+    /// The hook told of each buffer node S2 deposits for a track; none for a host alone.
+    pub fanout: Option<Box<dyn SettingsFanout>>,
     /// The route of the buffers of the version the lot publishes.
     pub route: SettingsRoute,
     /// The lists of returns of the tracks and stages at home, exchanged for empty ones at
@@ -171,26 +237,74 @@ pub struct MainServiceLoad {
     pub returned: Vec<SettingsReturns>,
     /// For each place of the table of the tracks (a track's identity is its place), the first
     /// step not planned when the lot left: its next step at home, the step after its lot in
-    /// flight, step 0 for a track born in the lot (amendment 13 point 83).
+    /// flight, step 0 for a track born in the lot.
     pub first_unplanned: Vec<TickIndex>,
     /// The deadline of the settings service, written at node S6.
     pub due: ServiceDue,
-    /// The hook of the service lot (frame-L3): the swap of the game code, between two steps.
+    /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
-    /// The swaps of the game code the hook made (read by `frame.status`, frame-L6).
+    /// The swaps of the game code the hook made (for `frame.status`).
     pub swaps: u64,
-    /// The swaps of the game code that failed (read by `frame.status`, frame-L6).
+    /// The swaps of the game code that failed (for `frame.status`).
     pub swaps_failed: u64,
-    /// The swaps whose pause or photo passed its cap (read by `frame.status`, frame-L6).
+    /// The swaps whose pause or photo passed its cap (for `frame.status`).
     pub swaps_overran: u64,
+    /// The entries of the settings service that come from no command, as the facade gives
+    /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
+    /// refuses waits for the next lot.
+    pub entries: Vec<SettingsEntry>,
+    /// The list node S1 keeps the entries the full queue refuses in, then changes places with
+    /// `entries`, each keeping its room: empty and untouched while nothing is refused.
+    pub(crate) entries_spare: Vec<SettingsEntry>,
+    /// The rings and clocks the conductor said reloaded (`Reloaded`), in exchange for its own
+    /// list when the lot leaves: node S1 pushes them before `entries` and leaves it empty.
+    pub(crate) reloaded: Vec<SettingsEntry>,
+    /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
+    /// track divided by `frame.service.budget_fraction`.
+    pub budget: LotBudget,
+    /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (for
+    /// `frame.status`).
+    pub s2_ns: u64,
+    /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
+    pub overran: u64,
+    /// The times node S1 read the budget of the lot again in the copies of the main track: at
+    /// the first lot, then only after a version was applied to them (read by `frame.status`).
+    pub budget_reads: u64,
+    /// The nominal step the budget was last read for, in nanoseconds: another step reads it
+    /// again.
+    pub(crate) budget_step_ns: u64,
+    /// The waits of the settings of the clock of each track for the reload of its ring or of its
+    /// clock that began, changed or ended in the series, as node S2 read them: the conductor
+    /// follows them for the next lot of service of the track. Empty in general.
+    pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
+}
+
+/// The budget of a lot of service: when it began and how long it may last.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LotBudget {
+    /// The instant the lot began.
+    pub started: Nanos,
+    /// How long it may last.
+    pub duration: NanoDuration,
+}
+
+impl LotBudget {
+    /// The instant its budget ends.
+    pub fn end(&self) -> Nanos {
+        Nanos(self.started.0.saturating_add(self.duration.0))
+    }
 }
 
 impl MainServiceLoad {
-    /// An empty state, its containers reserved for `owners` tracks and stages.
-    pub(crate) fn new(owners: usize) -> Self {
+    /// An empty state, its containers reserved for `owners` tracks and stages, of which `tracks`
+    /// tracks.
+    pub(crate) fn new(owners: usize, tracks: usize) -> Self {
         Self {
             settings: None,
             global_record: None,
+            global: None,
+            saves: None,
+            fanout: None,
             route: SettingsRoute::new(owners),
             returned: Vec::with_capacity(owners),
             first_unplanned: Vec::with_capacity(owners),
@@ -199,42 +313,92 @@ impl MainServiceLoad {
             swaps: 0,
             swaps_failed: 0,
             swaps_overran: 0,
+            entries: Vec::new(),
+            entries_spare: Vec::new(),
+            reloaded: Vec::with_capacity(reloads_for(tracks)),
+            budget: LotBudget::default(),
+            s2_ns: 0,
+            overran: 0,
+            budget_reads: 0,
+            budget_step_ns: 0,
+            clock_waits: Vec::with_capacity(tracks),
         }
     }
 
-    /// Room for `owners` tracks and stages, when the table grows: off the steady state.
-    pub(crate) fn reserve_for(&mut self, owners: usize) {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks, when the table grows: off
+    /// the steady state.
+    pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
-        reserve_total(&mut self.returned, owners);
-        reserve_total(&mut self.first_unplanned, owners);
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+        }
+        .reserve_for(owners, tracks);
     }
 
     /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
-    /// a track or a stage was added meanwhile (amendment 9, point 30). No allocation.
+    /// a track or a stage was added meanwhile. No allocation.
     pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
         self.route.exchange_room(&mut spare.route);
         exchange_room(&mut self.returned, &mut spare.returned);
         exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
+        exchange_room(&mut self.reloaded, &mut spare.reloaded);
+        exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
     }
 }
 
+/// The lists the main service state keeps beside its route, borrowed (its own, or the spare
+/// ones): the lists of returns, the first steps not planned, the rings and clocks said
+/// reloaded, the waits of the clocks.
+struct BesideRoute<'a> {
+    returned: &'a mut Vec<SettingsReturns>,
+    first_unplanned: &'a mut Vec<TickIndex>,
+    reloaded: &'a mut Vec<SettingsEntry>,
+    clock_waits: &'a mut Vec<(TrackId, ClockWaits)>,
+}
+
+impl BesideRoute<'_> {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks.
+    fn reserve_for(self, owners: usize, tracks: usize) {
+        reserve_total(self.returned, owners);
+        reserve_total(self.first_unplanned, owners);
+        reserve_total(self.reloaded, reloads_for(tracks));
+        reserve_total(self.clock_waits, tracks);
+    }
+}
+
+/// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
+/// reloads of the clock of each; a stage is never reloaded.
+pub(crate) fn reloads_for(tracks: usize) -> usize {
+    tracks.saturating_mul(CLOCK_RELOADS.len())
+}
+
 /// The lists of the main service state, reserved off the frame while it is out in a lot of
-/// service, when a track or a stage is added (amendment 9, point 30): the state that comes back
+/// service, when a track or a stage is added: the state that comes back
 /// takes them in exchange for its own (`MainServiceLoad::exchange_room`).
 #[derive(Default)]
 pub(crate) struct SpareOwnerLists {
     route: Vec<RouteEntry>,
     returned: Vec<SettingsReturns>,
     first_unplanned: Vec<TickIndex>,
+    reloaded: Vec<SettingsEntry>,
+    clock_waits: Vec<(TrackId, ClockWaits)>,
 }
 
 impl SpareOwnerLists {
-    /// Room for `owners` tracks and stages: off the steady state. A list left smaller from an
-    /// exchange (always empty) is replaced here.
-    pub(crate) fn reserve_for(&mut self, owners: usize) {
+    /// Room for `owners` tracks and stages, of which `tracks` tracks: off the steady state. A
+    /// list left smaller from an exchange (always empty) is replaced here.
+    pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
-        reserve_total(&mut self.returned, owners);
-        reserve_total(&mut self.first_unplanned, owners);
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+        }
+        .reserve_for(owners, tracks);
     }
 }
 

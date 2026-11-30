@@ -1,8 +1,6 @@
 //! The world: entities, components, systems, written in safe Rust.
 //!
-//! Work package P1. Design: `docs/design/ecs.md` (lot L3: the world, its entities, its
-//! storage, its identities and its fingerprints; amendments 1 to 5, then 7, 11, 12, 15 and 16,
-//! §15).
+//! Work package P1. Design: `docs/design/ecs.md` (§15).
 //!
 //! - **The entities** (`EntityHandle`): a generational handle of eight bytes, created without
 //!   a lock, never valid again once destroyed; reserved in advance in one go by a loader
@@ -27,18 +25,18 @@
 //! - **The fingerprints**: `layout` and `content` for the whole world, and per component;
 //!   none reads a key of type, a size of chunk or an address.
 //!
-//! - **The deferred changes** (lot L5, `deferred`): what the systems record in their lanes
+//! - **The deferred changes** (`deferred`): what the systems record in their lanes
 //!   (`DeferredWriter`), in an order fixed without the machine, applied by the node of plan,
 //!   one node per store and the node "entities and log" (`apply_nodes`); the commands systems
 //!   send, run at the next boundary; the creation batches and their origin; the passage of
 //!   entities from one world to another (`World::extract`); the sum of floats in order.
-//! - **The systems** (lot L6a, `stage`): a function annotated by `#[system]`, whose
+//! - **The systems** (`stage`): a function annotated by `#[system]`, whose
 //!   parameters write their accesses through `SystemNeed`; built for one place of one graph,
 //!   the world prepared for it (`World::prepare_systems`), bound, planned on the versions of
 //!   what it reads, run by tasks on ranges of blocks; alone, without a scheduler
 //!   (`World::run_system_alone`, `TestWorld`). The derivations of the components, the
 //!   resources, the events and the groupings of parameters are re-exported here.
-//! - **The resources and the events** (lot L5, `resource`, `event`): one datum per type, with
+//! - **The resources and the events** (`resource`, `event`): one datum per type, with
 //!   its version; the seed of the world and its generator without state (`Random`); the
 //!   players and the reads of the boundary; the copies of the settings; the rings of queues of
 //!   events by step, read by cursor.
@@ -48,7 +46,7 @@
 //! this crate: the only counter of the process is the one that numbers the worlds.
 
 // The derivations write `::t3dd_ecs`: the tests of this crate derive too, and so does the
-// propagation of the placement (`spatial`), a system of the socle (lot L7).
+// propagation of the placement (`spatial`), a system of the socle.
 extern crate self as t3dd_ecs;
 
 pub mod change;
@@ -57,6 +55,7 @@ pub mod deferred;
 mod entity;
 pub mod event;
 mod fingerprint;
+mod foundation;
 mod identity;
 pub mod query;
 mod registry;
@@ -68,6 +67,7 @@ pub mod spatial;
 pub mod stage;
 mod storage;
 
+pub use change::step::StepTime;
 pub use deferred::{
     ApplyNodes, ApplyPoint, ApplyReport, AuthorityCheck, BatchProgress, CreationBatch,
     DeferredWriter, EntityTarget, ExtractMode, ExtractReport, ExtractSelection, PendingRange,
@@ -85,6 +85,7 @@ pub use entity::world::{
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
 pub use event::{Event, EventDecl, EventInbox, EventKey, EventOutbox, EventReaderId};
 pub use fingerprint::{ComponentFilter, FingerprintForm, FingerprintsWritten, IdentityKeys};
+pub use foundation::foundation_systems;
 pub use identity::{
     AssetHandle, AssetId, AssetRef, Authority, CellKey, CellKey64, CellKey128, CellKeyText,
     IDENTITY_MODULE, IDENTITY_TYPES, MachineId, Name, ObjectLink, Predicted, ReplicationGroup,
@@ -95,11 +96,13 @@ pub use registry::decl::{
     RelationOrder, RelationTargets, Role, Storage, Tracking,
 };
 pub use registry::detached::DetachedColumn;
-pub use registry::error::{BoundValue, CellKeyPart, EcsError, codes};
+pub use registry::error::{BoundValue, CellKeyPart, EcsError, RekeyRefusal, codes};
 pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
 pub use registry::rules::{RuleField, RuleFields, RulesApplied};
-pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+pub use registry::{
+    ArchetypeId, ComponentKey, KeyMap, REPLICATION_BUILT, ROLLBACK_BUILT, RekeyReport,
+};
 pub use resource::{
     Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
     RollbackCopy,
@@ -107,16 +110,16 @@ pub use resource::{
 pub use storage::BlockIndex;
 
 pub use query::{Query, SameBits};
-/// The module of the interface, none of whose types is predicted (lot L6b).
+/// The module of the interface, none of whose types is predicted.
 pub use registry::frozen::UI_MODULE;
 pub use stage::{
     Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
     NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, SystemClasses, SystemDecl,
     SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
 };
-/// The derivations and the attribute of the world, beside the traits of the same names
-/// (lot L6a): `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`,
-/// `#[derive(SameBits)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`.
+/// The derivations and the attribute of the world, beside the traits of the same names:
+/// `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SameBits)]`,
+/// `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`.
 pub use t3dd_ecs_macros::{
     Component, Event, Resource, SameBits, SystemNeeds, component_set, system,
 };

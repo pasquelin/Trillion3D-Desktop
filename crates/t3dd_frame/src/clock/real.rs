@@ -81,9 +81,9 @@ impl SimSpeed {
 /// When a track's steps are due in real time: step `tick` is due at `real`, and a later
 /// step `k` when the simulated time from the start of `tick` to the start of `k` has
 /// passed at `speed`. A step is due at the **start** of its interval (§3.3). Re-anchored at
-/// each start, resume, wake without a deadline, change of speed, of rate or of mode, and
-/// when time is dropped: the next step is then due at once, and no burst follows a pause
-/// (CL-7).
+/// each start, resume after a pause, change of speed, of rate or of mode, and when time is
+/// dropped, never by a wake where a track sleeps: the next step is then due at once, and no
+/// burst follows a pause (CL-7).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RealAnchor {
     /// The step due at `real`.

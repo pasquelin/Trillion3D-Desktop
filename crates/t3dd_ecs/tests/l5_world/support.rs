@@ -2,11 +2,16 @@
 //! derived, their declarations written by hand, as the derivation of `Component` will write
 //! them.
 
+#[path = "../common/type_key.rs"]
+mod type_key;
+
+pub use type_key::key;
+
 use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey,
-    ComponentSet, EcsError, EcsRules, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes,
-    GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder, RelationTargets, Resource,
-    ResourceDecl, ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
+    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
+    EcsRules, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
+    OnTargetDestroyed, RelationDecl, RelationOrder, RelationTargets, Resource, ResourceDecl,
+    ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -278,11 +283,6 @@ pub fn world(target_bytes: u32) -> Result<World, EcsError> {
 
 /// The smallest and the greatest chunks the rules admit: a page, and 1 MiB.
 pub const CHUNK_SIZES: [u32; 2] = [4 * 1024, 1024 * 1024];
-
-/// The key of `T` in `world`.
-pub fn key<T: Component>(world: &World) -> Result<ComponentKey, EcsError> {
-    world.types().key_of::<T>().ok_or(EcsError::UnknownType)
-}
 
 /// The fingerprint `layout` of `world`.
 pub fn layout(world: &World) -> Result<t3dd_collections::ContentHash, EcsError> {

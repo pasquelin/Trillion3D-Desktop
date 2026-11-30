@@ -21,6 +21,7 @@
 
 mod bare_graph;
 mod bench;
+mod build_settings;
 pub(crate) mod build_time;
 pub(crate) mod check;
 mod conformity;
@@ -81,6 +82,7 @@ const HELP_OPTIONS: &[&str] = &["--help", "-h"];
 pub static SETS: &[&CommandSet] = &[
     &bare_graph::commands::SET,
     &bench::commands::SET,
+    &build_settings::commands::SET,
     &build_time::commands::SET,
     &check::commands::SET,
     &conformity::commands::SET,

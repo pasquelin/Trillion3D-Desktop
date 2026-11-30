@@ -22,7 +22,7 @@ use crate::change::marks::{WORD_ROWS, bit_rank, word_rows};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, World, WorldCells};
-use crate::query::access::RowAccess;
+use crate::query::access::{RowAccess, absent_as_none};
 use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
 use crate::query::state::{
@@ -371,11 +371,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         }
         .ok_or(EcsError::NoComponent)?;
         let offset = u32::try_from(row).map_err(|_| EcsError::NoSuchRow)?;
-        match store.meta(at) {
-            Ok(meta) => Ok(meta.switch(offset)),
-            Err(EcsError::NoComponent) => Ok(false),
-            Err(error) => Err(error),
-        }
+        Ok(absent_as_none(store.meta(at))?.is_some_and(|meta| meta.switch(offset)))
     }
 
     /// Whether the archetype of `entity`, living, is set aside by the filter of the engine
@@ -613,12 +609,8 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         if kept != Kept::None && !self.state.own.is_empty() {
             for (meta, store) in metas.iter_mut().zip(self.own.iter()) {
                 if let Some(store) = store {
-                    *meta = match store.meta(at) {
-                        Ok(meta) => Some(meta),
-                        // An archetype without the type: its tests keep no row.
-                        Err(EcsError::NoComponent) => None,
-                        Err(error) => return Err(error),
-                    };
+                    // An archetype without the type: its tests keep no row.
+                    *meta = absent_as_none(store.meta(at))?;
                 }
             }
             kept = kept.min(self.kept(&chunks, &metas, len, Pass::Own));

@@ -433,10 +433,13 @@ fn a_round_waits_for_its_application() -> Outcome {
 fn abandon_step_empties_the_lanes() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     let writer = writers[0];
-    world.open_step(VersionRange {
-        start: WorldVersion(10),
-        end: WorldVersion(14),
-    })?;
+    world.open_step(
+        VersionRange {
+            start: WorldVersion(10),
+            end: WorldVersion(14),
+        },
+        crate::track::next(&world),
+    )?;
     world.begin_writes(writer, 2)?;
     for block in 0..2 {
         world.write_deferred(writer, block, block, &mut |deferred| {

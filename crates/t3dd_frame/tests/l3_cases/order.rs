@@ -1,4 +1,4 @@
-//! The order of a phase (`docs/design/frame.md` §3.7, amendment 13 points 74, 77 and 88 (a)):
+//! The order of a phase (`docs/design/frame.md` §3.7):
 //! a family of several passes is one unit, placed pass by pass; an edge goes to the last node
 //! of a name; a name of one segment names a module, whose systems of the phase it aims at; a
 //! cycle, inside a phase or through a family, is refused; ties keep the order of the list; a
@@ -73,7 +73,10 @@ fn families() -> Families {
         let declared = families.declare(SystemFamily {
             name: key(name),
             cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-            default_budget_permille: 100,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("trial"),
+                t3dd_frame::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
             passes: None,
         });
         assert!(declared.is_ok());

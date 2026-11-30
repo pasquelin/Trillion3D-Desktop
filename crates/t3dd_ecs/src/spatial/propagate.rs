@@ -58,7 +58,7 @@ use crate::change::marks::ChunkMarks;
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
-use crate::query::{AccessMode, SameBits};
+use crate::query::{AccessMode, SameBits, absent_as_none};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -1321,11 +1321,7 @@ fn read_placement<'s>(
         *held = None;
         // An archetype without `Placement` has no column of it: the neutral placement, found
         // without a look in the graph of the archetypes.
-        let chunk = match stores.placement.chunk::<Placement>(archetype, block) {
-            Ok(chunk) => Some(chunk),
-            Err(EcsError::NoComponent) => None,
-            Err(error) => return Err(error),
-        };
+        let chunk = absent_as_none(stores.placement.chunk::<Placement>(archetype, block))?;
         *held = Some(Held {
             at: (archetype, block),
             chunk,

@@ -645,7 +645,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
             assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
         }
         if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause();
+            let _ = track.pause(Nanos(now));
         }
         // The master reads what is left for it: every slot then waits for the second stage.
         now += STEP_120;

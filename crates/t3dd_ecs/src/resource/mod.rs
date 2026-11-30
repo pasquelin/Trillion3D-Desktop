@@ -41,7 +41,8 @@ use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
 use crate::identity::WorldSeed;
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
 use crate::stage::GraphSlot;
 
@@ -208,6 +209,10 @@ impl Declared for ResourceDecl {
     fn value_type(&self) -> TypeId {
         ResourceDecl::value_type(self)
     }
+
+    fn same_declaration(&self, other: &Self) -> bool {
+        self.changes_every_step == other.changes_every_step && self.predicted == other.predicted
+    }
 }
 
 impl FrozenResources {
@@ -280,6 +285,12 @@ impl FrozenResources {
         self.table.rank_of(id).map(ResourceKey)
     }
 
+    /// The key in `new` of each resource of `self`, by key, and the key in `self` of each of
+    /// `new` (`FrozenTypes::key_map_to`).
+    pub(crate) fn key_table_to(&self, new: &Self) -> Result<KeyTable<ResourceKey>, EcsError> {
+        self.table.ranks_in(&new.table)?.keyed(ResourceKey)
+    }
+
     /// Whether the resource of `key` changes at each step: kept out of the step's write
     /// summary.
     fn changes_every_step(&self, key: ResourceKey) -> bool {
@@ -339,7 +350,45 @@ impl ResourceCells {
         self.slot(key)
             .map_or(0, |slot| slot.version.load(Ordering::Acquire))
     }
+
+    /// The cells of the resources of `new`, empty, made beside the world for its types given
+    /// new keys by `map` (`World::rekey`): its first phase, which changes nothing. Refused
+    /// (`TypeGone`) when the world holds a resource of `old` that `new` forgets.
+    pub(crate) fn rekeyed(
+        &self,
+        old: &FrozenResources,
+        new: &FrozenResources,
+        map: &KeyMap,
+    ) -> Result<RekeyedResources, EcsError> {
+        for key in old.keys() {
+            // A cell borrowed elsewhere, which an exclusive call never meets, counts as held.
+            let held = || {
+                self.slot(key).is_ok_and(|slot| {
+                    slot.value
+                        .try_borrow()
+                        .map_or(true, |value| value.is_some())
+                })
+            };
+            if map.resource(key).is_none() && held() {
+                return Err(EcsError::RekeyRefused {
+                    ty: old.decl(key).map(|decl| decl.desc.stable_name),
+                    reason: RekeyRefusal::TypeGone,
+                });
+            }
+        }
+        Ok(RekeyedResources(Self::new(new).slots))
+    }
+
+    /// Takes the cells `rekeyed` made, each resource and its version moved to its new key: the
+    /// second phase of `World::rekey`, only exchanges.
+    pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedResources, map: &KeyMap) {
+        map.take_resources(&mut self.slots, rekeyed.0);
+    }
 }
+
+/// The cells of the resources at the new keys of a world, before they take the place of its
+/// own (`ResourceCells::rekeyed`).
+pub(crate) struct RekeyedResources(Box<[CacheAligned<ResourceSlot>]>);
 
 impl WorldCells {
     /// The key and the slot of the resource of the type `id`.
@@ -732,20 +781,31 @@ impl World {
         executed: &crate::change::NodeSet,
     ) -> bool {
         // The nodes that ran, not every node of the graph.
-        let by_rank = self.node_resources.get(executed.graph);
-        for rank in executed.ranks.iter() {
-            let Some(keys) = by_rank.and_then(|by_rank| by_rank.get(rank)) else {
-                continue;
-            };
-            for &key in keys {
-                if step.contains(WorldVersion(self.cells.resources.version(key))) {
-                    return true;
-                }
-            }
+        if let Some(by_rank) = self.node_resources.get(executed.graph)
+            && executed
+                .ranks
+                .iter()
+                .any(|rank| self.rank_wrote_resource(step, by_rank, rank))
+        {
+            return true;
         }
         step.contains(WorldVersion(
             self.cells.resources.written_out.0.load(Ordering::Acquire),
         )) || step.contains(self.settings_changed_at())
+    }
+
+    /// Whether a resource the node of rank `rank` writes (in `by_rank`, the table of its graph),
+    /// other than one that changes at each step, was written in `step`: one read per resource.
+    pub(crate) fn rank_wrote_resource(
+        &self,
+        step: VersionRange,
+        by_rank: &[Vec<ResourceKey>],
+        rank: usize,
+    ) -> bool {
+        by_rank.get(rank).is_some_and(|keys| {
+            keys.iter()
+                .any(|&key| step.contains(WorldVersion(self.cells.resources.version(key))))
+        })
     }
 
     /// Gives back what each resource whose declaration says so gives back at `trim`.

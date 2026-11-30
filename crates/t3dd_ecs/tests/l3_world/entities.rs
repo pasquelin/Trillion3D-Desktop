@@ -10,7 +10,7 @@ use t3dd_reflect::{ReflectError, value_as};
 
 use crate::support::{
     Follows, Frozen, Gauge, Holds, Leash, Mood, Nothing, One, Outcome, Position, Two, Velocity, at,
-    position_of, rules, test_types, test_world,
+    key, position_of, rules, test_types, test_world,
 };
 
 #[test]
@@ -136,8 +136,7 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
 
 /// The value of the type `T` of `entity`, read through the reflection.
 fn read<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
+    let value = world.read_reflected(entity, key::<T>(world)?)?;
     value_as::<T>(&*value).copied().ok_or(EcsError::WrongType)
 }
 

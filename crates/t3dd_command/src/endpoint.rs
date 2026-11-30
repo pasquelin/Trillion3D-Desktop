@@ -200,6 +200,10 @@ pub struct CallSource {
     pub(crate) request_keys_kept: usize,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
     pub(crate) waits: Vec<crate::jobs::Waiting>,
+    /// The nearest deadline of `waits`, for an endpoint that asked for it.
+    pub(crate) nearest: Option<crate::jobs::NearestWait>,
+    /// A wait registered since the last ask brought `nearest` earlier.
+    pub(crate) nearest_advanced: bool,
 }
 
 impl CallSource {
@@ -236,6 +240,8 @@ impl CallSource {
             request_keys_kept: 0,
             subscriptions: Vec::new(),
             waits: Vec::new(),
+            nearest: None,
+            nearest_advanced: false,
         }
     }
 
@@ -335,6 +341,50 @@ impl CallSource {
             .iter()
             .find(|(known, _)| known == key)
             .map(|(_, envelope)| Box::new(envelope.duplicate()))
+    }
+
+    /// What an endpoint reads of the waits of this source without the lock that holds it: the
+    /// nearest deadline, kept from the first ask on (a source nobody asks it of pays nothing),
+    /// shared with every ask after.
+    pub fn nearest_wait(&mut self) -> crate::jobs::NearestWait {
+        self.nearest
+            .get_or_insert_with(|| crate::jobs::NearestWait::of(&self.waits))
+            .clone()
+    }
+
+    /// Whether a wait registered since the last ask brought the nearest deadline of the waits of
+    /// this source earlier (`nearest_wait`); the ask clears it. An endpoint that sleeps until
+    /// that deadline is woken for a wait only then: a later wait finds it asleep until an
+    /// earlier one, or awake already.
+    pub fn take_nearest_advanced(&mut self) -> bool {
+        core::mem::take(&mut self.nearest_advanced)
+    }
+
+    /// Whether a wait of this source answers the call `invocation` later: the call answered
+    /// `pending` now, and its answer of end comes from a service of the waits
+    /// (`Registry::service_waits`).
+    pub fn answers_later(&self, invocation: InvocationId) -> bool {
+        self.waits
+            .iter()
+            .any(|waiting| waiting.invocation == invocation)
+    }
+
+    /// The call `invocation` waits no more: the gate refused it, or its caller left (it
+    /// cancelled the call, or its connection ended). Its wait leaves now, with its place among
+    /// `command.max_waiting_calls`, and the nearest deadline (`nearest_wait`) is set again
+    /// without it; nothing answers it. Nothing changes when the call has no wait.
+    pub fn drop_wait(&mut self, invocation: InvocationId) {
+        let held = self.waits.len();
+        self.waits
+            .retain(|waiting| waiting.invocation != invocation);
+        if self.waits.len() != held
+            && let Some(nearest) = &self.nearest
+        {
+            nearest.set(&self.waits);
+            // The mark goes with the deadline it said: a wait that brought it earlier is gone,
+            // and the deadline is set again from those left.
+            self.nearest_advanced = false;
+        }
     }
 
     /// The arguments of a call of this source, when still in its journal.
