@@ -763,6 +763,76 @@ fn a_call_with_two_different_keys_is_refused() -> Outcome {
     Ok(())
 }
 
+/// The arguments of `command.call` that read events under the key of request `key`.
+fn read_by_name(key: &str) -> String {
+    format!(
+        "{{\"name\":\"event.read\",\"args\":{},\"request_key\":\"{key}\"}}",
+        short_read_args()
+    )
+}
+
+/// The JSON of `envelope`, as an endpoint writes it.
+fn json_of(
+    registry: &Registry,
+    envelope: &crate::Envelope,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut out = Vec::new();
+    envelope.write_json(registry, &mut out)?;
+    Ok(String::from_utf8(out)?)
+}
+
+#[test]
+fn a_refused_call_by_name_names_its_field() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(17);
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &read_by_name("inside")).key("outside"),
+        )
+        .ready()
+        .ok_or("at once")?;
+    let json = json_of(&registry, &refused)?;
+    assert!(json.contains("\"field\":\"/request_key\""), "{json}");
+    Ok(())
+}
+
+#[test]
+fn an_inner_key_past_its_bytes_is_refused_with_its_field() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(18);
+    source.keep_request_keys(1, u64::MAX);
+    // Within the bound in characters the schema says, past it in bytes: two bytes each.
+    let most = usize::try_from(crate::REQUEST_KEY_MAX_BYTES)?;
+    let key = "é".repeat(most / "é".len() + 1);
+    assert!(key.chars().count() <= most && key.len() > most);
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &read_by_name(&key)),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(crate::codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    let json = json_of(&registry, &refused)?;
+    assert!(json.contains("\"field\":\"/request_key\""), "{json}");
+    assert!(json.contains(&format!("1 to {most} bytes")), "{json}");
+    // Nothing was noted: a key in its bounds runs.
+    let once = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &read_by_name("inside")),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert!(once.answer_follows, "{once:?}");
+    Ok(())
+}
+
 #[test]
 fn a_read_of_a_source_ended_frees_its_key() -> Outcome {
     let registry = registry()?;

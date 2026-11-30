@@ -51,7 +51,8 @@ pub struct CallByNameArgs {
     pub dry_run: bool,
     /// How long to wait for a job, in milliseconds.
     pub wait_ms: u32,
-    /// The key of request: a call sent again with the same key answers the first result.
+    /// The key of request: a call sent again with the same key answers the first result. Its
+    /// length is counted in bytes, never in characters, up to the bound of its length.
     #[reflect(length(1..=crate::gate::REQUEST_KEY_MAX_BYTES))]
     pub request_key: Option<String>,
 }
@@ -241,6 +242,8 @@ impl Registry {
                 source.origin,
                 source.author,
             ));
+            // Its command named, a field of its arguments is written by its name.
+            envelope.command = self.find(CALL_BY_NAME);
             envelope.fail(error);
             CallTicket::Ready(envelope)
         };
@@ -277,6 +280,14 @@ impl Registry {
         {
             return refused(two_keys());
         }
+        // Counted in bytes, as the gate counts it: refused here, at its field.
+        if inner
+            .request_key
+            .as_deref()
+            .is_some_and(|key| !crate::gate::key_in_bounds(key))
+        {
+            return refused(at_request_key(crate::gate::key_out_of_bounds()));
+        }
         let key = inner.request_key.as_deref().or(request.request_key);
         if let Some(key) = key {
             call = call.key(key);
@@ -288,6 +299,14 @@ impl Registry {
 /// `command.call` given a key of request in the call and another in its arguments: refused at
 /// the field `request_key` of its arguments.
 fn two_keys() -> CommandError {
+    at_request_key(CommandError::new(
+        codes::INVALID_ARGUMENTS,
+        t3dd_base::message!("command.call is given two different keys of request"; hint = "give the key of request once: in the call or in command.call"),
+    ))
+}
+
+/// `error`, at the field `request_key` of the arguments of `command.call`.
+fn at_request_key(error: CommandError) -> CommandError {
     let mut field = t3dd_base::FieldPath::EMPTY;
     let rank = <CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC
         .field_rank("request_key")
@@ -296,11 +315,7 @@ fn two_keys() -> CommandError {
         // One step from the value as a whole always fits.
         let _pushed = field.push(rank);
     }
-    CommandError::new(
-        codes::INVALID_ARGUMENTS,
-        t3dd_base::message!("command.call is given two different keys of request"; hint = "give the key of request once: in the call or in command.call"),
-    )
-    .at_field(field)
+    error.at_field(field)
 }
 
 /// The check of the scopes of a batch: every step, against the grants of the caller.

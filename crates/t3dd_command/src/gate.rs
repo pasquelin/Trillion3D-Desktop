@@ -538,6 +538,20 @@ fn keys_in_flight() -> CommandError {
     .worth_retrying()
 }
 
+/// Whether `key` holds in the bounds of a key of request: 1 to `REQUEST_KEY_MAX_BYTES` bytes,
+/// counted in bytes on every route.
+pub(crate) fn key_in_bounds(key: &str) -> bool {
+    !key.is_empty() && u32::try_from(key.len()).is_ok_and(|bytes| bytes <= REQUEST_KEY_MAX_BYTES)
+}
+
+/// The refusal of a key of request out of its bounds: nothing was done, nothing is kept.
+pub(crate) fn key_out_of_bounds() -> CommandError {
+    CommandError::new(
+        codes::INVALID_ARGUMENTS,
+        t3dd_base::message!("the key of request is empty or longer than {most} bytes", most = REQUEST_KEY_MAX_BYTES; hint = "a key of request holds 1 to {most} bytes: a UUID fits"),
+    )
+}
+
 /// The template of a refused argument.
 static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
     "{what}",
@@ -561,14 +575,8 @@ impl Registry {
             source.author,
         ));
         // A key out of its bounds is refused before it is copied, noted or kept anywhere.
-        if request.request_key.is_some_and(|key| {
-            key.is_empty()
-                || u32::try_from(key.len()).map_or(true, |bytes| bytes > REQUEST_KEY_MAX_BYTES)
-        }) {
-            envelope.fail(CommandError::new(
-                codes::INVALID_ARGUMENTS,
-                t3dd_base::message!("the key of request is empty or too long"; hint = "a key of request holds 1 to 128 bytes: a UUID fits"),
-            ));
+        if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
+            envelope.fail(key_out_of_bounds());
             return CallTicket::Ready(envelope);
         }
         envelope.request_key = request.request_key.map(str::to_owned);
