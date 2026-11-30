@@ -709,6 +709,49 @@ fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow()
     );
 }
 
+/// The first of [`FILES`] alone: the source of a table that shrank.
+struct OneFile;
+
+impl Cells for OneFile {
+    fn rows(&self) -> usize {
+        1
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        FILES[row][column]
+    }
+}
+
+#[test]
+fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into_view() {
+    let look = Look::chart(1.0);
+    let mut table = Table::default();
+    // A view of the head and one row: the third row chosen lies below it.
+    let short = Rect::new(0, 0, 400, 2 * look.control);
+    table.chosen = Some(2);
+    assert_eq!(table.revealed(&look, (short, 0), 3), 2 * look.control);
+    assert_eq!(
+        table.event(
+            Event::Key(Key::Enter, NONE),
+            &look,
+            (short, 0),
+            (&COLUMNS, &OneFile)
+        ),
+        TableIntent::None,
+        "the row chosen is gone"
+    );
+    table.chosen = Some(2);
+    assert_eq!(
+        table.event(
+            Event::Key(Key::Up, NONE),
+            &look,
+            (short, 0),
+            (&COLUMNS, &OneFile)
+        ),
+        TableIntent::Choose(0)
+    );
+}
+
 #[test]
 fn a_window_moves_by_its_bar_resizes_by_its_corner_within_the_editor_and_closes() {
     let look = Look::chart(1.0);
@@ -1855,6 +1898,50 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     // In lines, the fourth line lies four heights down.
     let line = Tiles::place(&text, &look, (rect, 0), TileLay::Lines, 3);
     assert_eq!(line.y, 3 * look.tile_row);
+}
+
+#[test]
+fn the_keys_of_tiles_start_from_the_first_stay_in_the_source_and_bring_the_choice_into_view() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let side = look.tile.1;
+    // Three to a row: rows 0 1 2, 3 4; a view one row high.
+    let lay = TileLay::Grid(side);
+    let wide = Rect::new(0, 0, 3 * side + 2 * look.gap, 0);
+    let pitch = Tiles::place(&text, &look, (wide, 0), lay, 3).y;
+    let rect = Rect { h: pitch, ..wide };
+    let play = |tiles: &mut Tiles, event, count| {
+        tiles.event(event, (&text, &look), (rect, 0), (lay, count))
+    };
+    let key = |key| Event::Key(key, NONE);
+    let mut tiles = Tiles::default();
+    assert_eq!(
+        play(&mut tiles, key(Key::Right), 5),
+        TileIntent::Choose(0, false),
+        "the first key takes the first tile, never the second"
+    );
+    assert_eq!(
+        play(&mut tiles, key(Key::Up), 5),
+        TileIntent::Choose(0, false),
+        "up on the first row stays"
+    );
+    play(&mut tiles, key(Key::Right), 5);
+    play(&mut tiles, key(Key::Right), 5);
+    assert_eq!(
+        play(&mut tiles, key(Key::Down), 5),
+        TileIntent::Choose(4, false),
+        "down over a shorter last row takes its last tile"
+    );
+    // The tile chosen is on the second row, below a view one row high: brought into view.
+    let revealed = tiles.revealed((&text, &look), (rect, 0), (lay, 5));
+    assert_eq!(revealed, pitch, "the second row brought to the top");
+    // The source shrank to two: Enter never opens a tile past its end.
+    assert_eq!(play(&mut tiles, key(Key::Enter), 2), TileIntent::None);
+    let mut none = Tiles::default();
+    assert_eq!(
+        play(&mut none, key(Key::Left), 5),
+        TileIntent::Choose(4, false),
+        "back from none takes the last"
+    );
 }
 
 /// The second group drawn: once seen, drawn again with no allocation.

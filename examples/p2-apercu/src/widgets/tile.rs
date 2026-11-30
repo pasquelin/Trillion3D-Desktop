@@ -241,6 +241,21 @@ impl Tiles {
             .then_some(index)
     }
 
+    /// The offset that brings the tile chosen wholly into view, of `count` in `rect` scrolled by
+    /// `offset`, moving as little as it can: the caller's offset after a key chose a tile.
+    pub(crate) fn revealed(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        (lay, count): (TileLay, usize),
+    ) -> i64 {
+        let lines = Self::lines(text, look, (rect, offset), (lay, count));
+        match self.chosen.filter(|index| *index < count) {
+            Some(index) => lines.reveal(index / Self::columns(look, lay, rect)),
+            None => lines.within(),
+        }
+    }
+
     /// Takes `event` for `count` tiles in `rect` scrolled by `offset`.
     pub(crate) fn event(
         &mut self,
@@ -249,12 +264,23 @@ impl Tiles {
         (rect, offset): (Rect, i64),
         (lay, count): (TileLay, usize),
     ) -> TileIntent {
+        // A source that shrank: no tile past its end stays chosen or under the pointer.
+        self.chosen = self.chosen.filter(|index| *index < count);
+        self.hover = self.hover.filter(|index| *index < count);
         let under = |point| Self::at(text, look, (rect, offset), (lay, count), point);
         let columns = Self::columns(look, lay, rect);
-        let step = |by: isize| {
-            let from = self.chosen.unwrap_or(0) as isize;
-            let to = (from + by).clamp(0, count as isize - 1);
-            usize::try_from(to).unwrap_or(0)
+        let last = count.saturating_sub(1);
+        // The first key with none chosen takes the first tile (the last going back); up and down
+        // stay on the first row and on the last, down over a shorter last row takes its last.
+        let step = |forward: bool, by: usize| match self.chosen {
+            None if forward => 0,
+            None => last,
+            Some(from) if forward => match from.checked_add(by) {
+                Some(to) if to <= last => to,
+                _ if from / columns < last / columns => last,
+                _ => from,
+            },
+            Some(from) => from.checked_sub(by).unwrap_or(from),
         };
         let moved = match event {
             Event::Move(point, _) => {
@@ -277,10 +303,10 @@ impl Tiles {
                 return self.chosen.map_or(TileIntent::None, TileIntent::Open);
             }
             _ if count == 0 => return TileIntent::None,
-            Event::Key(Key::Right, _) => step(1),
-            Event::Key(Key::Left, _) => step(-1),
-            Event::Key(Key::Down, _) => step(columns as isize),
-            Event::Key(Key::Up, _) => step(-(columns as isize)),
+            Event::Key(Key::Right, _) => step(true, 1),
+            Event::Key(Key::Left, _) => step(false, 1),
+            Event::Key(Key::Down, _) => step(true, columns),
+            Event::Key(Key::Up, _) => step(false, columns),
             _ => return TileIntent::None,
         };
         self.chosen = Some(moved);

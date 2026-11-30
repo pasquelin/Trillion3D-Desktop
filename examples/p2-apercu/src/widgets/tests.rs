@@ -722,6 +722,22 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
 }
 
 #[test]
+fn a_slow_move_of_a_touchpad_scrolls_by_its_fractions() {
+    let look = Look::chart(1.0);
+    let view = Rect::new(0, 0, 200, 100);
+    let mut scroller = scroll::Scroller::default();
+    // Ten moves of 0.3 pixel: three pixels, never none.
+    for _ in 0..10 {
+        scroller.event(Event::Wheel((50.0, 50.0), 0.3), &look, view, 400);
+    }
+    assert_eq!(scroller.offset, 3);
+    // Moved from outside, it starts again from there.
+    scroller.offset = 40;
+    scroller.event(Event::Wheel((50.0, 50.0), 1.4), &look, view, 400);
+    assert_eq!(scroller.offset, 41);
+}
+
+#[test]
 fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
     let look = Look::chart(1.0);
     let view = Rect::new(0, 0, 200, 100);
