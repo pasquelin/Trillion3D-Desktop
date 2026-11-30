@@ -891,8 +891,8 @@ each crate after the first failure: the text of the compiler on standard error s
 refusal comes from.
 
 State on 2026-11-30, until the lot `alloc-option-par-cible` lifts it: `mimalloc` does not
-compile for iOS with its option `extended`. `t3dd_alloc`, and `t3dd_engine`, `t3dd_tasks` and
-`t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named;
+compile for iOS with its option `extended`. `t3dd_alloc`, and `t3dd_engine`, `t3dd_gpu`,
+`t3dd_tasks` and `t3dd_link`, which depend on it, are left out, and `mimalloc` alone is named;
 `t3dd_metal_bridge`, `t3dd_topology` and `t3dd_profiling` are compiled and analysed.
 
 A test of the tool reads the manifest and every Rust file of each crate of the engine,
