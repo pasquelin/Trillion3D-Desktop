@@ -12,8 +12,9 @@
 //!
 //! A click on a tab chooses it; on its button, closes it; a right click asks for its menu.
 
+use super::choice::{Answer, Choice};
 use super::pointer::Pointer;
-use super::{Event, Look, Rect, paint};
+use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
 use crate::text::{Cut, Style, Text};
@@ -256,13 +257,12 @@ impl TabStrip {
 
 /// A list of categories at the start of a window (its navigation): lines the height of a control,
 /// a glyph and a name each, the chosen one filled with the accent, the others taking the surface
-/// under the pointer; the arrows move the choice when it has the focus.
+/// under the pointer; the arrows move the choice when it has the focus (the one engine of
+/// [`Choice`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NavList {
-    /// The line under the pointer.
-    hover: Option<usize>,
-    /// The line the main button went down on.
-    down: Option<usize>,
+    /// The engine.
+    choice: Choice,
 }
 
 impl NavList {
@@ -278,42 +278,18 @@ impl NavList {
         )
     }
 
-    /// The line of the `count` lines under `point`.
-    fn under(look: &Look, rect: Rect, count: usize, point: (f32, f32)) -> Option<usize> {
-        (0..count).find(|index| Self::line(look, rect, *index).contains(point))
-    }
-
     /// Takes `event` for the list at `rect` of `items`, `chosen` chosen; gives
-    /// [`super::Intent::Chosen`] with the line chosen.
+    /// [`Intent::Chosen`] with the line chosen.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
         look: &Look,
         rect: Rect,
-        (items, chosen): (&[(Option<Icon>, &str)], usize),
-    ) -> super::Intent {
-        let count = items.len();
-        match event {
-            Event::Move(point, _) => {
-                self.hover = Self::under(look, rect, count, point);
-                super::Intent::None
-            }
-            Event::Down(point, _) => {
-                self.down = Self::under(look, rect, count, point);
-                super::Intent::None
-            }
-            Event::Up(point, _) => {
-                match (self.down.take(), Self::under(look, rect, count, point)) {
-                    (Some(down), Some(up)) if down == up => super::Intent::Chosen(up),
-                    _ => super::Intent::None,
-                }
-            }
-            Event::Key(super::Key::Down, _) if chosen + 1 < count => {
-                super::Intent::Chosen(chosen + 1)
-            }
-            Event::Key(super::Key::Up, _) if chosen > 0 => super::Intent::Chosen(chosen - 1),
-            _ => super::Intent::None,
-        }
+        (items, chosen): (&[Answer<'_>], usize),
+    ) -> Intent {
+        let place = |index| Self::line(look, rect, index);
+        self.choice
+            .event(event, (items.len(), place), chosen, (Key::Down, Key::Up))
     }
 
     /// Draws the list at `rect` of `items` (a glyph and a name each), `chosen` chosen: its ground,
@@ -324,7 +300,7 @@ impl NavList {
         text: &Text,
         look: &Look,
         rect: Rect,
-        (items, chosen): (&[(Option<Icon>, &str)], usize),
+        (items, chosen): (&[Answer<'_>], usize),
     ) {
         canvas.fill(
             rect.right() - look.edge,
@@ -338,12 +314,8 @@ impl NavList {
             let (ground, ink) = if index == chosen {
                 (Some(look.accent), look.accent_content)
             } else {
-                (
-                    self.hover
-                        .filter(|over| *over == index)
-                        .map(|_| look.surface),
-                    look.text,
-                )
+                let lit = self.choice.hover() == Some(index);
+                (lit.then_some(look.surface), look.text)
             };
             if let Some(ground) = ground {
                 paint::rounded(canvas, line, look.radius_middle, Some(ground), None);

@@ -53,7 +53,7 @@ impl ButtonState {
     }
 
     /// Whether it shows as under the pointer (never when it cannot be played).
-    fn lit(&self) -> bool {
+    pub(crate) fn lit(&self) -> bool {
         self.pointer.hover() && !self.disabled
     }
 

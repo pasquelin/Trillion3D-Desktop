@@ -1059,3 +1059,315 @@ fn the_sheet_of_the_components_of_the_windows() {
         panic!("{error}");
     }
 }
+
+#[test]
+fn a_switch_chooses_by_click_and_by_arrows_and_a_click_on_the_chosen_changes_nothing() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let options: [Answer<'_>; 2] = [(Some(Icon::GridView), ""), (Some(Icon::ListView), "")];
+    let rect = Rect::new(0, 0, Segmented::total(&text, &look, &options), look.control);
+    let mut switch = Segmented::default();
+    let play = |switch: &mut Segmented, event, chosen| {
+        switch.event(event, (&text, &look), rect, (&options, chosen))
+    };
+    let second = ((rect.right() - look.control / 2) as f32, 10.0);
+    play(&mut switch, Event::Down(second, NONE), 0);
+    assert_eq!(
+        play(&mut switch, Event::Up(second, NONE), 0),
+        Intent::Chosen(1)
+    );
+    play(&mut switch, Event::Down(second, NONE), 1);
+    assert_eq!(play(&mut switch, Event::Up(second, NONE), 1), Intent::None);
+    let left = Event::Key(Key::Left, NONE);
+    assert_eq!(play(&mut switch, left, 1), Intent::Chosen(0));
+    assert_eq!(play(&mut switch, left, 0), Intent::None);
+}
+
+#[test]
+fn a_list_of_rounds_chooses_one_answer() {
+    let look = Look::chart(1.0);
+    let options = ["Tout le projet", "Cette scène seulement"];
+    let rect = Rect::new(0, 0, 300, 2 * look.control);
+    let mut radio = RadioList::default();
+    let second = (40.0, (look.control + look.control / 2) as f32);
+    radio.event(Event::Down(second, NONE), &look, rect, (&options, 0));
+    assert_eq!(
+        radio.event(Event::Up(second, NONE), &look, rect, (&options, 0)),
+        Intent::Chosen(1)
+    );
+    let up = Event::Key(Key::Up, NONE);
+    assert_eq!(
+        radio.event(up, &look, rect, (&options, 1)),
+        Intent::Chosen(0)
+    );
+}
+
+#[test]
+fn a_chip_and_a_link_play_through_the_one_button() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let chip = Rect::new(0, 0, Chip::width(&text, &look, "Images"), look.control);
+    let mut state = ButtonState::default();
+    let [down, up] = click(center(chip));
+    state.event(down, chip);
+    assert_eq!(state.event(up, chip), Intent::Pressed);
+    let link = Link::rect(&text, (10, 10), crate::text::Style::Row, "Licences");
+    let mut state = ButtonState::default();
+    let [down, up] = click(center(link));
+    state.event(down, link);
+    assert_eq!(state.event(up, link), Intent::Pressed);
+}
+
+#[test]
+fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let items = ["Projet", "Contenu", "Matières", "Bois"];
+    let wide = Rect::new(0, 0, 600, look.control);
+    let mut crumbs = Crumbs::default();
+    let play = |crumbs: &mut Crumbs, rect, event| crumbs.event(event, (&text, &look), rect, &items);
+    let first = (5.0, 10.0);
+    play(&mut crumbs, wide, Event::Down(first, NONE));
+    assert_eq!(
+        play(&mut crumbs, wide, Event::Up(first, NONE)),
+        Intent::Chosen(0)
+    );
+    // The last (where one is) opens nothing.
+    let mut canvas = canvas(600, 40);
+    crumbs.draw(&mut canvas, &text, &look, wide, &items);
+    let last_x = (0..600)
+        .rev()
+        .find(|x| canvas.pixel(*x, 10) != canvas.pixel(599, 39))
+        .unwrap_or(0);
+    let last = ((last_x - 2) as f32, 10.0);
+    play(&mut crumbs, wide, Event::Down(last, NONE));
+    assert_eq!(play(&mut crumbs, wide, Event::Up(last, NONE)), Intent::None);
+    // Narrow: the start gives way; a press at the start opens nothing (an ellipsis).
+    let narrow = Rect::new(0, 0, 120, look.control);
+    play(&mut crumbs, narrow, Event::Down(first, NONE));
+    assert_eq!(
+        play(&mut crumbs, narrow, Event::Up(first, NONE)),
+        Intent::None
+    );
+}
+
+#[test]
+fn a_notification_closes_by_its_button_and_expires_unless_the_pointer_rests_on_it() {
+    let look = Look::chart(1.0);
+    let bounds = Rect::new(0, 0, 1200, 800);
+    let rect = Toast::place(&look, bounds, 0);
+    assert!(rect.right() < bounds.right() && rect.bottom() < bounds.bottom());
+    assert!(
+        Toast::place(&look, bounds, 1).bottom() < rect.y,
+        "older above"
+    );
+    let mut toast = Toast::default();
+    toast.event(Event::Move(center(rect), NONE), &look, rect);
+    assert_eq!(
+        toast.event(Event::Tick(look.toast.1), &look, rect),
+        ToastIntent::None,
+        "held"
+    );
+    toast.event(Event::Move((0.0, 0.0), NONE), &look, rect);
+    assert_eq!(
+        toast.event(Event::Tick(look.toast.1 - 1), &look, rect),
+        ToastIntent::None
+    );
+    assert_eq!(
+        toast.event(Event::Tick(1), &look, rect),
+        ToastIntent::Expired
+    );
+    let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
+    let close = (
+        (rect.right() - look.menu_padding - side / 2) as f32,
+        (rect.y + rect.h / 2) as f32,
+    );
+    let mut toast = Toast::default();
+    toast.event(Event::Down(close, NONE), &look, rect);
+    assert_eq!(
+        toast.event(Event::Up(close, NONE), &look, rect),
+        ToastIntent::Closed
+    );
+}
+
+const TOOLS: [ToolItem; 5] = [
+    ToolItem::Tool(Icon::Select, true, false),
+    ToolItem::Tool(Icon::Move, false, false),
+    ToolItem::Separator,
+    ToolItem::Tool(Icon::Magnet, false, true),
+    ToolItem::Tool(Icon::Grid, false, false),
+];
+
+#[test]
+fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
+    let look = Look::chart(1.0);
+    let mut bar = Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Column);
+    let (side, _) = ToolButton::sizes(&look, ToolHost::Bar);
+    let rule = look.gap + look.edge;
+    let at = |offset: i64| (10.0 + side as f32 / 2.0, (offset + side / 2) as f32);
+    let [down, up] = click(at(side));
+    bar.event(down, &look, (10, 0), &TOOLS);
+    assert_eq!(bar.event(up, &look, (10, 0), &TOOLS), Some(1));
+    let [down, up] = click(at(2 * side + rule));
+    bar.event(down, &look, (10, 0), &TOOLS);
+    assert_eq!(
+        bar.event(up, &look, (10, 0), &TOOLS),
+        None,
+        "the magnet cannot play"
+    );
+    let [down, up] = click(at(3 * side + rule));
+    bar.event(down, &look, (10, 0), &TOOLS);
+    assert_eq!(bar.event(up, &look, (10, 0), &TOOLS), Some(4));
+    assert_eq!(bar.length(&look, &TOOLS), 4 * side + rule);
+}
+
+/// The small components drawn: once seen, drawn again with no allocation.
+fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallState, now: u64) {
+    let unit = look.control;
+    let mut y = unit / 2;
+    let mut x = unit / 2;
+    for (label, on) in [("Tout", true), ("Images", false), ("Modèles", false)] {
+        let width = Chip::width(text, look, label);
+        Chip::draw(
+            canvas,
+            (text, look),
+            Rect::new(x, y, width, unit),
+            (label, on),
+            &state.button,
+        );
+        x += width + look.gap / 2;
+    }
+    x += look.gap;
+    x += draw_tag(canvas, (text, look), (x, y + look.gap / 2), "Matière", None) + look.gap;
+    draw_tag(
+        canvas,
+        (text, look),
+        (x, y + look.gap / 2),
+        "Requis",
+        Some(look.warning),
+    );
+    y += unit + look.gap;
+    let views: [Answer<'_>; 2] = [(Some(Icon::GridView), ""), (Some(Icon::ListView), "")];
+    let width = Segmented::total(text, look, &views);
+    state.switch.draw(
+        canvas,
+        text,
+        look,
+        Rect::new(unit / 2, y, width, unit),
+        (&views, 1),
+    );
+    let scopes: [Answer<'_>; 2] = [(None, "Tout le projet"), (None, "Cette scène")];
+    let left = unit + width;
+    let width = Segmented::total(text, look, &scopes);
+    state.switch.draw(
+        canvas,
+        text,
+        look,
+        Rect::new(left, y, width, unit),
+        (&scopes, 0),
+    );
+    y += unit + look.gap;
+    let radios = ["Tout le projet", "Cette scène seulement"];
+    state.radio.draw(
+        canvas,
+        text,
+        look,
+        Rect::new(unit / 2, y, 8 * unit, 2 * unit),
+        (&radios, 1),
+    );
+    y += 2 * unit + look.gap;
+    let trail = ["Projet", "Contenu", "Matières", "Bois"];
+    state.crumbs.draw(
+        canvas,
+        text,
+        look,
+        Rect::new(unit / 2, y, 10 * unit, unit),
+        &trail,
+    );
+    y += unit + look.gap;
+    Link::draw(
+        canvas,
+        (text, look),
+        ((unit / 2, y), crate::text::Style::Row),
+        "Voir les licences",
+        &state.button,
+    );
+    let keys = Rect::new(6 * unit, y, 6 * unit, unit);
+    draw_keys(canvas, (text, look), (keys.x, keys), &["⌘", "⇧", "Z"]);
+    y += unit + look.gap;
+    draw_task(
+        canvas,
+        (text, look),
+        Rect::new(unit / 2, y, 12 * unit, unit),
+        ("Import de sol.png", 0.37),
+    );
+    draw_spinner(canvas, look, Rect::new(13 * unit, y, unit, unit), now);
+    y += unit + look.gap;
+    state
+        .toolbar
+        .draw(canvas, look, (unit / 2, y), &TOOLS, None);
+    let toast = Rect::new(
+        unit / 2,
+        y + 2 * unit,
+        look.toast.0,
+        unit + 2 * look.menu_padding,
+    );
+    state.toast.draw(
+        canvas,
+        (text, look),
+        toast,
+        (
+            Icon::Alert,
+            look.warning,
+            "Le fichier ciel.hdr est introuvable.",
+        ),
+    );
+}
+
+/// The state of the small components drawn.
+struct SmallState {
+    button: ButtonState,
+    switch: Segmented,
+    radio: RadioList,
+    crumbs: Crumbs,
+    toolbar: Toolbar,
+    toast: Toast,
+}
+
+impl SmallState {
+    fn new() -> Self {
+        Self {
+            button: ButtonState::default(),
+            switch: Segmented::default(),
+            radio: RadioList::default(),
+            crumbs: Crumbs::default(),
+            toolbar: Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row),
+            toast: Toast::default(),
+        }
+    }
+}
+
+#[test]
+fn the_small_components_draw_again_without_allocating() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(1000, 900);
+    let mut state = SmallState::new();
+    draw_small(&mut canvas, &text, &look, &mut state, 0);
+    let counted = allocation_counter::measure(|| {
+        for now in 0..64 {
+            draw_small(&mut canvas, &text, &look, &mut state, now * 37);
+        }
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn the_sheet_of_the_small_components() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(1000, 900);
+    canvas.fill(0, 0, 1000, 900, crate::theme::PANEL);
+    let mut state = SmallState::new();
+    draw_small(&mut canvas, &text, &look, &mut state, 300);
+    if let Some(path) = std::env::var_os("P2_APERCU_SMALL_SHEET")
+        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
+    {
+        panic!("{error}");
+    }
+}

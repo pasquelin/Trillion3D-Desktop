@@ -6,24 +6,12 @@
 //! sideways as it grows); never a free sentence at the top left. A button, if any, goes under it,
 //! where [`EmptyState::draw`] says.
 //!
-//! A bar of progress: a rail on the surface, 4 points high, small corners, filled with the accent.
 
-use std::fmt::Write;
-
-use super::{Look, Rect, Small, paint};
+use super::progress::{draw_progress, percent};
+use super::{Look, Rect, Small};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
 use crate::text::{Style, Text};
-
-/// Draws a bar of progress at `rect`, `done` of the way (0 to 1).
-pub(crate) fn draw_progress(canvas: &mut Canvas, look: &Look, rect: Rect, done: f32) {
-    paint::rounded(canvas, rect, look.radius_small, Some(look.surface), None);
-    let filled = (rect.w as f32 * done.clamp(0.0, 1.0)).round() as i64;
-    if filled > 0 {
-        let bar = Rect::new(rect.x, rect.y, filled, rect.h);
-        paint::rounded(canvas, bar, look.radius_small, Some(look.accent), None);
-    }
-}
 
 /// The empty state of a panel.
 pub(crate) struct EmptyState;
@@ -73,17 +61,17 @@ impl EmptyState {
             );
             draw_progress(canvas, look, bar, done);
             y += look.progress.0 + look.gap;
-            let mut percent = Small::new();
-            if write!(percent, "{} %", (done.clamp(0.0, 1.0) * 100.0).round()).is_ok() {
-                let width = text.width(Style::Figures, percent.as_str());
-                text.draw(
-                    canvas,
-                    (rect.x + (rect.w - width) / 2, y),
-                    Style::Figures,
-                    look.muted,
-                    percent.as_str(),
-                );
-            }
+            let mut written = Small::new();
+            percent(&mut written, done);
+            let width = text.width(Style::Figures, written.as_str());
+            let centred = (rect.x + (rect.w - width) / 2, y);
+            text.draw(
+                canvas,
+                centred,
+                Style::Figures,
+                look.muted,
+                written.as_str(),
+            );
             y += text.line_height(Style::Figures);
         }
         y + look.gap
