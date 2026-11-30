@@ -9,8 +9,9 @@
 //! command buffers one call of Metal 4 commits (P72). A submission that finds the box empty is
 //! refused, never made. The array is reserved at the opening, at `gpu.pools.max_per_queue` places
 //! under Metal 4, and never grows: only a submission takes the token out. Each queue has as many
-//! places for its command pools alive ([`PoolPlace`]): a pool has a place in the array for its one
-//! batch open at a time, so a submission never has more batches than places.
+//! places ([`PoolPlace`]) as its array: each is held by a command pool and by each set of its
+//! parts, past the pool, and a pool has one batch open at a time, so a submission never has more
+//! batches than places.
 //!
 //! **The marks of the commit feedback (Metal 4).** Each place is an index in the table of the
 //! queue's marks ([`FeedbackMark`]), made at the opening: two counters, the value **armed** by the
@@ -491,8 +492,9 @@ impl QueueTimelines {
     /// no feedback awaited; refused when every place is taken or awaits one (`gpu.table_full`), or
     /// past this device's queues (`gpu.unknown_queue`). One compare-and-swap per place tried,
     /// bounded by the places; a creation may be refused while a place frees itself during its
-    /// walk (another creation held it a moment, or its feedback came just after it was read),
-    /// which the next service point makes again. The token is never touched. Off the image.
+    /// walk (another creation held it a moment, or its feedback came just after it was read):
+    /// the caller may try again (the growth of a reservoir does, at the next service point). The
+    /// token is never touched. Off the image.
     pub(crate) fn take_pool_place(&self, queue: NativeQueue) -> Result<PoolPlace, BridgeError> {
         let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
         for (index, mark) in timeline.marks.iter().enumerate() {

@@ -1793,8 +1793,8 @@ impl BridgeDevice {
     /// feedback awaited, refused when none is (`gpu.table_full`; `gpu.pools.max_per_queue`
     /// places), after every other check: the array of the submission token, reserved at the
     /// opening at that bound, is never touched (§3.11). One compare-and-swap per place tried, and
-    /// one allocation (the place, shared with the pool's parts); given back once the pool and every
-    /// set of its parts died.
+    /// one allocation more (the place, shared with the pool's parts); given back once the pool and
+    /// every set of its parts died.
     pub fn create_pool(&self, queue: NativeQueue) -> Result<CommandPool, BridgeError> {
         self.timelines().queue(queue.index())?;
         let metal4 = matches!(self.queue_object(queue)?, QueueObject::Metal4(_));
