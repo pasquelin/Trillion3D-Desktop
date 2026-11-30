@@ -78,6 +78,10 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
+/// Where the self-test drags in the picker of a colour, from and to, as shares of its surface
+/// across and down: within its square, at its top.
+const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
+
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
 
@@ -384,6 +388,8 @@ struct Running {
     /// Whether the system's box to choose a folder was asked, and the box open.
     folder_asked: bool,
     picking: Option<Picking>,
+    /// The colour of the entity chosen before the picker of its colour changed it, while it does.
+    colour_before: Option<[u8; 3]>,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
     /// The one device every window presents through: last, so that it ends after every
@@ -448,6 +454,40 @@ impl Running {
             self.log.answered(name, &envelope, self.language);
         }
         self.woken = true;
+    }
+
+    /// Plays what the field of the colour of the entity chosen asks. While its picker changes it,
+    /// the entity shows the colour, no step of undo; the colour final is one step, from the colour
+    /// before the gesture; given up, the colour before comes back, no step.
+    fn follow_colour(&mut self, intent: widgets::ColorIntent) {
+        use widgets::ColorIntent;
+        match intent {
+            ColorIntent::Changed([blue, green, red, _]) => {
+                if self.colour_before.is_none() {
+                    self.colour_before = self
+                        .session
+                        .editor
+                        .chosen
+                        .and_then(|entity| self.session.swarm.read(entity))
+                        .map(|values| [values.tint.red, values.tint.green, values.tint.blue]);
+                }
+                self.call(Action::ColourShown([red, green, blue]), Source::Mouse);
+            }
+            ColorIntent::Committed([blue, green, red, _]) => {
+                // The colour before shown again first: the step goes from it.
+                if let Some(before) = self.colour_before.take() {
+                    self.call(Action::ColourShown(before), Source::Mouse);
+                }
+                self.call(Action::Colour([red, green, blue]), Source::Mouse);
+            }
+            ColorIntent::Cancelled([blue, green, red, _]) => {
+                if self.colour_before.take().is_some() {
+                    self.call(Action::ColourShown([red, green, blue]), Source::Mouse);
+                }
+            }
+            ColorIntent::Closed => self.colour_before = None,
+            ColorIntent::None | ColorIntent::Opened => {}
+        }
     }
 
     /// The boundary of the image: the calls waiting are applied on the session; their answers
@@ -779,10 +819,7 @@ impl Running {
                     Some(field) => field.event_surface(event, setup, size),
                     None => widgets::ColorIntent::None,
                 };
-                // The colour is final: one command, one step of undo.
-                if let widgets::ColorIntent::Committed([blue, green, red, _]) = intent {
-                    self.call(Action::Colour([red, green, blue]), Source::Mouse);
-                }
+                self.follow_colour(intent);
                 // Closed (a choice, Escape, a value given up): the field gives the focus back.
                 if !self
                     .inputs
@@ -1774,11 +1811,7 @@ impl Running {
                 let closed = was_open && !field.is_open();
                 self.layer_stale = true;
                 self.woken = true;
-                // The colour is final: one command, one step of undo. Cancelled, the field shows
-                // the colour it opened with again and no command was played: nothing to undo.
-                if let widgets::ColorIntent::Committed([blue, green, red, _]) = intent {
-                    self.call(Action::Colour([red, green, blue]), Source::Mouse);
-                }
+                self.follow_colour(intent);
                 if closed || intent == widgets::ColorIntent::Closed {
                     self.focus = None;
                 }
@@ -2440,6 +2473,7 @@ impl App {
             asker: Asker::Settings,
             folder_asked: false,
             picking: None,
+            colour_before: None,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             gpu,
         })
@@ -3638,6 +3672,24 @@ impl App {
                 }
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::DragPicker => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.surface.owner().is_none() {
+                    return Err("no surface open".to_owned());
+                }
+                let (width, height) = running.surface.size();
+                let at = |share: (f32, f32)| (width as f32 * share.0, height as f32 * share.1);
+                let mods = widgets::Mods::default();
+                for event in [
+                    widgets::Event::Move(at(PICKER_DRAG.0), mods),
+                    widgets::Event::Down(at(PICKER_DRAG.0), mods),
+                    widgets::Event::Move(at(PICKER_DRAG.1), mods),
+                    widgets::Event::Up(at(PICKER_DRAG.1), mods),
+                ] {
+                    running.give_surface(event);
                 }
                 Ok(())
             }

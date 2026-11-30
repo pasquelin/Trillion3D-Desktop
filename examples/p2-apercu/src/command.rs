@@ -283,6 +283,36 @@ pub mod preview {
         Ok(())
     }
 
+    /// The entity chosen, its colour now and the colour `args` gives it: refused while a world is
+    /// made, with nothing chosen, or for an entity without a shape.
+    fn recolouring(
+        session: &mut Session,
+        args: &ColourArgs,
+    ) -> Result<(EntityHandle, crate::swarm::Tint, crate::swarm::Tint), CommandError> {
+        not_making(session)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let values = session
+            .swarm
+            .read(entity)
+            .ok_or_else(|| refuse(&codes::GONE, t3dd_base::message!("the entity is gone")))?;
+        if !EntityKind::of(values.kind).has_shape() {
+            return Err(refuse(
+                &codes::NO_SHAPE,
+                t3dd_base::message!("the entity has no shape"),
+            ));
+        }
+        let channel = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
+        let to = crate::swarm::Tint {
+            red: channel(args.red),
+            green: channel(args.green),
+            blue: channel(args.blue),
+        };
+        Ok((entity, values.tint, to))
+    }
+
     /// Nothing to plan beyond the call itself: the preview plans no dry run.
     fn nothing<A>(_args: &A) -> Result<Plan, CommandError> {
         Ok(Plan::default())
@@ -499,39 +529,37 @@ pub mod preview {
               example(args = r#"{"red": 230, "green": 90, "blue": 60}"#))]
     fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
-        let entity = session
-            .editor
-            .chosen
-            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
-        let values = session
-            .swarm
-            .read(entity)
-            .ok_or_else(|| refuse(&codes::GONE, t3dd_base::message!("the entity is gone")))?;
-        if !EntityKind::of(values.kind).has_shape() {
-            return Err(refuse(
-                &codes::NO_SHAPE,
-                t3dd_base::message!("the entity has no shape"),
-            ));
-        }
-        let channel = |value: u32| u8::try_from(value).unwrap_or(u8::MAX);
-        let to = crate::swarm::Tint {
-            red: channel(args.red),
-            green: channel(args.green),
-            blue: channel(args.blue),
-        };
-        if to == values.tint {
+        let (entity, from, to) = recolouring(session, args)?;
+        if to == from {
             return Ok(NoResult::default());
         }
         session.swarm.paint(entity, to);
         session
             .editor
             .history
-            .record(Edit::Recoloured(entity, values.tint, to));
+            .record(Edit::Recoloured(entity, from, to));
         Ok(NoResult::default())
     }
     #[plan]
     fn colour_set_plan(args: &ColourArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show the entity chosen in a colour during a gesture.
+    ///
+    /// No step of undo: the end of the gesture gives its colour by `preview.colour.set`.
+    #[command(name = "preview.colour_shown.set", effect = control, errors = codes::ALL,
+              example(args = r#"{"red": 230, "green": 90, "blue": 60}"#))]
+    fn colour_show(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let (entity, from, to) = recolouring(session, args)?;
+        if to != from {
+            session.swarm.paint(entity, to);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn colour_show_plan(args: &ColourArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -953,6 +981,8 @@ pub(crate) enum Action {
     Remove,
     /// The entity chosen given a colour: its red, green and blue.
     Colour([u8; 3]),
+    /// The entity chosen shown in a colour during a gesture, no step of undo.
+    ColourShown([u8; 3]),
     /// The tool that chooses, or the tool that moves.
     ToolSelect,
     ToolMove,
@@ -981,6 +1011,15 @@ pub(crate) enum Action {
     Window(WindowKind, bool),
     /// A module of the engine, by its place, switched on or off.
     Module(u32, bool),
+}
+
+/// The arguments of the colour of red, green and blue `colour`.
+fn colour_args([red, green, blue]: [u8; 3]) -> Box<dyn Reflect> {
+    Box::new(ColourArgs {
+        red: u32::from(red),
+        green: u32::from(green),
+        blue: u32::from(blue),
+    })
 }
 
 /// The arguments of `entity`.
@@ -1013,14 +1052,8 @@ impl Action {
             Self::Redo => ("preview.edit.redo", none()),
             Self::CreateBox => ("preview.entity.create", none()),
             Self::Remove => ("preview.entity.remove", none()),
-            Self::Colour([red, green, blue]) => (
-                "preview.colour.set",
-                Box::new(ColourArgs {
-                    red: u32::from(red),
-                    green: u32::from(green),
-                    blue: u32::from(blue),
-                }),
-            ),
+            Self::Colour(colour) => ("preview.colour.set", colour_args(colour)),
+            Self::ColourShown(colour) => ("preview.colour_shown.set", colour_args(colour)),
             Self::ToolSelect => ("preview.tool.set", switch(false)),
             Self::ToolMove => ("preview.tool.set", switch(true)),
             Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
@@ -1095,7 +1128,7 @@ impl Action {
             Self::Redo => Label::Redo,
             Self::CreateBox => Label::NewCube,
             Self::Remove => Label::Delete,
-            Self::Colour(_) => Label::FieldColour,
+            Self::Colour(_) | Self::ColourShown(_) => Label::FieldColour,
             Self::ToolSelect => Label::ToolSelect,
             Self::ToolMove => Label::ToolMove,
             Self::Choose(_) => Label::ChooseEntity,
@@ -1555,6 +1588,7 @@ mod tests {
             Action::CreateBox,
             Action::Remove,
             Action::Colour([1, 2, 3]),
+            Action::ColourShown([1, 2, 3]),
             Action::ToolSelect,
             Action::ToolMove,
             Action::Choose(entity),

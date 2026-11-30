@@ -208,6 +208,8 @@ pub(crate) enum Gesture {
     Shortcut(Action, Option<(Key, Mods)>),
     /// Presses the button that replaces of the warning of a combination held.
     ReplaceShortcut,
+    /// Drags across the square of the picker of a colour open in its surface.
+    DragPicker,
 }
 
 /// A place the mouse is moved to.
@@ -552,9 +554,16 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            // Its picker opens in a window of its own; Escape closes it.
+            // Its picker opens in a window of its own; the box follows the colour as it is
+            // dragged; Escape gives it up (the colour before); the focus lost keeps it, in one
+            // step of undo.
             step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
-            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(key(KeyCode::Escape), Expect::ViewBack),
+            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(Gesture::Leave, Expect::Surface(None)),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
