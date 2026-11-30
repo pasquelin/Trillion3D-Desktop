@@ -6,10 +6,10 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch, LatchHeld,
-    Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of, history, place,
-    present, rest, result, said_host, scheduler, serve, serve_in, serve_until, switch_of,
-    switch_when_entered, until, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
+    LatchHeld, Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of,
+    history, place, present, rest, result, said_host, scheduler, serve, serve_in, serve_until,
+    switch_of, switch_when_entered, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -1566,7 +1566,7 @@ static P_ASKED_OFF_TOP: PresentModule =
 /// its dependent asked on (251) prepares, held; the cascade on the base (252) withdraws both;
 /// the trim of the base panics before its stop. The dependent is still listed stopping after
 /// the pass, and once its preparation comes it is off, its end recorded once, for the command
-/// 252, with `module.start_cancelled` — never `failure`.
+/// 252, with `module.start_cancelled` — never `failure`; the base ends by its own panic.
 #[test]
 fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     let scheduler = scheduler()?;
@@ -1625,6 +1625,36 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
         .collect();
     let cancelled = head_of(codes::START_CANCELLED.as_str());
     assert_eq!(ends, [(START_FAILED, 251, cancelled)]);
+    // The base, asked off by 252 as well, ends by its own panic: the end of a module that ran
+    // and is torn down, whatever withdrew it; its change is said as the panic's, and 252 is
+    // answered done, saying its own command.
+    let base = place(&host, "asked_off_base")?;
+    assert_eq!(
+        host.board().state_of("asked_off_base"),
+        Some(ModuleState::Off)
+    );
+    let base_recorded: Vec<ChangeCause> = history(&host)
+        .iter()
+        .skip(before)
+        .filter(|(at, _)| u64::from(*at) == base)
+        .map(|(_, cause)| *cause)
+        .collect();
+    assert_eq!(base_recorded, [ChangeCause::Failure]);
+    let base_ends: Vec<(usize, u64, u64, u64)> = heard
+        .switches(&commands)
+        .iter()
+        .filter(|said| said.place == base)
+        .map(|said| (said.topic, said.invocation, said.cause, said.code))
+        .collect();
+    let panicked = head_of(codes::PANICKED.as_str());
+    assert_eq!(
+        base_ends,
+        [
+            (STOPPED, 0, CAUSE_FAILURE, panicked),
+            (STOPPED, 252, CAUSE_COMMAND, 0)
+        ]
+    );
+    assert_eq!(outcome(&commands, 252)?.status, "done");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
