@@ -162,6 +162,8 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// Presses the « + » of the line of the collections of the content browser.
+    NewCollection,
     /// Presses the bar of the content browser until a menu of it opens (its order).
     BrowserMenu,
     /// Clicks the list of the categories at the end of the bar of the panel of things to place.
@@ -242,6 +244,8 @@ pub(crate) struct Seen {
     pub(crate) speed: Option<usize>,
     /// The category the panel of things to place shows (none: all of them).
     pub(crate) category: Option<usize>,
+    /// The collections the content browser holds.
+    pub(crate) collections: usize,
 }
 
 /// What a step waits for once its order is given.
@@ -304,6 +308,8 @@ enum Expect {
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
     /// line.
     Speed(usize),
+    /// Images where the content browser holds this many collections.
+    Collections(usize),
     /// Images where the panel of things to place shows this category (none: all of them).
     Category(Option<usize>),
     /// The preview asked to quit.
@@ -794,6 +800,8 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Project)),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The « + » of the collections makes one.
+            step(Gesture::NewCollection, Expect::Collections(1)),
             // The order of the content browser, in its menu: from Z, then from A again.
             step(Gesture::BrowserMenu, Expect::Surface(Some(Owner::Browser))),
             step(
@@ -1034,6 +1042,7 @@ impl SelfTest {
             Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
             Expect::Speed(line) => seen.speed == Some(line),
             Expect::Category(shown) => seen.category == shown,
+            Expect::Collections(count) => seen.collections == count,
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1154,6 +1163,7 @@ mod tests {
             lists: [0; crate::panels::LISTS],
             speed: None,
             category: None,
+            collections: 0,
         }
     }
 

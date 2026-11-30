@@ -141,6 +141,8 @@ pub(crate) enum Hit {
     Browser,
     /// The chooser of the project, in the header.
     Project,
+    /// The line of the collections of the content browser, and its « + ».
+    Collections,
     /// The tiles of the content browser shown as icons.
     FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
@@ -326,6 +328,10 @@ pub(crate) struct Inputs {
     pub(crate) files_tiles: widgets::Tiles,
     /// The menu of the chooser of the project.
     pub(crate) project_menu: widgets::MenuButton,
+    /// The line of the collections of the content browser, and the collections made (their
+    /// names), which the engine does not keep yet.
+    pub(crate) collections_row: widgets::TreeRow,
+    pub(crate) collections: Vec<String>,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -355,6 +361,8 @@ impl Inputs {
             files_tile: None,
             files_tiles: widgets::Tiles::default(),
             project_menu: widgets::MenuButton::default(),
+            collections_row: widgets::TreeRow::default(),
+            collections: Vec::new(),
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),

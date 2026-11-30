@@ -1960,6 +1960,19 @@ fn folder_icon(name: &str) -> (Icon, Pixel) {
     }
 }
 
+/// The line of the collections of the content browser in `language`, open when it holds some.
+pub(crate) fn collections_spec(language: Language, holds: bool) -> TreeSpec<'static> {
+    TreeSpec {
+        depth: 0,
+        branch: holds.then_some(true),
+        icon: Some((Icon::Collections, Some(theme::TEXT))),
+        name: Label::Collections.text(language),
+        suffix: "",
+        chosen: false,
+        shown: None,
+    }
+}
+
 /// The most tiles the content browser shows as icons.
 const FILE_TILES_MOST: usize = 64;
 
@@ -2172,11 +2185,50 @@ pub(crate) fn files(
     };
     for (icon, label) in tree_rows {
         let line = Rect::new(folders.x, row_y, folders.width - inset, control);
-        paint.note_inert(line);
-        let words = paint.word(label);
-        let spec = folder_row(0, None, (icon, Some(theme::TEXT)), words, false);
-        tree_row(paint, line, &spec);
         row_y += control;
+        if label != Label::Collections {
+            paint.note_inert(line);
+            let words = paint.word(label);
+            let spec = folder_row(0, None, (icon, Some(theme::TEXT)), words, false);
+            tree_row(paint, line, &spec);
+            continue;
+        }
+        // The collections: its « + » makes one, as the editor of the style names it; those made
+        // under it.
+        paint.note(line, Hit::Collections);
+        let spec = collections_spec(paint.language, !paint.inputs.collections.is_empty());
+        let look = paint.inputs.look;
+        paint.inputs.collections_row.draw_with(
+            paint.canvas,
+            (paint.text, &look),
+            line.control(),
+            (&spec, Some(Icon::Plus)),
+            None,
+        );
+        for made in 0..paint.inputs.collections.len() {
+            if row_y + control > folders.bottom() {
+                break;
+            }
+            let line = Rect::new(folders.x, row_y, folders.width - inset, control);
+            paint.note_inert(line);
+            let spec = TreeSpec {
+                depth: 1,
+                branch: None,
+                icon: Some((Icon::Collections, Some(theme::MUTED))),
+                name: paint.inputs.collections[made].as_str(),
+                suffix: "",
+                chosen: false,
+                shown: None,
+            };
+            TreeRow::default().draw(
+                paint.canvas,
+                (paint.text, &look),
+                line.control(),
+                &spec,
+                None,
+            );
+            row_y += control;
+        }
     }
     let project_line = Rect::new(folders.x, row_y, folders.width - inset, control);
     let spec = folder_row(

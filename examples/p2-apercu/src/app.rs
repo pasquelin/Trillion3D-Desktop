@@ -928,6 +928,34 @@ impl Running {
         }
     }
 
+    /// Presses the line of the collections from its end, step by step, until a press makes a
+    /// collection (its « + », at its end): the self-test, which knows not where the line lays it.
+    fn press_new_collection(&mut self) -> Result<(), String> {
+        let rect = self
+            .ui
+            .rect_of(Hit::Collections)
+            .ok_or("no line of the collections")?;
+        let made = self.inputs.collections.len();
+        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
+        let y = (rect.y + rect.height / 2) as f32;
+        let mods = widgets::Mods::default();
+        for x in (rect.x..rect.right()).rev().step_by(step) {
+            let point = (x as f32, y);
+            self.focus = Some(Hit::Collections);
+            for event in [
+                widgets::Event::Move(point, mods),
+                widgets::Event::Down(point, mods),
+                widgets::Event::Up(point, mods),
+            ] {
+                self.give_focused(event);
+            }
+            if self.inputs.collections.len() > made {
+                return Ok(());
+            }
+        }
+        Err("no press on the line of the collections made one".to_owned())
+    }
+
     /// Presses the bar of the content browser from its start, step by step, until a press opens
     /// a menu of it (its order, the first after its search): the self-test, which knows not
     /// where the bar lays its parts. A press that changed the view fails it.
@@ -1654,6 +1682,27 @@ impl Running {
                 return true;
             }
             Hit::Project => return self.give_project(event, rect),
+            Hit::Collections => {
+                let spec =
+                    panels::collections_spec(self.language, !self.inputs.collections.is_empty());
+                let intent = self.inputs.collections_row.event_with(
+                    event,
+                    &self.inputs.look,
+                    rect,
+                    (&spec, Some(crate::icons::Icon::Plus)),
+                );
+                // A collection made, under the name the editor of the style gives a new one.
+                if intent == widgets::RowIntent::Action {
+                    let name = Label::CollectionNew.text(self.language).to_owned();
+                    self.inputs.collections.push(name);
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                if matches!(event, widgets::Event::Up(..)) {
+                    self.focus = None;
+                }
+                return true;
+            }
             Hit::FileTiles => {
                 let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
                 let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
@@ -2443,6 +2492,7 @@ impl App {
                         lists: running.inputs.list_chosen,
                         speed: running.tools.number_chosen(view_tools::SPEED),
                         category: running.inputs.shelves.shown(),
+                        collections: running.inputs.collections.len(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2719,6 +2769,7 @@ impl App {
                     | Hit::Browser
                     | Hit::FileTiles
                     | Hit::Project
+                    | Hit::Collections
                     | Hit::Tools(_)),
                 ) = under
                 {
@@ -3364,6 +3415,10 @@ impl App {
                 running.give_window(index, widgets::Event::Up(point, mods));
                 Ok(())
             }
+            Gesture::NewCollection => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.press_new_collection()
+            }
             Gesture::BrowserMenu => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 running.open_browser_menu()
@@ -3996,6 +4051,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Browser
         | Hit::FileTiles
         | Hit::Project
+        | Hit::Collections
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
