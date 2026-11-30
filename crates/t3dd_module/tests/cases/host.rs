@@ -11,7 +11,7 @@ use super::common::{
     scheduler_refusing_preparations, serve, serve_with, settings_service, switch_and_serve, until,
     values, witness, world,
 };
-use super::offers::{Offerer, Seen, Taker};
+use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::{JobPriority, JobStep};
@@ -422,7 +422,7 @@ static REST_OFFERER: Offerer = Offerer { seen: &REST_SEEN };
 static REST_TAKER: Taker = Taker {
     from: "rest_ring",
     seen: &REST_SEEN,
-    on_thread: false,
+    keeps: Keeps::Running,
 };
 static P_REST_OFFERER: PresentModule = present("rest_ring", &[], &REST_OFFERER);
 static P_REST_TAKER: PresentModule = present("rest_window", &["rest_ring"], &REST_TAKER);

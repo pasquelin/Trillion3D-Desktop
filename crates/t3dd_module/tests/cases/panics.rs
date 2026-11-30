@@ -5,14 +5,12 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, Log, Outcome, Step, TRACK, UNCHANGED, Witness, ask,
-    commands, head_of, history, install_launch, prepared_host, present, present_now, said_host,
-    scheduler, serve, serve_with, settings_service, until, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, UNCHANGED,
+    Witness, ask, commands, head_of, history, install_launch, open_thread, prepared_host, present,
+    present_now, said_host, scheduler, serve, serve_with, settings_service, until, witness, world,
 };
-use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_ecs::World;
@@ -38,8 +36,10 @@ struct Held {
     removed: AtomicUsize,
     /// The ends of the thread its preparation starts.
     thread_ended: AtomicUsize,
+    /// The calls of its own stop.
+    stopped: AtomicUsize,
     /// The opener of its last preparation.
-    opener: Mutex<Option<ModuleOpener>>,
+    opener: KeptOpener,
 }
 
 impl Held {
@@ -47,16 +47,13 @@ impl Held {
         Self {
             removed: AtomicUsize::new(0),
             thread_ended: AtomicUsize::new(0),
-            opener: Mutex::new(None),
+            stopped: AtomicUsize::new(0),
+            opener: KeptOpener::new(),
         }
     }
 
-    fn opener(&self) -> Outcome<ModuleOpener> {
-        self.opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or_else(|| "the fragile module kept no opener".into())
+    fn stopped(&self) -> usize {
+        self.stopped.load(Ordering::Relaxed)
     }
 }
 
@@ -92,8 +89,7 @@ impl ModuleDefinition for Fragile {
             context.facts_out().publish(fact, FactValue::Bool(true))?;
         }
         let held = self.held;
-        *held.opener.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(context.opener().clone());
+        held.opener.keep(context.opener());
         let thread = open_thread(
             context.opener(),
             "test-fragile",
@@ -105,6 +101,7 @@ impl ModuleDefinition for Fragile {
             }),
         )?;
         Ok(Box::new(Shaky {
+            held,
             remove: self.remove,
             panics_in: self.panics_in,
             _thread: thread,
@@ -114,6 +111,7 @@ impl ModuleDefinition for Fragile {
 
 /// A fragile module prepared, then running, which keeps its thread.
 struct Shaky {
+    held: &'static Held,
     remove: fn(&mut World) -> bool,
     panics_in: PanicsIn,
     _thread: DedicatedThread,
@@ -153,6 +151,7 @@ impl RunningModule for Shaky {
     }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
+        self.held.stopped.fetch_add(1, Ordering::Relaxed);
         context.remove_resource("test.fragile");
     }
 }
@@ -205,13 +204,18 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
         .place_of("fragile")
         .ok_or("fragile is present")?;
     let wanted = host.board().wanted_generation();
-    let opener = SERVE_HELD.opener()?;
+    let opener = SERVE_HELD.opener.take()?;
     opener.request_service();
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.failed, report.served), (1, 0), "{report:?}");
     assert_eq!(host.board().state_of("fragile"), Some(ModuleState::Off));
     assert!(!present_now(&host, "fragile"));
     assert_eq!(SERVE_HELD.removed.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        SERVE_HELD.stopped(),
+        0,
+        "the stop of a module torn down is not called"
+    );
     assert!(until(
         || SERVE_HELD.thread_ended.load(Ordering::Relaxed) == 1
     ));
@@ -294,10 +298,15 @@ fn a_panicking_install_fails_the_start() -> Outcome {
     assert_eq!(host.board().state_of("fragile"), Some(ModuleState::Off));
     assert!(!present_now(&host, "fragile"));
     assert_eq!(INSTALL_HELD.removed.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        INSTALL_HELD.stopped(),
+        0,
+        "a module never installed is not stopped"
+    );
     assert!(until(
         || INSTALL_HELD.thread_ended.load(Ordering::Relaxed) == 1
     ));
-    assert!(revoked(&INSTALL_HELD.opener()?));
+    assert!(revoked(&INSTALL_HELD.opener.take()?));
     let place = u64::try_from(host.board().place_of("fragile").ok_or("fragile")?)?;
     let failures: Vec<[u64; 4]> = heard
         .said(&commands)
@@ -363,7 +372,7 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     };
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
-    DOWN_HELD.opener()?.request_service();
+    DOWN_HELD.opener.take()?.request_service();
     let report = serve(&mut host, &mut ctx);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(DOWN_LOG.of(Step::Stop), ["grandchild", "child"]);
@@ -391,6 +400,11 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
         .collect();
     assert_eq!(recorded, expected);
     assert_eq!(DOWN_HELD.removed.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        DOWN_HELD.stopped(),
+        0,
+        "the stop of the module that panicked is not called"
+    );
     assert!(until(|| DOWN_HELD.thread_ended.load(Ordering::Relaxed) == 1));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -459,7 +473,7 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     for name in given {
         assert_eq!(published.get(name), &FactValue::Bool(true), "{name}");
     }
-    FACTS_HELD.opener()?.request_service();
+    FACTS_HELD.opener.take()?.request_service();
     assert_eq!(serve(&mut host, &mut ctx).failed, 1);
     assert_eq!(
         host.board().state_of("t3dd_topology"),
@@ -610,7 +624,7 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
         tuned_on(&service)?,
         "an installation switches the module on"
     );
-    TUNED_HELD.opener()?.request_service();
+    TUNED_HELD.opener.take()?.request_service();
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
     assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Off));
     assert!(!tuned_on(&service)?, "the module torn down is still on");

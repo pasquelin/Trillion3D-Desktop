@@ -4,31 +4,16 @@
 //! generation in force never goes down; graphs refused fail the switch-ons that wait for them;
 //! a switch undone before node S3 restores the state.
 
-use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Inert, Log, Outcome, SERVICE_POINTS_AT_REST, Step, TRACK, WITNESS_SYSTEM, Witness,
-    ask, behind, board_registry, commands, journal_lines_after, launch_target, prepared_host,
-    present, result, scheduler, until, values, witness, world,
+    DIRECTORY, Latch, Latched, Log, Outcome, Step, TRACK, Witness, ask, behind, board_registry,
+    commands, journal_lines_after, launch_target, points_with_work, prepared_host, present, result,
+    scheduler, serve_only, until, values, witness, world,
 };
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::MonotonicClock;
 use t3dd_ecs::AuthorityCheck;
-use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServeLent, ServeReport, ServiceContext, codes,
-};
-
-/// A service point without the facade: nothing said in force.
-fn serve_only(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
-    host.serve(
-        ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    )
-}
+use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext, codes};
 
 /// Serves until the outcome of the preparation of `log`'s module, asked on, is taken: the pass
 /// that posts the preparation, then, once its outcome is given — the log written, the outcome
@@ -54,6 +39,8 @@ static EARLY_LOG: Log = Log::new();
 static EARLY: Witness = witness("early", &EARLY_LOG);
 static P_EARLY: PresentModule = present("early", &[], &EARLY);
 
+/// A module asked on whose preparation ends before the graphs of its generation waits for them,
+/// without a lot at work, and is installed by the pass after they come in force.
 #[test]
 fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
     let scheduler = scheduler()?;
@@ -82,6 +69,8 @@ static LATE_LOG: Log = Log::new();
 static LATE: Witness = witness("late", &LATE_LOG);
 static P_LATE: PresentModule = present("late", &[], &LATE);
 
+/// A module asked on whose graphs come in force before its preparation is even posted is
+/// installed once its preparation ends.
 #[test]
 fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     let scheduler = scheduler()?;
@@ -105,6 +94,8 @@ static OFF_LOG: Log = Log::new();
 static OFF: Witness = witness("off_one", &OFF_LOG);
 static P_OFF: PresentModule = present("off_one", &[], &OFF);
 
+/// A module asked off stops at the next pass, no graph said in force, and the generation in
+/// force stays.
 #[test]
 fn disable_stops_without_waiting_for_graphs() -> Outcome {
     let scheduler = scheduler()?;
@@ -127,6 +118,7 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
     Ok(())
 }
 
+/// Graphs of an older generation said in force after a newer one leave the newer in force.
 #[test]
 fn an_older_compilation_never_lowers_the_generation() -> Outcome {
     let mut host = ModuleHost::declare(&[], DIRECTORY, values(), MonotonicClock::start())?;
@@ -140,6 +132,8 @@ static REFUSED_LOG: Log = Log::new();
 static REFUSED: Witness = witness("refused", &REFUSED_LOG);
 static P_REFUSED: PresentModule = present("refused", &[], &REFUSED);
 
+/// The graphs of its generation refused, a module prepared that waits for them goes off at once,
+/// node S3 woken for the set without it; graphs said in force later install nothing.
 #[test]
 fn a_failed_compilation_fails_its_starts() -> Outcome {
     let scheduler = scheduler()?;
@@ -171,6 +165,8 @@ static UNDONE_LOG: Log = Log::new();
 static UNDONE: Witness = witness("undone", &UNDONE_LOG);
 static P_UNDONE: PresentModule = present("undone", &[], &UNDONE);
 
+/// A switch-on undone before node S3, on a host without the recipe of the launch, leaves the
+/// module off and prepares nothing; nothing is left to do.
 #[test]
 fn an_undone_request_restores_the_state() -> Outcome {
     let scheduler = scheduler()?;
@@ -293,14 +289,7 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
     };
     ask(&host, "patient", true, 12)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG));
-    let mut lots_with_work = 0;
-    for _ in 0..SERVICE_POINTS_AT_REST {
-        if host.board().pending() {
-            lots_with_work += 1;
-        }
-        assert_eq!(serve_only(&mut host, &mut ctx), ServeReport::default());
-    }
-    assert_eq!(lots_with_work, 0);
+    assert_eq!(points_with_work(&mut host, &mut ctx, serve_only), 0);
     assert_eq!(
         host.board().state_of("patient"),
         Some(ModuleState::Starting)
@@ -431,6 +420,13 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
         built |= serve_only(&mut host, &mut ctx).recipe_built;
         QUICK_LOG.of(Step::Prepare).len() >= 3 && !host.board().pending()
     }));
+    // Its preparation gave its outcome before this job ran; one pass takes it.
+    assert!(behind(&scheduler)?);
+    built |= serve_only(&mut host, &mut ctx).recipe_built;
+    assert!(
+        !host.board().pending(),
+        "the outcome of the preparation is taken"
+    );
     assert!(built, "a recipe that carries the module is built");
     let with = host
         .board()
@@ -484,29 +480,12 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
     Ok(())
 }
 
+static HELD_LATCH: Latch = Latch::new();
 /// A module with a system whose preparation waits for the test.
-struct Held {
-    go: &'static AtomicBool,
-}
-
-impl ModuleDefinition for Held {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.system(&WITNESS_SYSTEM);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        until(|| self.go.load(Ordering::Acquire));
-        Ok(Box::new(Inert))
-    }
-}
-
-static HELD_GO: AtomicBool = AtomicBool::new(false);
-static HELD: Held = Held { go: &HELD_GO };
+static HELD: Latched = Latched {
+    latch: &HELD_LATCH,
+    shapes_graphs: true,
+};
 static P_HELD: PresentModule = present("held", &[], &HELD);
 static NEXT_LOG: Log = Log::new();
 static NEXT: Witness = witness("held_next", &NEXT_LOG);
@@ -554,7 +533,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let with = compile_posted(&host)?;
     assert!(with > without);
-    HELD_GO.store(true, Ordering::Release);
+    HELD_LATCH.open();
     host.graphs_in_force(without);
     assert!(until(|| {
         serve_only(&mut host, &mut ctx);

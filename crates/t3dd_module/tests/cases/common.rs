@@ -3,7 +3,7 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,9 +27,9 @@ use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_module::{
     ChangeCause, HeldResource, InitialState, LeftOver, LoadFingerprint, ModuleDeclarations,
-    ModuleDefinition, ModuleHost, ModuleHostValues, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServeLent, ServeReport, ServiceContext,
-    StartOutput, StopContext, Switch,
+    ModuleDefinition, ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings,
+    PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule, ServeLent,
+    ServeReport, ServiceContext, StartOutput, StopContext, Switch,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -37,26 +37,30 @@ use t3dd_settings::{
     SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
 };
 use t3dd_tasks::{
-    Count, JobTraits, NativeThreads, Scheduler, SchedulerConfig, SteppedJob, TaskContext,
-    ThreadProvider,
+    CoreOccupancy, Count, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
+    JobTraits, NativeThreads, Scheduler, SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// What a test gives back: a failure is said by its message.
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
-/// it: a slow machine does not change the result.
+/// The bound of a wait for something that must come. Only a hang reaches it: a slow machine
+/// does not change the result.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-/// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
+/// The pause between two looks of a wait: short against any wait, long enough that a test
+/// waiting leaves its cores to the threads it waits for.
+const LOOK_PAUSE: Duration = Duration::from_micros(100);
+
+/// Waits until `done`, at most `WAIT_LIMIT`, pausing between two looks: whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while !done() {
         if start.elapsed() > WAIT_LIMIT {
             return false;
         }
-        std::thread::yield_now();
+        std::thread::sleep(LOOK_PAUSE);
     }
     true
 }
@@ -103,7 +107,10 @@ pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
         ..t3dd_journal::JournalFilter::ALL
     };
     let mut search = TextSearch { text, found: 0 };
-    let _ = t3dd_journal::read_after(after, &filter, &mut search);
+    let read = t3dd_journal::read_after(after, &filter, &mut search);
+    if read.missed > 0 {
+        return Err(format!("{} records were lost before the search", read.missed).into());
+    }
     Ok(search.found)
 }
 
@@ -322,6 +329,124 @@ impl RunningModule for Inert {
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
+/// The spec of a thread named `name` of a module of the tests: a thread of service, which
+/// sleeps.
+pub fn thread_spec(name: &'static str) -> DedicatedSpec {
+    DedicatedSpec {
+        name,
+        role: DedicatedRole::Service,
+        class: None,
+        stack_bytes: None,
+        occupancy: CoreOccupancy::Sleeping,
+    }
+}
+
+/// Opens through `opener` the thread `name` of a module of the tests, running `body`: a refusal
+/// is the error of the preparation that opened it.
+pub fn open_thread(
+    opener: &ModuleOpener,
+    name: &'static str,
+    body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+) -> Result<DedicatedThread, EngineError> {
+    opener
+        .spawn_dedicated(thread_spec(name), body)
+        .map_err(|error| {
+            EngineError::new(
+                t3dd_base::HasErrorCode::code(&error),
+                t3dd_base::message!("a thread of a module of the tests did not start"),
+            )
+        })
+}
+
+/// The opener the last preparation of a module of the tests was handed, kept until the test
+/// takes it.
+pub struct KeptOpener {
+    opener: Mutex<Option<ModuleOpener>>,
+}
+
+impl KeptOpener {
+    /// Nothing kept.
+    pub const fn new() -> Self {
+        Self {
+            opener: Mutex::new(None),
+        }
+    }
+
+    /// Keeps `opener`, in place of any kept before.
+    pub fn keep(&self, opener: &ModuleOpener) {
+        *self.opener.lock().unwrap_or_else(PoisonError::into_inner) = Some(opener.clone());
+    }
+
+    /// The opener kept, taken: nothing of a life stays held by the test past its use.
+    pub fn take(&self) -> Outcome<ModuleOpener> {
+        self.opener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| "the module kept no opener".into())
+    }
+}
+
+/// What a latched module of the tests counts, and the latch its preparation waits for.
+pub struct Latch {
+    open: AtomicBool,
+    prepared: AtomicUsize,
+}
+
+impl Latch {
+    /// Shut, nothing prepared.
+    pub const fn new() -> Self {
+        Self {
+            open: AtomicBool::new(false),
+            prepared: AtomicUsize::new(0),
+        }
+    }
+
+    /// Lets the preparations waiting, and those to come, go.
+    pub fn open(&self) {
+        self.open.store(true, Ordering::Release);
+    }
+
+    /// The preparations that began.
+    pub fn prepared(&self) -> usize {
+        self.prepared.load(Ordering::Relaxed)
+    }
+}
+
+/// A module whose preparation waits until its latch opens: while it waits, its preparation is
+/// in flight, whatever the speed of the machine. Under `shapes_graphs` it declares the system
+/// of the witnesses.
+pub struct Latched {
+    pub latch: &'static Latch,
+    pub shapes_graphs: bool,
+}
+
+impl ModuleDefinition for Latched {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        if self.shapes_graphs {
+            declared.system(&WITNESS_SYSTEM);
+        }
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        self.latch.prepared.fetch_add(1, Ordering::Relaxed);
+        // Bounded: a test that fails before it opens the latch ends, its worker freed.
+        if !until(|| self.latch.open.load(Ordering::Acquire)) {
+            t3dd_base::error_code!(SHUT = "witness.latch_shut");
+            return Err(EngineError::new(
+                SHUT,
+                t3dd_base::message!("the latch of the test never opened"),
+            ));
+        }
+        Ok(Box::new(Inert))
+    }
+}
+
 /// The entry of the generated list for `module`, requiring `requires`.
 pub const fn present(
     name: &'static str,
@@ -419,6 +544,10 @@ pub fn command_settings() -> CommandSettingsValues {
     CommandSettingsValues::with_rules(None, 1 << 30)
 }
 
+/// Fixed (structure): the steps per second of the host of the tests and of the main track of
+/// `Gate`.
+const STEPS_PER_SECOND: u32 = 120;
+
 /// The host the registries of the commands of the tests serve.
 pub fn host_facts() -> HostFacts {
     HostFacts {
@@ -428,7 +557,7 @@ pub fn host_facts() -> HostFacts {
         capabilities: Capabilities::NONE,
         caller_may_wait: true,
         session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
+        steps_per_second: STEPS_PER_SECOND,
         project_fingerprint: 0x5e7,
     }
 }
@@ -449,11 +578,12 @@ pub fn prepared_host(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
-    prepared_host_on(
+    host_of(
         present,
         all_on,
         scheduler,
         commands,
+        values(),
         MonotonicClock::start(),
     )
 }
@@ -466,10 +596,14 @@ pub fn prepared_host_with(
     commands: &Arc<Registry>,
     values: ModuleHostValues,
 ) -> Result<ModuleHost, EngineError> {
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
-    prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
-    Ok(host)
+    host_of(
+        present,
+        all_on,
+        scheduler,
+        commands,
+        values,
+        MonotonicClock::start(),
+    )
 }
 
 /// The host of `prepared_host`, on the clock of the engine `clock`.
@@ -480,7 +614,19 @@ pub fn prepared_host_on(
     commands: &Arc<Registry>,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    host_of(present, all_on, scheduler, commands, values(), clock)
+}
+
+/// The host of `prepared_host`, running with `values` on the clock of the engine `clock`.
+fn host_of(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    values: ModuleHostValues,
+    clock: MonotonicClock,
+) -> Result<ModuleHost, EngineError> {
+    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
     prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
     Ok(host)
 }
@@ -549,8 +695,34 @@ pub fn serve_until(
     name: &str,
     state: ModuleState,
 ) -> bool {
+    serve_until_lent(host, ctx, None, name, state)
+}
+
+/// Serves, lent `service`, until `name` is in `state`: whether it came.
+pub fn serve_until_with(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    name: &str,
+    state: ModuleState,
+) -> bool {
+    serve_until_lent(host, ctx, Some(service), name, state)
+}
+
+/// Serves, lent `settings` when given, until `name` is in `state`: whether it came.
+fn serve_until_lent(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    mut settings: Option<&mut SettingsService>,
+    name: &str,
+    state: ModuleState,
+) -> bool {
     until(|| {
-        serve(host, ctx);
+        let lent = ServeLent {
+            settings: settings.as_deref_mut(),
+            budget: None,
+        };
+        serve_lent(host, ctx, lent);
         host.board().state_of(name) == Some(state)
     })
 }
@@ -567,6 +739,28 @@ pub fn switch_and_serve(
     name: &str,
     on: bool,
 ) -> Outcome<LeftOver> {
+    switch_and_serve_lent(host, ctx, None, name, on)
+}
+
+/// The switch of `switch_and_serve`, each service point lent `service`.
+pub fn switch_and_serve_with(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+    name: &str,
+    on: bool,
+) -> Outcome<LeftOver> {
+    switch_and_serve_lent(host, ctx, Some(service), name, on)
+}
+
+/// The switch of `switch_and_serve`, each service point lent `settings` when given.
+fn switch_and_serve_lent(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    mut settings: Option<&mut SettingsService>,
+    name: &str,
+    on: bool,
+) -> Outcome<LeftOver> {
     ask(host, name, on, SWITCH_INVOCATION)?;
     let wanted = Some(if on {
         ModuleState::On
@@ -575,7 +769,11 @@ pub fn switch_and_serve(
     });
     let mut left = LeftOver::default();
     let reached = until(|| {
-        left = left.with(serve(host, ctx).left_over);
+        let lent = ServeLent {
+            settings: settings.as_deref_mut(),
+            budget: None,
+        };
+        left = left.with(serve_lent(host, ctx, lent).left_over);
         host.board().state_of(name) == wanted
     });
     if !reached {
@@ -683,9 +881,6 @@ pub fn result<T: t3dd_reflect::Reflect + Clone>(
         .ok_or_else(|| format!("{name} answers its result").into())
 }
 
-/// Fixed (structure): the steps per second of the main track of `Gate`.
-const GATE_STEPS_PER_SECOND: u32 = 120;
-
 /// Fixed (structure): the service lots `Gate::answer` plays at most for one call, far more than
 /// a call accepted at the boundary and applied by node S2 waits for.
 const GATE_LOTS_AT_MOST: usize = 8;
@@ -746,9 +941,8 @@ pub struct Gate {
 impl Gate {
     /// The gate of `registry`, its main track opened.
     pub fn open(registry: Registry) -> Outcome<Self> {
-        let limits = PlayLimits::with_rules(
-            NonZeroU32::new(GATE_STEPS_PER_SECOND).ok_or("a rate of steps")?,
-        );
+        let limits =
+            PlayLimits::with_rules(NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?);
         let main = registry.open_track(MAIN_TRACK, &limits)?;
         let global = registry.open_global().ok_or("a range of identities")?;
         let mut players = PlayerTable::new(&limits)?;
@@ -764,9 +958,10 @@ impl Gate {
             lent: GateWorld {
                 resources: Vec::new(),
             },
+            // The least history its settings admit: the calls of the tests make none.
             history: HistoryStore::new(HistoryBounds {
-                max_steps: 100,
-                max_bytes: 1 << 20,
+                max_steps: t3dd_command::settings::bounds::HISTORY_MAX_STEPS_LEAST,
+                max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
             }),
             limits,
             tick: 0,
@@ -794,7 +989,7 @@ impl Gate {
 
     /// One service lot of the main track: its boundary, then node S2.
     fn lot(&mut self) {
-        let step_ns = 1_000_000_000 / u64::from(GATE_STEPS_PER_SECOND);
+        let step_ns = 1_000_000_000 / u64::from(STEPS_PER_SECOND);
         t3dd_command::apply_surface_writes(
             &self.registry,
             BoundaryInput {
@@ -837,6 +1032,18 @@ pub fn head_of(text: &str) -> u64 {
 pub fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
     serve_lent(
         host,
+        ctx,
+        ServeLent {
+            settings: None,
+            budget: None,
+        },
+    )
+}
+
+/// A service point without the facade: nothing said in force, the host served with no settings
+/// service and no budget.
+pub fn serve_only(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+    host.serve(
         ctx,
         ServeLent {
             settings: None,
@@ -903,6 +1110,34 @@ pub fn settings_service(
         compiler,
         CallSource::interface(SAVES_SOURCE).id(),
     ))
+}
+
+/// The margin of the tests where a thread must outlive it: the least the setting admits.
+pub const SHORT_GRACE_MS: u64 = 1;
+/// The margin of the tests where no thread may outlive it: the most the setting admits.
+pub const LONG_GRACE_MS: u64 = 600_000;
+
+/// Waits until `margin_ms` has passed since `since`: whether it did.
+pub fn past(since: Instant, margin_ms: u64) -> bool {
+    until(|| since.elapsed() > Duration::from_millis(margin_ms))
+}
+
+/// The settings service of modules of the tests whose threads outlive their stop: their sets
+/// `sets` and the host's, the margin `grace_ms` given on the command line as the launch gives
+/// it.
+pub fn grace_service(
+    grace_ms: u64,
+    sets: &[(&'static str, &'static SettingSetDecl)],
+) -> Outcome<SettingsService> {
+    let mut all = sets.to_vec();
+    all.push(("module", ModuleStateSettings::DECL));
+    let grace = CommandLineSetting {
+        target: Box::from("module.thread_stop_grace_ms"),
+        value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
+        argument: 0,
+    };
+    // No module of the tests is switched on by its key: the keys of `module.*` are none.
+    settings_service(&all, &[("modules", &[])], FactSet::new(), &[grace])
 }
 
 /// Fixed (structure): the invocation of the writes of the tests, which no command makes.
@@ -978,7 +1213,24 @@ pub const UNCHANGED: u64 = 1 << 8;
 
 /// Fixed (structure): the service points a test of the rest looks at, far more than any work
 /// left would take.
-pub const SERVICE_POINTS_AT_REST: usize = 100;
+const SERVICE_POINTS_AT_REST: usize = 100;
+
+/// Of `SERVICE_POINTS_AT_REST` service points, each made by `point`, those that found work: the
+/// word of work raised before it, or a report other than the one of a point at rest.
+pub fn points_with_work(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    point: fn(&mut ModuleHost, &mut ServiceContext<'_>) -> ServeReport,
+) -> usize {
+    let mut with_work = 0;
+    for _ in 0..SERVICE_POINTS_AT_REST {
+        let raised = host.board().pending();
+        if point(host, ctx) != ServeReport::default() || raised {
+            with_work += 1;
+        }
+    }
+    with_work
+}
 
 /// A job of the background that says it ran.
 struct Behind {

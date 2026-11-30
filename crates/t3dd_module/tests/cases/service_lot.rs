@@ -8,7 +8,7 @@ use core::time::Duration;
 use std::time::Instant;
 
 use super::common::{
-    Log, Outcome, Step, TRACK, Witness, ask, commands, install_launch, prepared_host,
+    KeptOpener, Log, Outcome, Step, TRACK, Witness, ask, commands, install_launch, prepared_host,
     prepared_host_on, present, result, said_host, scheduler, serve, serve_lent, until, witness,
     world,
 };
@@ -17,9 +17,9 @@ use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleOpener,
-    ModuleState, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent,
-    ServiceContext, StartOutput, StopContext,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext,
+    StartOutput, StopContext,
 };
 
 /// Asks every module of `names` off, for the invocation `invocation`.
@@ -159,7 +159,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
 const OVERLONG_SERVE: Duration = Duration::from_millis(1);
 
 /// The opener the overlong module was handed.
-static OVERLONG_OPENER: std::sync::Mutex<Option<ModuleOpener>> = std::sync::Mutex::new(None);
+static OVERLONG_OPENER: KeptOpener = KeptOpener::new();
 
 /// A module whose service lasts `OVERLONG_SERVE`.
 struct Overlong;
@@ -173,9 +173,7 @@ impl ModuleDefinition for Overlong {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *OVERLONG_OPENER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(context.opener().clone());
+        OVERLONG_OPENER.keep(context.opener());
         Ok(Box::new(Overlong))
     }
 }
@@ -221,12 +219,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    OVERLONG_OPENER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .ok_or("the overlong module kept no opener")?
-        .request_service();
+    OVERLONG_OPENER.take()?.request_service();
     let lot = LotBudget {
         started: Nanos(0),
         duration: SHORT_LOT,
