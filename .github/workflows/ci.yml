@@ -182,6 +182,13 @@ jobs:
         run: tools/check.sh settings-no-default
       - name: Documentation
         run: tools/check.sh doc
+      # The allocation tests of the boundary crates, under their own profile (the test
+      # profile without debug assertions): nothing is allocated on the path of an image.
+      # The hosted machines have no graphics card, so the tests that need a device say
+      # "skipped" and the step passes; the proof is held by the full check, before a merge,
+      # on a machine that has one (docs/design/workspace.md, amendment 20, point 5).
+      - name: Allocation of the boundary crates
+        run: tools/check.sh bridge-alloc
       # With every feature on, the profiler records on demand: this step lints and tests
       # its full recording, through the `instrumentation` feature of the example, which
       # turns on the profiler's and runs the example's test of the exchange with a profiler
@@ -218,7 +225,10 @@ jobs:
           TRACY_NO_INVARIANT_CHECK: "1"
 
   # The targets the machines of the jobs above do not run: the crates of the foundation
-  # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates marked
+  # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates of the engine with
+  # code of Apple's phones and tablets (the Metal layer among them) compiled, with their
+  # tests, and analysed for iOS, then again, for those with options of their own behind which
+  # such code sits, with those options on (selection `apple_mobile`, DEC-142), the crates marked
   # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets
   # are installed here: the tooling does not install them. A compilation, no link; but a
   # build script of the foundation compiles C: t3dd_collections depends on t3dd_alloc,
@@ -244,6 +254,7 @@ jobs:
       - *toolchain
       - *cache
       - name: Install the targets
+        id: install
         run: rustup target add ${{ matrix.targets }}
       # The C compiler and the archiver of the Android kit already on the runner, for the
       # build scripts that compile C for `aarch64-linux-android` (the `cc` library they call
@@ -283,7 +294,12 @@ jobs:
               echo "CC_aarch64_linux_android=$compiler"
               echo "AR_aarch64_linux_android=$archiver"
           } >> "$GITHUB_ENV"
+      # Runs once the targets are installed, even when the Android kit was not found: that
+      # step stays failed, and so does the job, but the part of iOS of `mobile-targets` still
+      # runs and says its own result; the part of the foundation then refuses for want of the
+      # kit's compiler and names its two variables. Never after a cancel.
       - name: Compile for the targets
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: tools/check.sh ${{ matrix.step }}
 
   release:

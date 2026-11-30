@@ -40,7 +40,7 @@ pub use build::{
     CommandLineSetting, FreezeReport, KeySetFault, SettingsBuilder, SettingsError,
     value_before_freeze,
 };
-pub(crate) use engine::Wait;
+pub(crate) use engine::{Wait, WaitStep};
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
@@ -171,8 +171,8 @@ pub(crate) struct Context {
     /// The values imposed by the world that decides, sorted (a world only).
     pub(crate) imposed: Vec<(SettingKey, SettingValue)>,
     /// The values imposed before the imposition not yet judged, sorted: what comes back when
-    /// the check of a set refuses it (`docs/design/reglages.md`, amendment 19, point 50). Kept
-    /// from `impose` to the end of the series that applies it.
+    /// the check of a set refuses it. Kept from `impose` to the end of the series that applies
+    /// it.
     pub(crate) imposed_before: Vec<(SettingKey, SettingValue)>,
     /// Whether `imposed_before` holds the imposition of before this series: its buffer stays
     /// with the world from one series to the next, never freed in the task.
@@ -274,6 +274,8 @@ pub struct SettingsRegistry {
     /// The former limits, kept to merge the next ones in without allocation.
     pub(crate) limits_spare: Vec<(SettingKey, Limit)>,
     pub(crate) facts: FactSet,
+    /// Moved each time an entry of facts, or a fact that matured, changes at least one value.
+    pub(crate) facts_generation: u64,
     pub(crate) waiting_facts: Vec<WaitingFact>,
     pub(crate) derived_facts: Vec<(&'static str, &'static [&'static str])>,
     pub(crate) fact_readers: Vec<(&'static str, SettingKey)>,
@@ -301,10 +303,10 @@ pub struct SettingsRegistry {
     /// a file refused): handed to `released_values` at the end of the next batch.
     pub(crate) leaving: Vec<SettingValue>,
     /// The pass of settings of a service batch: open from its first entry to the end of node
-    /// S2, one version at most (`docs/design/reglages.md`, amendment 16, point 2).
+    /// S2, one version at most.
     pub(crate) pass: engine::Pass,
-    /// The judgment of the sets with a check, opened at the freeze (§3.8, step 7; amendment
-    /// 19, point 40), and its lists, kept from one pass to the next.
+    /// The judgment of the sets with a check, opened at the freeze (§3.8), and its lists, kept from
+    /// one pass to the next.
     pub(crate) judging: engine::JudgeScratch,
 }
 
@@ -418,6 +420,13 @@ impl SettingsRegistry {
         &self.facts
     }
 
+    /// The generation of the facts: it moves each time an entry of facts, or a fact that
+    /// matured after `setting.fact_settle_ms`, changes at least one value, and only then. A
+    /// reader that keeps the last it saw knows by one comparison whether any fact changed.
+    pub fn facts_generation(&self) -> u64 {
+        self.facts_generation
+    }
+
     /// When the next fact that gives means back matures: the conductor gives a batch then.
     pub fn next_fact_due(&self) -> Option<Nanos> {
         self.waiting_facts.iter().map(|fact| fact.due).min()
@@ -432,6 +441,22 @@ impl SettingsRegistry {
             .iter()
             .filter(|state| !state.changed.is_clear())
             .map(|state| (state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The set of rank `rank`, when the last batch changed its common values: its declaration,
+    /// its changed fields and its running values. One read, no walk: what node S3 calls for
+    /// each rank `SettingsService::take_changed_sets` gives.
+    pub fn changed_set(
+        &self,
+        rank: usize,
+    ) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)> {
+        let state = self.sets.get(rank)?;
+        (!state.changed.is_clear()).then_some((state.decl, &state.changed, &*state.reference))
+    }
+
+    /// The number of sets the registry holds: the most ranks a batch may change.
+    pub fn set_count(&self) -> usize {
+        self.sets.len()
     }
 
     /// Turns the module `module` on or off: a write to its settings while it is off is done,
@@ -1212,8 +1237,9 @@ pub(crate) fn put_at(
 
 /// A value done with, into `released`, when it holds the heap (a text, a list): freed off the
 /// frame, never in it; a scalar holds nothing to free. The one writing of this rule, for the
-/// registry and its modules, which see it here; nothing outside the registry does.
-fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
+/// registry, its modules and the service of the settings, which see it here; nothing outside
+/// the crate does.
+pub(crate) fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
     if !value.is_scalar() {
         released.push(value);
     }

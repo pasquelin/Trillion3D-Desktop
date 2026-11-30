@@ -128,6 +128,8 @@ pub(crate) fn attach(
     role: AttachedRole,
     occupancy: CoreOccupancy,
 ) -> Result<AttachedThread, TaskError> {
+    // A task, or a worker, is never attached: refused before anything is taken.
+    super::caller::refuse_wait(None)?;
     let name = match role {
         AttachedRole::Conductor => "conductor",
         AttachedRole::Main => "main",
@@ -155,7 +157,7 @@ pub(crate) fn attach(
     })?;
     // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
     // own; refused after, or detached, it gets them back (`Drop`).
-    let spins_name = crate::atomics::attach_spins(spins);
+    let spins_name = super::caller::note_attachment(spins);
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
         None => {
@@ -209,6 +211,7 @@ pub(crate) fn attach(
             places: "the attached threads (`task.attached_participants_max`)",
         });
     };
+    shared.graphs.place_taken(place);
     let slot = &shared.slots[place];
     let inbox_slots = usize::try_from(lock(&shared.creation).inbox_slots)
         .ok()
@@ -242,6 +245,8 @@ pub(crate) fn attach(
     // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
+    // A task it runs is told to a wait of another attachment of this thread.
+    super::caller::note_attached(attached.spins_name, shared, place);
     // Its arena follows the policy of the scheduler, as a worker's does (amendment 26 point
     // 19 (a)).
     let (policy, sequence) = shared.arena_words.read_whole();
@@ -252,6 +257,11 @@ pub(crate) fn attach(
     ));
     attached.arena_sequence = sequence;
     attached.seeker = Some(Seeker::new(place, occupant));
+    // Its place taken — its number played left at zero by who freed it —, a barrier, the
+    // number published read; then every enlistment of priming up to it played, before the
+    // handle is given (§3.11).
+    let published = crate::priming::placed::<crate::atomics::Hardware>(shared.priming.published());
+    super::caller::unmarked_task(|| crate::priming::play_born(shared, place, published));
     Ok(attached)
 }
 
@@ -313,6 +323,21 @@ impl AttachedThread {
         }
     }
 
+    /// Plays the priming tasks asked of it (§3.11): at the entry of its waits and pumps, one
+    /// read of its own word, never per task.
+    fn refresh_priming(&self) {
+        if let Some(place) = self.place
+            && super::priming_asked(
+                self.shared.slots[place]
+                    .state
+                    .departure
+                    .load(Ordering::Acquire),
+            )
+        {
+            super::caller::unmarked_task(|| crate::priming::play_asked(&self.shared, place));
+        }
+    }
+
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
     /// next call), and reads it back. Only its own class counts: a change of the classes of
     /// the workers costs it one read, never a call to the system nor the lock of the list.
@@ -335,6 +360,7 @@ impl AttachedThread {
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
+        self.refresh_priming();
         let shared = &self.shared;
         let (Some(place), Some(arena), Some(seeker)) =
             (self.place, self.arena.as_mut(), self.seeker.as_mut())
@@ -407,7 +433,8 @@ impl AttachedThread {
     /// # Errors
     ///
     /// `task.wait_taken` when another thread already waits for this task: one waiter per
-    /// task.
+    /// task. `task.wait_inside_task` from inside a task this thread runs for another of its
+    /// attachments: at once, never a wait.
     pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
         self.wait_for(Awaited::Task(handle.posted))
     }
@@ -419,7 +446,8 @@ impl AttachedThread {
     ///
     /// # Errors
     ///
-    /// `task.wait_taken` when another thread already waits for this run.
+    /// `task.wait_taken` when another thread already waits for this run;
+    /// `task.wait_inside_task` from inside a task, at once.
     pub fn wait(&mut self, ticket: RunTicket) -> Result<RunWait, TaskError> {
         Ok(match self.wait_for(Awaited::Run(ticket))? {
             WaitReport::Done => RunWait::Finished(
@@ -600,9 +628,12 @@ impl AttachedThread {
 
     /// The one cooperative wait, for a task of the reserve or for a run of a graph.
     fn wait_for(&mut self, awaited: Awaited) -> Result<WaitReport, TaskError> {
+        // From inside a task, never a wait: refused at once.
+        super::caller::refuse_wait(Some(self.spins_name))?;
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
+        self.refresh_priming();
         let may_block = self.shared.provider.caller_may_block();
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.
@@ -696,7 +727,7 @@ impl AttachedThread {
             if kept_time {
                 // It kept time: what is due runs now, whoever keeps time from here on.
                 if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
-                    run_due(shared, place, arena, kind, payload);
+                    super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
                     arena.end_stage(None);
                     emptied = false;
                 }
@@ -741,7 +772,7 @@ impl Drop for AttachedThread {
     fn drop(&mut self) {
         // No longer attached: the thread gets back the turns it had, and another attachment
         // that stays on it keeps its own (amendment 26 point 22).
-        crate::atomics::give_back_spins(self.spins_name);
+        super::caller::forget_attached(self.spins_name);
         let shared = &self.shared;
         if let Some(place) = self.place {
             // The thread lives on, no longer for this scheduler: its panics are left alone.
@@ -781,6 +812,12 @@ impl Drop for AttachedThread {
             // Its own queues go to the global ones, so that the place is free again.
             hand_over_queues(shared, place);
             put_cell(&slot.thread, None);
+            // The next occupant starts from no priming played and its request taken off, both
+            // before the place is free: it plays every enlistment at its attach. A request posed
+            // after, by an enlister that still saw this thread, costs the next occupant one look.
+            slot.state.played.store(0, Ordering::Relaxed);
+            let _left =
+                super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
             slot.state
                 .occupant
                 .store(Occupant::Free as u8, Ordering::Release);
@@ -802,7 +839,7 @@ fn keep_time(shared: &Shared, place: usize, arena: &mut WorkerArena) -> bool {
     serve_perf_hint(shared);
     match shared.sleep.take_due(shared.clock.now()) {
         Some((kind, payload)) => {
-            run_due(shared, place, arena, kind, payload);
+            super::caller::unmarked_task(|| run_due(shared, place, arena, kind, payload));
             arena.end_stage(None);
             true
         }

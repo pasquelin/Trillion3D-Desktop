@@ -1,31 +1,34 @@
-//! What the cases of frame-L3 share: the types and systems of the tests, worlds that declare
+//! What the cases of the step share: the types and systems of the tests, worlds that declare
 //! the resources of the step, and tracks whose graph of steps is the template's.
 
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{Rate, TickIndex, TrackId};
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_command::{CallSource, Registry};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EcsRules, TypeRegistry, World, WorldId, component_set,
     system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
-use t3dd_frame::conductor::TrackGraphs;
-use t3dd_frame::service::ServiceGraph;
+use t3dd_frame::conductor::{LotKind, TrackGraphs};
 use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{MainSettings, ServiceGraph};
 use t3dd_frame::step::{
     STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsEntry,
 };
 use t3dd_tasks::BoundGraph;
 
-use super::commands::project_write;
+use super::commands::{SAVES_SOURCE, project_write};
 use crate::l2_common::facts::{TEST_L1D_BYTES, session_write, test_facts_with_l1d};
 use crate::l2_common::settings::TrialSettings;
-use crate::l2_common::{Rig, idle_service, locked, main_graph, spec, world_of};
+use crate::l2_common::{Rig, STEP_120, idle_service, locked, main_graph, spec, world_of};
 
 /// A value the systems of the tests write.
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -109,6 +112,24 @@ pub fn breaker(world: &mut World) -> Result<(), EcsError> {
     if locked(&BREAK).contains(&world.id()) {
         BROKE.store(true, Ordering::Release);
         return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
+/// While set, the step of `trial.holder` waits: its lot of steps stays in flight.
+pub static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Set when `trial.holder` began a step held.
+pub static ENTERED: AtomicBool = AtomicBool::new(false);
+
+/// Holds its step while `HOLD` is set.
+#[system(module = "trial", exclusive)]
+pub fn holder(_world: &mut World) -> Result<(), EcsError> {
+    if HOLD.load(Ordering::Acquire) {
+        ENTERED.store(true, Ordering::Release);
+    }
+    while HOLD.load(Ordering::Acquire) {
+        std::thread::yield_now();
     }
     Ok(())
 }
@@ -247,7 +268,6 @@ pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
     assert!(lot.world.install_settings(copies).is_ok());
 }
 
-/// A registry of settings of the sets a test gives, which makes versions and puts their
 /// The registry of settings of the tests, which puts the buffers of its versions in the
 /// mailbox of a track at home, as the route of a lot of service would.
 pub struct TestSettings(TrialSettings);
@@ -311,4 +331,35 @@ impl TestSettings {
 /// The idle graph of service of the tests, standing for a main one.
 pub fn idle(rig: &Rig) -> ServiceGraph {
     main_graph(idle_service(&rig.scheduler))
+}
+
+/// What the main track's lots of service carry, for `service` and the commands of `commands`:
+/// its global ring and what node S2 holds opened, its saves on the source it was made with.
+pub fn main_settings(commands: &Registry, service: Box<SettingsService>) -> MainSettings {
+    let (Some(global_record), Some(global)) =
+        (commands.open_global_record(), commands.open_global())
+    else {
+        panic!("the global ring and the state of node S2 open");
+    };
+    MainSettings {
+        service,
+        global_record,
+        global,
+        saves: CallSource::interface(SAVES_SOURCE),
+        fanout: None,
+    }
+}
+
+/// Plays the steps `steps` of the tracks of `rig`, each at its instant from `start`.
+pub fn play(rig: &mut Rig, start: Nanos, steps: Range<u64>) {
+    for step in steps {
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+/// The lots of service `track` launched.
+pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }

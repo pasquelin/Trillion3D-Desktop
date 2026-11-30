@@ -1,23 +1,22 @@
-//! The swap of the game code between two steps (`docs/design/frame.md` §3.17 point 5,
-//! amendment 12 points 65 and 66): a hook of the service lot of the main track,
-//! `ServiceHook::CodeSwap`, called when no system runs. Its whole pause is capped by
-//! `frame.reload.max_pause_steps` nominal steps and its photo of reload by
+//! The swap of the game code between two steps (`docs/design/frame.md` §3.17): a hook of the
+//! service lot of the main track, `ServiceHook::CodeSwap`, called when no system runs. Its whole
+//! pause is capped by `frame.reload.max_pause_steps` nominal steps and its photo of reload by
 //! `frame.reload.snapshot_max_permille` of a nominal step, both read in the copies of the main
 //! world at the swap; past a cap, the steps start again late, the swap is counted and the
 //! journal says which part overran (`frame.reload_overran`). The pause is that of the swap
-//! alone, from just before it to its return (amendment 13 point 85). The reloader is P7's;
-//! without it the hook is empty, one test of an empty `Option` per lot of service; with it and
-//! nothing waiting, one look, the clock not read.
+//! alone, from just before it to its return. The reloader is P7's; without it the hook is empty,
+//! one test of an empty `Option` per lot of service; with it and nothing waiting, one look, the
+//! clock not read.
 //!
 //! The hook is kept in the state of the service of the main track (`MainServiceLoad::hook`),
 //! which the lot of service reaches in `&mut` through its input.
 
 use t3dd_base::{MonotonicClock, PERMILLE, TrackId};
 use t3dd_ecs::World;
-use t3dd_settings::SettingValue;
+use t3dd_settings::SettingRef;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use crate::settings::FrameReloadSettings;
+use crate::settings::{FrameReloadSettings, read_copy};
 use crate::step::lot_of;
 use crate::track::FrameError;
 
@@ -67,20 +66,18 @@ pub(crate) struct ServiceHookNode {
 /// The caps of a swap in the copies of `world`: the declared defaults where it has none.
 fn caps(world: &World) -> (u64, u64) {
     let declared = FrameReloadSettings::default();
-    let mut pause = u64::from(declared.max_pause_steps);
-    let mut snapshot = u64::from(declared.snapshot_max_permille);
-    let _ = world.with_settings(FrameReloadSettings::DECL, &mut |copy, _| {
-        if let SettingValue::Unsigned(steps) = copy.read(FrameReloadSettings::MAX_PAUSE_STEPS.field)
-        {
-            pause = steps;
-        }
-        if let SettingValue::Unsigned(permille) =
-            copy.read(FrameReloadSettings::SNAPSHOT_MAX_PERMILLE.field)
-        {
-            snapshot = permille;
-        }
+    let read = read_copy(world, FrameReloadSettings::DECL, |copy| {
+        let unsigned = |setting: SettingRef| copy.read(setting.field).as_unsigned();
+        Some((
+            unsigned(FrameReloadSettings::MAX_PAUSE_STEPS),
+            unsigned(FrameReloadSettings::SNAPSHOT_MAX_PERMILLE),
+        ))
     });
-    (pause, snapshot)
+    let (pause, snapshot) = read.unwrap_or((None, None));
+    (
+        pause.unwrap_or(u64::from(declared.max_pause_steps)),
+        snapshot.unwrap_or(u64::from(declared.snapshot_max_permille)),
+    )
 }
 
 impl ExclusiveTask for ServiceHookNode {

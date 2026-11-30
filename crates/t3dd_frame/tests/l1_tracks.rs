@@ -30,11 +30,11 @@ fn track(name: &str, now: Nanos) -> SimTrack {
         paused: false,
         role: TrackRole::Authority,
     };
-    SimTrack::new(
-        spec,
-        FrameSettings::default().clock_settings(rate, None),
-        now,
-    )
+    let defaults = FrameSettings::default();
+    let clock = defaults
+        .track_clock()
+        .clock_settings(defaults.clock_mode, rate, None);
+    SimTrack::new(spec, clock, now)
 }
 
 /// The world of a track, kept beside the table as the conductor keeps the real ones: a
@@ -93,7 +93,7 @@ fn tracks_grow_without_restart() {
 }
 
 /// A limit past the identifiers of a track is a fault of its caller, said where assertions
-/// are on: it is no longer brought back in silence (`frame.md` amendment 11 point 54 (b)).
+/// are on: it is no longer brought back in silence.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a limit past the identifiers of a track")]

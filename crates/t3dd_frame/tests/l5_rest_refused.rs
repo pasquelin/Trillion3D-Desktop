@@ -107,7 +107,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
         let mut rig = Rig::with(&scheduler, &FrameSettings::default(), ConductorDrive::Owned);
         let _released = Lift::new(&ALL_RELEASED, true);
         let wakes = CountedWakes::new(Some(rig.conductor.wake_handle().to_waker()));
-        give_waker(&wakes);
+        let _waker = give_waker(&wakes);
         assert!(t3dd_journal::set_record_observer(Box::new(AfterTheCut)).is_ok());
         t3dd_journal::set_record_subscribers(1);
         // No track: the loop rests, sleeps without a deadline, and a drain of its own that the

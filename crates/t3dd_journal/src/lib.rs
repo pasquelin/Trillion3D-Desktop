@@ -16,7 +16,8 @@
 //! lost its new records and counted them: the history holds a gap that says how many, of
 //! which levels, on which thread. The service drains when the loop finds a ring with records
 //! at a service point (`any_ring_pending`, `drain`), and when the loop is idle the first
-//! record written into an empty ring wakes it, once (`arm_idle_wake`).
+//! record written into an empty ring wakes it, once (`arm_idle_wake`). The waker is held by the
+//! host that runs, one at a time in the process, and leaves with it (`hold_idle_waker`).
 //!
 //! The settings (`journal.*`) are declared by the facade, which hands their values over
 //! (`apply_journal_settings`, `freeze_channels`, `set_channel_level`, `set_journal_file`);
@@ -65,7 +66,8 @@ pub use site::JournalSite;
 #[doc(hidden)]
 pub use site::{SubjectHandle, format_marks};
 pub use writer::{
-    NO_THREAD, arm_idle_wake, disarm_idle_wake, register_current_thread, set_clock, set_idle_waker,
+    IdleWakerHold, NO_THREAD, arm_idle_wake, disarm_idle_wake, hold_idle_waker, idle_wake_armed,
+    register_current_thread, set_clock,
 };
 #[doc(hidden)]
 pub use writer::{write_record, write_record_about};

@@ -108,7 +108,7 @@ Disposition par défaut de l'éditeur de scène (`DEFAULT_OPEN` dans `features/s
 | bas-droite | — | **rien d'ouvert par défaut** : la zone est déclarée (Journal de sortie, Problèmes, Historique d'annulation, Statistiques y sont offerts) et se remplit à la demande ; seule la disposition de l'éditeur de matières y ouvre les Statistiques |
 | centre | — | onglets de documents (Dockview) ; le **viewport 3D** pour la scène |
 
-Cette disposition et ces noms viennent d'Unreal (l'éditeur le demande dans son `AGENTS.md` et le vérifie dans ses audits, § 9.3) : ils ne se reprennent pas.
+Cette disposition et ces noms viennent d'Unreal (l'éditeur le demande dans son `AGENTS.md` et le vérifie dans ses audits, § 9.3). **Pour l'éditeur de Trillion3D Desktop, DEC-081 tranche** : l'éditeur reprend les panneaux, la disposition et les libellés de l'éditeur web tels qu'ils sont le jour du design ; le mainteneur renomme lui-même dans l'éditeur web ce qui venait d'Unreal, et un libellé qui en viendrait encore est signalé à la porte du design ; les identifiants du code restent à nous. Sous macOS les menus vont dans la barre du système.
 
 Autres panneaux déclarés : Paysage, Feuillage, Mouvements (selon le mode), Aperçu, Palette, Calques,
 Texte (éditeur d'image), Qualité du rendu, Mode de jeu, Sequencer, Bibliothèque de modèles,
