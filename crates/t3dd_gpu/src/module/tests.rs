@@ -21,7 +21,7 @@ use t3dd_command::{
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
-    PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
+    ModuleStateSettings, PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
@@ -103,13 +103,19 @@ const fn realization(
     }
 }
 
-/// The values of the host of the tests.
+/// The values of the host of the tests; its switches, outcomes and reasons kept at the
+/// defaults the host declares (a count past what `usize` holds saturates).
 fn values() -> ModuleHostValues {
+    let declared = ModuleStateSettings::default();
+    let outcomes = usize::try_from(declared.switch_outcomes_kept).unwrap_or(usize::MAX);
     ModuleHostValues {
         history_records: NonZeroUsize::MIN.saturating_add(255),
         install_budget_fraction: 0.25,
         prepare_warn: NanoDuration(100_000_000),
         max_dedicated_threads: 8,
+        switch_requests_per_module: declared.switch_requests_per_module,
+        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(outcomes.saturating_sub(1)),
+        blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
     }
 }
 
@@ -390,7 +396,11 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
         let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        assert_eq!(host.state_of("gpu"), Some(ModuleState::On), "{choice}");
+        assert_eq!(
+            host.board().state_of("gpu"),
+            Some(ModuleState::On),
+            "{choice}"
+        );
         let said = status(ctx.world)?;
         assert_eq!(said.state, "open");
         assert_eq!(said.adapter, "id:1f", "{choice}: the rule of auto opened");
@@ -548,7 +558,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     });
     for _ in 0..5 {
         serve_point(&mut host, &mut ctx);
-        assert_eq!(host.state_of("gpu"), blocked);
+        assert_eq!(host.board().state_of("gpu"), blocked);
     }
     assert!(ctx.world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
@@ -560,7 +570,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert!(serve_until(&mut host, &mut ctx, |host| {
-        host.state_of("gpu") == Some(ModuleState::On)
+        host.board().state_of("gpu") == Some(ModuleState::On)
     }));
     assert_eq!(ARRIVING_MADE.load(Ordering::Relaxed), 1);
     assert_eq!(ARRIVING_LISTED.load(Ordering::Relaxed), 2);
@@ -724,7 +734,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(
-        host.state_of("gpu"),
+        host.board().state_of("gpu"),
         Some(ModuleState::Blocked {
             capability: ADAPTER_CAPABILITY
         })
@@ -831,7 +841,7 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
         t3dd_ecs::codes::UNKNOWN_TYPE.as_str()
     );
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
-    assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::Off));
     assert!(world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
     scheduler.stop();
@@ -934,7 +944,7 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(
-        host.state_of("gpu"),
+        host.board().state_of("gpu"),
         Some(ModuleState::Blocked {
             capability: "gpu.adapter"
         })
@@ -993,7 +1003,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     // layer is opened by a backend or its device, so none either), no thread asked of the
     // scheduler, no state in the world, no capability, no fact.
     assert_eq!(counted.count_total, 0);
-    assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::Off));
     assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<GpuState>().is_err());
@@ -1013,7 +1023,7 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     // Installed, not blocked; no backend made, no device; the capability withheld.
-    assert_eq!(host.state_of("gpu"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::On));
     assert_eq!(HEADLESS_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(status(ctx.world)?.state, "off");
     assert!(given(&host).is_empty());
