@@ -168,6 +168,11 @@ pub(crate) struct InFlightParts {
     sets: AtomicU64,
     /// Raised by the destruction of the device, as it begins.
     closing: AtomicBool,
+    /// A set the tests have [`InFlightParts::serve`] push into the guard between its reading of a
+    /// set not free and the push back of that set, as another thread would: the point the tests
+    /// fill the guard at, during a service (§12).
+    #[cfg(test)]
+    pushed_before_push_back: ArrayQueue<AwaitedParts>,
 }
 
 impl InFlightParts {
@@ -178,6 +183,8 @@ impl InFlightParts {
             awaiting: ArrayQueue::new(places.get()),
             sets: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            #[cfg(test)]
+            pushed_before_push_back: ArrayQueue::new(NonZeroUsize::MIN.get()),
         }
     }
 
@@ -211,9 +218,24 @@ impl InFlightParts {
             };
             if parts.free() {
                 parts.let_go();
-            } else if let Err(refused) = self.awaiting.push(parts) {
+                continue;
+            }
+            #[cfg(test)]
+            self.push_before_push_back();
+            if let Err(refused) = self.awaiting.push(parts) {
                 crate::device::count_kept(refused.keep_what_is_busy());
             }
+        }
+    }
+
+    /// For the tests: the set they gave, pushed into the guard as by another thread, as
+    /// [`InFlightParts::hold`] pushes it (the guard full: kept and counted).
+    #[cfg(test)]
+    fn push_before_push_back(&self) {
+        if let Some(parts) = self.pushed_before_push_back.pop()
+            && let Err(refused) = self.awaiting.push(parts)
+        {
+            crate::device::count_kept(refused.keep_what_is_busy());
         }
     }
 
@@ -1197,6 +1219,24 @@ mod tests {
         }
     }
 
+    /// Under Metal 3, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound
+    /// of its declaration, one (the least its type holds): its guard holds one set. `None` on a
+    /// machine without an adapter at the floor, said by [`paths`].
+    fn one_set_guard() -> Option<crate::device::OpenedDevice> {
+        let (adapter, api) = paths()
+            .into_iter()
+            .find(|(_, api)| *api == ApiPath::Metal3)?;
+        let lowest = OpenOptions {
+            queues: NonZeroUsize::MIN,
+            pools: PoolSizes {
+                max_per_queue: NonZeroUsize::MIN,
+                ..options(api).pools
+            },
+            ..options(api)
+        };
+        Some(open(adapter, &lowest).must())
+    }
+
     /// `full_guard_keeps_the_set_it_refuses` (§3.10, P4): under Metal 3, which has no places of
     /// pools, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound of its
     /// declaration, one (the least its type holds), has a guard of one set. One pool more than
@@ -1207,20 +1247,9 @@ mod tests {
     /// skipped.
     #[test]
     fn full_guard_keeps_the_set_it_refuses() {
-        let Some((adapter, api)) = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal3)
-        else {
+        let Some(mut opened) = one_set_guard() else {
             return;
         };
-        let sizes = options(api).pools;
-        let lowest = OpenOptions {
-            queues: NonZeroUsize::MIN,
-            pools: PoolSizes {
-                max_per_queue: NonZeroUsize::MIN,
-                ..sizes
-            },
-            ..options(api)
-        };
-        let mut opened = open(adapter, &lowest).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
         let guard = device.pool_home().in_flight_parts();
@@ -1271,6 +1300,58 @@ mod tests {
         );
         drop(opened);
         drop(held);
+    }
+
+    /// `push_back_refused_by_a_full_guard_keeps_the_set` (§3.10, P4): under Metal 3, a guard of one
+    /// set ([`one_set_guard`]); a set taken out of it by hand, a second let go into it; the
+    /// service point reads the second not free and, before it pushes it back, the test has the
+    /// first pushed in, as another thread would: the guard full, the push back is refused, and
+    /// the second set is kept until the end of the process, its commands counted, while the
+    /// first stays guarded. The GPU let go, the next service point gives the first back; the
+    /// second stays kept. One thread, no wait but for a fact.
+    #[test]
+    fn push_back_refused_by_a_full_guard_keeps_the_set() {
+        use crate::encode::commands_kept_on_this_thread;
+        let Some(mut opened) = one_set_guard() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let guard = device.pool_home().in_flight_parts();
+        let first = let_one_go(device, queue);
+        let taken = guard.awaiting.pop().must();
+        let second = let_one_go(device, queue);
+        assert!(guard.pushed_before_push_back.push(taken).is_ok());
+        let commands = commands_kept_on_this_thread();
+        opened.service.service(&opened.device).must();
+        assert_eq!(
+            (
+                commands_kept_on_this_thread() - commands,
+                guard.awaiting.len()
+            ),
+            (1, 1),
+            "the set whose push back the full guard refused, kept; the other, guarded"
+        );
+        for event in [&first.held, &second.held] {
+            event.setSignaledValue(1);
+        }
+        let device = &opened.device;
+        wait_until("the GPU never reached the last value", || {
+            device.completed(queue) >= second.value
+        });
+        opened.service.service(&opened.device).must();
+        for object in &first.watched {
+            wait_until("held by the guard past the service point", || {
+                object.load().is_none()
+            });
+        }
+        assert!(
+            second.watched.iter().all(|object| object.load().is_some()),
+            "the set whose push back was refused given back"
+        );
+        assert_eq!(commands_kept_on_this_thread() - commands, 1, "kept again");
+        drop(opened);
+        drop((first, second));
     }
 
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
