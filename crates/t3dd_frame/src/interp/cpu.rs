@@ -1,0 +1,534 @@
+//! The interpolation on the processor (`docs/design/frame.md` §3.9, §3.16): the
+//! entities of the set `CpuInterpolated` only — the camera, the listener and the sources of
+//! the sound, the anchors of the interface, what the cursor may point at, the stage of trial
+//! —, in columns, with a table from the instance to its place.
+//!
+//! The steps of the slots an image took are queued, with only the records of that set; each
+//! is applied when the instant shown reaches its start, never before: then every instant from
+//! the start of the step last applied to the end of the newest queued has its two neighbouring
+//! states. Per image: the records of the steps passed, then one write per entity followed, a
+//! copy of its last state wherever no slide is due. Nothing is allocated past the highest
+//! marks of the set and of the queue, and all of it is counted under its account.
+
+use std::collections::VecDeque;
+
+use t3dd_alloc::{FrameBuffer, MemoryAccount, RetainedVec};
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_collections::{FastHash, FastMap};
+use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_settings::SettingSetValue;
+
+use super::errors;
+use super::mode::{DisplayInstant, InterpolationMode};
+use crate::cadence::LEAST_STEP_NS;
+use crate::clock::{SimClock, SimInstant};
+use crate::publish::{TransformRecord, flags};
+use crate::ring::FrameSlot;
+use crate::settings::FrameInterpolationSettings;
+use crate::track::FrameError;
+
+/// An entity followed, placed at the instant asked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InterpolatedTransform {
+    /// Its instance: the index of the entity.
+    pub instance: u32,
+    /// Its position.
+    pub position: WorldPosition,
+    /// Its rotation.
+    pub rotation: Quat,
+    /// Its scale.
+    pub scale: Vec3,
+}
+
+/// A state of an entity: what a record gives.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pose {
+    position: WorldPosition,
+    rotation: Quat,
+    scale: Vec3,
+}
+
+impl Pose {
+    /// The state a record carries.
+    #[inline]
+    fn of(record: &TransformRecord) -> Self {
+        Self {
+            position: record.position(),
+            rotation: record.rotation(),
+            scale: record.scale(),
+        }
+    }
+
+    /// The state at `alpha` from `self` (at 0) to `end` (at 1): the position in `f64`, the
+    /// rotation by the normalised straight interpolation along the shorter arc, the scale
+    /// straight.
+    #[inline]
+    fn towards(&self, end: &Self, alpha: f64) -> Self {
+        // The fraction of a step, at most a few steps ahead: an `f32` keeps it.
+        let fraction = alpha as f32;
+        Self {
+            position: self.position.lerp(end.position, alpha),
+            rotation: self.rotation.nlerp(end.rotation, fraction),
+            scale: self.scale.lerp(end.scale, fraction),
+        }
+    }
+}
+
+/// A step queued: its clock, the records of the display sets it published, and whether it is
+/// a complete publication, which replaces the state.
+#[derive(Clone, Copy, Debug)]
+struct Queued {
+    clock: SimClock,
+    records: usize,
+    complete: bool,
+}
+
+/// The interpolation on the processor of the entities of one track that carry
+/// `CpuInterpolated`: for each, its previous and last states and the step of its last; the
+/// steps published and not yet reached by the instant shown.
+pub struct CpuInterpolation {
+    track: TrackId,
+    ranks: FastMap<u32, u32>,
+    instances: RetainedVec<u32>,
+    alive: RetainedVec<bool>,
+    previous: RetainedVec<Pose>,
+    last: RetainedVec<Pose>,
+    moved: RetainedVec<TickIndex>,
+    free: Vec<u32>,
+    queued: VecDeque<Queued>,
+    records: VecDeque<TransformRecord>,
+    /// The account of its memory, and the bytes of the table, the free places and the queue
+    /// counted under it: the columns count their own.
+    account: MemoryAccount,
+    counted: usize,
+    last_queued: Option<TickIndex>,
+    shown: Option<SimClock>,
+    extrapolate_max_ticks: u32,
+    snap_distance_m: f64,
+    starved: u64,
+}
+
+impl core::fmt::Debug for CpuInterpolation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CpuInterpolation")
+            .field("track", &self.track)
+            .field("members", &self.ranks.len())
+            .field("queued", &self.queued.len())
+            .field("shown", &self.shown)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CpuInterpolation {
+    /// The interpolation of the entities of `track`, its memory counted under `account`,
+    /// reserved for `members` entities and `steps` steps queued; the steps extrapolated and the
+    /// distance that cuts are the defaults of their settings until the settings say otherwise.
+    pub fn new(track: TrackId, account: MemoryAccount, members: usize, steps: usize) -> Self {
+        let mut interpolation = Self {
+            track,
+            ranks: FastMap::with_capacity_and_hasher(members, FastHash::default()),
+            instances: FrameBuffer::new(account, members),
+            alive: FrameBuffer::new(account, members),
+            previous: FrameBuffer::new(account, members),
+            last: FrameBuffer::new(account, members),
+            moved: FrameBuffer::new(account, members),
+            free: Vec::with_capacity(members),
+            queued: VecDeque::with_capacity(steps),
+            records: VecDeque::with_capacity(members.saturating_mul(steps)),
+            account,
+            counted: 0,
+            last_queued: None,
+            shown: None,
+            extrapolate_max_ticks: FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_DEFAULT,
+            snap_distance_m: FrameInterpolationSettings::SNAP_DISTANCE_M_DEFAULT,
+            starved: 0,
+        };
+        interpolation.counted = interpolation.held();
+        account.block_taken(interpolation.counted);
+        interpolation
+    }
+
+    /// The bytes of the table, the free places and the queue: what the columns do not count.
+    /// The table by its entries, without the bytes of control of its hashing.
+    fn held(&self) -> usize {
+        let table = self.ranks.capacity() * size_of::<(u32, u32)>();
+        let free = self.free.capacity() * size_of::<u32>();
+        let steps = self.queued.capacity() * size_of::<Queued>();
+        let records = self.records.capacity() * size_of::<TransformRecord>();
+        table + free + steps + records
+    }
+
+    /// Counts again what `held` gives, when it grew: a few capacities read, the block of the
+    /// account given back and taken again at its new size only after a growth.
+    #[inline]
+    fn recount(&mut self) {
+        let held = self.held();
+        if held != self.counted {
+            self.account.block_given_back(self.counted);
+            self.account.block_taken(held);
+            self.counted = held;
+        }
+    }
+
+    /// The steps at most an extrapolation goes past the last state published
+    /// (`frame.interpolation.extrapolate_max_ticks`).
+    pub fn set_extrapolate_max_ticks(&mut self, ticks: u32) {
+        self.extrapolate_max_ticks = ticks;
+    }
+
+    /// The distance past which a move is taken for a jump (`frame.interpolation.snap_distance_m`):
+    /// 0 cuts only on a jump marked.
+    pub fn set_snap_distance(&mut self, metres: f64) {
+        self.snap_distance_m = metres;
+    }
+
+    /// Reads the distance that cuts from `copy`, the copy of `frame.interpolation.*` of the
+    /// track it follows: a setting of the scope of a track, never read from the copies of a
+    /// stage. A copy of another set gives nothing.
+    pub fn read_track_copy(&mut self, copy: &dyn SettingSetValue) {
+        if !core::ptr::eq(copy.decl(), FrameInterpolationSettings::DECL) {
+            return;
+        }
+        let field = FrameInterpolationSettings::SNAP_DISTANCE_M.field;
+        if let Some(metres) = copy.read(field).as_float() {
+            self.snap_distance_m = metres;
+        }
+    }
+
+    /// The entities followed.
+    pub fn members(&self) -> usize {
+        self.ranks.len()
+    }
+
+    /// The images that came before the publication they needed, counted.
+    pub fn starved(&self) -> u64 {
+        self.starved
+    }
+
+    /// The step last applied, if any.
+    pub fn shown(&self) -> Option<SimClock> {
+        self.shown
+    }
+
+    /// The instants whose two neighbouring states are kept: from the start of the step last
+    /// applied (or of the oldest queued, before any) to the end of the newest queued (or of
+    /// the step last applied). `None` before any step.
+    pub fn kept(&self) -> Option<(SimInstant, SimInstant)> {
+        let first = self
+            .shown
+            .or_else(|| self.queued.front().map(|queued| queued.clock))?;
+        let last = self.queued.back().map_or(first, |queued| queued.clock);
+        Some((first.start, last.end))
+    }
+
+    /// Queues the steps of `slot` the interpolation has not seen, with the records of its
+    /// display sets that concern the set it follows: a slot of another track is not read. The
+    /// steps are applied when the instant shown reaches them; a complete step replaces the
+    /// whole state when it applies. The records kept are copied, the slot goes back to its
+    /// ring; those of the set presented late alone are never copied.
+    pub fn apply(&mut self, slot: &FrameSlot) {
+        if slot.track() != self.track {
+            return;
+        }
+        for step in slot.steps() {
+            if self.last_queued.is_some_and(|seen| step.clock.tick <= seen) {
+                continue;
+            }
+            let before = self.records.len();
+            for lane in step.sets {
+                self.records
+                    .extend(lane.iter().filter(|record| concerns_cpu(record)).copied());
+            }
+            self.queued.push_back(Queued {
+                clock: step.clock,
+                records: self.records.len() - before,
+                complete: step.complete,
+            });
+            self.last_queued = Some(step.clock.tick);
+        }
+        self.recount();
+    }
+
+    /// The entities followed at the instant of an image, in `out`, emptied first: `mode`
+    /// says how (`auto` is the case the cadence chose, and reads as `interpolate` here).
+    /// `latest` and `follow_sim` show the last state published; `interpolate`, the states
+    /// around the instant; `extrapolate` goes past the last state published along its last
+    /// step, at most `extrapolate_max_ticks` steps. An image whose instant passes every step
+    /// published is counted (`starved`) and shows the last state, or extrapolates.
+    pub fn sample(
+        &mut self,
+        at: DisplayInstant,
+        mode: InterpolationMode,
+        out: &mut FrameBuffer<InterpolatedTransform>,
+    ) {
+        out.recycle();
+        match mode {
+            InterpolationMode::Latest | InterpolationMode::FollowSim => {
+                self.advance(None);
+                self.write(None, 0, out);
+            }
+            InterpolationMode::Auto
+            | InterpolationMode::Interpolate
+            | InterpolationMode::Extrapolate => {
+                self.advance(Some(at.tau));
+                let past =
+                    self.queued.is_empty() && self.shown.is_none_or(|shown| at.tau > shown.end);
+                if past {
+                    self.starved += 1;
+                }
+                let ahead = if mode == InterpolationMode::Extrapolate {
+                    self.extrapolate_max_ticks
+                } else {
+                    0
+                };
+                self.write(Some(at.tau), ahead, out);
+            }
+        }
+    }
+
+    /// The entities followed at the exact instant `at`, in `out`, emptied first.
+    ///
+    /// # Errors
+    ///
+    /// `frame.instant_not_kept` when `at` falls outside the states kept (`kept`): before the
+    /// step last applied, or past the newest published. Nothing is changed then.
+    pub fn sample_at(
+        &mut self,
+        at: SimInstant,
+        out: &mut FrameBuffer<InterpolatedTransform>,
+    ) -> Result<(), FrameError> {
+        self.check_kept(at, at)?;
+        out.recycle();
+        self.advance(Some(at));
+        self.write(Some(at), 0, out);
+        Ok(())
+    }
+
+    /// The entities followed at each instant of `at`, in increasing order, one after the
+    /// other in `out`, emptied first: the instants of a shutter, of a depth of field by
+    /// accumulation. In lockstep, the steps of an image are all kept, so every instant of the
+    /// image has its two states.
+    ///
+    /// # Errors
+    ///
+    /// `frame.instant_not_kept` when the instants are not in increasing order, or one falls
+    /// outside the states kept. Nothing is changed then.
+    pub fn sample_many(
+        &mut self,
+        at: &[SimInstant],
+        out: &mut FrameBuffer<InterpolatedTransform>,
+    ) -> Result<(), FrameError> {
+        let (Some(&first), Some(&last)) = (at.first(), at.last()) else {
+            out.recycle();
+            return Ok(());
+        };
+        for pair in at.windows(PAIR) {
+            if let [before, after] = *pair
+                && after < before
+            {
+                return Err(errors::instants_out_of_order(before, after));
+            }
+        }
+        self.check_kept(first, last)?;
+        out.recycle();
+        for &instant in at {
+            self.advance(Some(instant));
+            self.write(Some(instant), 0, out);
+        }
+        Ok(())
+    }
+
+    /// Refuses `first ..= last` unless the states around both are kept.
+    fn check_kept(&self, first: SimInstant, last: SimInstant) -> Result<(), FrameError> {
+        let Some((from, to)) = self.kept() else {
+            return Err(errors::nothing_kept(first));
+        };
+        if first < from {
+            return Err(errors::instant_not_kept(first, from, to));
+        }
+        if last > to {
+            return Err(errors::instant_not_kept(last, from, to));
+        }
+        Ok(())
+    }
+
+    /// Applies the steps queued whose start the instant `until` has reached; every step when
+    /// `until` is `None`.
+    fn advance(&mut self, until: Option<SimInstant>) {
+        let mut applied = false;
+        while let Some(&step) = self.queued.front() {
+            if until.is_some_and(|until| step.clock.start > until) {
+                break;
+            }
+            self.queued.pop_front();
+            if step.complete {
+                self.forget_all();
+            }
+            for _ in 0..step.records {
+                if let Some(record) = self.records.pop_front() {
+                    self.take(&record, step.clock.tick);
+                }
+            }
+            self.shown = Some(step.clock);
+            applied = true;
+        }
+        // Only a record taken grows the table or the free places: an image that applies no
+        // step reads no capacity.
+        if applied {
+            self.recount();
+        }
+    }
+
+    /// Forgets every entity followed, the columns and the table kept with their capacity: a
+    /// complete publication gives the whole state, each entity entering without sliding from
+    /// an older state.
+    fn forget_all(&mut self) {
+        self.ranks.clear();
+        self.instances.recycle();
+        self.alive.recycle();
+        self.previous.recycle();
+        self.last.recycle();
+        self.moved.recycle();
+        self.free.clear();
+    }
+
+    /// One record of the step `tick`: the entity enters, moves, jumps or leaves.
+    fn take(&mut self, record: &TransformRecord, tick: TickIndex) {
+        // Out of the set after the step (`CPU_OUT` with it), or gone.
+        let leaves = record.has(flags::VANISHED) || !record.has(flags::CPU_MEMBER);
+        if leaves {
+            if let Some(rank) = self.ranks.remove(&record.instance) {
+                let at = rank as usize;
+                if let Some(alive) = self.alive.get_mut(at) {
+                    *alive = false;
+                }
+                self.free.push(rank);
+            }
+            return;
+        }
+        let pose = Pose::of(record);
+        if let Some(&rank) = self.ranks.get(&record.instance) {
+            let at = rank as usize;
+            let (Some(previous), Some(last), Some(moved)) = (
+                self.previous.get_mut(at),
+                self.last.get_mut(at),
+                self.moved.get_mut(at),
+            ) else {
+                return;
+            };
+            let snap = self.snap_distance_m;
+            let snaps = snap > 0.0 && last.position.distance_squared(pose.position) > snap * snap;
+            *previous = if record.has(flags::TELEPORT) || snaps {
+                pose
+            } else {
+                *last
+            };
+            *last = pose;
+            *moved = tick;
+            return;
+        }
+        // An entity that enters is not slid from anywhere.
+        let rank = match self.free.pop() {
+            Some(rank) => {
+                let at = rank as usize;
+                if let (Some(instance), Some(alive), Some(previous), Some(last), Some(moved)) = (
+                    self.instances.get_mut(at),
+                    self.alive.get_mut(at),
+                    self.previous.get_mut(at),
+                    self.last.get_mut(at),
+                    self.moved.get_mut(at),
+                ) {
+                    *instance = record.instance;
+                    *alive = true;
+                    *previous = pose;
+                    *last = pose;
+                    *moved = tick;
+                }
+                rank
+            }
+            None => {
+                let rank = u32::try_from(self.instances.len()).unwrap_or(u32::MAX);
+                self.instances.push(record.instance);
+                self.alive.push(true);
+                self.previous.push(pose);
+                self.last.push(pose);
+                self.moved.push(tick);
+                rank
+            }
+        };
+        self.ranks.insert(record.instance, rank);
+    }
+
+    /// Appends each entity followed to `out`, at `tau` in the step last applied (going past
+    /// its end by at most `ahead` steps), or at its last state for `None`. An entity whose last
+    /// state is shown is copied as it is, never computed again.
+    fn write(
+        &self,
+        tau: Option<SimInstant>,
+        ahead: u32,
+        out: &mut FrameBuffer<InterpolatedTransform>,
+    ) {
+        let slide = match (self.shown, tau) {
+            (Some(shown), Some(tau)) => {
+                fraction_of(shown, tau, ahead).map(|alpha| (shown.tick, alpha))
+            }
+            _ => None,
+        };
+        let columns = self
+            .instances
+            .iter()
+            .zip(self.alive.iter())
+            .zip(self.previous.iter().zip(self.last.iter()))
+            .zip(self.moved.iter());
+        for (((&instance, &alive), (previous, last)), &moved) in columns {
+            if !alive {
+                continue;
+            }
+            let pose = match slide {
+                Some((step, alpha)) if step == moved => previous.towards(last, alpha),
+                _ => *last,
+            };
+            out.push(InterpolatedTransform {
+                instance,
+                position: pose.position,
+                rotation: pose.rotation,
+                scale: pose.scale,
+            });
+        }
+    }
+}
+
+/// Fixed (structure): two instants side by side, what the order of the instants is checked on.
+const PAIR: usize = 2;
+
+/// Where `tau` falls in `step`, from 0 at its start towards 1 at its end, and at most `ahead`
+/// steps past it; none at or past its end when nothing goes past it: the last state itself.
+#[inline]
+fn fraction_of(step: SimClock, tau: SimInstant, ahead: u32) -> Option<f64> {
+    let span = step.end.0.saturating_sub(step.start.0).max(LEAST_STEP_NS);
+    let since = tau.0.saturating_sub(step.start.0);
+    if ahead == 0 && since >= span {
+        return None;
+    }
+    // The time since the start of the step and the step itself, a few steps at most in
+    // nanoseconds: exact in an `f64`.
+    let fraction = since as f64 / span as f64;
+    Some(fraction.min(1.0 + f64::from(ahead)))
+}
+
+/// Fixed (format): the flags of a record that concern the set the processor interpolates: a
+/// member, one that left it, or one gone.
+const CPU_FLAGS: u32 = flags::CPU_MEMBER | flags::CPU_OUT | flags::VANISHED;
+
+/// Whether `record` concerns the set the processor interpolates: a record of the set presented
+/// late alone does not.
+#[inline]
+fn concerns_cpu(record: &TransformRecord) -> bool {
+    record.flags & CPU_FLAGS != 0
+}
+
+impl Drop for CpuInterpolation {
+    fn drop(&mut self) {
+        self.account.block_given_back(self.counted);
+    }
+}
