@@ -1241,6 +1241,16 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
     let (said, _, cut) = said_of(&refused);
     assert!(said.contains("every 32-bit name number is taken"), "{said}");
     assert!(!cut, "{said}");
+    // The injected devices: the table named only when it is full.
+    let (said, hint, _) = said_of(&not_attached(InputError::DeviceTableFull));
+    assert!(
+        said.contains("the table of the devices has no slot"),
+        "{said}"
+    );
+    assert!(hint.is_some());
+    let (said, hint, _) = said_of(&not_attached(InputError::UnknownDevice));
+    assert!(!said.contains("table"), "{said}");
+    assert_eq!(hint, None);
 }
 
 /// The module of the game, prepared with `settings`, installed in a world, and the gate of its

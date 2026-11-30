@@ -222,16 +222,20 @@ fn unnamed(error: &NameError) -> EngineError {
     EngineError::new(error.code(), message)
 }
 
-/// The refusal of the injected devices: the code of `error` kept. The door refuses them only
-/// when the table has no slot for them.
+/// The refusal of the injected devices: the code of `error` kept. The door refuses them when
+/// the table has no slot for them; any other refusal names no table.
 fn not_attached(error: InputError) -> EngineError {
-    EngineError::new(
-        error.code(),
+    let message = if error == InputError::DeviceTableFull {
         t3dd_base::message!(
             "the preparation of the module input could not attach the injected devices: the table of the devices has no slot for them";
             hint = "give input.devices.max and input.inject.devices values within their bounds"
-        ),
-    )
+        )
+    } else {
+        t3dd_base::message!(
+            "the preparation of the module input could not attach the injected devices: the door of the injection refused them; its code says why"
+        )
+    };
+    EngineError::new(error.code(), message)
 }
 
 /// The refusal of the thread of a producer of the kit: the code of `error` kept, its cause in
