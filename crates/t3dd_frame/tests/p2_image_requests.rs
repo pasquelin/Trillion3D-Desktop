@@ -577,8 +577,12 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
     });
 }
 
+/// Without a request, a cycle serves nothing, calls no stage, draws nothing and allocates
+/// nothing; and a request allocates nothing either. That the cycle pays one atomic read, and
+/// only one, is the code's: the single read of the summary in the cycle of the conductor, which
+/// no test counts.
 #[test]
-fn no_image_request_costs_one_atomic_read_per_cycle() {
+fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
     within(|| {
         let (mut rig, _, _) = paused_rig();
         let start = rig.conductor.time();
