@@ -300,6 +300,8 @@ impl ModuleDefinition for InputModule {
             clock: context.clock(),
             read_retries: values.base.read_retries,
             max_events: values.inject.max_events,
+            time_window_ms: values.inject.time_window_ms,
+            max_motion: values.inject.max_motion,
             os_timestamp: values.base.os_timestamp,
             kit_paths: self
                 .platform
@@ -396,8 +398,9 @@ impl PreparedModule for Prepared {
 /// Applies the values of the set `set` that take effect at the service point that receives
 /// them, at node S3, off the frame: the rules of the time and of the focus, each written where
 /// the producers and the rings read it, at their next event or their next change of focus; the
-/// bound of the reads of the axes and of the events of a call, which the commands read. A set
-/// whose values wait for a restart of the module changes nothing here.
+/// bounds of the reads of the axes and of an injection (its events, its times, its motions),
+/// which the commands read. A set whose values wait for a restart of the module changes nothing
+/// here.
 fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
     if let Some(base) = value_as::<InputBaseSettings>(values) {
         state.os_timestamp = base.os_timestamp;
@@ -413,6 +416,8 @@ fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
         state.shared.set_focus_release(focus_loss.release);
     } else if let Some(inject) = value_as::<InputInjectSettings>(values) {
         state.max_events = inject.max_events;
+        state.time_window_ms = inject.time_window_ms;
+        state.max_motion = inject.max_motion;
     }
 }
 

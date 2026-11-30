@@ -311,9 +311,11 @@ pub struct InputShared {
 
 /// The counts of the writers of the injection queue: the number of the next injection; the
 /// injections between their start and the end of their write on the board; those whose
-/// record entered the queue. The number is taken relaxed: it only tells the injections apart,
-/// and publishes nothing. The writers change the two others in release, and the boundary reads
-/// them in acquire, only at a step that took an injection.
+/// record entered the queue. The numbers are taken relaxed, a call reserving its own at once:
+/// they only tell the injections apart, and publish nothing. The writers change the two others
+/// in release, and the boundary reads them in acquire: the accepted once per step while the
+/// door is open, to know whether the queue holds a record to take; both at a step that took an
+/// injection, for the correction.
 #[derive(Default)]
 pub(crate) struct InjectionCounts {
     pub(crate) seq: AtomicU64,
@@ -412,6 +414,35 @@ impl InputShared {
             touch_unknown_finger: counters.touch_unknown_finger.load(Ordering::Relaxed),
             time_raised: counters.time_raised.load(Ordering::Relaxed),
             free_slots: capacity.saturating_sub(pushed.saturating_sub(consumed)),
+        }
+    }
+
+    /// The injection queue, as `input.status` says it, off the frame: whether its door is
+    /// open, its free places now, the injections accepted, the events a full queue did not
+    /// take, and the times the boundary raised. Relaxed loads of counts that publish nothing,
+    /// and one look at the length of the queue: not a picture of one instant. The refusals of
+    /// an injection go back to its caller, never counted: they read 0.
+    pub(crate) fn injection_status(&self) -> ProducerStatus {
+        let Some(counters) = self.producers.get(ProducerKind::Injection.index()) else {
+            return ProducerStatus::default();
+        };
+        let queue = &self.injection;
+        ProducerStatus {
+            open: counters.open.load(Ordering::Relaxed),
+            pushed: self.injections.accepted.load(Ordering::Relaxed),
+            overflowed: counters.overflowed.load(Ordering::Relaxed),
+            time_raised: counters.time_raised.load(Ordering::Relaxed),
+            free_slots: as_count(queue.capacity().saturating_sub(queue.len())),
+            ..ProducerStatus::default()
+        }
+    }
+
+    /// Counts `events` of a call that a full injection queue did not take: one relaxed
+    /// addition, on the path of that refusal only. Several threads of commands may add; the
+    /// boundary never reads it.
+    pub(crate) fn injection_overflowed(&self, events: u64) {
+        if let Some(counters) = self.producers.get(ProducerKind::Injection.index()) {
+            counters.overflowed.fetch_add(events, Ordering::Relaxed);
         }
     }
 
@@ -1167,6 +1198,11 @@ struct InjectedSlots {
     taken: u64,
     /// The time of the last injected record taken: the next is never dated before it.
     last_at: u64,
+    /// The injected records whose time was raised to the one before them, and the count last
+    /// published in the counts of the injection, `counters`.
+    raised: u64,
+    raised_said: u64,
+    counters: Arc<CacheAligned<ProducerCounters>>,
     /// Whether this call took an injected record.
     took: bool,
     /// Whether a correction waits for a writer still in flight.
@@ -1215,8 +1251,9 @@ impl InputRings {
     }
 
     /// Opens the door of the injection, off the frame: attaches one injected device per name
-    /// of `names`, in order, and reserves what the boundary keeps of them. `None` when the
-    /// injection is open already.
+    /// of `names`, in order, and reserves what the boundary keeps of them; says the door open,
+    /// and the size of its queue, in the counts of the injection. `None` when the injection is
+    /// open already.
     ///
     /// # Errors
     ///
@@ -1229,6 +1266,9 @@ impl InputRings {
         if self.injected.is_some() {
             return None;
         }
+        // The counts of the injection, which `input.status` reads: the door open, the size of
+        // its queue. Always there: the producers of the engine are always counted.
+        let counters = Arc::clone(self.shared.producers.get(ProducerKind::Injection.index())?);
         let devices = names
             .iter()
             .map(|&name| {
@@ -1255,6 +1295,11 @@ impl InputRings {
             }
         }
         let axes = usize::from(self.shared.board.shape().axes.get());
+        counters.open.store(true, Ordering::Relaxed);
+        counters.capacity.store(
+            as_count(self.shared.injection.capacity()),
+            Ordering::Relaxed,
+        );
         self.injected = Some(InjectedSlots {
             slots: devices.iter().map(|device| device.slot()).collect(),
             place_of,
@@ -1262,6 +1307,9 @@ impl InputRings {
             said_axes: vec![0; devices.len() * axes].into_boxed_slice(),
             taken: 0,
             last_at: 0,
+            raised: 0,
+            raised_said: 0,
+            counters,
             took: false,
             due: false,
         });
@@ -1312,15 +1360,22 @@ impl InputRings {
     /// Hands over, to `visit`, every record dated at or before `now`, in one total order,
     /// then resynchronises each producer whose ring overflowed since the last call. A text
     /// is read in the records (`InputRecord::text`). Never allocates, never waits; the
-    /// records dated after `now` wait for the next call. The injection queue is tried once at
-    /// the start, then once after each injected record handed over: an injection that comes
-    /// during the call waits for the next one. A call that took an injected record, and the
-    /// one after a correction put off, put the board of the injected devices back in the
-    /// order of the queue (`correct_injected`).
+    /// records dated after `now` wait for the next call. When the door of the injection is
+    /// open, the count of the injections accepted is read once, in acquire, at the start: the
+    /// queue is touched only while it says more than the boundary drew from it, at the start
+    /// and after each injected record handed over, so a step without an injection never looks
+    /// at the queue. An injection counted during the call waits for the next one. A call that
+    /// took an injected record, and the one after a correction put off, put the board of the
+    /// injected devices back in the order of the queue (`correct_injected`).
     pub fn drain(&mut self, now: Nanos, visit: &mut dyn FnMut(&InputRecord)) -> DrainReport {
         let mut report = DrainReport::default();
+        // Acquire: each writer counts its injection after its record entered the queue, so
+        // the records counted are there to take.
+        let ready = self.injected.as_ref().map_or(0, |_| {
+            self.shared.injections.accepted.load(Ordering::Acquire)
+        });
         if self.injection_head.is_none() {
-            self.injection_head = self.take_injection();
+            self.injection_head = self.take_injection(ready);
         }
         while let Some(from) = self.next_feed(now) {
             let record = match from {
@@ -1328,23 +1383,21 @@ impl InputRings {
                     self.feeds[at].consumed += 1;
                     self.feeds[at].records.pop()
                 }
-                None => {
-                    let head = self.injection_head.take();
-                    self.injection_head = self.take_injection();
-                    head
-                }
+                None => self.injection_head.take(),
             };
             let Some(record) = record else {
                 break;
             };
             self.hand_over(&record, &mut report, visit);
-            if from.is_none()
-                && let Some(injected) = &mut self.injected
-            {
-                injected.note(&record);
+            if from.is_none() {
+                if let Some(injected) = &mut self.injected {
+                    injected.note(&record);
+                }
+                self.injection_head = self.take_injection(ready);
             }
         }
         self.resynchronise(now, &mut report, visit);
+        self.publish_raised();
         self.correct_injected();
         for feed in &mut self.feeds {
             if feed.consumed != feed.consumed_said {
@@ -1357,18 +1410,38 @@ impl InputRings {
         report
     }
 
-    /// The next record of the injection queue: the queue has several writers, so its time is
-    /// raised, as it is taken, to that of the injected record taken before it; the queue is
-    /// then ordered by time, as each ring is. One comparison.
-    fn take_injection(&mut self) -> Option<InputRecord> {
-        let mut record = self.shared.injection.pop()?;
-        if let Some(injected) = &mut self.injected {
-            if record.at_ns < injected.last_at {
-                record.at_ns = injected.last_at;
-            }
-            injected.last_at = record.at_ns;
+    /// The next record of the injection queue, when the `ready` injections counted are more
+    /// than the boundary drew: those it handed over or dropped (no head is held when it is
+    /// called). Never a look at the queue otherwise. The queue has several writers, so the
+    /// time of a record is raised, as it is taken, to that of the injected record taken before
+    /// it, and counted; the queue is then ordered by time, as each ring is. One comparison.
+    fn take_injection(&mut self, ready: u64) -> Option<InputRecord> {
+        let injected = self.injected.as_mut()?;
+        if injected.taken >= ready {
+            return None;
         }
+        let mut record = self.shared.injection.pop()?;
+        if record.at_ns < injected.last_at {
+            record.at_ns = injected.last_at;
+            injected.raised += 1;
+        }
+        injected.last_at = record.at_ns;
         Some(record)
+    }
+
+    /// Publishes the times of the injection raised, at the end of a call that took an injected
+    /// record, and only when the count moved: one relaxed store, as `consumed`.
+    fn publish_raised(&mut self) {
+        if let Some(injected) = &mut self.injected
+            && injected.took
+            && injected.raised != injected.raised_said
+        {
+            injected.raised_said = injected.raised;
+            injected
+                .counters
+                .time_raised
+                .store(injected.raised, Ordering::Relaxed);
+        }
     }
 
     /// Puts the board of the injected devices back in the order of the queue, when a call

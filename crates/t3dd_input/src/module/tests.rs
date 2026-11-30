@@ -31,12 +31,14 @@ use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 
 use super::*;
 use crate::commands::INPUT_RESOURCES;
-use crate::commands::inject::SimulateResult;
+use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
 use crate::devices::{DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
+use crate::settings::RING_RECORDS_LEAST;
 use crate::test_support::{LOOKS, Outcome, given_machine};
+use t3dd_command::CommandError;
 
 /// The track of the tests.
 const TRACK: TrackId = TrackId::from_raw(0);
@@ -511,7 +513,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     };
     install(&mut host, &mut ctx)?;
     let mut gate = Gate::new(&registry)?;
-    // Every producer, the ring of the window open.
+    // Every producer, the ring of the window and the door of the injection open.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
     let open: Vec<&str> = status
         .producers
@@ -519,7 +521,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         .filter(|producer| producer.open)
         .map(|producer| producer.producer.as_str())
         .collect();
-    assert_eq!(open, ["window"]);
+    assert_eq!(open, ["window", "injection"]);
     // The injected device, and only it when the kind is asked.
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let injected: DeviceList =
@@ -964,13 +966,9 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
     {
         let state = ctx.world.resource::<InputState>()?;
         assert_eq!((state.read_retries, state.max_events), (9, 7));
-        assert!(
-            state
-                .status()
-                .producers
-                .iter()
-                .all(|producer| producer.time_source == "reception")
-        );
+        assert!(state.status().producers.iter().all(
+            |producer| producer.producer == "injection" || producer.time_source == "reception"
+        ));
     }
     // `reception`: the time of the system is not read, so none is refused.
     window.front(
@@ -1267,6 +1265,299 @@ fn a_text_past_the_bound_is_refused_before_its_pieces_are_made() -> Outcome {
     assert_eq!(refused, Some(codes::TEXT_TOO_LONG));
     // The room of the events of the call, and no piece made.
     assert_eq!(counted.count_total, 1, "{counted:?}");
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The state of the commands over rings of `records` records, as the preparation makes it from
+/// the settings `inject`, the others at their defaults, and the reading side of its rings, for
+/// a trial that plays the boundary itself.
+fn state_over(records: u32, inject: InputInjectSettings) -> Outcome<(InputRings, InputState)> {
+    let values = Values {
+        base: InputBaseSettings {
+            ring_records: Some(records),
+            ..InputBaseSettings::default()
+        },
+        devices: InputDevicesSettings::default(),
+        touch: InputTouchSettings::default(),
+        timestamp: InputTimestampSettings::default(),
+        focus_loss: InputFocusLossSettings::default(),
+        inject,
+    };
+    let sizes = values.ring_sizes()?;
+    let shared = Arc::new(InputShared::new(
+        values.shape()?,
+        values.stamps(),
+        values.focus(),
+        sizes,
+        0,
+    ));
+    let mut rings = InputRings::new(Arc::clone(&shared), sizes);
+    let port = rings
+        .open_injection(&[t3dd_collections::intern("injected-0")?])
+        .ok_or("the injection opens")?
+        .map_err(|error| format!("{error:?}"))?;
+    let state = InputState {
+        shared,
+        port,
+        clock: MonotonicClock::start(),
+        read_retries: values.base.read_retries,
+        max_events: values.inject.max_events,
+        time_window_ms: values.inject.time_window_ms,
+        max_motion: values.inject.max_motion,
+        os_timestamp: values.base.os_timestamp,
+        kit_paths: Box::new([]),
+    };
+    Ok((rings, state))
+}
+
+/// An event of `kind` on `code` with `value`, dated `at_ns` when given.
+fn simulated(kind: &str, code: u16, value: [f64; 2], at_ns: Option<u64>) -> SimulatedEvent {
+    SimulatedEvent {
+        kind: kind.to_owned(),
+        code,
+        value,
+        at_ns,
+        ..SimulatedEvent::default()
+    }
+}
+
+/// Injects `events` through the state, as the command does: the answer, whether the queue
+/// filled, or the refusal.
+fn inject(
+    state: &InputState,
+    events: Vec<SimulatedEvent>,
+) -> Result<(SimulateResult, bool), CommandError> {
+    let mut result = SimulateResult::default();
+    let full = state.simulate(&SimulateArgs { events }, &mut result)?;
+    Ok((result, full))
+}
+
+/// The codes of the records a boundary at `now` hands over.
+fn handed(rings: &mut InputRings, now: u64) -> Vec<u16> {
+    let mut seen = Vec::new();
+    rings.drain(t3dd_base::Nanos(now), &mut |record| seen.push(record.code));
+    seen
+}
+
+/// The status of the injection queue, as `input.status` says it.
+fn injection_line(state: &InputState) -> Outcome<crate::commands::status::ProducerEntry> {
+    state
+        .status()
+        .producers
+        .into_iter()
+        .find(|producer| producer.producer == "injection")
+        .ok_or_else(|| "the injection in input.status".into())
+}
+
+#[test]
+fn injected_time_outside_the_window_is_refused() -> Outcome {
+    let window_ms = 1;
+    let (mut rings, state) = state_over(
+        RING_RECORDS_LEAST,
+        InputInjectSettings {
+            time_window_ms: window_ms,
+            ..InputInjectSettings::default()
+        },
+    )?;
+    let window = u64::from(window_ms) * t3dd_base::NS_PER_MS;
+    // At the bound, a time passes; one nanosecond past, before or after, it is refused.
+    let now = t3dd_base::Nanos(10 * window);
+    assert!(!crate::commands::inject::outside_window(
+        now.0 + window,
+        now,
+        window
+    ));
+    assert!(!crate::commands::inject::outside_window(
+        now.0 - window,
+        now,
+        window
+    ));
+    assert!(crate::commands::inject::outside_window(
+        now.0 + window + 1,
+        now,
+        window
+    ));
+    assert!(crate::commands::inject::outside_window(
+        now.0 - window - 1,
+        now,
+        window
+    ));
+    // The clock of the trial past two windows, so that a date in microseconds lies outside.
+    let mut looks = 0;
+    while state.clock.now().0 <= 2 * window && looks < LOOKS {
+        std::thread::yield_now();
+        looks += 1;
+    }
+    let before = state.clock.now().0;
+    assert!(before > 2 * window, "the clock of the trial moves");
+    for at_ns in [
+        u64::MAX,
+        before / 1_000,
+        before - window - t3dd_base::NS_PER_MS,
+        before + window + t3dd_base::NS_PER_SECOND,
+    ] {
+        let refused = inject(&state, vec![simulated("key", 4, [1.0, 0.0], Some(at_ns))])
+            .err()
+            .ok_or_else(|| format!("{at_ns} passes"))?;
+        assert_eq!(refused.code(), codes::TIME_OUT_OF_RANGE, "{at_ns}");
+        // The message gives the acceptance of the call, on the clock of the engine.
+        let said = refused.to_string();
+        let after = state.clock.now().0;
+        assert!(
+            said.split(|letter: char| !letter.is_ascii_digit())
+                .filter_map(|number| number.parse::<u64>().ok())
+                .any(|number| (before..=after).contains(&number)),
+            "{said}"
+        );
+        // Nothing written: neither the queue nor the slot.
+        assert_eq!(state.shared.injection.len(), 0);
+    }
+    let slot = state.port.devices()[0].slot();
+    assert!(!state.shared.board.is_held(slot, 4));
+    // At the bound of the window, ahead: it passes.
+    let (passed, _) = inject(
+        &state,
+        vec![simulated("key", 5, [1.0, 0.0], Some(before + window))],
+    )?;
+    assert_eq!(passed.accepted, 1);
+    // An event without a time after the refusals: the next boundary hands it over.
+    inject(&state, vec![simulated("key", 6, [1.0, 0.0], None)])?;
+    assert_eq!(handed(&mut rings, u64::MAX), [5, 6]);
+    Ok(())
+}
+
+#[test]
+fn injected_values_are_bounded() -> Outcome {
+    let (_rings, state) = state_over(RING_RECORDS_LEAST, InputInjectSettings::default())?;
+    let most = f64::from(InputInjectSettings::default().max_motion);
+    let slot = state.port.devices()[0].slot();
+    let touch = |position: [f64; 2]| SimulatedEvent {
+        phase: Some("start".to_owned()),
+        ..simulated("touch", 0, position, None)
+    };
+    for event in [
+        simulated("axis", 0, [1.5, 0.0], None),
+        simulated("axis", 0, [1e300, 0.0], None),
+        simulated("relative", 0, [most + 1.0, 0.0], None),
+        simulated("wheel", 0, [0.0, -most - 1.0], None),
+        touch([1e39, 0.0]),
+    ] {
+        let refused = inject(&state, vec![event.clone()])
+            .err()
+            .ok_or_else(|| format!("{event:?} passes"))?;
+        assert_eq!(refused.code(), codes::VALUE_OUT_OF_RANGE, "{event:?}");
+    }
+    // Nothing written: neither the queue nor the axis.
+    assert_eq!(state.shared.injection.len(), 0);
+    let mut axes = crate::board::AxisSnapshot::new(state.shared.board.shape().axes);
+    state.shared.board.read_axes(slot, &mut axes, 0);
+    assert_eq!(axes.values()[0], 0.0);
+    // At their bounds, they pass.
+    let (passed, _) = inject(
+        &state,
+        vec![
+            simulated("axis", 0, [1.0, 0.0], None),
+            simulated("axis", 1, [-1.0, 0.0], None),
+            simulated("relative", 0, [most, -most], None),
+            touch([f64::from(f32::MAX), 0.0]),
+        ],
+    )?;
+    assert_eq!(passed.accepted, 4);
+    state.shared.board.read_axes(slot, &mut axes, 0);
+    assert_eq!(&axes.values()[..2], [1.0, -1.0]);
+    Ok(())
+}
+
+#[test]
+fn status_tells_the_injection_queue() -> Outcome {
+    let records = 16;
+    let (mut rings, state) = state_over(
+        records,
+        InputInjectSettings {
+            max_events: 32,
+            ..InputInjectSettings::default()
+        },
+    )?;
+    let capacity = u64::from(records);
+    let keys = |codes: core::ops::RangeInclusive<u16>| -> Vec<SimulatedEvent> {
+        codes
+            .map(|code| simulated("key", code, [1.0, 0.0], None))
+            .collect()
+    };
+    // Ten injections: the door open, ten accepted, ten places taken.
+    let (first, full) = inject(&state, keys(1..=10))?;
+    assert!(!full);
+    let line = injection_line(&state)?;
+    assert!(line.open);
+    assert_eq!((line.pushed, line.free_slots), (10, capacity - 10));
+    assert_eq!(line.time_source, "command");
+    // Eight more where six places are left: two not taken, counted.
+    let (second, full) = inject(&state, keys(11..=18))?;
+    assert!(full);
+    assert_eq!(second.accepted, 6);
+    let line = injection_line(&state)?;
+    assert_eq!((line.pushed, line.free_slots, line.overflowed), (16, 0, 2));
+    // A step takes the queue: every place free again.
+    assert_eq!(handed(&mut rings, u64::MAX).len(), 16);
+    assert_eq!(injection_line(&state)?.free_slots, capacity);
+    // The numbers the full queue left unused are a hole; a time earlier than the one before
+    // it is raised, and counted by the boundary.
+    let at = state.clock.now().0;
+    let (third, _) = inject(
+        &state,
+        vec![
+            simulated("key", 20, [1.0, 0.0], Some(at)),
+            simulated("key", 21, [1.0, 0.0], Some(at - 1_000)),
+        ],
+    )?;
+    let last_before = second.injections.last().copied().ok_or("a number")?;
+    assert_eq!(third.injections.first().copied(), Some(last_before + 3));
+    assert_eq!(first.injections.len(), 10);
+    assert_eq!(injection_line(&state)?.time_raised, 0);
+    assert_eq!(handed(&mut rings, u64::MAX), [20, 21]);
+    assert_eq!(injection_line(&state)?.time_raised, 1);
+    Ok(())
+}
+
+#[test]
+fn text_argument_bound_reads_its_two_bounds() -> Outcome {
+    // The bound is the product of the top of input.inject.max_events and of the bytes of a
+    // piece: a longer text needs more pieces than any call injects.
+    assert_eq!(
+        u64::from(crate::commands::TEXT_ARG_MAX_BYTES),
+        u64::from(crate::settings::INJECT_MAX_EVENTS_MOST)
+            * u64::try_from(crate::record::TEXT_PIECE_BYTES)?
+    );
+    let (scheduler, mut host, mut world, mut gate) = running_with(&[])?;
+    // The registry counts characters: one byte each here, so one more than the bound is
+    // refused before the command.
+    let call = |length: usize| {
+        format!(
+            r#"{{"events":[{{"kind":"text","code":0,"value":[0.0,0.0],"text":"{}"}}]}}"#,
+            "a".repeat(length)
+        )
+    };
+    let bound = usize::try_from(crate::commands::TEXT_ARG_MAX_BYTES)?;
+    assert_eq!(
+        gate.refusal(&mut world, "input.event.simulate", &call(bound + 1))?,
+        t3dd_command::codes::INVALID_ARGUMENTS.as_str()
+    );
+    // At the bound, the schema lets it through, and the command refuses it by its length.
+    assert_eq!(
+        gate.refusal(&mut world, "input.event.simulate", &call(bound))?,
+        codes::TEXT_TOO_LONG.as_str()
+    );
+    // An empty text is refused by the command, not by the schema.
+    assert_eq!(
+        gate.refusal(&mut world, "input.event.simulate", &call(0))?,
+        codes::MISSING_ARGUMENT.as_str()
+    );
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,

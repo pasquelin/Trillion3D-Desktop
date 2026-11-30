@@ -4,6 +4,7 @@
 
 mod base;
 
+pub(crate) use base::INJECT_MAX_EVENTS_MOST;
 pub use base::{
     Background, InputBaseSettings, InputDevicesSettings, InputFocusLossSettings,
     InputInjectSettings, InputTimestampSettings, InputTouchSettings, OsTimestamp,

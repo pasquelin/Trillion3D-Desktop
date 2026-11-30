@@ -276,7 +276,7 @@ fn writer(
         }
         let mut waited = true;
         let pushed = port.check(&event).map(|checked| {
-            port.write(&checked, || {
+            port.begin(1).write(&checked, || {
                 step.store(queued, Ordering::Release);
                 waited = wait_for(&step, resume);
             })
@@ -391,6 +391,69 @@ fn finished_injection_is_never_undone() -> Outcome {
         seen.iter().map(|record| record.code).collect::<Vec<_>>(),
         [7]
     );
+    assert!(rings.shared().board.is_held(slot, 7));
+    Ok(())
+}
+
+#[test]
+fn uncounted_injection_waits_for_its_count() -> Outcome {
+    let (mut rings, port) = injection(8, 1)?;
+    let checked = port
+        .check(&key(5, true, 1))
+        .map_err(|error| format!("{error:?}"))?;
+    // A record in the queue, not yet counted: a writer between its entry and its count.
+    rings
+        .shared()
+        .injection
+        .push(checked.record)
+        .map_err(|_| "the queue takes the record")?;
+    assert!(drained(&mut rings, 10).is_empty());
+    assert_eq!(rings.shared().injection.len(), 1);
+    // Counted: the next boundary hands it over.
+    rings
+        .shared()
+        .injections
+        .accepted
+        .fetch_add(1, Ordering::Release);
+    let seen = drained(&mut rings, 10);
+    assert_eq!(
+        seen.iter().map(|record| record.code).collect::<Vec<_>>(),
+        [5]
+    );
+    Ok(())
+}
+
+#[test]
+fn one_flight_per_call_defers_the_correction() -> Outcome {
+    let (mut rings, port) = injection(8, 1)?;
+    let slot = port.devices().first().ok_or("an injected device")?.slot();
+    let first = port
+        .check(&key(7, true, 1))
+        .map_err(|error| format!("{error:?}"))?;
+    let second = port
+        .check(&key(8, true, 2))
+        .map_err(|error| format!("{error:?}"))?;
+    let mut call = port.begin(2);
+    let one = call
+        .write(&first, || {})
+        .map_err(|error| format!("{error:?}"))?;
+    // Another writer of the same key crossed it: the board says otherwise than the records.
+    rings.shared().board.set_held(slot, 7, false);
+    // The record is handed over, but the call is in flight: the correction waits.
+    let seen = drained(&mut rings, 10);
+    assert_eq!(
+        seen.iter().map(|record| record.code).collect::<Vec<_>>(),
+        [7]
+    );
+    assert!(!rings.shared().board.is_held(slot, 7));
+    let two = call
+        .write(&second, || {})
+        .map_err(|error| format!("{error:?}"))?;
+    // The numbers of a call follow each other.
+    assert_eq!(two.0, one.0 + 1);
+    drop(call);
+    // The call over, the next boundary puts the board back in the order of the queue.
+    drained(&mut rings, 10);
     assert!(rings.shared().board.is_held(slot, 7));
     Ok(())
 }

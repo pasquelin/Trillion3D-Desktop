@@ -3,14 +3,14 @@
 //! cut at the bounds of its characters, each piece a whole keystroke pushed as an event of its
 //! own.
 
-use t3dd_base::{HasErrorCode, Nanos};
+use t3dd_base::{HasErrorCode, NS_PER_MS, Nanos};
 use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
 use super::unknown_device;
 use crate::devices::InputDeviceId;
 use crate::inject::{CheckedInjection, InjectedEvent, InputError, QueueFull};
-use crate::record::{InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
+use crate::record::{AXIS_VALUE_MOST, InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
 
 /// One event to inject, as a call writes it.
 #[t3dd_command::command_args]
@@ -32,7 +32,8 @@ pub(crate) struct SimulatedEvent {
     /// The compact window; none when absent.
     pub window: Option<u32>,
     /// Its instant on the engine's clock, in nanoseconds (the replay of a recorded
-    /// sequence); the acceptance of the command when absent.
+    /// sequence), within `input.inject.time_window_ms` of the acceptance of the command,
+    /// before or after; that acceptance when absent.
     pub at_ns: Option<u64>,
     /// The phase of a touch.
     #[reflect(pattern = "^(start|move|end|cancel)$")]
@@ -40,7 +41,10 @@ pub(crate) struct SimulatedEvent {
     /// The pressure of a touch, from 0 to 1.
     #[reflect(range(0.0..=1.0))]
     pub pressure: Option<f32>,
-    /// The text of a text: cut into whole keystrokes, each counting as one event.
+    /// The text of a text: cut into whole keystrokes, each counting as one event. No call
+    /// carries a longer one than the most pieces a call may inject; an empty one is refused by
+    /// the command.
+    #[reflect(length(0..=super::TEXT_ARG_MAX_BYTES))]
     pub text: Option<String>,
 }
 
@@ -67,7 +71,7 @@ pub(crate) struct SimulateResult {
 
 /// The refusal of `error`, about the event at `at` of a call: each reason is in the text of
 /// its message, never in an argument, which a message cuts.
-fn refused(error: InputError, at: usize) -> CommandError {
+fn refused(error: InputError, at: usize, now: Nanos) -> CommandError {
     let message = match error {
         InputError::UnknownCode => t3dd_base::message!(
             "the event {at} of the call is refused: its element is past what a device slot holds",
@@ -98,6 +102,15 @@ fn refused(error: InputError, at: usize) -> CommandError {
             "the event {at} of the call is refused: the table of the devices is full",
             at = at;
             hint_command = "input.device.list"
+        ),
+        InputError::TimeOutOfRange => t3dd_base::message!(
+            "the event {at} of the call is refused: its at_ns is farther than input.inject.time_window_ms from the acceptance of the call ({now} ns on the clock of the engine), before or after; at_ns counts in nanoseconds of the clock of the engine",
+            at = at,
+            now = now.0
+        ),
+        InputError::ValueOutOfRange => t3dd_base::message!(
+            "the event {at} of the call is refused: its value is past what its kind takes (an axis from -1 to 1, a motion of at most input.inject.max_motion, a finite position)",
+            at = at
         ),
     };
     CommandError::new(error.code(), message)
@@ -136,8 +149,10 @@ impl InputState {
     /// # Errors
     ///
     /// The first refusal met: more events in the call than `input.inject.max_events`
-    /// (`command.limit_exceeded`), before anything is reserved; then, event by event, what the
-    /// door refuses, or a text of more pieces than that bound (`input.text_too_long`); and,
+    /// (`command.limit_exceeded`), before anything is reserved; then, event by event, a time
+    /// out of the window (`input.time_out_of_range`), a value past its kind
+    /// (`input.value_out_of_range`), what the door refuses, or a text of more pieces than that
+    /// bound (`input.text_too_long`); and,
     /// once the pieces of the events so far are more than it, `command.limit_exceeded`.
     pub(crate) fn check(&self, args: &SimulateArgs) -> Result<Vec<CheckedInjection>, CommandError> {
         let most = usize::try_from(self.max_events).unwrap_or(usize::MAX);
@@ -145,18 +160,28 @@ impl InputState {
             return Err(too_many(self.max_events));
         }
         let now = self.clock.now();
+        let window = u64::from(self.time_window_ms).saturating_mul(NS_PER_MS);
         let mut checked = Vec::with_capacity(args.events.len());
         for (at, asked) in args.events.iter().enumerate() {
             let kind = InputKind::ALL
                 .iter()
                 .copied()
                 .find(|kind| kind_name(*kind) == asked.kind)
-                .ok_or_else(|| refused(InputError::UnknownCode, at))?;
+                .ok_or_else(|| refused(InputError::UnknownCode, at, now))?;
             let device = asked
                 .device
                 .as_deref()
                 .map(|named| InputDeviceId::parse(named).map_err(|_| unknown_device(named)))
                 .transpose()?;
+            if asked
+                .at_ns
+                .is_some_and(|given| outside_window(given, now, window))
+            {
+                return Err(refused(InputError::TimeOutOfRange, at, now));
+            }
+            if !value_fits(kind, asked.value, self.max_motion) {
+                return Err(refused(InputError::ValueOutOfRange, at, now));
+            }
             let event = InjectedEvent {
                 kind,
                 code: asked.code,
@@ -170,14 +195,14 @@ impl InputState {
             };
             let refusal = |error| match (error, asked.device.as_deref()) {
                 (InputError::UnknownDevice, Some(named)) => unknown_device(named),
-                (error, _) => refused(error, at),
+                (error, _) => refused(error, at, now),
             };
             if kind == InputKind::Text {
                 let text = asked
                     .text
                     .as_deref()
                     .filter(|text| !text.is_empty())
-                    .ok_or_else(|| refused(InputError::MissingArgument, at))?;
+                    .ok_or_else(|| refused(InputError::MissingArgument, at, now))?;
                 // The first piece checked as the door checks it: its device is refused before
                 // the length of its text.
                 let first = self
@@ -191,7 +216,7 @@ impl InputState {
                 // the call, is refused before anything is reserved for it.
                 let pieces = text_pieces(text).take(most.saturating_add(1)).count();
                 if pieces > most {
-                    return Err(refused(InputError::TextTooLong, at));
+                    return Err(refused(InputError::TextTooLong, at, now));
                 }
                 if checked.len() + pieces > most {
                     return Err(too_many(self.max_events));
@@ -202,7 +227,7 @@ impl InputState {
                     checked.push(
                         first
                             .with_text(piece)
-                            .ok_or_else(|| refused(InputError::TextTooLong, at))?,
+                            .ok_or_else(|| refused(InputError::TextTooLong, at, now))?,
                     );
                 }
             } else {
@@ -229,17 +254,46 @@ impl InputState {
         result: &mut SimulateResult,
     ) -> Result<bool, CommandError> {
         let checked = self.check(args)?;
-        // One reservation for the numbers of the call, never one per event.
+        // One reservation for the numbers of the answer, never one per event.
         result.injections.reserve(checked.len());
-        for event in &checked {
-            match self.port.write(event, || {}) {
+        // One count in flight and one reservation of numbers for the whole call.
+        let mut call = self.port.begin(checked.len());
+        for (passed, event) in checked.iter().enumerate() {
+            match call.write(event, || {}) {
                 Ok(number) => {
                     result.injections.push(number.0);
                     result.accepted += 1;
                 }
-                Err(QueueFull) => return Ok(true),
+                Err(QueueFull) => {
+                    call.not_injected(checked.len() - passed);
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
+    }
+}
+
+/// Whether the time `given` an event gives lies farther than `window` nanoseconds from `now`,
+/// the acceptance of its call, before or after: at the bound, it passes.
+pub(crate) fn outside_window(given: u64, now: Nanos, window: u64) -> bool {
+    given.abs_diff(now.0) > window
+}
+
+/// Whether `value` lies within what an injected event of `kind` takes: an axis within
+/// `AXIS_VALUE_MOST` of rest, each value of a motion or a wheel within `max_motion`, each
+/// position of a touch within the finite numbers its record keeps; anything for a key, a button
+/// or a text, which read no number. JSON carries no infinity nor « not a number ».
+fn value_fits(kind: InputKind, value: [f64; PAIR], max_motion: u32) -> bool {
+    let within = |most: f64| value.iter().all(|number| number.abs() <= most);
+    match kind {
+        InputKind::Axis => value[0].abs() <= AXIS_VALUE_MOST,
+        InputKind::Relative | InputKind::Wheel => within(f64::from(max_motion)),
+        InputKind::Touch => within(f64::from(f32::MAX)),
+        InputKind::Key
+        | InputKind::Button
+        | InputKind::Text
+        | InputKind::Attach
+        | InputKind::Detach => true,
     }
 }

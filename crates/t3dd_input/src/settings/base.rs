@@ -12,6 +12,10 @@ pub const RING_RECORDS_LEAST: u32 = 256;
 /// Setting bound (input.ring_records): the most records of a ring.
 pub const RING_RECORDS_MOST: u32 = 16_777_216;
 
+/// Setting bound (input.inject.max_events): the most events a call may be set to inject,
+/// declared once, read by the range of the setting and by the bound of the text of a call.
+pub(crate) const INJECT_MAX_EVENTS_MOST: u32 = 65_536;
+
 /// Whether a producer dates an event by the system's time where its path gives one.
 #[derive(
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
@@ -167,7 +171,7 @@ pub struct InputFocusLossSettings {
 #[settings(domain = "input.inject", group = none)]
 pub struct InputInjectSettings {
     /// The most events one call of `input.event.simulate` injects.
-    #[reflect(range(1..=65_536), unit = "count(events)")]
+    #[reflect(range(1..=INJECT_MAX_EVENTS_MOST), unit = "count(events)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: a call of an agent does not fill the ring at once",
               sources = "project, platform, user, session", writer = author,
@@ -182,6 +186,24 @@ pub struct InputInjectSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the injected devices are opened with the door of the injection when the module starts"))]
     pub devices: u16,
+
+    /// How far from the moment a call is accepted, before or after, the time an event of the
+    /// call gives (`at_ns`) may be; farther, the call is refused.
+    #[reflect(range(1..=60_000), unit = "ms")]
+    #[setting(default = 10_000, machine = none,
+              origin = "reasoning: a replay sends in one call a recorded sequence of a few seconds, dated on the clock of the engine; past it, a fault of unit or the clock of another process, and an event dated far ahead would hold back every injection after it",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = next_boundary)]
+    pub time_window_ms: u32,
+
+    /// The most a motion or a wheel of one injected event moves on each of its two values, in
+    /// the unit of the device; farther, the call is refused.
+    #[reflect(range(1..=1_000_000), unit = "count(units)")]
+    #[setting(default = 100_000, machine = none,
+              origin = "reasoning: a motion or a wheel of one event stays far below, even read over an image of a fast mouse; at the top bound, a queue full of motions at that bound stays below the units where the difference of two sums wraps",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = next_boundary)]
+    pub max_motion: u32,
 }
 
 /// The records of each ring: `ring_records` when given (the registry holds it within its

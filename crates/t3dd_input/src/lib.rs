@@ -91,6 +91,17 @@ pub mod codes {
         /// says which exist.
         pub UNKNOWN_DEVICE = "input.unknown_device"
     );
+    t3dd_base::error_code!(
+        /// The time an injected event gives (`at_ns`) is farther than
+        /// `input.inject.time_window_ms` from the moment the call is accepted, before or after;
+        /// the message gives that moment, on the clock of the engine.
+        pub TIME_OUT_OF_RANGE = "input.time_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// The value of an injected event is past what its kind takes: an axis from −1 to 1, a
+        /// motion or a wheel of at most `input.inject.max_motion`, a finite position.
+        pub VALUE_OUT_OF_RANGE = "input.value_out_of_range"
+    );
 
     /// Every code that this crate declares.
     pub static ALL: &[&ErrorCode] = &[
@@ -102,5 +113,7 @@ pub mod codes {
         &MISSING_ARGUMENT,
         &TEXT_TOO_LONG,
         &TOO_MANY_PLATFORM_PRODUCERS,
+        &TIME_OUT_OF_RANGE,
+        &VALUE_OUT_OF_RANGE,
     ];
 }

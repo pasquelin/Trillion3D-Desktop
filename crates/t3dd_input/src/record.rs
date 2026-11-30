@@ -27,6 +27,11 @@ pub const BUTTON_CODES: u16 = 512;
 /// counted.
 pub const AXIS_CODES: u16 = 16;
 
+/// Fixed (format): how far from rest an absolute axis lies on the board, on either side: −1 to
+/// 1, the range of the common path (gilrs); the producers of the other paths bring their values
+/// into it.
+pub(crate) const AXIS_VALUE_MOST: f64 = 1.0;
+
 /// Fixed (format): the bytes of text one record carries: the payload less the byte of their
 /// count. A longer text is cut, at the bounds of its characters, into several records.
 pub const TEXT_PIECE_BYTES: usize = PAYLOAD_BYTES - 1;

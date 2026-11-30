@@ -41,7 +41,7 @@ command and reads the gamepads.
 
 | Command | What it answers |
 |---------|-----------------|
-| `input.status` | each producer: whether its ring exists, its free places, what it pushed and what did not fit, the source of its time, the times refused or raised, the events refused for their device or their element, the fingers past its places; the devices present, and those refused for want of a slot |
+| `input.status` | each producer: whether its ring exists, its free places, what it pushed and what did not fit, the source of its time, the times refused or raised, the events refused for their device or their element, the fingers past its places; and, for the injection queue, whether it is open, its free places, the injections accepted, those a full queue did not take, and the times raised; the devices present, and those refused for want of a slot |
 | `input.device.list` | every device, with its identifier, kind, name, path and state; `{"kind":"injected"}` keeps one kind |
 | `input.device.get` | one device: what it is, and what it holds now |
 | `input.state.get` | what one device, or every attached device, holds now |
@@ -66,6 +66,8 @@ t3dd call input.event.simulate --args '{"events":[{"kind":"text","code":0,"value
 - A key or a button is pressed when the first value is not zero; an axis takes the first
   value; a motion and a wheel take both; a touch takes its position, its phase and, when
   given, its pressure, `code` being the place of its finger.
+- An axis takes a value from −1 to 1, a motion or a wheel at most `input.inject.max_motion`
+  per event; past that, the call is refused `input.value_out_of_range`.
 - A text is cut into whole keystrokes: each piece counts as one event of the call. An empty
   text is no keystroke: it is refused `input.missing_argument`.
 - A call injects at most `input.inject.max_events` events, a text counting one per piece: a
@@ -74,16 +76,19 @@ t3dd call input.event.simulate --args '{"events":[{"kind":"text","code":0,"value
 - Every event is checked before any is written, in the order of the call: the first refusal
   met names its reason (`input.unknown_device`, `input.unknown_code`,
   `input.missing_argument`, `input.kind_not_injectable`, `input.text_too_long`,
-  `command.limit_exceeded`) and nothing of the call is injected.
+  `input.time_out_of_range`, `input.value_out_of_range`, `command.limit_exceeded`) and
+  nothing of the call is injected.
 - When the queue of the injection fills, the event that does not fit and those after it are
   not injected: the answer says those that passed and carries the warning `input.ring_full`,
   or answers unchanged, with the same warning, when none passed. Retry after the next step.
 - Two callers that press and release the same key at once may write the board in the other
   order than the queue: the next boundary puts the board back in the order of the queue.
   An injection that finished is never undone.
-- `at_ns` dates an event on the clock of the engine, to replay a recorded sequence; the
-  queue never goes back in time: an event dated before the one injected before it takes
-  that one's time.
+- `at_ns` dates an event on the clock of the engine, to replay a recorded sequence, within
+  `input.inject.time_window_ms` of the moment the call is accepted, before or after; farther,
+  the call is refused `input.time_out_of_range`, whose message gives that moment. An event
+  dated ahead holds back the injections after it until its time, and the queue never goes
+  back in time: an event dated before the one injected before it takes that one's time.
 
 ## The focus of the process
 
@@ -102,6 +107,7 @@ of a console's kit, and at the next change of the focus for the window and the r
 | `input.devices.max` | when the module starts again | the slots for real devices; the injected devices have theirs beside them |
 | `input.inject.devices` | when the module starts again | the injected devices the module opens |
 | `input.inject.max_events` | the next service point | the events one call injects at most |
+| `input.inject.time_window_ms`, `input.inject.max_motion` | the next service point | how far from its call an injected event may be dated, and how far a motion or a wheel of one event may move |
 | `input.os_timestamp`, `input.timestamp.max_skew_ms` | the next service point | whether an event takes the time of the system, and how far it may be from its receipt |
 | `input.read_retries` | the next service point | how many times a read of the axes tries again when it crosses a write |
 

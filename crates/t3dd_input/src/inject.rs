@@ -61,7 +61,9 @@ impl InjectedEvent<'static> {
     }
 }
 
-/// The number of an injection: its order among every injection of the module.
+/// The number of an injection: unique in the life of the module, and growing within a call.
+/// It is no rank: the numbers a call reserved and a full queue left unused are holes, and those
+/// of two calls at once may cross.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub(crate) struct InjectionId(pub(crate) u64);
 
@@ -84,6 +86,11 @@ pub(crate) enum InputError {
     /// The table of the devices is full (`input.device_table_full`): detach a device, or raise
     /// `input.devices.max`.
     DeviceTableFull,
+    /// The time the event gives is farther than `input.inject.time_window_ms` from the
+    /// acceptance of the call (`input.time_out_of_range`).
+    TimeOutOfRange,
+    /// The value is past what the kind takes (`input.value_out_of_range`).
+    ValueOutOfRange,
 }
 
 impl HasErrorCode for InputError {
@@ -95,6 +102,8 @@ impl HasErrorCode for InputError {
             Self::MissingArgument => codes::MISSING_ARGUMENT,
             Self::TextTooLong => codes::TEXT_TOO_LONG,
             Self::DeviceTableFull => codes::DEVICE_TABLE_FULL,
+            Self::TimeOutOfRange => codes::TIME_OUT_OF_RANGE,
+            Self::ValueOutOfRange => codes::VALUE_OUT_OF_RANGE,
         }
     }
 }
@@ -106,23 +115,74 @@ pub(crate) struct InjectionPort {
     devices: Box<[InputDeviceId]>,
 }
 
-/// One injection between its start and the end of its write on the board: the count of the
-/// injections in flight goes down as it drops, whatever way the write ends.
-struct InFlight<'a> {
-    shared: &'a InputShared,
+/// One call of the injection, from its start to its end: the count of the injections in flight
+/// held once for the whole call, and the numbers of its events reserved at once. Every write
+/// on the board of the call lies between its start and its end, which the correction of the
+/// boundary waits for; the count goes down as it drops, whatever way the call ends.
+pub(crate) struct InjectionCall<'a> {
+    port: &'a InjectionPort,
+    /// The number of the next injection of the call.
+    next: u64,
+    /// The first number past those the call reserved.
+    end: u64,
 }
 
-impl<'a> InFlight<'a> {
-    /// The start of an injection.
-    fn start(shared: &'a InputShared) -> Self {
-        shared.injections.in_flight.fetch_add(1, Ordering::Release);
-        Self { shared }
+impl InjectionCall<'_> {
+    /// Writes `checked`, which `check` made, without checking it again: its record into the
+    /// injection queue, then the slot of its device. It counts the injection accepted once its
+    /// record is in the queue, before the slot, and calls `queued` there: where two writers of
+    /// the same key may cross. Only a full queue stops it, before anything is written, its
+    /// number left unused. Never waits, never allocates, takes no lock.
+    pub(crate) fn write(
+        &mut self,
+        checked: &CheckedInjection,
+        queued: impl FnOnce(),
+    ) -> Result<InjectionId, QueueFull> {
+        let shared = &self.port.shared;
+        // A call that writes more than it reserved takes one number more: none is given twice.
+        let number = if self.next < self.end {
+            self.next
+        } else {
+            shared.injections.seq.fetch_add(1, Ordering::Relaxed)
+        };
+        // The order in the queue, and the number an injected axis keeps: the low bits of the
+        // number of the injection.
+        let seq = low_word(number);
+        let mut record = checked.record;
+        record.seq = seq;
+        shared.injection.push(record).map_err(|_| QueueFull)?;
+        shared.injections.accepted.fetch_add(1, Ordering::Release);
+        self.next = number + 1;
+        queued();
+        let slot = checked.slot;
+        let board = &shared.board;
+        // What the slot takes is read from the record, which carries it.
+        if let Some(down) = record.pressed() {
+            board.set_held(slot, record.code, down);
+        } else if let Some(value) = record.axis_value() {
+            board.inject_axis(slot, record.code, value, seq);
+        } else if let Some(delta) = record.motion_delta() {
+            board.add_motion(slot, record.kind, delta);
+        }
+        if !matches!(record.kind, InputKind::Touch | InputKind::Text) {
+            board.note_time(slot, record.at());
+        }
+        Ok(InjectionId(number))
+    }
+
+    /// Ends the call stopped by a full queue: `events`, the one that did not fit and those after
+    /// it, are counted among the overflows of the injection, by one addition.
+    pub(crate) fn not_injected(self, events: usize) {
+        self.port
+            .shared
+            .injection_overflowed(u64::try_from(events).unwrap_or(u64::MAX));
     }
 }
 
-impl Drop for InFlight<'_> {
+impl Drop for InjectionCall<'_> {
     fn drop(&mut self) {
-        self.shared
+        self.port
+            .shared
             .injections
             .in_flight
             .fetch_sub(1, Ordering::Release);
@@ -232,47 +292,24 @@ impl InjectionPort {
     #[cfg(test)]
     pub(crate) fn push(&self, event: &InjectedEvent<'_>) -> Result<InjectionId, PushRefusal> {
         let checked = self.check(event).map_err(PushRefusal::Refused)?;
-        self.write(&checked, || {})
+        self.begin(1)
+            .write(&checked, || {})
             .map_err(|QueueFull| PushRefusal::QueueFull)
     }
 
-    /// Writes `checked`, which `check` made, without checking it again: its record into the
-    /// injection queue, then the slot of its device. Between a count of the injections in
-    /// flight up and down, it counts the injection accepted once its record is in the queue,
-    /// before the slot, and calls `queued` there: where two writers of the same key may
-    /// cross. Only a full queue stops it, before anything is written. Never waits, never
-    /// allocates, takes no lock.
-    pub(crate) fn write(
-        &self,
-        checked: &CheckedInjection,
-        queued: impl FnOnce(),
-    ) -> Result<InjectionId, QueueFull> {
+    /// Starts a call of `events` events: the count of the injections in flight goes up once,
+    /// in release, and the numbers of the call are reserved by one relaxed addition. Two
+    /// atomic operations per call, whatever its length.
+    pub(crate) fn begin(&self, events: usize) -> InjectionCall<'_> {
         let counts = &self.shared.injections;
-        let number = counts.seq.fetch_add(1, Ordering::Relaxed);
-        // The order in the queue, and the number an injected axis keeps: the low bits of the
-        // number of the injection.
-        let seq = low_word(number);
-        let mut record = checked.record;
-        record.seq = seq;
-        let flight = InFlight::start(&self.shared);
-        self.shared.injection.push(record).map_err(|_| QueueFull)?;
-        counts.accepted.fetch_add(1, Ordering::Release);
-        queued();
-        let slot = checked.slot;
-        let board = &self.shared.board;
-        // What the slot takes is read from the record, which carries it.
-        if let Some(down) = record.pressed() {
-            board.set_held(slot, record.code, down);
-        } else if let Some(value) = record.axis_value() {
-            board.inject_axis(slot, record.code, value, seq);
-        } else if let Some(delta) = record.motion_delta() {
-            board.add_motion(slot, record.kind, delta);
+        counts.in_flight.fetch_add(1, Ordering::Release);
+        let reserved = u64::try_from(events).unwrap_or(u64::MAX);
+        let next = counts.seq.fetch_add(reserved, Ordering::Relaxed);
+        InjectionCall {
+            port: self,
+            next,
+            end: next.saturating_add(reserved),
         }
-        if !matches!(record.kind, InputKind::Touch | InputKind::Text) {
-            board.note_time(slot, record.at());
-        }
-        drop(flight);
-        Ok(InjectionId(number))
     }
 }
 

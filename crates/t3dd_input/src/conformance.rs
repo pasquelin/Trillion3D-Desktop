@@ -1,5 +1,6 @@
-//! The suite every producer of input plays (`docs/design/presentation.md` §3.20): the window
-//! system's, gilrs, the raw input, GameController, the kit of a console. Behind the option
+//! The suite every producer of input that has a thread of its own plays
+//! (`docs/design/presentation.md` §3.20): gilrs, the raw input, the kit of a console; those of
+//! the main thread are tried by the suites of their paths. Behind the option
 //! `conformance`, turned on by the tests of a realisation only: never in a shipped game.
 //!
 //! The realisation gives a fresh producer and a way to make its device act
@@ -105,7 +106,8 @@ fn failed(check: &'static str, seen: impl core::fmt::Debug) -> ConformanceFailur
 }
 
 /// Plays the suite on the realisation of `harness`: a producer on a thread of its own. The
-/// producer of the window has none; it is tried by the suite of the window.
+/// producers that write on the main thread, the window's and GameController's, keep the focus
+/// in a variable of that thread and have none: each is tried by the suite of its path.
 ///
 /// # Errors
 ///
@@ -115,9 +117,12 @@ pub fn check_producer(
     setup: ConformanceSetup,
     scheduler: &Scheduler,
 ) -> Result<ConformanceReport, ConformanceFailure> {
-    if setup.producer == ProducerKind::Window {
+    if matches!(
+        setup.producer,
+        ProducerKind::Window | ProducerKind::GameController
+    ) {
         return Err(failed(
-            "the producer runs on a thread of its own, not the window's",
+            "the producer runs on a thread of its own, not the main thread",
             setup.producer,
         ));
     }
@@ -631,16 +636,26 @@ mod tests {
             failure.check,
             "the setup fits the trial: a ring of more records than the keys kept at the detach, and a code for each key pressed past the ring"
         );
-        // The producer of the window has no thread of its own: refused, by name.
-        let mut window = setup()?;
-        window.producer = ProducerKind::Window;
-        let failure = check_producer(&mut harness(Fault::None)?, window, &scheduler)
-            .err()
-            .ok_or("a producer of the window passes")?;
-        assert_eq!(
-            failure.check,
-            "the producer runs on a thread of its own, not the window's"
-        );
+        Ok(())
+    }
+
+    #[test]
+    fn conformance_refuses_main_thread_producers() -> Outcome {
+        let scheduler = threads_only_scheduler()?;
+        // The producers of the main thread have no thread of their own: refused, by name.
+        for producer in [ProducerKind::Window, ProducerKind::GameController] {
+            let main = ConformanceSetup {
+                producer,
+                ..setup()?
+            };
+            let failure = check_producer(&mut harness(Fault::None)?, main, &scheduler)
+                .err()
+                .ok_or("a producer of the main thread passes")?;
+            assert_eq!(
+                failure.check,
+                "the producer runs on a thread of its own, not the main thread"
+            );
+        }
         Ok(())
     }
 

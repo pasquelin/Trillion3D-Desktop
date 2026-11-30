@@ -35,6 +35,10 @@ pub(crate) struct InputState {
     pub(crate) read_retries: u32,
     /// `input.inject.max_events`.
     pub(crate) max_events: u32,
+    /// `input.inject.time_window_ms`.
+    pub(crate) time_window_ms: u32,
+    /// `input.inject.max_motion`.
+    pub(crate) max_motion: u32,
     /// `input.os_timestamp`, which `input.status` says.
     #[reflect(skip)]
     pub(crate) os_timestamp: OsTimestamp,
@@ -71,29 +75,34 @@ pub(crate) struct ProducerEntry {
     /// The name of the path of a producer of the kit, as the kit gives it; empty otherwise.
     #[reflect(trusted)]
     pub path: String,
-    /// Whether its ring exists: it keeps what it holds, even while no writer writes in it.
+    /// Whether its ring exists: it keeps what it holds, even while no writer writes in it; for
+    /// the injection, whether its door is open.
     pub open: bool,
-    /// The free places of its ring.
+    /// The free places of its ring, or of the injection queue.
     pub free_slots: u64,
-    /// The records pushed.
+    /// The records pushed; for the injection, the injections accepted.
     pub pushed: u64,
-    /// The records that did not fit.
+    /// The records that did not fit; for the injection, the events of the calls a full queue
+    /// did not take.
     pub overflowed: u64,
     /// The source of the time of its records, `input.os_timestamp`: `auto` (the system's time
-    /// where the path gives one) or `reception`.
+    /// where the path gives one) or `reception`; `command` for the injection, dated by its
+    /// calls.
     #[reflect(trusted)]
     pub time_source: String,
-    /// The times of the system refused, the receipt's taken.
+    /// The times of the system refused, the receipt's taken; 0 for the injection.
     pub stamp_rejected: u64,
-    /// The records dated earlier than the record before them, given its time.
+    /// The records dated earlier than the record before them, given its time; for the
+    /// injection, raised by the boundary as it takes the queue.
     pub time_raised: u64,
-    /// The events refused for a device no longer in its slot.
+    /// The events refused for a device no longer in its slot; 0 for the injection, whose
+    /// refusals go back to their call.
     pub refused_device: u64,
-    /// The events refused for an element past what a device slot holds.
+    /// The events refused for an element past what a device slot holds; 0 for the injection.
     pub refused_element: u64,
-    /// The starts of a finger refused for want of a place.
+    /// The starts of a finger refused for want of a place; 0 for the injection.
     pub touch_points_full: u64,
-    /// The moves and ends of a finger the ring does not follow.
+    /// The moves and ends of a finger the ring does not follow; 0 for the injection.
     pub touch_unknown_finger: u64,
 }
 
@@ -180,6 +189,10 @@ pub(crate) struct StateList {
     /// The state of each device asked, in the order of their slots.
     pub devices: Vec<DeviceStateEntry>,
 }
+
+/// Fixed (format): the source of the time of the injection queue, as `input.status` writes it:
+/// the acceptance of the call, or the `at_ns` it gives.
+const COMMAND_TIME: &str = "command";
 
 /// Fixed (format): the sums of a slot, in the order `input.device.get` writes them.
 const SUMS: [MotionSum; MotionSum::COUNT] = [
@@ -269,7 +282,12 @@ impl InputState {
             .take(self.shared.producer_count())
             .map(ProducerKind::from_number)
             .map(|kind| {
-                let counts = self.shared.producer_status(kind);
+                // The injection queue has its own counts, and its times are those of the calls.
+                let (counts, source) = if kind == ProducerKind::Injection {
+                    (self.shared.injection_status(), COMMAND_TIME)
+                } else {
+                    (self.shared.producer_status(kind), time_source)
+                };
                 ProducerEntry {
                     producer: producer_name(kind),
                     path: self.kit_path(kind).unwrap_or_default().to_owned(),
@@ -277,7 +295,7 @@ impl InputState {
                     free_slots: counts.free_slots,
                     pushed: counts.pushed,
                     overflowed: counts.overflowed,
-                    time_source: time_source.to_owned(),
+                    time_source: source.to_owned(),
                     stamp_rejected: counts.stamp_rejected,
                     time_raised: counts.time_raised,
                     refused_device: counts.stale_device,
