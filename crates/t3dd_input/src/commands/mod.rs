@@ -17,6 +17,14 @@ pub use status::{
     InputStatus, ProducerEntry, StateList,
 };
 
+/// Fixed (format): the longest identifier of a device given in an argument, the text of its
+/// handle, `<slot>v<generation>`, as `input.device.list` writes it; the assertion makes the
+/// cast exact, at compile time.
+pub(crate) const DEVICE_ARG_MAX_BYTES: u32 = {
+    assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
+    t3dd_base::RAW_HANDLE_TEXT_BYTES as u32
+};
+
 /// The refusal of a device the table does not hold now.
 fn unknown_device(id: &str) -> CommandError {
     CommandError::new(
@@ -107,7 +115,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct DeviceGetArgs {
         /// The device, as `input.device.list` writes it.
-        #[reflect(length(1..=32))]
+        #[reflect(length(1..=crate::commands::DEVICE_ARG_MAX_BYTES))]
         pub id: String,
     }
 
@@ -143,7 +151,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct StateGetArgs {
         /// Only this device; every attached device when absent.
-        #[reflect(length(1..=32))]
+        #[reflect(length(1..=crate::commands::DEVICE_ARG_MAX_BYTES))]
         pub device: Option<String>,
     }
 

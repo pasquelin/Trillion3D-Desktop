@@ -26,7 +26,7 @@ pub struct SimulatedEvent {
     /// for a motion or a wheel, both displacements; for a touch, its position.
     pub value: [f64; PAIR],
     /// The injected device, as `input.device.list` writes it; the first when absent.
-    #[reflect(length(1..=32))]
+    #[reflect(length(1..=super::DEVICE_ARG_MAX_BYTES))]
     pub device: Option<String>,
     /// The compact window; none when absent.
     pub window: Option<u32>,
