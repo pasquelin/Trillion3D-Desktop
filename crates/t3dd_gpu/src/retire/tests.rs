@@ -2288,7 +2288,7 @@ fn a_stale_handle_never_reads_the_next_occupant() {
     let second = NativeSlot::new(2, 1, 0);
     let next = slots.publish(take(), second, 2);
     // The reading goes on: it reads the native slot of the next occupant, and refuses it.
-    let read = slots.native(slot);
+    let read = slots.native_acquired(slot);
     assert_eq!(read, second);
     assert_eq!(
         slots.confirm(slot, word, read, "test"),

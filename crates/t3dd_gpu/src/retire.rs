@@ -7,8 +7,8 @@
 //! (`gpu.objects.*`): per slot, one word of state (its generation and whether it is live or
 //! retiring), the native slot of the realization, and a count of the objects that name it.
 //! A free slot is taken from a queue without a lock; the frame reads a handle by one acquire
-//! load of its word, two relaxed loads of its native slot, an acquire fence and one relaxed
-//! load of its word again, and never takes a lock.
+//! load of its word, one acquire load of its native slot and one relaxed of its device, one
+//! relaxed load of its word again, no fence, and never takes a lock.
 //!
 //! **The order.** `destroy` takes a place, marks the handle retiring (a second destruction is
 //! refused), tells the realization, which notes its proof, and only then puts the request in
@@ -31,7 +31,7 @@
 //! indexes never changes under it.
 
 use core::num::{NonZeroU32, NonZeroUsize};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
 use t3dd_alloc::MemoryAccount;
@@ -253,9 +253,10 @@ impl<I: Copy> ObjectSlots<I> {
         // Relaxed: the device is published by the release store of the word below, and read
         // after an acquire load of it.
         self.device.store(native.device(), Ordering::Relaxed);
-        // Release: a reader of an old handle that sees this native slot, then an acquire
-        // fence, sees the word of the slot past its generation (`live`); the word below
-        // publishes it to every other reader.
+        // Release: a reader of an old handle whose acquire load sees this native slot then
+        // sees the word of the slot past its generation (`live`): the release of the slot by
+        // the former occupant wrote that word before it put the slot in the free queue, from
+        // which this thread took it. The word below publishes the slot to every other reader.
         self.natives[slot].store(
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
             Ordering::Release,
@@ -275,7 +276,22 @@ impl<I: Copy> ObjectSlots<I> {
     fn native(&self, slot: usize) -> NativeSlot {
         // Relaxed: read after an acquire load of the word of the slot, which its publication
         // wrote last (release).
-        let packed = self.natives[slot].load(Ordering::Relaxed);
+        self.unpack(self.natives[slot].load(Ordering::Relaxed))
+    }
+
+    /// The native slot of the slot `slot`, read for `live`: the acquire load that orders the
+    /// second load of the word after it.
+    #[inline]
+    fn native_acquired(&self, slot: usize) -> NativeSlot {
+        // Acquire: a native slot of a next occupant read here was stored with release after
+        // the word of the slot left this generation; the load of the word that follows sees
+        // it left.
+        self.unpack(self.natives[slot].load(Ordering::Acquire))
+    }
+
+    /// The native slot `packed` holds, on the device of the table.
+    #[inline]
+    fn unpack(&self, packed: u64) -> NativeSlot {
         NativeSlot::new(
             u32::try_from(packed & u64::from(u32::MAX)).unwrap_or(0),
             u32::try_from(packed >> u32::BITS).unwrap_or(0),
@@ -302,10 +318,18 @@ impl<I: Copy> ObjectSlots<I> {
     }
 
     /// The live object of `handle`, its index and its native slot: one acquire load of its
-    /// word, two relaxed loads of its native slot, then, after an acquire fence, one relaxed
-    /// load of the word again: a slot given back and taken again between the two loads is
-    /// refused, never read for the next occupant.
+    /// word, one acquire load of its native slot and one relaxed of its device, then one
+    /// relaxed load of the word again, and no fence: a slot given back and taken again between
+    /// the two loads of the word is refused, never read for the next occupant.
     /// `gpu.use_after_destroy` while it retires, `gpu.stale_handle` once it is gone.
+    ///
+    /// Why no fence is needed: the native slot of a next occupant is stored with release,
+    /// after the release of this generation wrote the word past it and put the slot in the
+    /// free queue, which orders the push before the take of the next publication. An acquire
+    /// load that reads that native slot synchronizes with its store, so the release of this
+    /// generation happens before it, and before the second load of the word, which then reads
+    /// the generation changed, by the coherence of one atomic: the handle is refused. These
+    /// two rules of the language alone hold it, on any machine.
     #[inline]
     pub(crate) fn live(
         &self,
@@ -314,7 +338,7 @@ impl<I: Copy> ObjectSlots<I> {
     ) -> Result<(u32, NativeSlot), GpuError> {
         match self.word(handle) {
             Some((slot, word)) if state_of(word) == LIVE => {
-                let native = self.native(slot);
+                let native = self.native_acquired(slot);
                 self.confirm(slot, word, native, object)
                     .map(|native| (handle.index(), native))
             }
@@ -324,6 +348,7 @@ impl<I: Copy> ObjectSlots<I> {
 
     /// `native`, read for the word `word` of the slot `slot`, when the slot is still live at
     /// that generation (its count of dependants may have changed): the second step of `live`.
+    #[inline]
     fn confirm(
         &self,
         slot: usize,
@@ -331,9 +356,8 @@ impl<I: Copy> ObjectSlots<I> {
         native: NativeSlot,
         object: &'static str,
     ) -> Result<NativeSlot, GpuError> {
-        // Acquire fence: a native slot of a next occupant read above was stored with release
-        // after the word of the slot left this generation, so the load below sees it left.
-        fence(Ordering::Acquire);
+        // Relaxed: ordered after the acquire load of the native slot, which a next occupant's
+        // native slot read there makes see the word left this generation (`live`).
         let again = self.words[slot].load(Ordering::Relaxed);
         if generation_of(again) != generation_of(word) {
             return Err(GpuError::StaleHandle { object });
