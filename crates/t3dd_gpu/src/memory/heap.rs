@@ -415,9 +415,7 @@ impl GpuDevice {
         }))) {
             Ok(slot) => Ok((slot, Backing::Block(range), 0)),
             Err(error) => {
-                let mut set = objects.blocks.lock();
-                objects.blocks.give_range(&mut set, range);
-                drop(set);
+                objects.blocks.give_range(&mut objects.blocks.lock(), range);
                 objects.dependant_left(RetiredKind::Heap, block.heap.raw());
                 Err(error)
             }
@@ -434,7 +432,7 @@ impl GpuDevice {
     ) -> Result<(Range, OpenBlock), GpuError> {
         let blocks = &self.objects.blocks;
         let heaps = &self.objects.heaps;
-        let (number, needs_lists) = {
+        let (number, block_number, needs_lists) = {
             let mut set = blocks.lock();
             let BlockSet {
                 ranges,
@@ -474,10 +472,9 @@ impl GpuDevice {
             };
             free.remove(number);
             open[number] = BlockSlot::Making;
-            let block = u32::try_from(number).unwrap_or(u32::MAX);
-            (number, ranges.needs_lists(block))
+            let block_number = u32::try_from(number).unwrap_or(u32::MAX);
+            (number, block_number, ranges.needs_lists(block_number))
         };
-        let block_number = u32::try_from(number).unwrap_or(u32::MAX);
         // The lists of a number never opened are made here, outside the lock; dropped after
         // it, when they are not taken.
         let lists = needs_lists.then(Lists::new);
@@ -582,10 +579,10 @@ impl GpuDevice {
             empty,
         } = &mut *set;
         for number in empty.iter() {
-            let (Ok(block), Some(slot)) = (u32::try_from(number), open.get(number).copied()) else {
-                continue;
-            };
-            let Some(block_open) = slot.open() else {
+            let (Ok(block), Some(block_open)) = (
+                u32::try_from(number),
+                open.get(number).and_then(|slot| slot.open()),
+            ) else {
                 continue;
             };
             if dry_run {

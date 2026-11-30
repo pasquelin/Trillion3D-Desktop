@@ -84,14 +84,19 @@ pub(crate) struct SubAllocator {
 impl Lists {
     /// The lists of a block, empty and closed: made off the lock, given to `open_block`.
     pub(crate) fn new() -> Box<Self> {
-        Box::new(Self {
+        Box::new(Self::closed())
+    }
+
+    /// The lists of a block, empty and closed.
+    const fn closed() -> Self {
+        Self {
             open: false,
             classes: 0,
             subdivisions: [0; CLASSES],
             heads: [[NONE; SUBDIVISIONS]; CLASSES],
             bytes: 0,
             free_bytes: 0,
-        })
+        }
     }
 }
 
@@ -229,12 +234,11 @@ impl SubAllocator {
             return false;
         };
         if let Some(Some(kept)) = self.blocks.get_mut(widen(block)) {
-            kept.open = true;
-            kept.classes = 0;
-            kept.subdivisions = [0; CLASSES];
-            kept.heads = [[NONE; SUBDIVISIONS]; CLASSES];
-            kept.bytes = bytes;
-            kept.free_bytes = 0;
+            **kept = Lists {
+                open: true,
+                bytes,
+                ..Lists::closed()
+            };
         }
         self.insert_free(node);
         true
