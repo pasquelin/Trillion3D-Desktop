@@ -6,9 +6,10 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, commands, history,
-    install_launch, prepared_host, present, present_now, scheduler, serve, serve_with,
-    settings_service, switch_and_serve, until, values, witness, world,
+    DIRECTORY, Fault, Heard, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, commands,
+    head_of, history, install_launch, prepared_host, present, present_now, said_host, scheduler,
+    scheduler_refusing_preparations, serve, serve_with, settings_service, switch_and_serve, until,
+    values, witness, world,
 };
 use super::offers::{Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -615,4 +616,46 @@ fn an_unknown_capability_is_refused_at_launch() {
     };
     assert_eq!(code, codes::CAPABILITY_UNKNOWN);
     assert!(text.contains("mistyped") && text.contains("gpus"), "{text}");
+}
+
+static REFUSED_JOB_LOG: Log = Log::new();
+static REFUSED_JOB: Witness = witness("refused_job", &REFUSED_JOB_LOG);
+static P_REFUSED_JOB: PresentModule = present("refused_job", &[], &REFUSED_JOB);
+
+/// A preparation the scheduler refuses gives « interrupted » as its job drops: that outcome is
+/// not the one of a preparation under way, and it drops without a word. The history holds one
+/// stop per refusal, and a switch-on asked again fails with the code of its own refusal.
+#[test]
+fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
+    let scheduler = scheduler_refusing_preparations()?;
+    let (mut host, commands) = said_host(&[&P_REFUSED_JOB], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let refused = head_of(codes::STEP_FAILED.as_str());
+    for (asked, invocation) in [(1, 41), (2, 42)] {
+        ask(&host, "refused_job", true, invocation)?;
+        // The refusal, then a pass that finds what its job left.
+        serve(&mut host, &mut ctx);
+        serve(&mut host, &mut ctx);
+        let codes_said: Vec<u64> = heard
+            .said(&commands)
+            .iter()
+            .map(|(_, words)| words[3])
+            .collect();
+        assert_eq!(codes_said, vec![refused; asked], "switch-on {asked}");
+        let stops = history(&host);
+        assert_eq!(stops.len(), asked, "{stops:?}");
+        assert!(
+            stops
+                .iter()
+                .all(|(_, cause)| *cause == ChangeCause::Failure)
+        );
+    }
+    assert!(REFUSED_JOB_LOG.of(Step::Prepare).is_empty());
+    scheduler.stop();
+    Ok(())
 }

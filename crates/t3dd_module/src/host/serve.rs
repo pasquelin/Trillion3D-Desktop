@@ -1025,7 +1025,7 @@ impl ModuleHost {
         let offers = self.modules[place].declarations.offered().to_vec();
         let to_take = self.offers_to_take(place);
         let job = PrepareJob::new(
-            place,
+            (place, instance),
             self.modules[place].present,
             inputs.with_offers(offers, to_take),
             (
@@ -1070,7 +1070,9 @@ impl ModuleHost {
 
     /// Takes the outcome of a preparation: the prepared value kept for the installation, a slow
     /// preparation said, a failure said and recorded; the outcome of a module asked off since
-    /// is dropped, its switch-on said cancelled.
+    /// is dropped, its switch-on said cancelled. An outcome that is not the one of the
+    /// preparation under way — a job the scheduler refused, which gives « interrupted » as it
+    /// drops, or one of a life that ended — drops without a word: one comparison.
     fn take_outcome(
         &mut self,
         outcome: Outcome,
@@ -1078,6 +1080,7 @@ impl ModuleHost {
     ) -> Result<(), EngineError> {
         let Outcome {
             place,
+            instance,
             prepared,
             took,
             offered,
@@ -1086,6 +1089,10 @@ impl ModuleHost {
         let Some(module) = self.modules.get_mut(place) else {
             return Ok(());
         };
+        if !matches!(module.phase, Phase::Preparing) || module.instance != instance {
+            drop((prepared, offered, blocked));
+            return Ok(());
+        }
         let name = module.present.name;
         if took > self.values.prepare_warn {
             t3dd_journal::journal!(

@@ -28,8 +28,10 @@ use crate::prepare::{Blocked, PrepareContext, PrepareInputs};
 
 /// What one preparation gave back.
 pub(crate) struct Outcome {
-    /// The place of the module in the order of the start.
+    /// The place of the module in the order of the start, and the number of the life the
+    /// preparation was posted for.
     pub(crate) place: usize,
+    pub(crate) instance: u32,
     /// Its prepared value, or why it failed.
     pub(crate) prepared: Result<Box<dyn PreparedModule>, EngineError>,
     /// How long it took.
@@ -74,6 +76,7 @@ impl Outcomes {
 /// The preparation of one module, posted as a job of one step.
 pub(crate) struct PrepareJob {
     place: usize,
+    instance: u32,
     present: &'static PresentModule,
     inputs: PrepareInputs,
     opener: ModuleOpener,
@@ -85,10 +88,11 @@ pub(crate) struct PrepareJob {
 }
 
 impl PrepareJob {
-    /// The preparation of the module `present`, at `place`, on `inputs`, opening and
-    /// publishing through `handles`, giving its outcome to `shared` and timing it by its clock.
+    /// The preparation of the module `present`, at `place`, for its life `instance`, on
+    /// `inputs`, opening and publishing through `handles`, giving its outcome to `shared` and
+    /// timing it by its clock.
     pub(crate) fn new(
-        place: usize,
+        (place, instance): (usize, u32),
         present: &'static PresentModule,
         inputs: PrepareInputs,
         handles: (ModuleOpener, FactOutbox),
@@ -98,6 +102,7 @@ impl PrepareJob {
         let (outcomes, clock) = shared;
         Self {
             place,
+            instance,
             present,
             inputs,
             opener,
@@ -150,6 +155,7 @@ impl SteppedJob for PrepareJob {
             self.present.name,
             Outcome {
                 place: self.place,
+                instance: self.instance,
                 prepared,
                 took,
                 offered,
@@ -174,6 +180,7 @@ impl Drop for PrepareJob {
             name,
             Outcome {
                 place: self.place,
+                instance: self.instance,
                 prepared: Err(interrupted(name)),
                 took: NanoDuration(0),
                 offered: Vec::new(),
