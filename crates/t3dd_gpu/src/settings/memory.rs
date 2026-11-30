@@ -94,8 +94,13 @@ pub const BLOCKS_PER_BUDGET_DEFAULT: u32 = 64;
 pub(crate) const DEDICATED_MIN_LOWEST: u64 = 64 << 10;
 /// Setting bound (gpu.heap.dedicated_min_bytes): the largest, 1 GiB.
 pub(crate) const DEDICATED_MIN_HIGHEST: u64 = 1 << 30;
-/// Setting default (gpu.heap.dedicated_min_bytes): the rule takes the block divided by this.
-pub const DEDICATED_SHARE_OF_BLOCK: u64 = 2;
+/// Setting bound (gpu.heap.dedicated_min_permille): the least share of a block.
+pub(crate) const DEDICATED_PERMILLE_LOWEST: u32 = 1;
+/// Setting bound (gpu.heap.dedicated_min_permille): a whole block; beyond it, a resource does
+/// not fit a block anyway.
+pub(crate) const DEDICATED_PERMILLE_HIGHEST: u32 = 1_000;
+/// Setting default (gpu.heap.dedicated_min_permille): half a block.
+pub const DEDICATED_PERMILLE_DEFAULT: u32 = 500;
 
 /// The settings `gpu.heap.*`: the blocks durable resources live in.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -119,13 +124,21 @@ pub struct GpuHeapSettings {
               takes_effect = reload(module, reason = "the blocks are cut at the opening"))]
     pub blocks_per_budget: u32,
 
-    /// From this size on, a resource has an allocation of its own. Empty: the rule, half a
-    /// block, within the bounds.
+    /// From this size on, a resource has an allocation of its own. Empty: the rule, the block
+    /// × `gpu.heap.dedicated_min_permille` ÷ 1 000, within the bounds.
     #[reflect(range(DEDICATED_MIN_LOWEST..=DEDICATED_MIN_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
-              origin = "to_measure: B-GPU-5; empty is half a block",
+              origin = "to_measure: B-GPU-5; empty is the rule on the block and its share",
               sources = "project, platform, user, session", writer = author)]
     pub dedicated_min_bytes: Option<u64>,
+
+    /// The share of a block, in thousandths, from which a resource has an allocation of its
+    /// own, when `gpu.heap.dedicated_min_bytes` is empty.
+    #[reflect(range(DEDICATED_PERMILLE_LOWEST..=DEDICATED_PERMILLE_HIGHEST), unit = "count(permille)")]
+    #[setting(default = DEDICATED_PERMILLE_DEFAULT, machine = none,
+              origin = "to_measure: B-GPU-5",
+              sources = "project, platform, user, session", writer = author)]
+    pub dedicated_min_permille: u32,
 }
 
 /// Setting bound (gpu.upload.bytes_per_image): the smallest region of the upload ring, 1 MiB.
@@ -325,11 +338,11 @@ pub struct GpuHandleSettings {
     pub max_heaps: Option<u32>,
 }
 
-/// `gpu.heap.dedicated_min_bytes` applied: `value`, or half of a block of `block_bytes` when it
-/// is empty, within the bounds.
-pub(crate) fn dedicated_min_rule(value: Option<u64>, block_bytes: u64) -> u64 {
+/// `gpu.heap.dedicated_min_bytes` applied: `value`, or, when it is empty, the share
+/// `permille` of a block of `block_bytes`, within the bounds.
+pub(crate) fn dedicated_min_rule(value: Option<u64>, permille: u32, block_bytes: u64) -> u64 {
     value
-        .unwrap_or(block_bytes / DEDICATED_SHARE_OF_BLOCK)
+        .unwrap_or(block_bytes.saturating_mul(u64::from(permille)) / PERMILLE)
         .clamp(DEDICATED_MIN_LOWEST, DEDICATED_MIN_HIGHEST)
 }
 
@@ -422,7 +435,11 @@ impl ObjectOptions {
                 share.checked_ilog2().map_or(0, |power| 1 << power)
             })
             .clamp(BLOCK_BYTES_LOWEST, BLOCK_BYTES_HIGHEST);
-        let dedicated_min_bytes = dedicated_min_rule(self.heap.dedicated_min_bytes, block_bytes);
+        let dedicated_min_bytes = dedicated_min_rule(
+            self.heap.dedicated_min_bytes,
+            self.heap.dedicated_min_permille,
+            block_bytes,
+        );
         let upload_bytes_per_image = self
             .upload
             .bytes_per_image
@@ -463,3 +480,6 @@ impl ObjectOptions {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

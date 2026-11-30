@@ -632,13 +632,13 @@ impl GpuDevice {
         &self.objects.upload
     }
 
-    /// Takes `gpu.heap.dedicated_min_bytes`, which takes effect at once: empty, the rule, half
-    /// a block.
-    pub fn set_dedicated_min_bytes(&self, value: Option<u64>) {
+    /// Takes `gpu.heap.dedicated_min_bytes` and `gpu.heap.dedicated_min_permille`, which take
+    /// effect at once: the first empty, the rule, the share `permille` of a block.
+    pub fn set_dedicated_min_bytes(&self, value: Option<u64>, permille: u32) {
         let objects = &self.objects;
         // Relaxed: a value of a setting, read alone by the next creation.
         objects.dedicated_min.store(
-            dedicated_min_rule(value, objects.sizes.block_bytes),
+            dedicated_min_rule(value, permille, objects.sizes.block_bytes),
             Ordering::Relaxed,
         );
     }
