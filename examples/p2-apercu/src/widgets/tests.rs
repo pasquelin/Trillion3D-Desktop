@@ -1038,12 +1038,14 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
     draw_all(&mut canvas, &mut state);
     let counted = allocation_counter::measure(|| draw_all(&mut canvas, &mut state));
     assert_eq!(counted.count_total, 0, "{counted:?}");
-    // Using the controls allocates nothing either: a drag, a click that edits, typing, Escape.
+    // Using the controls allocates nothing either, once the texts it shows were seen: a drag, a
+    // click that edits, typing, Escape, played once to see them, then again on a second field.
     let spec = NumberSpec::new(0.1, 2);
     let rect = Rect::new(10, 10, 240, look.control);
+    let mut seen = NumberField::new(1.0);
     let mut field = NumberField::new(1.0);
-    field.draw(&mut canvas, &text, &look, &spec, rect);
-    let counted = allocation_counter::measure(|| {
+    let play = |field: &mut NumberField, canvas: &mut Canvas| {
+        field.draw(canvas, &text, &look, &spec, rect);
         for event in [
             Event::Down((40.0, 20.0), NONE),
             Event::Move((90.0, 20.0), SHIFT),
@@ -1055,8 +1057,10 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
             Event::Key(Key::Escape, NONE),
         ] {
             field.event(event, rect, &spec, &look, &text);
+            field.draw(canvas, &text, &look, &spec, rect);
         }
-        field.draw(&mut canvas, &text, &look, &spec, rect);
-    });
+    };
+    play(&mut seen, &mut canvas);
+    let counted = allocation_counter::measure(|| play(&mut field, &mut canvas));
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }

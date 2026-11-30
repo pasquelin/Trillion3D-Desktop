@@ -14,10 +14,6 @@ design = "docs/design/gpu.md"
 [dependencies]
 winit = { workspace = true }
 raw-window-handle = { workspace = true }
-# The reading of a TrueType font and the smoothed rasterizing of its glyphs, for the text of the
-# preview (Apache-2.0, as its dependencies `owned_ttf_parser`, `ttf-parser` (MIT or Apache-2.0)
-# and `ab_glyph_rasterizer`).
-ab_glyph = { version = "=0.2.32" }
 
 # The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -36,6 +32,17 @@ t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 t3dd_math = { path = "../../crates/t3dd_math" }
 # The engine's registry of commands: every action of the window is one of its commands.
 t3dd_command = { path = "../../crates/t3dd_command" }
+# The text: the fonts of the system and their fallback by script and language (Fontique), the
+# layout of a line (Parley), its shaping (HarfRust: kerning, ligatures, joined Arabic, the signs of
+# Devanagari) and its direction, the outlines of the glyphs (Skrifa), as the maintainer decided
+# (DEC-192). Under macOS alone: elsewhere its fonts of the system would build other bindings.
+# Apache-2.0 or MIT, its ICU4X data Unicode-3.0.
+parley = { version = "=0.13.0" }
+# The outlines of the glyphs Parley lays out, hinted onto the grid of pixels: the version Parley
+# takes (MIT or Apache-2.0).
+skrifa = { version = "=0.49.0" }
+# The rasterizing of an outline by its coverage, 8 bits a pixel (Apache-2.0).
+ab_glyph_rasterizer = { version = "=0.1.10" }
 
 # For the tests only: counts the allocations of a thread, to prove that a text and an icon already
 # drawn are drawn again with no allocation.

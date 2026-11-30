@@ -4,35 +4,44 @@
 //! for the values. A font that cannot be read leaves the small font of dots (`font.rs`) in its
 //! place, said once on the error output.
 //!
-//! - Every character a font carries is drawn: the letters of every language it covers, signs,
-//!   arrows. A character the face of its style lacks is taken from the other face; one neither has
-//!   is drawn as the box the font keeps for a missing glyph. A control character draws nothing.
-//! - Each weight of a variable font is its own named instance (`Regular`, `Medium`, `Semibold`),
-//!   and its optical size follows the size of the text.
-//! - Glyphs are rasterized on first use, at a quarter of a pixel, and kept in a cache reserved at
-//!   its bounds: past the first image, a text already seen is measured and drawn with no
-//!   allocation. The signs of the interface are rasterized when a density is prepared.
-//! - A line is placed by its top (`draw`, `centred`); [`Text::ascent`] gives its baseline.
-//! - The digits of a readout that changes have one width; the title of a section is drawn in
-//!   capitals; a text too wide is cut with an ellipsis, at its end or, for a path, at its start
-//!   ([`Cut`]).
+//! The pile of text the maintainer chose (DEC-192): Fontique finds the fonts of the system and
+//! falls back, script by script, to those that carry the letters the two fonts read lack
+//! (Japanese, Korean, Chinese, Arabic, Devanagari…); Parley lays a line out, HarfRust shapes it
+//! (kerning, ligatures, joined Arabic, the signs of Devanagari) and the line runs in its direction;
+//! Skrifa gives the outlines, hinted so that the text of the interface sits on the grid of pixels
+//! (DEC-191), rasterized here by coverage.
 //!
-//! Kerning and ligatures are not applied: the fonts of the system keep them in a table of shaping
-//! this rasterizer does not read.
+//! - Each weight is asked of the font by its number (400, 500, 600) on its axis of weight, and its
+//!   optical size follows the size of the text.
+//! - A line, once laid out, is kept in a bounded cache, and each glyph, once rasterized at a
+//!   quarter of a pixel, in another: past the first image, a text already seen is measured and
+//!   drawn with no allocation. The signs of the interface are laid out when a density is
+//!   prepared.
+//! - A line is placed by its top (`draw`, `centred`); [`Text::ascent`] gives its baseline.
+//! - The digits of a readout that changes have one width (the feature `tnum` of the font); the
+//!   title of a section is drawn in capitals, spaced by the style; a text too wide is cut between
+//!   clusters of characters with an ellipsis, at its end or, for a path, at its start ([`Cut`]).
 
-mod cache;
-mod face;
+mod glyphs;
+mod layouts;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ab_glyph::{Font, Glyph as Outline, GlyphId, PxScale, point};
+use parley::fontique::Blob;
+use parley::{
+    Cluster, FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontVariation,
+    FontVariations, FontWeight, GenericFamily, Layout, LayoutContext, PositionedLayoutItem,
+    StyleProperty, setting::Tag,
+};
+use skrifa::MetadataProvider;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::font;
-use cache::{Bitmap, Entry, GlyphCache, SUBPIXEL_STEPS};
-use face::Face;
+use glyphs::{GlyphKey, Glyphs, SUBPIXEL_STEPS, digest_coords};
+use layouts::Layouts;
 
 /// A style of text: its size in points and its weight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,21 +86,6 @@ pub(crate) enum Weight {
 }
 
 impl Weight {
-    /// The count of weights.
-    const COUNT: usize = 3;
-
-    /// Every weight, in order.
-    const ALL: [Self; Self::COUNT] = [Self::Regular, Self::Medium, Self::Semibold];
-
-    /// Fixed (format): the name of its instance in a variable font.
-    const fn instance_name(self) -> &'static str {
-        match self {
-            Self::Regular => "Regular",
-            Self::Medium => "Medium",
-            Self::Semibold => "Semibold",
-        }
-    }
-
     /// Fixed (format): its number on the scale of weights of a font (400, 500, 600).
     const fn css_number(self) -> f32 {
         match self {
@@ -217,7 +211,7 @@ pub(crate) const TEXT_SCALE_MAX: f32 = 1.4;
 /// Step (setting): the scale of the text moves by this step.
 pub(crate) const TEXT_SCALE_STEP: f32 = 0.05;
 
-/// Default (setting): the characters the cache holds, every style counted apart.
+/// Default (setting): the glyphs the cache holds (each font, size and quarter of a pixel apart).
 pub(crate) const CACHE_GLYPHS: usize = 4096;
 
 /// Default (setting): the bytes of coverage the cache holds (4 MiB).
@@ -308,24 +302,53 @@ impl<'t> Fitted<'t> {
     }
 }
 
-/// The fonts and the glyphs drawn.
+/// Default (setting): the lines laid out the cache holds, every style counted apart.
+pub(crate) const CACHE_LAYOUTS: usize = 2048;
+
+/// Default (setting): the hinting instances kept (a font at a size and a weight each).
+pub(crate) const CACHE_HINTERS: usize = 64;
+
+/// Fixed (format): the start of a digest FNV-1a of 64 bits.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Fixed (format): the prime of a digest FNV-1a of 64 bits.
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Fixed (format): the tag of the axis of optical size.
+const OPTICAL_SIZE: Tag = Tag::new(b"opsz");
+
+/// Fixed (format): the tag of the axis of weight.
+const WEIGHT_AXIS: [u8; 4] = *b"wght";
+
+/// Fixed (format): the feature of digits at one width.
+const TABULAR: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
+
+/// The fonts and the lines and glyphs drawn.
 struct Smooth {
-    /// The sans-serif.
-    sans: Face,
-    /// The monospace, if read; the sans-serif stands in for it otherwise.
-    mono: Option<Face>,
+    /// The collection of the fonts of the system, with the two read and their fallbacks.
+    fonts: FontContext,
+    /// The scratch of the layout.
+    shaper: LayoutContext<()>,
+    /// The family of the sans-serif read.
+    sans: String,
+    /// The family of the monospace read, if any.
+    mono: Option<String>,
+    /// Whether the sans-serif has an axis of weight.
+    variable: bool,
+    /// The lines laid out.
+    layouts: Layouts,
     /// The glyphs drawn.
-    cache: GlyphCache,
-    /// The width of a digit at one width, by style, once known.
-    cells: [Option<f32>; STYLES.len()],
+    glyphs: Glyphs,
+    /// A text put in capitals before it is laid out.
+    capitals: String,
     /// The coverage of a text lighter than what is under it, by its coverage as rasterized.
     light: [u8; COVERAGE_LEVELS],
 }
 
 /// The text: its fonts, the density and the scale it draws at, and its glyphs.
 pub(crate) struct Text {
-    /// The fonts and the cache of the glyphs, if the sans-serif was read; else the font of dots
-    /// draws. In a cell: measuring and drawing take the text shared and fill the cache.
+    /// The fonts and the caches, if the sans-serif was read; else the font of dots draws. In a
+    /// cell: measuring and drawing take the text shared and fill the caches.
     smooth: Option<RefCell<Smooth>>,
     /// The pixels to the point the glyphs are made for.
     scale: f64,
@@ -356,16 +379,25 @@ impl Text {
     }
 
     /// The text of the sans-serif at `sans` and of the first monospace of `mono` that reads, or
-    /// the error of the sans-serif. Off the images.
+    /// the error of the sans-serif. The fonts of the system are found now, for the letters the two
+    /// lack. Off the images.
     pub(crate) fn try_load(sans: &Path, mono: &[&Path]) -> Result<Self, TextError> {
-        let sans = Face::load(sans, 0)?;
-        let mono = mono.iter().find_map(|path| Face::load(path, 0).ok());
+        let mut fonts = FontContext::new();
+        let (sans, variable) = register(&mut fonts, sans)?;
+        let mono = mono
+            .iter()
+            .find_map(|path| register(&mut fonts, path).ok())
+            .map(|(family, _)| family);
         Ok(Self {
             smooth: Some(RefCell::new(Smooth {
+                fonts,
+                shaper: LayoutContext::new(),
                 sans,
                 mono,
-                cache: GlyphCache::new(CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
-                cells: [None; STYLES.len()],
+                variable,
+                layouts: Layouts::new(CACHE_LAYOUTS),
+                glyphs: Glyphs::new(CACHE_GLYPHS, CACHE_COVERAGE_BYTES, CACHE_HINTERS),
+                capitals: String::new(),
                 light: coverage_curve(LIGHT_TEXT_GAMMA),
             })),
             ..Self::dots()
@@ -401,11 +433,12 @@ impl Text {
     pub(crate) fn exact_weights(&self) -> bool {
         self.smooth
             .as_ref()
-            .is_some_and(|smooth| smooth.borrow().sans.exact_weights())
+            .is_some_and(|smooth| smooth.borrow().variable)
     }
 
     /// Makes the text ready for `scale` pixels to the point, unless ready for it already: once
-    /// per density, never at every image. The signs of the interface are rasterized now.
+    /// per density, never at every image. The signs of the interface are laid out and rasterized
+    /// now.
     pub(crate) fn prepare(&mut self, scale: f64) {
         if self.scale == scale {
             return;
@@ -419,8 +452,8 @@ impl Text {
         self.text_scale
     }
 
-    /// Sets the scale of the text, brought within its bounds and to its step; the glyphs are made
-    /// again when it changes. Off the images.
+    /// Sets the scale of the text, brought within its bounds and to its step; the lines and the
+    /// glyphs are made again when it changes. Off the images.
     pub(crate) fn set_text_scale(&mut self, text_scale: f32) {
         let text_scale = if text_scale.is_finite() {
             ((text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) / TEXT_SCALE_STEP).round()
@@ -435,43 +468,46 @@ impl Text {
         }
     }
 
-    /// Empties the cache, measures the lines and rasterizes the signs of the interface again.
+    /// Empties the caches, measures the lines and lays out and rasterizes the signs of the
+    /// interface again.
     fn reset(&mut self) {
-        for (index, look) in STYLES.iter().enumerate() {
-            self.lines[index] = match &self.smooth {
-                Some(smooth) => {
-                    let smooth = smooth.borrow();
-                    let face = smooth.face(look.family);
-                    let font = face.font();
-                    let per_unit = self.pixels(look) / face.units_per_em();
-                    let ascent = (font.ascent_unscaled() * per_unit).ceil() as i64;
-                    let height = ((font.ascent_unscaled() - font.descent_unscaled()) * per_unit)
-                        .ceil() as i64;
-                    (height, ascent)
-                }
-                None => {
-                    let dot = self.dot(look.style);
-                    (font::GLYPH_HEIGHT * dot + 2 * dot, dot)
-                }
-            };
+        let Some(smooth) = &self.smooth else {
+            for (index, look) in STYLES.iter().enumerate() {
+                let dot = self.dot(look.style);
+                self.lines[index] = (font::GLYPH_HEIGHT * dot + 2 * dot, dot);
+            }
+            return;
+        };
+        {
+            let mut smooth = smooth.borrow_mut();
+            smooth.layouts.clear();
+            smooth.glyphs.clear();
         }
-        if let Some(smooth) = &self.smooth {
-            {
-                let mut smooth = smooth.borrow_mut();
-                smooth.cache.clear();
-                smooth.cells = [None; STYLES.len()];
-            }
-            // The signs of the interface, at the position of a line that starts on a pixel, drawn
-            // on an empty canvas: rasterized, and nothing painted.
-            let mut warm = Canvas::default();
-            for look in STYLES {
-                self.lay(
-                    look.style,
-                    [WARM_SIGNS, ""],
-                    0.0,
-                    Some((&mut warm, 0, [0; 4])),
-                );
-            }
+        for (index, look) in STYLES.iter().enumerate() {
+            let mut smooth = smooth.borrow_mut();
+            let place = smooth.place(look, self.sizes(look), LINE_SAMPLE);
+            let metrics = smooth
+                .layouts
+                .get(place)
+                .lines()
+                .next()
+                .map(|line| *line.metrics());
+            self.lines[index] = metrics.map_or((0, 0), |metrics| {
+                let ascent = metrics.baseline - metrics.content_block_min_coord;
+                let descent = metrics.content_block_max_coord - metrics.baseline;
+                ((ascent + descent).ceil() as i64, ascent.ceil() as i64)
+            });
+        }
+        // The signs of the interface, drawn on an empty canvas: laid out and rasterized, and
+        // nothing painted.
+        let mut warm = Canvas::default();
+        for look in STYLES {
+            self.lay(
+                look.style,
+                [WARM_SIGNS, ""],
+                0.0,
+                Some((&mut warm, 0, [0; 4])),
+            );
         }
     }
 
@@ -490,8 +526,8 @@ impl Text {
         self.lay(style, [text, ""], 0.0, None).ceil() as i64
     }
 
-    /// The longest start of `text` whose width in `style` is within `room` pixels (no ellipsis:
-    /// see [`Self::fit_cut`]).
+    /// The longest start of `text` whose width in `style` is within `room` pixels, cut between
+    /// clusters of characters (no ellipsis: see [`Self::fit_cut`]).
     pub(crate) fn fit<'a>(&self, style: Style, text: &'a str, room: i64) -> &'a str {
         if self.width(style, text) <= room {
             return text;
@@ -500,8 +536,8 @@ impl Text {
         &text[..kept]
     }
 
-    /// `text` in `style`, cut at `cut` with an ellipsis if it is wider than `room` pixels. When
-    /// even the ellipsis is wider, nothing stays.
+    /// `text` in `style`, cut between clusters of characters at `cut` with an ellipsis if it is
+    /// wider than `room` pixels. When even the ellipsis is wider, nothing stays.
     pub(crate) fn fit_cut<'t>(
         &self,
         style: Style,
@@ -626,9 +662,13 @@ impl Text {
         }
     }
 
-    /// The pixels of a size of `look`.
-    fn pixels(&self, look: &Look) -> f32 {
-        (f64::from(look.points * self.text_scale) * self.scale) as f32
+    /// The sizes of `look`: in pixels of the screen, and in points of the layout (the scale of the
+    /// text counted).
+    fn sizes(&self, look: &Look) -> Sizes {
+        Sizes {
+            points: look.points * self.text_scale,
+            scale: self.scale as f32,
+        }
     }
 
     /// The dot of the font of dots for `style`.
@@ -637,54 +677,34 @@ impl Text {
         (points * self.scale * DOT_PER_POINT).round().max(1.0) as i64
     }
 
-    /// How much of `text`, from the side `cut` keeps, fits `room` pixels in `style`: where the
-    /// part kept ends (or starts, cut at its start) in bytes, and its width with the space after
-    /// each character.
+    /// How much of `text`, from the side `cut` keeps, fits `room` pixels in `style`, cut between
+    /// clusters of characters: where the part kept ends (or starts, cut at its start) in bytes,
+    /// and its width.
     fn keep(&self, style: Style, text: &str, room: f32, cut: Cut) -> (usize, f32) {
-        let tracking = self.tracking(style);
-        let mut used = 0.0;
-        let mut fits = |character: char| {
-            let mut one = [0; 4];
-            let cost = self.lay(style, [character.encode_utf8(&mut one), ""], 0.0, None) + tracking;
-            let fit = used + cost <= room;
-            if fit {
-                used += cost;
-            }
-            fit
+        let Some(smooth) = &self.smooth else {
+            let dot = self.dot(style) as f32;
+            let advance = font::ADVANCE as f32 * dot;
+            let signs = (room / advance).floor().max(0.0) as usize;
+            let count = text.chars().count();
+            let kept = signs.min(count);
+            let at = match cut {
+                Cut::End => text
+                    .char_indices()
+                    .nth(kept)
+                    .map_or(text.len(), |(at, _)| at),
+                Cut::Start => text
+                    .char_indices()
+                    .nth(count - kept)
+                    .map_or(text.len(), |(at, _)| at),
+            };
+            return (at, kept as f32 * advance);
         };
-        match cut {
-            Cut::End => {
-                let mut kept = 0;
-                for (index, character) in text.char_indices() {
-                    if !fits(character) {
-                        break;
-                    }
-                    kept = index + character.len_utf8();
-                }
-                (kept, used)
-            }
-            Cut::Start => {
-                let mut kept = text.len();
-                for (index, character) in text.char_indices().rev() {
-                    if !fits(character) {
-                        break;
-                    }
-                    kept = index;
-                }
-                (kept, used)
-            }
-        }
-    }
-
-    /// The space between two letters of `style`, in pixels.
-    fn tracking(&self, style: Style) -> f32 {
-        match &self.smooth {
-            Some(_) => {
-                let look = &STYLES[place(style)];
-                look.tracking * self.pixels(look)
-            }
-            None => 0.0,
-        }
+        let look = STYLES[place(style)];
+        let mut smooth = smooth.borrow_mut();
+        let place = smooth.place(&look, self.sizes(&look), text);
+        let layout = smooth.layouts.get(place);
+        let (shown_at, used) = keep_clusters(layout, room, cut);
+        (source_index(text, shown_at, look.case), used)
     }
 
     /// Lays out the `pieces` one after the other in `style` from `x`, drawing them on the canvas
@@ -695,13 +715,12 @@ impl Text {
         style: Style,
         pieces: [&str; 2],
         x: f32,
-        target: Option<(&mut Canvas, i64, Pixel)>,
+        mut target: Option<(&mut Canvas, i64, Pixel)>,
     ) -> f32 {
         let Some(smooth) = &self.smooth else {
             let dot = self.dot(style);
             let start = x as i64;
             let mut left = start;
-            let mut target = target;
             for piece in pieces {
                 if let Some((canvas, baseline, color)) = target.as_mut() {
                     font::draw(canvas, left, *baseline, dot, *color, piece);
@@ -711,222 +730,249 @@ impl Text {
             return (left - start) as f32;
         };
         let look = STYLES[place(style)];
-        let pixels = self.pixels(&look);
-        let points = look.points * self.text_scale;
-        smooth
-            .borrow_mut()
-            .lay(&look, (pixels, points), pieces, x, target)
-    }
-}
-
-impl Smooth {
-    /// The face of `family`: the sans-serif stands in for the monospace when that was not read.
-    fn face(&self, family: Family) -> &Face {
-        match (family, &self.mono) {
-            (Family::Mono, Some(mono)) => mono,
-            _ => &self.sans,
-        }
-    }
-
-    /// The face at `index`: 0 the sans-serif, 1 the monospace (or the sans-serif in its place).
-    fn face_mut(&mut self, index: usize) -> &mut Face {
-        match (index, &mut self.mono) {
-            (1, Some(mono)) => mono,
-            _ => &mut self.sans,
-        }
-    }
-
-    /// See [`Text::lay`]; `size` is the size in pixels and in points of the layout.
-    fn lay(
-        &mut self,
-        look: &Look,
-        size: (f32, f32),
-        pieces: [&str; 2],
-        x: f32,
-        mut target: Option<(&mut Canvas, i64, Pixel)>,
-    ) -> f32 {
-        let tracking = look.tracking * size.0;
+        let sizes = self.sizes(&look);
+        let mut smooth = smooth.borrow_mut();
         let mut pen = x;
-        let mut first = true;
         for piece in pieces {
-            for character in piece.chars() {
-                for_each_cased(look.case, character, |shown| {
-                    if !first {
-                        pen += tracking;
-                    }
-                    first = false;
-                    let (place, advance, inset) = self.place(look, size, shown);
-                    if let Some((canvas, baseline, color)) = target.as_mut() {
-                        let origin = (pen + inset, *baseline);
-                        self.paint(look, size, place, origin, *color, canvas);
-                    }
-                    pen += advance;
-                });
+            if piece.is_empty() {
+                continue;
             }
+            let place = smooth.place(&look, sizes, piece);
+            let Smooth {
+                layouts,
+                glyphs,
+                light,
+                ..
+            } = &mut *smooth;
+            let layout = layouts.get(place);
+            if let Some((canvas, baseline, color)) = target.as_mut() {
+                paint(canvas, (layout, glyphs, light), (pen, *baseline), *color);
+            }
+            pen += layout.full_width();
         }
         pen - x
     }
+}
 
-    /// The entry of `character` in `look`, its advance (a digit at one width takes the width of
-    /// the widest digit) and the inset of its glyph within that advance.
-    fn place(&mut self, look: &Look, size: (f32, f32), character: char) -> (u32, f32, f32) {
-        let place = self.entry(look, size, character);
-        let advance = self.cache.entry(place).advance;
-        if look.tabular && character.is_ascii_digit() {
-            let cell = self.digit_cell(look, size);
-            // The cache may have emptied while the widest digit was looked for: the place of the
-            // digit is found again.
-            let place = self.entry(look, size, character);
-            (place, cell, (cell - advance) / 2.0)
-        } else {
-            (place, advance, 0.0)
-        }
-    }
+/// The sample laid out to measure the line of a style: a capital, a letter that goes below.
+const LINE_SAMPLE: &str = "Ag";
 
-    /// The width of the widest digit of `look`.
-    fn digit_cell(&mut self, look: &Look, size: (f32, f32)) -> f32 {
-        let slot = place(look.style);
-        if let Some(cell) = self.cells[slot] {
-            return cell;
-        }
-        let cell = ('0'..='9')
-            .map(|digit| {
-                let place = self.entry(look, size, digit);
-                self.cache.entry(place).advance
-            })
-            .fold(0.0, f32::max);
-        self.cells[slot] = Some(cell);
-        cell
-    }
+/// The sizes of a style at a density and a scale of the text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sizes {
+    /// Its size, in points of the layout.
+    points: f32,
+    /// The pixels of the screen to the point.
+    scale: f32,
+}
 
-    /// The place in the cache of `character` in `look`, cached on first use: from the face of the
-    /// look, else from the other face, else the box of a missing glyph of the face of the look.
-    fn entry(&mut self, look: &Look, (pixels, points): (f32, f32), character: char) -> u32 {
-        let key = cache::key(place(look.style), character);
-        if let Some(place) = self.cache.find(key) {
+impl Smooth {
+    /// The place of the line of `text` in `look` at `sizes`, laid out on first use. Off the
+    /// images when new: the shaping and the layout allocate.
+    fn place(&mut self, look: &Look, sizes: Sizes, text: &str) -> usize {
+        let style = place(look.style);
+        if let Some(place) = self.layouts.find(style, text) {
             return place;
         }
-        let own = usize::from(look.family == Family::Mono && self.mono.is_some());
-        let (face, glyph) = if character.is_control() {
-            (own, None)
+        let Self {
+            fonts,
+            shaper,
+            sans,
+            mono,
+            layouts,
+            capitals,
+            ..
+        } = self;
+        // A control character takes no room: it is left out of the line, as are the small letters
+        // of a style in capitals, put in capitals first.
+        let rewritten = look.case == Case::Capitals || text.chars().any(char::is_control);
+        let shown: &str = if rewritten {
+            capitals.clear();
+            for character in text.chars().filter(|character| !character.is_control()) {
+                match look.case {
+                    Case::AsWritten => capitals.push(character),
+                    Case::Capitals => capitals.extend(character.to_uppercase()),
+                }
+            }
+            capitals
         } else {
-            let found = [own, 1 - own].into_iter().find_map(|index| {
-                let glyph = self.face_mut(index).font().glyph_id(character);
-                (glyph.0 != 0).then_some((index, glyph))
-            });
-            let (face, glyph) = found.unwrap_or((own, GlyphId(0)));
-            (face, Some(glyph))
+            text
         };
-        let advance = glyph.map_or(0.0, |glyph| {
-            let face = self.face_mut(face);
-            let per_unit = pixels / face.units_per_em();
-            face.font_at(look.weight, points).h_advance_unscaled(glyph) * per_unit
-        });
-        self.cache.insert(Entry {
-            key,
-            face,
-            glyph: glyph.map_or(0, |glyph| glyph.0),
-            advance,
-            // A control character has nothing to draw: its bitmaps are empty from the start.
-            bitmaps: [glyph.map_or(Some(Bitmap::default()), |_| None); SUBPIXEL_STEPS],
-        })
-    }
-
-    /// Draws the glyph of the entry at `place` with its origin at `origin` (its left, its
-    /// baseline).
-    fn paint(
-        &mut self,
-        look: &Look,
-        size: (f32, f32),
-        place: u32,
-        (origin, baseline): (f32, i64),
-        color: Pixel,
-        canvas: &mut Canvas,
-    ) {
-        let left = origin.floor();
-        // The quarter of a pixel the glyph starts at.
-        let step = (((origin - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
-        let bitmap = match self.cache.entry(place).bitmaps[step] {
-            Some(bitmap) => bitmap,
-            None => match self.rasterize(look, size, place, step) {
-                Some(bitmap) => bitmap,
-                None => return,
-            },
+        let named = match (look.family, mono) {
+            (Family::Mono, Some(mono)) => mono.as_str(),
+            _ => sans.as_str(),
         };
-        if bitmap.width == 0 {
-            return;
+        let generic = match look.family {
+            Family::Sans => GenericFamily::SystemUi,
+            Family::Mono => GenericFamily::UiMonospace,
+        };
+        let families = [
+            FontFamilyName::named(named),
+            FontFamilyName::Generic(generic),
+            FontFamilyName::Generic(GenericFamily::SansSerif),
+        ];
+        let optical = [FontVariation::new(OPTICAL_SIZE, sizes.points)];
+        let (place, layout) = layouts.make_room(style, text);
+        let mut builder = shaper.ranged_builder(fonts, shown, sizes.scale, false);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
+            &families,
+        ))));
+        builder.push_default(StyleProperty::FontSize(sizes.points));
+        builder.push_default(StyleProperty::FontWeight(FontWeight::new(
+            look.weight.css_number(),
+        )));
+        builder.push_default(StyleProperty::FontVariations(FontVariations::List(
+            Cow::Borrowed(&optical),
+        )));
+        if look.tabular {
+            builder.push_default(StyleProperty::FontFeatures(FontFeatures::List(
+                Cow::Borrowed(&TABULAR),
+            )));
         }
-        blend(
-            canvas,
-            (
-                left as i64 + i64::from(bitmap.left),
-                baseline + i64::from(bitmap.top),
-            ),
-            bitmap.width as usize,
-            self.cache.coverage(&bitmap),
-            color,
-            &self.light,
-        );
-    }
-
-    /// Rasterizes the glyph of the entry at `place` at the position `step` within a pixel, keeps
-    /// it in the cache and gives it; an empty bitmap for a glyph with nothing to draw (a space),
-    /// `None` for one larger than the whole cache. Off the images: once per glyph and position.
-    fn rasterize(
-        &mut self,
-        look: &Look,
-        (pixels, points): (f32, f32),
-        place: u32,
-        step: usize,
-    ) -> Option<Bitmap> {
-        let entry = *self.cache.entry(place);
-        let face = self.face_mut(entry.face);
-        let units_per_em = face.units_per_em();
-        let font = face.font_at(look.weight, points);
-        // The scale of the rasterizer counts the height from the ascent to the descent of the
-        // font; the chart counts the em.
-        let scale = PxScale::from(pixels * font.height_unscaled() / units_per_em);
-        let Some(outlined) = font.outline_glyph(Outline {
-            id: GlyphId(entry.glyph),
-            scale,
-            position: point(step as f32 / SUBPIXEL_STEPS as f32, 0.0),
-        }) else {
-            self.cache.set_bitmap(place, step, Bitmap::default());
-            return Some(Bitmap::default());
-        };
-        let bounds = outlined.px_bounds();
-        let width = bounds.width() as u32;
-        let height = bounds.height() as u32;
-        let bytes = width as usize * height as usize;
-        let mut place = place;
-        if !self.cache.has_room(bytes) {
-            // Full: the cache empties whole and the entry comes back at a new place.
-            self.cache.clear();
-            if !self.cache.has_room(bytes) {
-                return None;
-            }
-            place = self.cache.insert(Entry {
-                bitmaps: [None; SUBPIXEL_STEPS],
-                ..entry
-            });
+        if look.tracking != 0.0 {
+            builder.push_default(StyleProperty::LetterSpacing(look.tracking * sizes.points));
         }
-        let (start, coverage) = self.cache.reserve_coverage(bytes);
-        outlined.draw(|column, row, value| {
-            let at = row as usize * width as usize + column as usize;
-            if let Some(byte) = coverage.get_mut(at) {
-                *byte = (value.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8;
-            }
-        });
-        let bitmap = Bitmap {
-            left: bounds.min.x as i32,
-            top: bounds.min.y as i32,
-            width,
-            height,
-            start,
-        };
-        self.cache.set_bitmap(place, step, bitmap);
-        Some(bitmap)
+        builder.build_into(layout, shown);
+        layout.break_all_lines(None);
+        place
     }
+}
+
+/// Reads the font at `path` into `fonts`: its family, and whether it has an axis of weight.
+fn register(fonts: &mut FontContext, path: &Path) -> Result<(String, bool), TextError> {
+    let failed = |reason: String| TextError {
+        path: path.to_owned(),
+        reason,
+    };
+    let bytes = std::fs::read(path).map_err(|error| failed(error.to_string()))?;
+    let variable = skrifa::FontRef::new(&bytes)
+        .map_err(|error| failed(error.to_string()))?
+        .axes()
+        .iter()
+        .any(|axis| axis.tag().to_be_bytes() == WEIGHT_AXIS);
+    let families = fonts.collection.register_fonts(Blob::from(bytes), None);
+    let family = families
+        .first()
+        .and_then(|(id, _)| fonts.collection.family_name(*id))
+        .ok_or_else(|| failed("no family of fonts in it".to_owned()))?
+        .to_owned();
+    Ok((family, variable))
+}
+
+/// Paints the glyphs of `layout` from `x`, its first baseline on the line `baseline`, in `color`,
+/// rasterized through `glyphs` and mixed by `light`.
+fn paint(
+    canvas: &mut Canvas,
+    (layout, glyphs, light): (&Layout<()>, &mut Glyphs, &[u8; COVERAGE_LEVELS]),
+    (x, baseline): (f32, i64),
+    color: Pixel,
+) {
+    let first = layout
+        .lines()
+        .next()
+        .map_or(0.0, |line| line.metrics().baseline);
+    for line in layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(run) = item else {
+                continue;
+            };
+            let shaped = run.run();
+            let font = shaped.font();
+            let size = shaped.font_size().to_bits();
+            let coords = shaped.normalized_coords();
+            let digest = digest_coords(coords.iter().map(|coord| coord.to_bits()));
+            for glyph in run.positioned_glyphs() {
+                let origin = x + glyph.x;
+                let left = origin.floor();
+                // The quarter of a pixel the glyph starts at; its line on the grid of pixels.
+                let step =
+                    (((origin - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
+                let key = GlyphKey {
+                    font: font.data.id(),
+                    index: font.index,
+                    glyph: glyph.id,
+                    size,
+                    coords: digest,
+                    step: step as u8,
+                };
+                let bits = coords.iter().map(|coord| coord.to_bits());
+                let Some((bitmap, coverage)) = glyphs.get(key, (&font.data, font.index), bits)
+                else {
+                    continue;
+                };
+                if bitmap.width == 0 {
+                    continue;
+                }
+                let line_y = baseline + (glyph.y - first).round() as i64;
+                blend(
+                    canvas,
+                    (
+                        left as i64 + i64::from(bitmap.left),
+                        line_y + i64::from(bitmap.top),
+                    ),
+                    bitmap.width as usize,
+                    coverage,
+                    color,
+                    light,
+                );
+            }
+        }
+    }
+}
+
+/// How much of the text of `layout`, from the side `cut` keeps, fits `room` pixels, cluster by
+/// cluster in the order of the text: where the part kept ends (or starts) in bytes, and its width.
+fn keep_clusters(layout: &Layout<()>, room: f32, cut: Cut) -> (usize, f32) {
+    let length = layout.text_len();
+    let mut used = 0.0;
+    match cut {
+        Cut::End => {
+            let mut kept = 0;
+            let mut cluster = Cluster::from_byte_index(layout, 0);
+            while let Some(current) = cluster {
+                let advance = current.advance();
+                if used + advance > room {
+                    break;
+                }
+                used += advance;
+                kept = current.text_range().end;
+                cluster = current.next_logical();
+            }
+            (kept, used)
+        }
+        Cut::Start => {
+            let mut kept = length;
+            let last = length.saturating_sub(1);
+            let mut cluster = Cluster::from_byte_index(layout, last);
+            while let Some(current) = cluster {
+                let advance = current.advance();
+                if used + advance > room {
+                    break;
+                }
+                used += advance;
+                kept = current.text_range().start;
+                cluster = current.previous_logical();
+            }
+            (kept, used)
+        }
+    }
+}
+
+/// The byte of `text` whose line, laid out in `case` without its control characters, starts at
+/// the byte `shown` of that line.
+fn source_index(text: &str, shown: usize, case: Case) -> usize {
+    let mut reached = 0;
+    for (at, character) in text.char_indices() {
+        if reached >= shown {
+            return at;
+        }
+        reached += match (character.is_control(), case) {
+            (true, _) => 0,
+            (false, Case::AsWritten) => character.len_utf8(),
+            (false, Case::Capitals) => character.to_uppercase().map(char::len_utf8).sum(),
+        };
+    }
+    text.len()
 }
 
 /// The place of `style` in [`STYLES`].
@@ -935,16 +981,6 @@ fn place(style: Style) -> usize {
         .iter()
         .position(|look| look.style == style)
         .unwrap_or_default()
-}
-
-/// Calls `shown` with each character `character` is drawn as in the case `case`: itself, or its
-/// capitals (one or more). No allocation.
-#[inline]
-fn for_each_cased(case: Case, character: char, mut shown: impl FnMut(char)) {
-    match case {
-        Case::AsWritten => shown(character),
-        Case::Capitals => character.to_uppercase().for_each(shown),
-    }
 }
 
 /// The coverage raised by `gamma` (below 1 or not a number: left as it is), by coverage.
