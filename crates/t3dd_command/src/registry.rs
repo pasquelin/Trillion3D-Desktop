@@ -824,8 +824,9 @@ impl Registry {
     /// The caller then refuses what needed the source: a connection receives
     /// `command.limit_exceeded`.
     ///
-    /// One atomic update, taken once per source and off every frame; no lock, no
-    /// allocation. Spent, it only reads.
+    /// One atomic update (a compare-exchange, tried again only when another take, or a
+    /// spurious failure, came between), taken once per source and off every frame; no
+    /// lock, no allocation. Spent, it only reads.
     pub fn take_source_number(&self) -> Option<u32> {
         // Relaxed: the update of the one word alone keeps two takes apart; nothing else is
         // published through it.
@@ -835,7 +836,7 @@ impl Registry {
                     .filter(|number| *number < SOURCE_NUMBERS_END)
             })
             .ok()
-            .and_then(|last| last.checked_add(1))
+            .map(|last| last + 1)
     }
 
     /// The command of a declaration, by its address.
