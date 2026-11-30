@@ -22,6 +22,22 @@ mod prepare_job;
 mod reads;
 mod recipe;
 mod serve;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the host writes the outcomes in the step of the lot that wires it"
+    )
+)]
+mod switch_outcomes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the host takes the queue in the step of the lot that wires it"
+    )
+)]
+mod switch_queue;
 mod waiting;
 
 use std::num::NonZeroUsize;
