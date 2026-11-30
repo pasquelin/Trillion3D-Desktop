@@ -6,10 +6,10 @@
 //! Exact, without drift: the effect time is a whole count of nanoseconds (with a fixed
 //! fraction for the scale), and the steps due are the steps of the rate whose whole span it
 //! covers, by `Rate::index_at_ns`, never by a sum. It never goes back: when the rate changes,
-//! the effect time reached is kept, and the steps of the new rate count from it. On a display driven in `lockstep`, where the
-//! time shown at image `n` is the instant of image `n` of its rate, the steps due by image `n`
-//! are a function of `n` alone: the same at every launch. Constant work per image, nothing
-//! allocated. Made by the module of the effects, which reads its settings and gives them here:
+//! the effect time reached is kept, and the steps of the new rate count from it. On a display
+//! driven in `lockstep`, where the time shown at image `n` is the instant of image `n` of its
+//! rate, the steps due by image `n` are a function of `n` alone: the same at every launch.
+//! Constant work per image, nothing allocated. Made by the module of the effects, which reads its settings and gives them here:
 //! without that module, no clock exists.
 
 use t3dd_base::{Nanos, Rate, RationalTime, Rounding};

@@ -423,13 +423,13 @@ fn interpolation_fraction_starts_at_zero() {
 }
 
 #[test]
-fn interpolation_delay_follows_while_the_latest_is_shown() {
+fn interpolation_delay_is_taken_again_after_the_latest_is_shown() {
     let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
     for _ in 0..16 {
         cadence.meter_mut().record(1_000_000);
     }
     let _ = cadence.instant(Nanos(10 * STEP_NS), anchor(), step_clock(9), false);
-    // Locked a while, the delays grow: D follows them, though no image shows it.
+    // Locked a while, the delays grow, though no image measures D.
     let locked = inputs(120.0, InterpolationMode::Auto);
     assert!(cadence.choose(&locked, 1, Nanos(10 * STEP_NS)).is_ok());
     for _ in 0..16 {
@@ -439,7 +439,7 @@ fn interpolation_delay_follows_while_the_latest_is_shown() {
         let _ = cadence.instant(Nanos(tick * STEP_NS), anchor(), step_clock(tick - 1), false);
     }
     // Back to the measure, over a blend of one step: from the image after it, the instant is
-    // the start less the D of now, never one that slides from the D of before.
+    // the start less the D aimed at now, never one that slides from the D of before.
     let measured = inputs(144.0, InterpolationMode::Auto);
     assert!(cadence.choose(&measured, 1, Nanos(60 * STEP_NS)).is_ok());
     let target = cadence.meter().target().unwrap_or(0);

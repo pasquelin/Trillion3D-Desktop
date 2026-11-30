@@ -113,6 +113,12 @@ impl OutputCadence {
         now: Nanos,
     ) -> Result<CadenceChoice, FrameError> {
         let choice = choose_cadence(inputs)?;
+        // Back to the measure from a case that showed the step just published: D, not moved
+        // meanwhile, is taken whole at the next image, the blend keeping that image from
+        // jumping.
+        if shows_latest(self.choice.mode) && !shows_latest(choice.mode) {
+            self.meter.forget_delay();
+        }
         if choice != self.choice {
             self.changes += 1;
             self.blend = Some(Blend {
@@ -140,11 +146,11 @@ impl OutputCadence {
     /// The instant the image that starts at the real instant `start` shows, under the real
     /// anchor `real`, with `newest` the newest step published, and whether the image before
     /// was starved: the step just published in the modes that show it (`latest`,
-    /// `follow_sim`), the start less D otherwise. D moves for every image, whatever the mode,
-    /// so that a return to the measure starts from the delay of now. Past the first image of
-    /// a new case, the instant passes from the former rule to the new one by the blend, never
-    /// to an instant older than that of the image before; the mode the image is drawn in is
-    /// then `mode`.
+    /// `follow_sim`), the start less D otherwise, D moved for this image; a return to the
+    /// measure takes the D aimed at then, whole, never one left from before. Past the first
+    /// image of a new case, the instant passes from the former rule to the new one by the
+    /// blend, never to an instant older than that of the image before; the mode the image is
+    /// drawn in is then `mode`.
     pub fn instant(
         &mut self,
         start: Nanos,
@@ -153,10 +159,10 @@ impl OutputCadence {
         starved: bool,
     ) -> DisplayInstant {
         let mode = self.choice.mode;
-        let delay = self.meter.image(starved).unwrap_or(0);
         let rule = if shows_latest(mode) {
             newest.end
         } else {
+            let delay = self.meter.image(starved).unwrap_or(0);
             sim_at(real, Nanos(start.0.saturating_sub(delay)))
         };
         // The offset of a blend just begun: where the former rule, carried on from the image

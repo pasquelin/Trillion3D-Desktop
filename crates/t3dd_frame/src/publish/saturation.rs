@@ -10,8 +10,8 @@ use t3dd_base::PERMILLE;
 /// measured with one thread, two, three and so on (in any unit, the same for all), and
 /// `min_gain_permille` (`frame.publish.probe.min_gain_permille`): the first count whose next
 /// falls, or gains less than that, in thousandths of its own throughput; the last count when
-/// every one gains. A fall is never a gain, whatever the threshold. `None` without a throughput, or when the first is zero (nothing was copied). Exact:
-/// integers on 128 bits.
+/// every one gains. A fall is never a gain, whatever the threshold. `None` without a
+/// throughput, or when the first is zero (nothing was copied). Exact: integers on 128 bits.
 pub fn copy_saturation_threads(throughputs: &[u64], min_gain_permille: u32) -> Option<u32> {
     let first = *throughputs.first()?;
     if first == 0 {

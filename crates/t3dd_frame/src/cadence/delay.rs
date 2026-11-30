@@ -181,6 +181,12 @@ impl DelayMeter {
         Ok(())
     }
 
+    /// Forgets D, not the delays measured: the next image takes the D aimed at, whole. When
+    /// the images come back to the measure after a case that did not move D.
+    pub(crate) fn forget_delay(&mut self) {
+        self.delay = None;
+    }
+
     /// The nanoseconds of a step it measures in.
     pub fn step_ns(&self) -> u64 {
         self.step_ns

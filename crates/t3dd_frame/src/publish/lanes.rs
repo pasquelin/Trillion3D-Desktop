@@ -10,8 +10,8 @@
 //! its cost follows these sets, never the world.
 //!
 //! A lane is never copied: the closing node of the step exchanges the case where the
-//! publication wrote against a lane of the slot (a vector and its account), and the case gets the lane's
-//! former buffer, with its capacity, for its next round. A slot grows a lane only past its
+//! publication wrote against a lane of the slot (a vector and its account), and the case gets
+//! the lane's former buffer, with its capacity, for its next round. A slot grows a lane only past its
 //! highest mark, counted; it never shrinks but by `release_capacity`, off the frame.
 
 use core::ops::Range;
