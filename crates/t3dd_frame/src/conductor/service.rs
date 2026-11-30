@@ -128,6 +128,13 @@ pub trait ServiceSource {
     fn authority_waits(&mut self, track: TrackId, mode: AuthorityCheck) {
         let _ = (track, mode);
     }
+
+    /// A graph of steps of `track` was installed: one a lot carried, installed on its return,
+    /// or one kept for a mode of authority, installed again. One call per installation; nothing
+    /// by default.
+    fn step_graph_installed(&mut self, track: TrackId) {
+        let _ = track;
+    }
 }
 
 /// A facade with nothing to serve: a host without modules, the tests.

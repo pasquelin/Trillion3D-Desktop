@@ -2136,18 +2136,25 @@ impl FrameConductor {
         // The graph of steps the lot bound; else the one kept from a refusal, installed again.
         let kept = entry.step_kept.take();
         let retried = step_graph.is_none() && kept.is_some();
-        if let Some(step) = step_graph.or(kept)
-            && let Some(refused) = Self::install_step(
+        if let Some(step) = step_graph.or(kept) {
+            let refused = Self::install_step(
                 scheduler,
                 track,
                 (sim, entry),
                 step,
                 retried,
                 (&mut self.status, &mut self.rest, now),
-            )
-            && let Some(bundle) = bundle.as_mut()
-        {
-            bundle.step_graph_refused = Some(refused);
+            );
+            match refused {
+                // Carried by this lot, or kept for a mode of authority and installed again: the
+                // facade learns the graph in force either way.
+                None => services.step_graph_installed(track),
+                Some(refused) => {
+                    if let Some(bundle) = bundle.as_mut() {
+                        bundle.step_graph_refused = Some(refused);
+                    }
+                }
+            }
         }
         // Graphs that came back with their mode of authority: the world, still bound to the
         // graph before until the scheduler frees its body, refused the mode at node S6. The
