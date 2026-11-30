@@ -789,7 +789,7 @@ impl GpuDevice {
             // A flag lowered refuses nothing: the mark judges by the generation.
             if live() {
                 #[cfg(test)]
-                objects.blocks.run_between_word_and_flag(self);
+                objects.blocks.between_word_and_flag.run(self);
                 if objects.blocks.is_block_for_destroy(heap.raw().index()) && live() {
                     return Err(GpuError::UsageMismatch {
                         what: "a destruction of a block of the device's own",

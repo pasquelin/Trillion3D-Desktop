@@ -14,6 +14,8 @@ use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::backend::objects::MemoryReading;
 use crate::device::GpuDevice;
+#[cfg(test)]
+use crate::memory::heap::OnceStep;
 use crate::settings::memory::{GpuMemorySettings, PERMILLE};
 
 /// Fixed (format): the bytes in use while the system has not said them.
@@ -110,12 +112,8 @@ pub(crate) struct MemoryBudget {
     thresholds: AtomicU64,
     /// For the tests: what a change of the thresholds runs once its word is written, once.
     #[cfg(test)]
-    after_thresholds: std::sync::Mutex<Option<Box<BudgetStep>>>,
+    after_thresholds: OnceStep<MemoryBudget>,
 }
-
-/// For the tests: a step run once on the budget, in the middle of a change.
-#[cfg(test)]
-type BudgetStep = dyn FnOnce(&MemoryBudget) + Send;
 
 impl MemoryBudget {
     /// The budget of a device opened with `budget_bytes` listed, its thresholds `settings`.
@@ -127,7 +125,7 @@ impl MemoryBudget {
             pressure: AtomicU8::new(MemoryPressure::Normal as u8),
             thresholds: AtomicU64::new(thresholds_of(settings)),
             #[cfg(test)]
-            after_thresholds: std::sync::Mutex::new(None),
+            after_thresholds: OnceStep::new(),
         }
     }
 
@@ -136,16 +134,7 @@ impl MemoryBudget {
         self.thresholds
             .store(thresholds_of(settings), Ordering::Relaxed);
         #[cfg(test)]
-        {
-            let step = self
-                .after_thresholds
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if let Some(step) = step {
-                step(self);
-            }
-        }
+        self.after_thresholds.run(self);
     }
 
     /// The pressure as last classed.
@@ -291,11 +280,9 @@ mod tests {
         // of after, never on one threshold of each.
         let seen = std::sync::Arc::new(std::sync::OnceLock::new());
         let told = std::sync::Arc::clone(&seen);
-        *budget
+        budget
             .after_thresholds
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Box::new(move |budget: &MemoryBudget| {
+            .set(Box::new(move |budget: &MemoryBudget| {
                 budget.read(reading);
                 let _ = told.set(budget.pressure());
             }));

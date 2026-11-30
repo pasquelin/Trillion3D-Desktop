@@ -1925,6 +1925,8 @@ fn a_range_rewritten_every_image_arrives_whole() {
     let mut received = vec![0; usize::try_from(PIECES_BUFFER_BYTES).unwrap_or(0)];
     let mut small_last = 0;
     let last = 2 * bound + 1;
+    // `image_of` reads the image modulo the period of the bytes: every image must be under it.
+    assert!(last < u64::from(u8::MAX), "{last} images");
     for image in 1..=last {
         // Both rewritten whole, every byte changed: the start of each marked at every image.
         for range in [large, small] {
@@ -2392,27 +2394,26 @@ fn a_heap_destroyed_twice_is_refused_by_its_name() {
     // heap given back, its slot taken again by a block of the device's own, its flag raised.
     let block = Arc::new(OnceLock::new());
     let seen = Arc::clone(&block);
-    *device
+    device
         .objects
         .blocks
         .between_word_and_flag
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move |device: &GpuDevice| {
-        device
-            .destroy(DeviceObject::Heap(heap))
-            .unwrap_or_else(|error| panic!("destroyed first: {error}"));
-        pass_every_queue(device);
-        assert_eq!(device.serve_objects().released, 1);
-        let small = device
-            .create_buffer(&buffer_desc(4_096), None)
-            .unwrap_or_else(|error| panic!("a small buffer: {error}"));
-        let placed = device
-            .resource(DeviceObject::Buffer(small))
-            .and_then(|entry| entry.placement)
-            .unwrap_or_else(|| panic!("a small buffer lives in a block"));
-        assert_eq!(placed.heap.raw().index(), heap.raw().index());
-        let _ = seen.set(placed.heap);
-    }));
+        .set(Box::new(move |device: &GpuDevice| {
+            device
+                .destroy(DeviceObject::Heap(heap))
+                .unwrap_or_else(|error| panic!("destroyed first: {error}"));
+            pass_every_queue(device);
+            assert_eq!(device.serve_objects().released, 1);
+            let small = device
+                .create_buffer(&buffer_desc(4_096), None)
+                .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+            let placed = device
+                .resource(DeviceObject::Buffer(small))
+                .and_then(|entry| entry.placement)
+                .unwrap_or_else(|| panic!("a small buffer lives in a block"));
+            assert_eq!(placed.heap.raw().index(), heap.raw().index());
+            let _ = seen.set(placed.heap);
+        }));
     assert_eq!(
         device.destroy(DeviceObject::Heap(heap)),
         Err(GpuError::StaleHandle { object: "heap" })

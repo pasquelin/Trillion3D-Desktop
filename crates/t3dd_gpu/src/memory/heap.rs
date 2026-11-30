@@ -42,9 +42,34 @@ use crate::settings::memory::ObjectSizes;
 /// carries.
 const BLOCK_ACCOUNT: &str = "gpu.blocks";
 
-/// For the tests: a step run once on the device, in the middle of a call.
+/// For the tests: what a step does to a `T`.
 #[cfg(test)]
-pub(crate) type TestStep = dyn FnOnce(&GpuDevice) + Send;
+pub(crate) type Step<T> = Box<dyn FnOnce(&T) + Send>;
+
+/// For the tests: a step a test sets, run once on a `T` in the middle of a call.
+#[cfg(test)]
+pub(crate) struct OnceStep<T: 'static>(Mutex<Option<Step<T>>>);
+
+#[cfg(test)]
+impl<T> OnceStep<T> {
+    /// No step set.
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Sets `step`, for the next `run`.
+    pub(crate) fn set(&self, step: Step<T>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
+    }
+
+    /// Runs the step set on `on`, once, outside the lock: a step may call what runs it.
+    pub(crate) fn run(&self, on: &T) {
+        let step = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(step) = step {
+            step(on);
+        }
+    }
+}
 
 /// The blocks a device makes itself, and their ranges: behind one lock, taken off the frame
 /// only, at a creation or at the service point.
@@ -63,7 +88,7 @@ pub(crate) struct HeapBlocks {
     /// For the tests: what a destruction of a heap runs between the read of its word and that
     /// of its flag, once.
     #[cfg(test)]
-    pub(crate) between_word_and_flag: Mutex<Option<Box<TestStep>>>,
+    pub(crate) between_word_and_flag: OnceStep<GpuDevice>,
     /// The walks of the blocks a trim made, for the tests.
     #[cfg(test)]
     pub(crate) walks: AtomicU32,
@@ -168,7 +193,7 @@ impl HeapBlocks {
             emptied: AtomicBool::new(false),
             is_block: (0..numbers).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
-            between_word_and_flag: Mutex::new(None),
+            between_word_and_flag: OnceStep::new(),
             #[cfg(test)]
             walks: AtomicU32::new(0),
             #[cfg(test)]
@@ -195,20 +220,6 @@ impl HeapBlocks {
         self.is_block
             .get(widen(index))
             .is_some_and(|flag| flag.load(Ordering::Acquire))
-    }
-
-    /// For the tests: runs, once, what a test set to run between the read of the word of a
-    /// heap destroyed and that of its flag.
-    #[cfg(test)]
-    pub(crate) fn run_between_word_and_flag(&self, device: &GpuDevice) {
-        let step = self
-            .between_word_and_flag
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(step) = step {
-            step(device);
-        }
     }
 
     /// Gives `range` back into its block, under the lock: a block left empty is marked so,
