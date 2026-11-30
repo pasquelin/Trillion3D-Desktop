@@ -126,7 +126,7 @@ impl Drop for Priming {
 }
 
 /// The state of an enlistment no longer in the table.
-const NOT_IN_TABLE: PrimingState = PrimingState::Pending {
+pub(crate) const NOT_IN_TABLE: PrimingState = PrimingState::Pending {
     played: 0,
     awaited: 0,
 };

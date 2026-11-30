@@ -1390,10 +1390,7 @@ pub(super) mod tests {
         let _report = scheduler.stop();
         assert_eq!(
             priming.state_in(&shared),
-            crate::priming::PrimingState::Pending {
-                played: 0,
-                awaited: 0
-            },
+            crate::priming::NOT_IN_TABLE,
             "an enlistment left in the table after the stop"
         );
         Ok(())
