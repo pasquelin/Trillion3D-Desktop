@@ -35,7 +35,7 @@ fn a_record_wakes_the_loop_at_rest() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let wakes = CountedWakes::new(Some(rig.conductor.wake_handle().to_waker()));
-        give_waker(&wakes);
+        let _waker = give_waker(&wakes);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l5.rest", Rate::whole(120), false, &probe, service);

@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 pub use t3dd_base::EngineError;
 use t3dd_base::{ErrorMessage, MessageTemplate, error_code};
+use t3dd_journal::JournalError;
 use t3dd_settings::SettingsError;
 
 error_code!(
@@ -49,6 +50,10 @@ error_code!(
     /// The scheduler does not start.
     pub SCHEDULER_REFUSED = "engine.scheduler_refused"
 );
+error_code!(
+    /// Another host runs in the process: one at a time. Nothing of the process was touched.
+    pub HOST_ALREADY_RUNNING = "engine.host_already_running"
+);
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.
 macro_rules! refusal {
@@ -83,6 +88,10 @@ refusal!(
     "give the process more memory, or set the fact memory.allowed_bytes on a machine that has it"
 );
 refusal!(SCHEDULER, "correct the setting of the scheduler named");
+refusal!(
+    RUNNING,
+    "stop the host that runs before starting another in the same process"
+);
 
 /// An error of the start, of `code`, its text made now.
 fn refused(
@@ -175,6 +184,18 @@ pub fn scheduler(why: &dyn core::fmt::Display) -> EngineError {
         &SCHEDULER,
         format!("the scheduler does not start: {why}"),
     )
+}
+
+/// Another host runs in the process: the journal refused the hold of its waker, `hold`
+/// naming the host that holds it.
+pub fn host_already_running(hold: &JournalError) -> EngineError {
+    let text = match hold {
+        JournalError::IdleWakerAlreadySet { holder } => {
+            format!("a host runs already in this process ({holder}): one host runs at a time")
+        }
+        other => format!("the waker of the journal is not held: {other}"),
+    };
+    refused(HOST_ALREADY_RUNNING, &RUNNING, text)
 }
 
 /// The text a program writes on its standard error: the code, the message, the hint.

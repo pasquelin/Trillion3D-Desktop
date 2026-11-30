@@ -1145,7 +1145,9 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` when every place of attached thread is taken.
+    /// `task.too_many_threads` when every place of attached thread is taken;
+    /// `task.wait_inside_task` from inside a task, `task.wait_on_worker` on a worker outside a
+    /// task: at once, nothing taken.
     pub fn attach_current_thread(
         &self,
         role: AttachedRole,

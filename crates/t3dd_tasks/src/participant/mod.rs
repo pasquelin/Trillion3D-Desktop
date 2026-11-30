@@ -4,6 +4,7 @@
 
 mod arena_words;
 mod attached;
+mod caller;
 mod check;
 mod config;
 mod context;
