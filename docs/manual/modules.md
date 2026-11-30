@@ -160,8 +160,10 @@ next launch:
   at most this many of each. Past it, a new reason is not kept: the answer says so
   (`reason_kept: false`) and the reason is in the journal; a new capability name is not kept
   either: the answer gives the head of its hash and says so (`capability_kept: false`, and its
-  message says it in place of the name), the journal names it. `module.status` counts both (`blocked_reasons_not_kept`,
-  `blocked_capabilities_not_kept`).
+  message says it in place of the name), the journal names it. `module.status` counts both
+  (`blocked_reasons_not_kept`, `blocked_capabilities_not_kept`). `reason_kept` and
+  `capability_kept` are false in any answer other than `module.blocked`: that answer has
+  neither a reason nor a capability, and nothing was lost.
 
 **Following a switch.** `module.started` and `module.stopped` say each change: the place of
 the module, the head of the hash of its name, the number of the command that asked it, the

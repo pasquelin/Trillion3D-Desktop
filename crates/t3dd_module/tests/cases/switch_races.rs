@@ -841,6 +841,11 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
     let required = outcome(&commands, 132)?;
     assert_eq!(required.code, codes::REQUIRED.as_str());
     assert_eq!(required.required_by, by);
+    // Outside `module.blocked`, neither a capability nor a reason: neither said kept.
+    assert_eq!(
+        (required.capability_kept, required.reason_kept),
+        (false, false)
+    );
     assert_eq!(outcome(&commands, 133)?.status, "unchanged");
     assert!(serve_until(
         &mut host,

@@ -971,14 +971,16 @@ mod set {
         pub capability_head: u64,
         /// Whether the name of the capability was kept, for `module.blocked`: not kept past
         /// `module.blocked_reasons_kept` distinct names, it is in the journal, and the head
-        /// still says it.
+        /// still says it. False in any answer other than `module.blocked`: that answer has no
+        /// capability, and no name was lost.
         pub capability_kept: bool,
         /// Why it is blocked, whole; and whether the reason was kept — not kept past
         /// `module.blocked_reasons_kept` distinct reasons, it is in the journal, with the
         /// invocation.
         #[reflect(trusted)]
         pub reason: String,
-        /// See `reason`.
+        /// See `reason`. False in any answer other than `module.blocked`: that answer has no
+        /// reason, and none was lost.
         pub reason_kept: bool,
         /// For `not_found`: the records the ring of the outcomes lost.
         pub lost: u64,
