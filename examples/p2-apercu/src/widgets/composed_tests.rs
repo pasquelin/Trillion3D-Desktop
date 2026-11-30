@@ -628,6 +628,67 @@ fn an_empty_panel_or_a_tiny_one_takes_every_event_without_harm() {
     }
 }
 
+const HEADS: [Column<'static>; 3] = [
+    Column {
+        title: "Nom",
+        width: 120,
+        drops: 0,
+        numeric: false,
+    },
+    Column {
+        title: "Taille",
+        width: 80,
+        drops: 2,
+        numeric: true,
+    },
+    Column {
+        title: "Modifié",
+        width: 100,
+        drops: 1,
+        numeric: false,
+    },
+];
+
+#[test]
+fn a_head_of_columns_sorts_up_down_and_back_and_lets_go_of_columns_when_narrow() {
+    let look = Look::chart(1.0);
+    let rect = Rect::new(0, 0, 300, look.control);
+    let mut head = ColumnHead::default();
+    head.back_to_data = true;
+    let size = (150.0, 10.0);
+    let press = |head: &mut ColumnHead, at| {
+        let [down, up] = click(at);
+        head.event(down, rect, &HEADS);
+        head.event(up, rect, &HEADS)
+    };
+    assert_eq!(press(&mut head, size), Some(Some((1, Order::Up))));
+    assert_eq!(press(&mut head, size), Some(Some((1, Order::Down))));
+    assert_eq!(
+        press(&mut head, size),
+        Some(None),
+        "back to the order of the data"
+    );
+    // Pressed on one title, let go on another: nothing.
+    head.event(Event::Down(size, NONE), rect, &HEADS);
+    assert_eq!(
+        head.event(Event::Up((10.0, 10.0), NONE), rect, &HEADS),
+        None
+    );
+    assert_eq!(
+        head.event(Event::Up(size, NONE), rect, &HEADS),
+        None,
+        "the press is spent"
+    );
+    // Narrow, « Modifié » goes first, then « Taille »; the name stays, taking the room left.
+    let spans = ColumnHead::spans(&HEADS, Rect::new(0, 0, 210, 20));
+    assert_eq!(
+        (spans[0], spans[1], spans[2]),
+        (Some((0, 130)), Some((130, 80)), None)
+    );
+    let spans = ColumnHead::spans(&HEADS, Rect::new(0, 0, 100, 20));
+    assert_eq!((spans[0], spans[1], spans[2]), (Some((0, 100)), None, None));
+}
+
 /// The components drawn: once seen, drawn again with no allocation.
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
     let unit = look.control;

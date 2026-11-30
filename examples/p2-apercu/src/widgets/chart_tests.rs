@@ -575,7 +575,7 @@ const COLUMNS: [Column<'static>; 3] = [
 fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow() {
     let look = Look::chart(1.0);
     let mut table = Table::default();
-    table.back_to_data = true;
+    table.head.back_to_data = true;
     let wide = Rect::new(0, 0, 400, 200);
     let play = |table: &mut Table, rect: Rect, event| {
         table.event(event, &look, (rect, 0), (&COLUMNS, &Files))
@@ -967,7 +967,7 @@ struct PanelState {
 impl PanelState {
     fn new() -> Self {
         let mut table = Table::default();
-        table.sort = Some((1, Order::Down));
+        table.head.sort = Some((1, Order::Down));
         table.chosen = Some(1);
         let mut sash = Sash::default();
         sash.focused = true;

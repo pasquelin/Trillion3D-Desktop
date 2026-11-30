@@ -48,6 +48,7 @@
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window | `event` → `TabIntent`; `Chosen` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
+//! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
 //! | `TreeView` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
@@ -132,7 +133,7 @@ pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
-pub(crate) use table::{Cells, Column, Order, Table, TableIntent};
+pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
