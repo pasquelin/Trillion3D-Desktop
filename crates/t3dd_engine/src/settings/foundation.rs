@@ -560,4 +560,31 @@ mod tests {
             assert_eq!(drain_retry_of(Some(lot)), retry, "a lot of {lot} us");
         }
     }
+
+    /// The rule as the registry resolves it, on the budget of a lot it reads: its own rule's
+    /// value when none is written; under the floor, the floor; above, the budget; and the loop
+    /// takes that delay.
+    #[test]
+    fn the_registry_tries_a_drain_again_after_the_lot_it_reads() {
+        for (written, lot, retry) in [
+            (None, LOT_BUDGET_US_UNTIL_RATE, LOT_BUDGET_US_UNTIL_RATE),
+            (Some(50), 50, DRAIN_RETRY_US_LOWEST),
+            (Some(20_000), 20_000, 20_000),
+        ] {
+            let set = written.map(|lot| format!("--set=engine.service_only.lot_budget_us={lot}"));
+            let more: Vec<&str> = set.iter().map(String::as_str).collect();
+            let mut test = crate::service_only::test_host::host(&more);
+            let own = crate::settings::resolved::<ServiceOnlySettings>(
+                test.host.settings(),
+                ServiceOnlySettings::DECL,
+            );
+            assert_eq!(own.lot_budget_us, lot, "the budget of a lot is read");
+            assert_eq!(own.drain_retry_us, retry, "a lot of {lot} us");
+            assert_eq!(
+                test.host.service_loop().drain_retry.0,
+                retry * NS_PER_US,
+                "the loop takes the delay"
+            );
+        }
+    }
 }

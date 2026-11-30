@@ -321,8 +321,8 @@ pub struct ServiceOnlyLoop {
     pub(crate) drain_retry: NanoDuration,
     /// When the loop posts again the drain of the journal the scheduler refused where it
     /// decided to sleep: a due of its sleep alone, never of `next_due` nor of `has_work`, so
-    /// that it runs no lot and counts no sleep. Cleared by any drain posted, and where no ring
-    /// waits.
+    /// that it runs no lot and counts no sleep. Set or cleared at each decision to sleep, before
+    /// the sleep reads it.
     pub(crate) drain_retry_due: Option<Nanos>,
     pub(crate) clock: MonotonicClock,
     pub(crate) waker: Arc<LoopWaker>,
@@ -429,9 +429,9 @@ impl ServiceOnlyLoop {
         let applied = boundary.applied.saturating_add(global.applied);
         self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
-        if self.post_journal_drain() == DrainPost::Posted {
-            self.drain_retry_due = None;
-        }
+        // Refused here, it is posted again where the loop decides to sleep, which also sets or
+        // clears the due of a drain tried again.
+        let _posted = self.post_journal_drain();
         // Release: who reads this count (in acquire) reads with it the sleep that came before
         // this lot.
         self.state.lots.fetch_add(1, Ordering::Release);
@@ -508,8 +508,8 @@ impl ServiceOnlyLoop {
     fn follow_loop_settings(&mut self) {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
-        self.lot_budget = Self::lot_budget_us(own.lot_budget_us);
-        self.drain_retry = Self::drain_retry_us(own.drain_retry_us);
+        self.lot_budget = Self::duration_of_us(own.lot_budget_us);
+        self.drain_retry = Self::duration_of_us(own.drain_retry_us);
         if let (Some(budget), Some(play)) = (
             registry.current(CommandSettings::DECL, None),
             registry.current(CommandPlaySettings::DECL, None),
@@ -624,7 +624,13 @@ impl ServiceOnlyLoop {
             // next lot.
             DRAIN_POSTED.store(false, Ordering::Release);
             return match refused {
+                // A full shelf of the service, or a full reserve: the workers empty it.
+                TaskError::QueueFull | TaskError::PoolFull => DrainPost::Refused,
+                // The scheduler stops: its stop drains the journal.
                 TaskError::Stopping => DrainPost::Stopping,
+                // No other refusal comes from the post of a task of fixed payload that does
+                // not block; the error is open to more: any other is tried again at the due
+                // as well.
                 _ => DrainPost::Refused,
             };
         }
@@ -796,7 +802,8 @@ impl ServiceOnlyLoop {
     }
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
-    /// thread parks until a wake or its next due, never on a delay of its own. A sleep is
+    /// thread parks until a wake, its next due, or the due of a drain of the journal tried
+    /// again. A sleep is
     /// counted once the loop woke to work; a return of the park with nothing to do (the mark
     /// of a wake a lot served already, a wake of the journal, whose drain is posted on the way
     /// back to sleep, or the due of a drain tried again) parks again, uncounted.
@@ -875,13 +882,8 @@ impl ServiceOnlyLoop {
         (self.budget, self.play)
     }
 
-    /// The duration of a lot of `us` microseconds.
-    pub fn lot_budget_us(us: u64) -> NanoDuration {
-        NanoDuration(us.saturating_mul(NS_PER_US))
-    }
-
-    /// The delay of a drain tried again of `us` microseconds.
-    pub(crate) fn drain_retry_us(us: u64) -> NanoDuration {
+    /// The duration of `us` microseconds: a lot, or the delay of a drain tried again.
+    pub fn duration_of_us(us: u64) -> NanoDuration {
         NanoDuration(us.saturating_mul(NS_PER_US))
     }
 

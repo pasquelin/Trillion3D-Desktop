@@ -222,17 +222,16 @@ fn the_retry_due_never_plays_a_lot() {
     });
     assert!(served, "the loop comes to rest");
     assert_eq!(service_loop.next_due(), None, "nothing is due");
-    let lots = service_loop.state.lots();
     let due = service_loop.now();
     service_loop.drain_retry_due = Some(due);
     assert!(service_loop.now() >= due, "the due is past");
+    // The proof: the loop runs a lot only when `has_work` holds.
     assert!(
         !service_loop.has_work(),
         "the due of a drain tried again runs no lot"
     );
     assert_eq!(service_loop.next_due(), None, "it is no due of a lot");
     assert_eq!(service_loop.sleep_due(), Some(due), "it ends the sleep");
-    assert_eq!(service_loop.state.lots(), lots, "no lot ran");
 }
 
 /// The topology the loop runs on read again as `read`: its facts pushed at the next lot, the

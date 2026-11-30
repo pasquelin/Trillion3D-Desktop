@@ -269,6 +269,9 @@ pub fn counts_at_rest(state: &HostState, what: &str) -> RestCounts {
 /// The channel of the records the tests write at rest.
 const AT_REST: &str = "test.rest";
 
+/// The text of the records the tests write at rest, as the file of the journal holds it.
+pub const RECORD_AT_REST: &str = "a record written while the loop rests";
+
 /// The records written at rest by the tests of the process, each at a step of its own, which
 /// names it in the history.
 static RECORDS_AT_REST: AtomicU64 = AtomicU64::new(0);
@@ -301,10 +304,11 @@ impl RecordAtRest {
         let subject = RawHandle::new(0, NonZeroU32::MIN);
         t3dd_journal::journal!(
             error,
-            "test.rest",
+            AT_REST,
             subject = subject,
             tick = tick,
-            "a record written while the loop rests"
+            "{}",
+            RECORD_AT_REST
         );
         Self { after, tick }
     }

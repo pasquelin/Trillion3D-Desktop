@@ -868,7 +868,7 @@ fn service_only_lot_budget_follows_its_setting() {
     let mut host = project.launch(&[], &[]);
     assert_eq!(
         host.service_loop().lot_budget(),
-        ServiceOnlyLoop::lot_budget_us(LOT_BUDGET_US_UNTIL_RATE)
+        ServiceOnlyLoop::duration_of_us(LOT_BUDGET_US_UNTIL_RATE)
     );
     drop(host);
     let budget_us = 500_u64;

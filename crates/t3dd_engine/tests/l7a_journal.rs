@@ -17,13 +17,10 @@ use t3dd_reflect::value_as;
 use t3dd_tasks::{Band, TaskContext, TaskError, TaskKind, TaskPayload};
 
 use self::common::{
-    LOOKS, Project, RecordAtRest, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
-    counts_at_rest, text, wait_for, wait_for_line, wait_for_value,
+    LOOKS, Project, RECORD_AT_REST, RecordAtRest, RestLook, Served,
+    a_record_wakes_the_loop_at_rest, alone, counts_at_rest, text, wait_for, wait_for_line,
+    wait_for_value,
 };
-
-/// The text of the records the tests write at rest (`common::RecordAtRest`), as the file of the
-/// journal holds it.
-const RECORD_AT_REST: &str = "a record written while the loop rests";
 
 /// Waits for `record` in the history, failing as a loss, with what `state` shows, when it does
 /// not come.
@@ -148,6 +145,10 @@ fn a_drain_refused_at_rest_is_posted_again() {
     };
     let scheduler = Arc::clone(host.scheduler());
     let served = Served::start(host);
+    // From the rest before the reserve is filled to the line in the file, no other ring writes:
+    // nothing posts a drain while the reserve fills, and what posts the drain again is the due
+    // alone.
+    let quiet = QuietChannels::new(values);
     let before = counts_at_rest(&served.state, "the rest of the loop");
     // No drain on its way: one would drain, of itself, what is written while it runs, and no
     // post would be refused. A drain holds its place of the reserve until it ends.
@@ -165,9 +166,6 @@ fn a_drain_refused_at_rest_is_posted_again() {
         posted.err()
     });
     assert_eq!(refused, Some(TaskError::PoolFull), "the reserve is full");
-    // From the refusal to the line in the file, no other ring writes: what posts the drain
-    // again is the due alone.
-    let quiet = QuietChannels::new(values);
     // A record at rest: the journal wakes the loop, whose post of the drain is refused; the loop
     // rests again, armed, the record in its ring, no drain on its way.
     let record = RecordAtRest::write();
