@@ -1063,61 +1063,150 @@ fn blend(
     }
 }
 
-/// Default (setting): the icons a cache of icons holds (each icon and side in pixels apart)
-/// before it forgets them all: some hundred icons of the window at four or five sizes.
+/// Default (setting): the icons each of the two generations of a cache of icons holds (each icon
+/// and side in pixels apart): some hundred icons of the window at four or five sizes.
 pub(crate) const CACHE_ICONS: usize = 512;
 
-/// Default (setting): the bytes of coverage a cache of icons holds before it forgets them all
+/// Default (setting): the bytes of coverage each of the two generations of a cache of icons holds
 /// (1 MiB: the icons of a screen at the density 2 fill about half of it).
 pub(crate) const CACHE_ICON_BYTES: usize = 1 << 20;
 
-/// The coverage of each icon drawn at each side in pixels, rasterized once and then only mixed:
-/// an icon seen again costs its pixels, never its shapes. Bounded: past its count of icons or its
-/// bytes it forgets them all; it forgets them all too when the density changes. Its room is taken
-/// as it fills, never past its bounds, and kept when it forgets: once the icons of a screen were
-/// seen, drawing them again allocates nothing.
-pub(crate) struct IconCache {
+/// An icon at a side in pixels: what the cache keeps apart.
+type IconKey = (Icon, i64);
+
+/// A generation of icons: where the coverage of each starts, and the coverage, one byte a pixel,
+/// row after row.
+#[derive(Default)]
+struct IconGeneration {
     /// Where the coverage of each icon at each side starts in `coverage`.
-    starts: std::collections::HashMap<(Icon, i64), usize>,
-    /// The coverage of the icons, one byte a pixel, row after row.
+    starts: std::collections::HashMap<IconKey, usize>,
+    /// The coverage of the icons.
     coverage: Vec<u8>,
-    /// The icons it holds at most.
+}
+
+impl IconGeneration {
+    /// Forgets its icons, keeping its room.
+    fn clear(&mut self) {
+        self.starts.clear();
+        self.coverage.clear();
+    }
+
+    /// Makes room for `bytes` more, twice the room as a vector grows but never past `most`.
+    fn reserve(&mut self, bytes: usize, most: usize) {
+        let end = self.coverage.len() + bytes;
+        if self.coverage.capacity() < end {
+            let room = (2 * self.coverage.capacity()).max(end).min(most);
+            self.coverage.reserve_exact(room - self.coverage.len());
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The icons a cache rasterized on this thread.
+    static RASTERIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The coverage of each icon drawn at each side in pixels, rasterized once and then only mixed:
+/// an icon seen again costs its pixels, never its shapes. Two generations, each within the bounds:
+/// new icons go into the current one; when it is full, it becomes the previous one and the one
+/// before is forgotten; an icon found in the previous one is copied into the current one, never
+/// rasterized again. So the icons a screen shows stay kept however many others pass, as long as
+/// they fit one generation. It forgets them all when the density changes. Its room is taken as it
+/// fills, never past its bounds, and kept when it forgets: once the icons of a screen were seen,
+/// drawing them again allocates nothing.
+pub(crate) struct IconCache {
+    /// The generation new icons go into.
+    current: IconGeneration,
+    /// The generation before it.
+    previous: IconGeneration,
+    /// The icons a generation holds at most.
     most_icons: usize,
-    /// The bytes it holds at most.
+    /// The bytes a generation holds at most.
     most_bytes: usize,
 }
 
 impl IconCache {
-    /// An empty cache of at most `most_icons` icons and `most_bytes` bytes.
+    /// An empty cache of two generations of at most `most_icons` icons and `most_bytes` bytes
+    /// each.
     pub(crate) fn new(most_icons: usize, most_bytes: usize) -> Self {
         Self {
-            starts: std::collections::HashMap::new(),
-            coverage: Vec::new(),
+            current: IconGeneration::default(),
+            previous: IconGeneration::default(),
             most_icons,
             most_bytes,
         }
     }
 
-    /// The bytes of coverage it has room for.
+    /// The bytes of coverage it has room for, in its two generations.
     #[cfg(test)]
     pub(crate) fn room(&self) -> usize {
-        self.coverage.capacity()
+        self.current.coverage.capacity() + self.previous.coverage.capacity()
     }
 
     /// Forgets every icon, keeping its room.
     pub(crate) fn clear(&mut self) {
-        self.starts.clear();
-        self.coverage.clear();
+        self.current.clear();
+        self.previous.clear();
     }
 
-    /// The icons it holds.
+    /// The icons its current generation holds.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.starts.len()
+        self.current.starts.len()
+    }
+
+    /// Whether the current generation has no room for one more icon of `bytes`.
+    fn full(&self, bytes: usize) -> bool {
+        self.current.starts.len() >= self.most_icons
+            || self.current.coverage.len() + bytes > self.most_bytes
+    }
+
+    /// Copies the icon of `key`, at `start` of the previous generation, into the current one;
+    /// gives where it starts there. The current generation full, the previous one becomes the
+    /// current one holding that icon alone, and the current one the previous.
+    fn promote(&mut self, key: IconKey, start: usize, bytes: usize) -> usize {
+        if self.full(bytes) {
+            let previous = &mut self.previous;
+            previous.coverage.copy_within(start..start + bytes, 0);
+            previous.coverage.truncate(bytes);
+            previous.starts.clear();
+            previous.starts.insert(key, 0);
+            std::mem::swap(&mut self.current, &mut self.previous);
+            return 0;
+        }
+        self.current.reserve(bytes, self.most_bytes);
+        let at = self.current.coverage.len();
+        self.current
+            .coverage
+            .extend_from_slice(&self.previous.coverage[start..start + bytes]);
+        self.current.starts.insert(key, at);
+        at
+    }
+
+    /// Rasterizes the icon of `key` into the current generation, making a new one first when it
+    /// is full; gives where it starts.
+    fn rasterize(&mut self, (icon, size): IconKey, bytes: usize) -> usize {
+        #[cfg(test)]
+        RASTERIZED.with(|made| made.set(made.get() + 1));
+        if self.full(bytes) {
+            self.previous.clear();
+            std::mem::swap(&mut self.current, &mut self.previous);
+        }
+        self.current.reserve(bytes, self.most_bytes);
+        let at = self.current.coverage.len();
+        let raster = Raster::new(icon, size);
+        let rows = (0..size).flat_map(|row| (0..size).map(move |column| (column, row)));
+        self.current
+            .coverage
+            .extend(rows.map(|(column, row)| raster.covered(column, row)));
+        self.current.starts.insert((icon, size), at);
+        at
     }
 
     /// Draws `icon` as [`draw`] does, its coverage taken from the cache (rasterized and kept the
-    /// first time). An icon larger than all its bytes is drawn without being kept.
+    /// first time). An icon larger than all the bytes of a generation is drawn without being
+    /// kept.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -1134,31 +1223,15 @@ impl IconCache {
             draw(canvas, icon, x, y, size, color);
             return;
         }
-        let start = match self.starts.get(&(icon, size)) {
-            Some(start) => *start,
-            None => {
-                if self.starts.len() >= self.most_icons
-                    || self.coverage.len() + bytes > self.most_bytes
-                {
-                    self.clear();
-                }
-                let start = self.coverage.len();
-                if self.coverage.capacity() < start + bytes {
-                    // Twice the room, as a vector grows, but never past the bound.
-                    let room = (2 * self.coverage.capacity())
-                        .max(start + bytes)
-                        .min(self.most_bytes);
-                    self.coverage.reserve_exact(room - start);
-                }
-                let raster = Raster::new(icon, size);
-                let rows = (0..size).flat_map(|row| (0..size).map(move |column| (column, row)));
-                self.coverage
-                    .extend(rows.map(|(column, row)| raster.covered(column, row)));
-                self.starts.insert((icon, size), start);
-                start
-            }
+        let key = (icon, size);
+        let start = if let Some(start) = self.current.starts.get(&key) {
+            *start
+        } else if let Some(start) = self.previous.starts.get(&key) {
+            self.promote(key, *start, bytes)
+        } else {
+            self.rasterize(key, bytes)
         };
-        let coverage = &self.coverage[start..start + bytes];
+        let coverage = &self.current.coverage[start..start + bytes];
         blend(canvas, (x, y), size, color, |column, row| {
             let at = usize::try_from(row * size + column).unwrap_or(usize::MAX);
             coverage.get(at).copied().unwrap_or(0)
@@ -1323,7 +1396,7 @@ mod tests {
     fn an_icon_kept_draws_as_drawn_and_again_with_no_allocation_within_its_bounds() {
         const BLACK: Pixel = rgb(0, 0, 0);
         const INK: Pixel = rgb(200, 120, 40);
-        // Bounds of three icons: a fourth forgets them all.
+        // Bounds of three icons a generation.
         let mut cache = IconCache::new(3, 3 * 32 * 32);
         for icon in [Icon::Cube, Icon::Settings, Icon::Close] {
             let mut drawn = canvas(64, 64, BLACK);
@@ -1341,14 +1414,53 @@ mod tests {
             }
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
-        // A fourth: all forgotten, the new one kept, still no allocation.
-        let counted =
-            allocation_counter::measure(|| cache.draw(&mut again, Icon::Trash, (0, 0), 32, INK));
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        // A fourth opens a new generation, the three kept in the one before.
+        cache.draw(&mut again, Icon::Trash, (0, 0), 32, INK);
         assert_eq!(cache.len(), 1);
-        // Larger than all its bytes: drawn, never kept.
+        // Larger than all the bytes of a generation: drawn, never kept.
         cache.draw(&mut again, Icon::Trash, (0, 0), 60, INK);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn icons_drawn_at_each_image_stay_kept_while_others_pass_through_the_cache() {
+        const INK: Pixel = rgb(200, 120, 40);
+        let rasterized = || RASTERIZED.with(std::cell::Cell::get);
+        // Two icons a generation; a screen of two icons, and a new icon at each image.
+        let mut cache = IconCache::new(2, 2 * 16 * 16);
+        let mut canvas = canvas(32, 32, rgb(0, 0, 0));
+        let passing = [
+            Icon::Trash,
+            Icon::Close,
+            Icon::Plus,
+            Icon::Search,
+            Icon::Files,
+        ];
+        let mut image = |cache: &mut IconCache, other: Icon| {
+            for icon in [Icon::Cube, Icon::Settings, other] {
+                cache.draw(&mut canvas, icon, (0, 0), 16, INK);
+            }
+        };
+        image(&mut cache, passing[0]);
+        let before = rasterized();
+        for other in &passing[1..] {
+            image(&mut cache, *other);
+        }
+        assert_eq!(
+            rasterized() - before,
+            passing.len() - 1,
+            "only the icons passing are rasterized, the two of the screen never again"
+        );
+        // Their room taken, drawing them again allocates nothing, the generations turning.
+        for other in passing {
+            image(&mut cache, other);
+        }
+        let counted = allocation_counter::measure(|| {
+            for other in passing {
+                image(&mut cache, other);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 
     #[test]
@@ -1362,7 +1474,11 @@ mod tests {
         assert!(cache.room() < most);
         for icon in [Icon::Settings, Icon::Close, Icon::Trash, Icon::Cube] {
             cache.draw(&mut again, icon, (0, 0), 32, INK);
-            assert!(cache.room() <= most, "{} past {most}", cache.room());
+            assert!(
+                cache.room() <= 2 * most,
+                "{} past two of {most}",
+                cache.room()
+            );
         }
     }
 
