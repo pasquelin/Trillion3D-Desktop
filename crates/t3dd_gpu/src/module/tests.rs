@@ -157,6 +157,11 @@ fn scheduler() -> Outcome<Scheduler> {
 fn new_world() -> Outcome<World> {
     let mut types = TypeRegistry::new();
     types.declare_resources(&GPU_RESOURCES);
+    world_of(types)
+}
+
+/// A world of the types `types`.
+fn world_of(types: TypeRegistry) -> Outcome<World> {
     let rules = EcsRules::with_rules(EcsFacts {
         l1d_bytes: Some(128 * 1024),
         page_bytes: 4 * 1024,
@@ -164,7 +169,7 @@ fn new_world() -> Outcome<World> {
         returns_to_system: true,
         memory_budget_bytes: 8 << 30,
         max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
+        step_nanos: STEP_NS,
     });
     Ok(World::new(&types.freeze()?, &rules)?)
 }
@@ -611,6 +616,23 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 0,
         }
     );
+    Ok(())
+}
+
+#[test]
+fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    // Until the module declares its resources itself, the world must hold the type of its
+    // state: without it, the installation is refused, the module stays off and places nothing.
+    let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+    let mut world = world_of(TypeRegistry::new())?;
+    let installation = installed(&mut host, &mut world);
+    assert!(installation.is_err());
+    assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
+    assert!(world.resource::<GpuState>().is_err());
+    assert!(given(&host).is_empty());
+    scheduler.stop();
     Ok(())
 }
 
