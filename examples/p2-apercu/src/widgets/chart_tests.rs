@@ -62,6 +62,59 @@ fn a_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
 }
 
 #[test]
+fn a_long_list_moves_by_a_page_and_to_its_ends() {
+    let look = Look::chart(1.0);
+    let options: Vec<String> = (0..100).map(|at| format!("Option {at}")).collect();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let lines = menu::Choices {
+        options: &options,
+        chosen: 0,
+    };
+    let mut menu = Menu::default();
+    let chosen_after = |menu: &mut Menu, keys: &[Key]| {
+        menu.open_under(OPENER, None);
+        for key in keys {
+            menu.event_opener(Event::Key(*key, NONE), &lines);
+        }
+        menu.event_opener(Event::Key(Key::Enter, NONE), &lines)
+    };
+    // Before its surface took an event, a page is the whole list.
+    assert_eq!(
+        chosen_after(&mut menu, &[Key::PageDown]),
+        Intent::Chosen(99)
+    );
+    // Its surface shows some lines: a page is as many.
+    let size = (200, look.flyout_height);
+    let page = (size.1 - 2 * look.menu_padding + look.menu_gap) / (look.control + look.menu_gap);
+    let page = usize::try_from(page).unwrap_or(0);
+    let seen = |menu: &mut Menu, keys: &[Key]| {
+        menu.open_under(OPENER, None);
+        menu.event_surface(
+            (Level::List, Event::Move((-1.0, -1.0), NONE)),
+            &look,
+            &lines,
+            size,
+        );
+        for key in keys {
+            menu.event_opener(Event::Key(*key, NONE), &lines);
+        }
+        menu.event_opener(Event::Key(Key::Enter, NONE), &lines)
+    };
+    assert!(page > 1);
+    assert_eq!(seen(&mut menu, &[Key::PageDown]), Intent::Chosen(page));
+    assert_eq!(
+        seen(&mut menu, &[Key::PageDown, Key::PageDown]),
+        Intent::Chosen(2 * page)
+    );
+    assert_eq!(
+        seen(&mut menu, &[Key::PageDown, Key::PageUp]),
+        Intent::Chosen(0)
+    );
+    assert_eq!(seen(&mut menu, &[Key::End]), Intent::Chosen(99));
+    assert_eq!(seen(&mut menu, &[Key::End, Key::Home]), Intent::Chosen(0));
+}
+
+#[test]
 fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut menu = Menu::default();

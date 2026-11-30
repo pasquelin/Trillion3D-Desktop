@@ -174,6 +174,9 @@ pub(crate) struct Menu {
     /// Whether the pointer went down or moved on the list since it opened: only then does a
     /// release choose.
     armed: bool,
+    /// The lines its surface showed at once when it last took an event there: what Page Up and
+    /// Page Down move by (0 before: they go to the first or the last line).
+    page: usize,
 }
 
 /// A list where it lies, and how far it is scrolled, at most `most`.
@@ -305,6 +308,13 @@ fn plain_top(look: &Look, index: usize) -> i64 {
     look.menu_padding + i64::try_from(index).unwrap_or(i64::MAX) * (look.control + look.menu_gap)
 }
 
+/// The lines of the height of a control a list at `frame` shows at once, one at least.
+fn lines_in(look: &Look, frame: Rect) -> usize {
+    let step = (look.control + look.menu_gap).max(1);
+    let room = frame.h - 2 * look.menu_padding + look.menu_gap;
+    usize::try_from(room / step).unwrap_or(0).max(1)
+}
+
 /// The entries of a list of `lines` seen at `view`, each with its index and its rectangle: in a
 /// plain list, only those in view are read.
 fn seen<'l, L: Lines + ?Sized>(
@@ -364,6 +374,7 @@ impl Menu {
             anchor: Some(Anchor::Under(field)),
             lit,
             follow: lit.is_some(),
+            page: self.page,
             ..Self::default()
         };
     }
@@ -372,6 +383,7 @@ impl Menu {
     pub(crate) fn open_beside(&mut self, control: Rect) {
         *self = Self {
             anchor: Some(Anchor::Beside(control)),
+            page: self.page,
             ..Self::default()
         };
     }
@@ -614,6 +626,9 @@ impl Menu {
         size: (i64, i64),
     ) -> Intent {
         let frame = Rect::new(0, 0, size.0, size.1);
+        if level == Level::List {
+            self.page = lines_in(look, frame);
+        }
         match event {
             Event::Key(key, _) => self.key(key, lines),
             Event::FocusLost => self.close(),
@@ -640,6 +655,7 @@ impl Menu {
         lines: &L,
         frame: Rect,
     ) -> Intent {
+        self.page = lines_in(look, frame);
         let list = self.view(look, lines, frame);
         self.pointer(event, look, lines, (Some(list), None))
     }
@@ -689,6 +705,27 @@ impl Menu {
                 self.sub = None;
                 Intent::None
             }
+            Key::Home | Key::End | Key::PageUp | Key::PageDown => {
+                let last = lines.count().saturating_sub(1);
+                let page = if self.page == 0 { last } else { self.page };
+                let target = match key {
+                    Key::Home => 0,
+                    Key::End => last,
+                    Key::PageUp => self.lit.map_or(0, |lit| lit.saturating_sub(page)),
+                    _ => self.lit.map_or(page, |lit| lit + page).min(last),
+                };
+                // The playable line at the target, else the nearest one toward where it moved.
+                let down = matches!(key, Key::Home | Key::PageDown);
+                let from = if down {
+                    target.checked_sub(1)
+                } else {
+                    Some(target + 1).filter(|after| *after <= last)
+                };
+                self.lit = step(lines, from, down).or(self.lit);
+                self.follow = true;
+                self.sub = None;
+                Intent::None
+            }
             Key::Right | Key::Enter | Key::Space => {
                 let Some(line) = self.lit.filter(|line| *line < lines.count()) else {
                     return Intent::None;
@@ -714,7 +751,10 @@ impl Menu {
     /// Closes the list, giving [`Intent::Closed`] if it was open.
     pub(crate) fn close(&mut self) -> Intent {
         let was = self.anchor.is_some();
-        *self = Self::default();
+        *self = Self {
+            page: self.page,
+            ..Self::default()
+        };
         if was { Intent::Closed } else { Intent::None }
     }
 
