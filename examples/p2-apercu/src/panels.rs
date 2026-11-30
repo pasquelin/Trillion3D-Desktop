@@ -14,7 +14,9 @@ use crate::command::{Action, Log};
 use crate::icons::Icon;
 use crate::labels::Language;
 use crate::labels::{self, Label};
-use crate::sample_data::{GENERATION_DONE, GENERATION_FIELDS, MODELS, SampleField};
+use crate::sample_data::{
+    CHARACTER_GROUPS, GENERATION_DONE, GENERATION_FIELDS, MODELS, SampleField,
+};
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
 use crate::text::{Cut, Style};
@@ -35,11 +37,30 @@ pub(crate) struct Folds {
 /// after the scene and the background.
 const DETAILS_FOLDED: u16 = 0b111_1100;
 
+/// The first section of the panel of the game mode that is a group of the character: after the
+/// project and this scene.
+const GAME_GROUPS_FIRST: u8 = 2;
+
+/// The sections of the panel of the game mode folded at the opening: the groups of the character
+/// a game is not tuned by first.
+const GAME_MODE_FOLDED: u16 = {
+    let mut folded = 0;
+    let mut group = 0;
+    while group < CHARACTER_GROUPS.len() {
+        if !CHARACTER_GROUPS[group].1 {
+            folded |= 1 << (group + GAME_GROUPS_FIRST as usize);
+        }
+        group += 1;
+    }
+    folded
+};
+
 impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
             let mut folded = [0; crate::session::PANEL_COUNT];
-            folded[2] = DETAILS_FOLDED;
+            folded[PanelId::Properties as usize] = DETAILS_FOLDED;
+            folded[PanelId::GameMode as usize] = GAME_MODE_FOLDED;
             folded
         },
     };
@@ -464,11 +485,18 @@ pub(crate) const FORM_FIELDS_MOST: usize = 8;
 /// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
 pub(crate) const FORM_GENERATION: u8 = 0;
 
+/// The place of the form of the first group of the character of the panel of the game mode in
+/// [`crate::ui::Inputs::forms`]; the others follow it.
+const FORM_CHARACTER_FIRST: u8 = 1;
+
 /// The fields of the form of example of place `place`, as its schema would declare them.
 pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
     match place {
         FORM_GENERATION => &GENERATION_FIELDS,
-        _ => &[],
+        _ => place
+            .checked_sub(FORM_CHARACTER_FIRST)
+            .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
+            .map_or(&[], |(_, _, fields)| fields),
     }
 }
 
@@ -504,16 +532,20 @@ fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
     count * (paint.p(theme::CONTROL) + paint.p(theme::GAP))
 }
 
-/// Draws the form of place `place` in `block`, which takes the pointer and the keys.
-fn form(paint: &mut Paint<'_>, block: Rect, place: u8) {
+/// Draws the form of place `place` in `block`, its lines scrolled up by `offset` (those above the
+/// block are not drawn); the block takes the pointer and the keys.
+fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
     paint.note(block, Hit::Form(place));
     let (fields, count) = form_fields(place, paint.language);
     let look = paint.inputs.look;
+    if let Some(kept) = paint.inputs.form_offsets.get_mut(usize::from(place)) {
+        *kept = offset;
+    }
     if let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) {
         form.draw(
             paint.canvas,
             (paint.text, &look),
-            (block.control(), 0),
+            (block.control(), offset),
             &fields[..count],
         );
     }
@@ -558,10 +590,11 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         gap,
         filter: "",
         title_holds: true,
+        headed: false,
     };
     for (section, title) in (0..).zip([Label::GenModel, Label::GenParameters]) {
         let open = folds.open(panel, section);
-        if !lines.head(paint, section, title, open, None) {
+        if !lines.head(paint, (section, title, ""), open, None) {
             break;
         }
         if !open {
@@ -586,10 +619,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             }
             continue;
         }
-        let height = form_height(paint, FORM_GENERATION);
-        if let Some(block) = lines.block(height) {
-            form(paint, block, FORM_GENERATION);
-        }
+        lines.form(paint, FORM_GENERATION);
         // The generation of example launched from the panel, and how far it has got.
         if let (Some(row), Some(model)) = (lines.block(control), MODELS.first()) {
             crate::widgets::draw_task(
@@ -614,6 +644,130 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         (words, ButtonKind::Primary),
         &state,
     );
+}
+
+/// How far a panel that scrolls is scrolled down, in pixels, and whether its end was in view when
+/// it was last painted (it scrolls no further down).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Scroll {
+    pub(crate) offset: i64,
+    pub(crate) end_seen: bool,
+}
+
+impl Scroll {
+    /// Scrolls by `step` pixels (up when positive), no further down than its end; whether it
+    /// moved.
+    pub(crate) fn by(&mut self, step: i64) -> bool {
+        if step > 0 || !self.end_seen {
+            let offset = (self.offset - step).max(0);
+            let moved = offset != self.offset;
+            self.offset = offset;
+            return moved;
+        }
+        false
+    }
+}
+
+/// Paints the panel of the game mode at `rect` (§7.5): what every scene of the project plays
+/// (the scene it starts on, the avatar played, the view, the interface shown at the start, the
+/// map of keys, the game save), what this scene changes of it, then the settings of the
+/// character by group (walking, jumping and falling, body, view, crouching, swimming and flying,
+/// simulation), each a form of example as the engine's schema would declare it, the groups a game
+/// is not tuned by first folded. The engine plays no game yet: the files and lists do nothing,
+/// and their tooltips say so; the forms keep what is typed. It scrolls by `scroll`.
+pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+    let panel = PanelId::GameMode;
+    let body = paint.panel(rect, (panel, Label::PanelGameMode), true, None);
+    let area = Rect::new(
+        body.x,
+        body.y,
+        body.width,
+        body.height - paint.p(theme::RADIUS_LARGE),
+    );
+    scroll.end_seen = false;
+    let mut lines = Lines {
+        panel,
+        area,
+        y: area.y + paint.p(4.0) - scroll.offset,
+        control: paint.p(theme::CONTROL),
+        inset: paint.p(theme::INSET),
+        gap: paint.p(theme::GAP),
+        filter: "",
+        title_holds: true,
+        headed: false,
+    };
+    if !lines.head(paint, (0, Label::GmProject, ""), folds.open(panel, 0), None) {
+        return;
+    }
+    if folds.open(panel, 0) {
+        lines.asset(
+            paint,
+            (Label::GmStartScene, (Icon::Scene, theme::TINT_SCENE)),
+            Some(SCENE_NAME),
+            "",
+        );
+        let none = paint.word(Label::GmAvatarNone);
+        lines.asset(
+            paint,
+            (Label::GmAvatar, (Icon::Person, theme::TINT_PLAYER)),
+            None,
+            none,
+        );
+        let view = paint.word(Label::GmFirstPerson);
+        lines.choice(paint, Label::GmView, view);
+        let none = paint.word(Label::NoneChosen);
+        lines.asset(
+            paint,
+            (Label::GmInterface, (Icon::Square, theme::TINT_CONTROLS)),
+            None,
+            none,
+        );
+        let keys = paint.word(Label::GmBuiltInKeys);
+        lines.asset(
+            paint,
+            (Label::GmControls, (Icon::Controls, theme::TINT_CONTROLS)),
+            None,
+            keys,
+        );
+        if let Some(row) = lines.next(paint, Label::GmSave) {
+            // No game has saved anything yet: nothing to clear.
+            let words = paint.word(Label::GmClearSave);
+            let look = paint.inputs.look;
+            let width = Button::width(paint.text, &look, words).min(row.width);
+            let button = Rect::new(row.x, row.y, width, row.height);
+            paint.note_inert(button);
+            let mut state = ButtonState::default();
+            state.disabled = true;
+            Button::draw(
+                paint.canvas,
+                paint.text,
+                &look,
+                button.control(),
+                (words, ButtonKind::Neutral),
+                &state,
+            );
+        }
+    }
+    let open = folds.open(panel, 1);
+    if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
+        return;
+    }
+    if open {
+        let project = paint.word(Label::GmFromProject);
+        lines.choice(paint, Label::GmView, project);
+        lines.choice(paint, Label::GmInterface, project);
+    }
+    for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+        let section = GAME_GROUPS_FIRST + group;
+        let open = folds.open(panel, section);
+        if !lines.head(paint, (section, *title, ""), open, None) {
+            return;
+        }
+        if open && !lines.form(paint, FORM_CHARACTER_FIRST + group) {
+            return;
+        }
+    }
+    scroll.end_seen = true;
 }
 
 /// The things to place, by category, as the panel of categories reads them.
@@ -852,11 +1006,8 @@ fn empty_seen() -> Seen {
 /// The texts of the properties, written in their rooms when they change.
 pub(crate) struct DetailTexts {
     values: [String; 12],
-    /// How far the properties are scrolled down, in pixels.
-    pub(crate) offset: i64,
-    /// Whether the end of the properties was in view when they were last painted: they scroll no
-    /// further down.
-    pub(crate) end_seen: bool,
+    /// How far the properties are scrolled down.
+    pub(crate) scroll: Scroll,
 }
 
 /// The room of a value, in bytes.
@@ -866,8 +1017,10 @@ impl DetailTexts {
     pub(crate) fn new() -> Self {
         Self {
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
-            offset: 0,
-            end_seen: true,
+            scroll: Scroll {
+                offset: 0,
+                end_seen: true,
+            },
         }
     }
 }
@@ -908,16 +1061,17 @@ pub(crate) fn details(
         body.width,
         body.height - paint.p(theme::RADIUS_LARGE),
     );
-    texts.end_seen = false;
+    texts.scroll.end_seen = false;
     let mut lines = Lines {
         panel: PanelId::Properties,
         area,
-        y: area.y + paint.p(4.0) - texts.offset,
+        y: area.y + paint.p(4.0) - texts.scroll.offset,
         control,
         inset,
         gap,
         filter: &session.editor.filters[2],
         title_holds: false,
+        headed: false,
     };
     let chosen = session
         .editor
@@ -935,7 +1089,7 @@ pub(crate) fn details(
         }
         for (section, (title, switch)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
-            if !lines.head(paint, section, title, open, switch) {
+            if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
             if !open {
@@ -952,13 +1106,18 @@ pub(crate) fn details(
                     let sky = paint.word(Label::PhysicalSky);
                     lines.select(paint, Label::FieldBackground, sky);
                     let none = paint.word(Label::NoneChosen);
-                    lines.asset(paint, Label::FieldSky, none);
+                    lines.asset(
+                        paint,
+                        (Label::FieldSky, (Icon::Cloud, theme::TINT_DATA)),
+                        None,
+                        none,
+                    );
                     lines.colour(paint, Label::FieldBackgroundColour, theme::VIEWPORT, 1);
                 }
                 _ => {}
             }
         }
-        texts.end_seen = true;
+        texts.scroll.end_seen = true;
         return;
     };
     let [name, hex, ..] = &mut texts.values;
@@ -980,7 +1139,7 @@ pub(crate) fn details(
     ];
     for (section, title) in (0..).zip(sections) {
         let open = folds.open(PanelId::Properties, section + 8);
-        if !lines.head(paint, section + 8, title, open, None) {
+        if !lines.head(paint, (section + 8, title, ""), open, None) {
             return;
         }
         if !open {
@@ -1024,7 +1183,7 @@ pub(crate) fn details(
             }
         }
     }
-    texts.end_seen = true;
+    texts.scroll.end_seen = true;
 }
 
 /// The fields of a position: a step of one centimetre a point dragged (ten with Shift), two
@@ -1070,15 +1229,17 @@ struct Lines<'f> {
     gap: i64,
     filter: &'f str,
     title_holds: bool,
+    /// Whether a head of a section was laid already (a rule goes above the next).
+    headed: bool,
 }
 
 impl Lines<'_> {
-    /// The head of a section, a rule above it but for the first; whether there was room.
+    /// The head of a section, `aside` its short value at its end, a rule above it but for the
+    /// first; whether there was room.
     fn head(
         &mut self,
         paint: &mut Paint<'_>,
-        section: u8,
-        title: Label,
+        (section, title, aside): (u8, Label, &str),
         open: bool,
         switch: Option<bool>,
     ) -> bool {
@@ -1086,9 +1247,11 @@ impl Lines<'_> {
             return false;
         }
         self.title_holds = holds(paint.word(title), self.filter);
+        let first = !self.headed;
+        self.headed = true;
         // A head scrolled above the top of the panel is passed, not drawn.
         if self.y >= self.area.y {
-            if !section.is_multiple_of(8) {
+            if !first {
                 paint.rule(self.area.x, self.y, self.area.width);
             }
             let fold = Fold {
@@ -1098,7 +1261,7 @@ impl Lines<'_> {
             paint.section(
                 Rect::new(self.area.x, self.y, self.area.width, self.control),
                 Hit::Fold(fold),
-                title,
+                (title, aside),
                 open,
                 switch,
             );
@@ -1144,16 +1307,42 @@ impl Lines<'_> {
         (block.y >= self.area.y).then_some(block)
     }
 
+    /// The form of place `place`, a line per field: the part of it within the panel is drawn,
+    /// what is scrolled above its top passed. Whether it ended within the panel.
+    fn form(&mut self, paint: &mut Paint<'_>, place: u8) -> bool {
+        let top = self.y;
+        let bottom = top + form_height(paint, place);
+        self.y = bottom;
+        let shown = (top.max(self.area.y), bottom.min(self.area.bottom()));
+        if shown.1 > shown.0 {
+            let block = Rect::new(
+                self.area.x + self.inset,
+                shown.0,
+                self.area.width - 2 * self.inset,
+                shown.1 - shown.0,
+            );
+            form(paint, block, place, shown.0 - top);
+        }
+        bottom <= self.area.bottom()
+    }
+
     /// A line whose value is a file of the project: its field, its three buttons; inert while
     /// the engine sets no file there (its list would float: it waits for the field to give it).
-    fn asset(&mut self, paint: &mut Paint<'_>, name: Label, empty: &str) {
+    /// The file is of `kind` (its glyph and tint), named `file` when one is set, else `empty`.
+    fn asset(
+        &mut self,
+        paint: &mut Paint<'_>,
+        (name, kind): (Label, (Icon, Pixel)),
+        file: Option<&str>,
+        empty: &str,
+    ) {
         let Some(row) = self.next(paint, name) else {
             return;
         };
         paint.note_inert(row);
         let spec = crate::widgets::AssetSpec {
-            kind: (Icon::Cloud, theme::TINT_DATA),
-            name: None,
+            kind,
+            name: file,
             missing: false,
             empty,
             missing_word: "",
@@ -1671,4 +1860,51 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
         area.control(),
         (icon, words, None),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folds_of_the_opening_are_those_of_their_panels() {
+        // The table of the opening is written by the order of declaration of the panels.
+        for panel in PanelId::ALL {
+            assert_eq!(panel as usize, panel.index());
+        }
+        let folds = Folds::OPENING;
+        assert!(folds.open(PanelId::GameMode, 0));
+        assert!(folds.open(PanelId::GameMode, 1));
+        for (group, (_, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+            assert_eq!(
+                folds.open(PanelId::GameMode, GAME_GROUPS_FIRST + group),
+                *open
+            );
+        }
+        assert!(!folds.open(PanelId::Properties, 2));
+    }
+
+    #[test]
+    fn a_panel_scrolls_no_higher_than_its_top_and_no_lower_than_its_end() {
+        let mut scroll = Scroll::default();
+        assert!(scroll.by(-30));
+        assert_eq!(scroll.offset, 30);
+        scroll.end_seen = true;
+        assert!(!scroll.by(-30));
+        assert!(scroll.by(100));
+        assert_eq!(scroll.offset, 0);
+        assert!(!scroll.by(10));
+    }
+
+    #[test]
+    fn every_form_has_its_fields_and_room_for_them() {
+        for place in 0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX) {
+            let rows = form_rows(place);
+            assert!(!rows.is_empty(), "form {place}");
+            assert!(rows.len() <= FORM_FIELDS_MOST, "form {place}");
+            let (fields, count) = form_fields(place, Language::French);
+            assert_eq!(count, rows.len());
+            assert!(fields[..count].iter().all(|field| !field.name.is_empty()));
+        }
+    }
 }

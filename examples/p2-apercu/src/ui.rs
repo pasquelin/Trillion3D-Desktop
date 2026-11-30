@@ -288,10 +288,12 @@ pub(crate) struct Inputs {
     pub(crate) model: widgets::ModelChoice,
     /// The forms of the panels, by their places (`crate::panels::FORM_GENERATION`…).
     pub(crate) forms: [widgets::Form; FORMS],
+    /// How far each form was scrolled up within its block when last drawn, in pixels.
+    pub(crate) form_offsets: [i64; FORMS],
 }
 
-/// The count of the forms of the panels.
-pub(crate) const FORMS: usize = 1;
+/// The count of the forms of the panels: the generation's, a group of the character each.
+pub(crate) const FORMS: usize = 8;
 
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
@@ -319,6 +321,7 @@ impl Inputs {
                 let (fields, count) = crate::panels::form_fields(place, Language::English);
                 widgets::Form::new(&fields[..count], &[], &look)
             }),
+            form_offsets: [0; FORMS],
         }
     }
 }
@@ -665,19 +668,19 @@ impl Paint<'_> {
     }
 
     /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one:
-    /// the component of a head. Plays `hit`.
+    /// the component of a head, `aside` its short value at its end. Plays `hit`.
     pub(crate) fn section(
         &mut self,
         rect: Rect,
         hit: Hit,
-        title: Label,
+        (title, aside): (Label, &str),
         open: bool,
         switch: Option<bool>,
     ) {
         self.note(rect, hit);
         let spec = widgets::SectionSpec {
             title: self.word(title),
-            aside: "",
+            aside,
             enable: switch,
         };
         widgets::SectionHead::new(open).draw(

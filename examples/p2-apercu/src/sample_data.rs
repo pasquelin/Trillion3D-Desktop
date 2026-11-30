@@ -509,6 +509,106 @@ pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     ]
 };
 
+/// A number of a field of example: `step`, `decimals`, within `min` and `max`.
+const fn bounded(
+    step: f64,
+    decimals: usize,
+    (min, max): (f64, f64),
+) -> crate::widgets::FormKind<'static> {
+    crate::widgets::FormKind::Number(
+        crate::widgets::NumberSpec::new(step, decimals).within(min, max),
+    )
+}
+
+/// A field of example that is a number, not required.
+const fn number_field(
+    name: Label,
+    kind: crate::widgets::FormKind<'static>,
+    default: f64,
+) -> SampleField {
+    (
+        name,
+        kind,
+        false,
+        crate::widgets::FormValue::Number(default),
+    )
+}
+
+/// The speeds of a body, in metres a second.
+const SPEED: crate::widgets::FormKind<'static> = bounded(0.1, 1, (0.0, 20.0));
+
+/// The groups of the settings of the character of example the panel of the game mode folds: the
+/// title of each, whether it is open at the opening (what a game is tuned by first), its fields
+/// as a schema of the engine would declare them.
+pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
+    (
+        Label::GmWalking,
+        true,
+        &[
+            number_field(Label::GmWalkSpeed, SPEED, 6.0),
+            number_field(Label::GmAcceleration, bounded(0.5, 1, (0.0, 100.0)), 20.0),
+            number_field(Label::GmMaxSlope, bounded(1.0, 0, (0.0, 90.0)), 45.0),
+        ],
+    ),
+    (
+        Label::GmJumping,
+        true,
+        &[
+            number_field(Label::GmJumpSpeed, SPEED, 4.2),
+            number_field(Label::GmJumps, bounded(1.0, 0, (1.0, 5.0)), 1.0),
+            number_field(Label::GmAirControl, bounded(0.05, 2, (0.0, 1.0)), 0.35),
+        ],
+    ),
+    (
+        Label::GmBody,
+        false,
+        &[number_field(
+            Label::GmEyeHeight,
+            bounded(0.01, 2, (0.2, 3.0)),
+            1.6,
+        )],
+    ),
+    (
+        Label::GmView,
+        true,
+        &[
+            number_field(Label::GmLookSpeed, bounded(0.05, 2, (0.05, 5.0)), 1.0),
+            number_field(Label::GmLookDown, bounded(1.0, 0, (-90.0, 0.0)), -89.0),
+            number_field(Label::GmLookUp, bounded(1.0, 0, (0.0, 90.0)), 89.0),
+        ],
+    ),
+    (
+        Label::GmCrouching,
+        false,
+        &[
+            (
+                Label::GmCanCrouch,
+                crate::widgets::FormKind::Switch,
+                false,
+                crate::widgets::FormValue::On(true),
+            ),
+            number_field(Label::GmCrouchHeight, bounded(0.01, 2, (0.2, 3.0)), 0.9),
+        ],
+    ),
+    (
+        Label::GmSwimming,
+        false,
+        &[
+            number_field(Label::GmSwimSpeed, SPEED, 3.0),
+            number_field(Label::GmFlySpeed, SPEED, 6.0),
+        ],
+    ),
+    (
+        Label::GmSimulation,
+        false,
+        &[number_field(
+            Label::GmSubsteps,
+            bounded(1.0, 0, (1.0, 16.0)),
+            8.0,
+        )],
+    ),
+];
+
 /// The generation of example under way, launched from the panel: how far it has got.
 pub(crate) const GENERATION_DONE: f32 = 0.4;
 

@@ -315,6 +315,8 @@ struct Running {
     folds: Folds,
     tree_rows: TreeRows,
     details: DetailTexts,
+    /// How far the panel of the game mode is scrolled down.
+    game_scroll: panels::Scroll,
     texts: Texts,
     project: Project,
     log: Log,
@@ -1122,11 +1124,17 @@ impl Running {
                 // stays in the form, which the layer shows again.
                 let (fields, count) = panels::form_fields(place, self.language);
                 let bounds = self.bounds();
+                let offset = self
+                    .inputs
+                    .form_offsets
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or_default();
                 if let Some(form) = self.inputs.forms.get_mut(usize::from(place)) {
                     let _ = form.event(
                         event,
                         (&self.text, &self.inputs.look),
-                        (rect, 0),
+                        (rect, offset),
                         &fields[..count],
                         bounds,
                     );
@@ -1422,12 +1430,9 @@ impl Running {
         if let Some(rect) = zones.tree {
             match top {
                 Some(PanelId::Quality) => panels::quality(&mut paint, rect, &self.session.samples),
-                Some(PanelId::GameMode) => panels::empty_panel(
-                    &mut paint,
-                    rect,
-                    (PanelId::GameMode, Label::PanelGameMode),
-                    (crate::icons::Icon::Gamepad, Label::GameModeEmpty),
-                ),
+                Some(PanelId::GameMode) => {
+                    panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
+                }
                 _ => {
                     result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
                 }
@@ -1620,6 +1625,7 @@ impl App {
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
+            game_scroll: panels::Scroll::default(),
             texts: Texts {
                 readout: text_bytes(),
                 counts: text_bytes(),
@@ -2028,16 +2034,21 @@ impl App {
                 (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
             }
         };
-        if running
-            .zones
-            .properties
-            .is_some_and(|rect| rect.contains(cursor.0, cursor.1))
-        {
-            // The properties scroll, no further down than their end.
-            let step = (lines * running.inputs.look.control as f32) as i64;
-            let details = &mut running.details;
-            if step > 0 || !details.end_seen {
-                details.offset = (details.offset - step).max(0);
+        let step = (lines * running.inputs.look.control as f32) as i64;
+        let over = |zone: Option<crate::ui::Rect>| {
+            zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
+        };
+        let game_mode = running.session.editor.open_in(PanelZone::RightTop)
+            == Some(PanelId::GameMode)
+            && over(running.zones.tree);
+        if over(running.zones.properties) || game_mode {
+            // The properties, or the game mode, scroll, no further down than their end.
+            let scroll = if game_mode {
+                &mut running.game_scroll
+            } else {
+                &mut running.details.scroll
+            };
+            if scroll.by(step) {
                 running.layer_stale = true;
                 running.woken = true;
             }
