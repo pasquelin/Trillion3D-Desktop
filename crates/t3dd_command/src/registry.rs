@@ -827,6 +827,7 @@ impl Registry {
     /// One atomic update (a compare-exchange, tried again only when another take, or a
     /// spurious failure, came between), taken once per source and off every frame; no
     /// lock, no allocation. Spent, it only reads.
+    #[must_use = "a number taken and dropped is lost for ever"]
     pub fn take_source_number(&self) -> Option<u32> {
         // Relaxed: the update of the one word alone keeps two takes apart; nothing else is
         // published through it.
