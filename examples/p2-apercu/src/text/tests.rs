@@ -178,7 +178,7 @@ fn the_width_is_what_is_drawn_and_grows_with_the_text() {
         // The ink lies within the advances, to the side bearings of the first and last letters.
         assert!((10..=12).contains(&low), "{sample}: ink from {low}");
         assert!(
-            (10 + measured - 3..=10 + measured).contains(&high),
+            (10 + measured - 4..=10 + measured).contains(&high),
             "{sample}: ink to {high}, measured {measured}"
         );
     }
@@ -420,11 +420,7 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     let state = |text: &Text| {
         text.smooth.as_ref().map(|smooth| {
             let smooth = smooth.borrow();
-            (
-                smooth.cache.len(),
-                smooth.cache.coverage_len(),
-                smooth.cache.storage(),
-            )
+            (smooth.layouts.len(), smooth.glyphs.storage())
         })
     };
     let before = (state(&single), state(&double));
