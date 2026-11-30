@@ -317,14 +317,6 @@ impl BoardEntry {
     pub(crate) fn set_mark(&self, generation: u64) {
         self.mark.store(generation, Ordering::Release);
     }
-
-    /// Whether the graphs in force are those of a module on: on, stopping, or blocked.
-    fn runs(&self) -> bool {
-        matches!(
-            self.byte(),
-            StateByte::On | StateByte::Stopping | StateByte::Blocked
-        )
-    }
 }
 
 /// Takes the switch `asked` says waits: the invocation `by` holds, 0 for none.
@@ -579,6 +571,15 @@ impl ModuleBoard {
         self.wake();
     }
 
+    /// The main world has the mode of authority it waited for: the graphs built for it are in
+    /// force. Two atomic stores, at that change only.
+    pub(crate) fn authority_reached(&self) {
+        self.counts.authority_waited.store(0, Ordering::Release);
+        self.counts
+            .authority_refused
+            .store(false, Ordering::Release);
+    }
+
     /// The mode of authority the main world waits for.
     pub(crate) fn authority_waited(&self) -> Option<AuthorityCheck> {
         let byte = self.counts.authority_waited.load(Ordering::Acquire);
@@ -729,10 +730,11 @@ impl ModuleBoard {
     }
 
     /// Accepts the switch `on` of `entry` by `invocation`: the generation wanted rises when the
-    /// switch changes what runs, and the switch is marked with it; a switch that undoes the one
-    /// before raises nothing.
+    /// switch changes what is asked — the set a recipe reads —, a switch that undoes the one
+    /// before too, and the switch is marked with it; a switch that asks what is asked already
+    /// raises nothing.
     fn accept(&self, entry: &BoardEntry, on: bool, invocation: u64) {
-        let generation = if on == entry.runs() {
+        let generation = if on == entry.asked_on() {
             self.wanted_generation()
         } else {
             self.raise_wanted()

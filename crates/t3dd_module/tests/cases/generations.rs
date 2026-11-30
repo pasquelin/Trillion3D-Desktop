@@ -4,14 +4,18 @@
 //! generation in force never goes down; graphs refused fail the switch-ons that wait for them;
 //! a switch undone before node S3 restores the state.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use super::common::{
-    DIRECTORY, Log, Outcome, Step, TRACK, Witness, ask, board_registry, commands,
-    journal_lines_after, launch_target, prepared_host, present, result, scheduler, until, values,
-    witness, world,
+    DIRECTORY, Inert, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, board_registry,
+    commands, journal_lines_after, launch_target, prepared_host, present, result, scheduler, until,
+    values, witness, world,
 };
-use t3dd_base::MonotonicClock;
+use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_ecs::AuthorityCheck;
 use t3dd_module::{
-    ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext, codes,
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, ServeLent, ServeReport, ServiceContext, codes,
 };
 
 /// A service point without the facade: nothing said in force.
@@ -182,8 +186,9 @@ fn an_undone_request_restores_the_state() -> Outcome {
     let wanted = host.board().wanted_generation();
     ask(&host, "undone", true, 9)?;
     ask(&host, "undone", false, 10)?;
-    // Undone before node S3: no generation wanted beyond the first switch, nothing prepared.
-    assert_eq!(host.board().wanted_generation(), wanted + 1);
+    // Undone before node S3: each switch changed what is asked and raised the generation
+    // wanted, which node S3 settles without a recipe; nothing prepared.
+    assert_eq!(host.board().wanted_generation(), wanted + 2);
     serve_only(&mut host, &mut ctx);
     assert_eq!(host.state_of("undone"), Some(ModuleState::Off));
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
@@ -474,6 +479,139 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
     );
     assert_eq!(host.board().state_of("spared"), Some(ModuleState::Starting));
     assert!(serve_only_until_on(&mut host, &mut ctx, "spared"));
+    scheduler.stop();
+    Ok(())
+}
+
+/// A module with a system whose preparation waits for the test.
+struct Held {
+    go: &'static AtomicBool,
+}
+
+impl ModuleDefinition for Held {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.system(&WITNESS_SYSTEM);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        until(|| self.go.load(Ordering::Acquire));
+        Ok(Box::new(Inert))
+    }
+}
+
+static HELD_GO: AtomicBool = AtomicBool::new(false);
+static HELD: Held = Held { go: &HELD_GO };
+static P_HELD: PresentModule = present("held", &[], &HELD);
+static NEXT_LOG: Log = Log::new();
+static NEXT: Witness = witness("held_next", &NEXT_LOG);
+static P_NEXT: PresentModule = present("held_next", &[], &NEXT);
+
+/// Takes the recipe node S3 posted, as the facade does, and gives it back once compiled: its
+/// generation.
+fn compile_posted(host: &ModuleHost) -> Outcome<u64> {
+    let recipe = host.board().take_recipe().ok_or("a recipe is posted")?;
+    let generation = recipe.generation();
+    host.board().give_recipe_back(recipe);
+    Ok(generation)
+}
+
+/// A module asked off then on again while its preparation runs, a recipe of another set built
+/// in between: what is asked changed, so the generation wanted rises and the next recipe
+/// carries the module; it is installed once those graphs are in force, never on the graphs
+/// without it.
+#[test]
+fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_HELD, &P_NEXT], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
+    host.graphs_in_force(launch.generation());
+    host.board().give_recipe_back(launch);
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "held", true, 61)?;
+    serve_only(&mut host, &mut ctx);
+    compile_posted(&host)?;
+    ask(&host, "held", false, 62)?;
+    ask(&host, "held_next", true, 63)?;
+    serve_only(&mut host, &mut ctx);
+    let without = compile_posted(&host)?;
+    let wanted = host.board().wanted_generation();
+    ask(&host, "held", true, 64)?;
+    assert!(
+        host.board().wanted_generation() > wanted,
+        "what is asked changed"
+    );
+    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    let with = compile_posted(&host)?;
+    assert!(with > without);
+    HELD_GO.store(true, Ordering::Release);
+    host.graphs_in_force(without);
+    assert!(until(|| {
+        serve_only(&mut host, &mut ctx);
+        host.board().state_of("held_next") == Some(ModuleState::On) && !host.board().pending()
+    }));
+    assert_eq!(host.board().state_of("held"), Some(ModuleState::Starting));
+    host.graphs_in_force(with);
+    assert!(serve_only_until_on(&mut host, &mut ctx, "held"));
+    scheduler.stop();
+    Ok(())
+}
+
+static AWAITED_LOG: Log = Log::new();
+static AWAITED: Witness = witness("awaited", &AWAITED_LOG);
+static P_AWAITED: PresentModule = present("awaited", &[], &AWAITED);
+
+/// The mode of authority the main world waits for: a recipe is built for it; a refusal of its
+/// graphs leaves it waited, said refused; once the graphs built for it are in force it is no
+/// longer waited, and the recipes that follow no longer carry it.
+#[test]
+fn the_awaited_authority_clears_once_in_force() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_AWAITED], true, &scheduler, &commands)?;
+    let registry = board_registry(&host, DIRECTORY)?;
+    let mut world = world()?;
+    let target = launch_target(&world)?;
+    let launch = host.launch_recipe(target.clone(), 0)?;
+    host.graphs_in_force(launch.generation());
+    host.board().give_recipe_back(launch);
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let waited = |registry| -> Outcome<(String, bool)> {
+        let status: t3dd_module::commands::HostStatus = result(registry, "module.status", "{}")?;
+        Ok((status.authority_waited, status.authority_refused))
+    };
+    host.board().authority_waits(AuthorityCheck::Remote);
+    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    let recipe = host
+        .board()
+        .take_recipe()
+        .ok_or("the recipe for the mode")?;
+    assert_eq!(recipe.authority(), Some(AuthorityCheck::Remote));
+    host.graphs_refused(recipe.generation(), codes::GRAPHS_REFUSED);
+    assert_eq!(waited(&registry)?, ("remote".to_owned(), true));
+    host.graphs_in_force(recipe.generation());
+    host.board().give_recipe_back(recipe);
+    assert_eq!(waited(&registry)?, (String::new(), false));
+    assert!(
+        !serve_only(&mut host, &mut ctx).recipe_built,
+        "nothing more is due"
+    );
+    host.types_changed(std::sync::Arc::clone(&target.types));
+    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    let next = host.board().take_recipe().ok_or("the next recipe")?;
+    assert_eq!(next.authority(), None);
     scheduler.stop();
     Ok(())
 }

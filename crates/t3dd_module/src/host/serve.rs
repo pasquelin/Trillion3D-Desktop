@@ -248,13 +248,22 @@ impl ModuleHost {
 
     /// The graph of steps of generation `generation` is installed on the main track: the
     /// generation in force rises to it, never lower, and node S3 is told when a switch marked
-    /// at most `generation` waits for it. Called by the facade when the conductor says a graph
+    /// at most `generation` waits for it. When they are the graphs of the last recipe built,
+    /// for a mode of authority waited, that mode is no longer waited. Called by the facade when the conductor says a graph
     /// of steps installed (`ServiceSource::step_graph_installed`), or when the main track is
     /// born with these graphs bound.
     pub fn graphs_in_force(&mut self, generation: u64) {
         let before = self.board.raise_in_force(generation);
         if generation == self.built {
             self.in_force_set.copy_from_slice(&self.built_set);
+            // The graphs built for the mode of authority waited are in force: the world has
+            // it, and the recipes that follow no longer carry it.
+            if self.built_authority.is_some()
+                && self.built_authority == self.board.authority_waited()
+            {
+                self.board.authority_reached();
+                self.built_authority = None;
+            }
         }
         if generation <= before {
             return;
