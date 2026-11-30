@@ -230,28 +230,18 @@ impl TrackClock {
     /// to `tick` passes at the track's speed.
     #[inline]
     pub fn due_at(&self, tick: TickIndex) -> Nanos {
-        let span = tick_start(self.anchor, tick)
-            .0
-            .saturating_sub(self.real.sim.0);
-        Nanos(
-            self.real
-                .real
-                .0
-                .saturating_add(self.real.speed.real_span(span)),
-        )
+        self.real.real_at(tick_start(self.anchor, tick))
     }
 
     /// The last step due at real instant `now` under the real anchor, if any: the step that
     /// contains the simulated instant reached at `now`, by the exact inverse (`tick_at`).
     #[inline]
     pub(crate) fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
-        let elapsed = now.0.checked_sub(self.real.real.0)?;
-        let sim = self
-            .real
-            .sim
-            .0
-            .saturating_add(self.real.speed.sim_span(elapsed));
-        Some(tick_at(self.anchor, SimInstant(sim)))
+        // Before the anchor, no step is due: the conversion would give the anchor's own.
+        if now < self.real.real {
+            return None;
+        }
+        Some(tick_at(self.anchor, self.real.sim_at(now)))
     }
 
     /// The simulated instant the last beat of the external source has reached, if a beat

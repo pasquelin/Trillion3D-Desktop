@@ -94,7 +94,7 @@ fn setting_float(view: &FactView<'_>, name: &str) -> Option<f64> {
 fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
     view.levels(LEVELS)
         .iter()
-        .find(|level| level.available.min(level.max) > 0)
+        .find(|level| level.units_in_use() > 0)
         .and_then(|level| u32::try_from(level.l1d_bytes).ok())
         .filter(|bytes| *bytes > 0)
 }
