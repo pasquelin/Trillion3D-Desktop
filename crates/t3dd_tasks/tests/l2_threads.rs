@@ -1461,12 +1461,16 @@ impl Drop for LetGo {
 /// What a thread was answered when it asked to be attached.
 type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
-/// Asks `scheduler` to attach the calling thread, and notes the answer in `answer`: an
-/// attachment given is let go at once.
-fn ask_attach(scheduler: &Scheduler, answer: &Mutex<Option<Result<(), TaskError>>>) {
-    let given = scheduler
+/// Asks `scheduler` to attach the calling thread: what it answered, an attachment given let go
+/// at once.
+fn attach_answer(scheduler: &Scheduler) -> Result<(), TaskError> {
+    scheduler
         .attach_current_thread(AttachedRole::Participant("asking"), CoreOccupancy::Sleeping)
-        .map(drop);
+        .map(drop)
+}
+
+/// Notes `given` in `answer`.
+fn note_answer(answer: &Mutex<Option<Result<(), TaskError>>>, given: Result<(), TaskError>) {
     if let Ok(mut noted) = answer.lock() {
         *noted = Some(given);
     }
@@ -1544,7 +1548,7 @@ fn wait_inside_task_refused() {
                     if let Ok(mut ran_on) = noted_on.lock() {
                         *ran_on = std::thread::current().name().map(str::to_owned);
                     }
-                    ask_attach(&owned, &noted);
+                    note_answer(&noted, attach_answer(&owned));
                 }),
             )?;
             assert!(until(|| scheduler.is_finished(asking)));
@@ -1601,8 +1605,14 @@ impl PerfHintSink for AttachingSink {
         if let Ok(mut served_on) = self.served_on.lock() {
             *served_on = std::thread::current().name().map(str::to_owned);
         }
-        if let Some(scheduler) = self.scheduler.upgrade() {
-            ask_attach(&scheduler, &self.answer);
+        // The scheduler is let go before the answer is noted: the test, which ends once it reads
+        // the answer, holds the last one, never this worker.
+        let given = self
+            .scheduler
+            .upgrade()
+            .map(|scheduler| attach_answer(&scheduler));
+        if let Some(given) = given {
+            note_answer(&self.answer, given);
         }
         PerfHintState::Absent
     }
