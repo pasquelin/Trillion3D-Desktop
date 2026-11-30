@@ -1178,23 +1178,69 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     Ok(())
 }
 
+/// What a refusal of the preparation says: its text, its hint, and whether an argument of its
+/// message was cut.
+fn said_of(refused: &EngineError) -> (String, Option<&'static str>, bool) {
+    let cut = refused.message.args().is_some_and(|args| {
+        args.values().any(|value| {
+            matches!(
+                value,
+                t3dd_base::ArgValue::Text {
+                    truncated: true,
+                    ..
+                }
+            )
+        })
+    });
+    (
+        refused.message.to_string(),
+        refused.message.template().hint,
+        cut,
+    )
+}
+
 #[test]
 fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
+    // The places all taken, as the scheduler gives them: the setting named, and the hint to
+    // raise it.
     let thread = TaskError::TooManyThreads {
-        places: "the dedicated threads",
+        places: "the dedicated threads (`task.max_dedicated_threads`)",
     };
     let refused = thread_refused(&thread);
     assert_eq!(refused.code, thread.code());
-    let said = refused.message.to_string();
+    let (said, hint, cut) = said_of(&refused);
     assert!(
-        said.contains("every place for the dedicated threads"),
+        said.contains(
+            "every place for the dedicated threads is taken (task.max_dedicated_threads)"
+        ),
         "{said}"
     );
+    assert!(hint.is_some_and(|hint| hint.contains("raise task.max_dedicated_threads")));
+    assert!(!cut, "{said}");
+    // A thread the system refused, and a scheduler that stops: their own cause, no setting to
+    // raise.
+    for (thread, cause) in [
+        (
+            TaskError::ThreadSpawnFailed {
+                reason: "the system refused a new thread",
+            },
+            "the system or the provider refused a new thread: the system refused a new thread",
+        ),
+        (TaskError::Stopping, "the scheduler refused it"),
+    ] {
+        let refused = thread_refused(&thread);
+        assert_eq!(refused.code, thread.code());
+        let (said, hint, cut) = said_of(&refused);
+        assert!(said.contains(cause), "{said}");
+        assert_eq!(hint, None, "{said}");
+        assert!(!cut, "{said}");
+    }
     let name = NameError::TableFull;
     let refused = unnamed(&name);
     assert_eq!(refused.code, name.code());
-    let said = refused.message.to_string();
-    assert!(said.contains("every 32-bit name number"), "{said}");
+    let (said, _, cut) = said_of(&refused);
+    assert!(said.contains("every 32-bit name number is taken"), "{said}");
+    assert!(!cut, "{said}");
 }
 
 /// The module of the game, prepared with `settings`, installed in a world, and the gate of its

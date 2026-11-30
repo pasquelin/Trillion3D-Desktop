@@ -206,15 +206,20 @@ fn refusal(code: ErrorCode, what: &'static str) -> EngineError {
     )
 }
 
-/// The refusal of the name of an injected device: the code and the text of `error` kept.
+/// The refusal of the name of an injected device: the code of `error` kept, its cause in the
+/// fixed text of each variant, never in an argument, which a message cuts.
 fn unnamed(error: &NameError) -> EngineError {
-    EngineError::new(
-        error.code(),
-        t3dd_base::message!(
-            "the preparation of the module input could not name an injected device: {error}",
-            error = error.to_string()
+    let message = match *error {
+        NameError::TooLong { bytes, max_bytes } => t3dd_base::message!(
+            "the preparation of the module input could not name an injected device: its name of {bytes} bytes is longer than name.max_bytes ({max_bytes})",
+            bytes = bytes,
+            max_bytes = max_bytes
         ),
-    )
+        NameError::TableFull => t3dd_base::message!(
+            "the preparation of the module input could not name an injected device: every 32-bit name number is taken"
+        ),
+    };
+    EngineError::new(error.code(), message)
 }
 
 /// The refusal of the injected devices: the code of `error` kept. The door refuses them only
@@ -229,16 +234,25 @@ fn not_attached(error: InputError) -> EngineError {
     )
 }
 
-/// The refusal of the thread of a producer of the kit: the code and the text of `error` kept.
+/// The refusal of the thread of a producer of the kit: the code of `error` kept, its cause in
+/// the fixed text of each variant, never in an argument, which a message cuts. Only the places
+/// all taken are lifted by a setting; the short reason of a refusal of the system comes last,
+/// alone, so that a cut only takes its end.
 fn thread_refused(error: &TaskError) -> EngineError {
-    EngineError::new(
-        error.code(),
-        t3dd_base::message!(
-            "the preparation of the module input could not start the thread of a producer of the kit: {error}",
-            error = error.to_string();
+    let message = match *error {
+        TaskError::TooManyThreads { .. } => t3dd_base::message!(
+            "the preparation of the module input could not start the thread of a producer of the kit: every place for the dedicated threads is taken (task.max_dedicated_threads)";
             hint = "raise task.max_dedicated_threads, or give the module fewer producers of a kit"
         ),
-    )
+        TaskError::ThreadSpawnFailed { reason } => t3dd_base::message!(
+            "the preparation of the module input could not start the thread of a producer of the kit: the system or the provider refused a new thread: {reason}",
+            reason = reason
+        ),
+        _ => t3dd_base::message!(
+            "the preparation of the module input could not start the thread of a producer of the kit: the scheduler refused it; its code says why"
+        ),
+    };
+    EngineError::new(error.code(), message)
 }
 
 impl ModuleDefinition for InputModule {
