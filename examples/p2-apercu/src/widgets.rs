@@ -12,17 +12,27 @@
 //! No ring of focus (the chart forbids it): a field being edited shows its caret and its
 //! selection.
 
+mod button;
 mod edit;
 mod field;
 mod number;
 mod paint;
+mod scroll;
 mod section;
+mod select;
+mod slider;
 mod tick;
+mod tooltip;
 
+pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
+pub(crate) use scroll::ScrollBar;
 pub(crate) use section::{SectionHead, SectionSpec};
+pub(crate) use select::Select;
+pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
+pub(crate) use tooltip::{Placement, Tip, Tooltip};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -251,10 +261,14 @@ pub(crate) struct Look {
     pub(crate) slider_rail: i64,
     /// The diameter of the thumb of a slider.
     pub(crate) slider_thumb: i64,
+    /// The steps a key moves a slider without a step across its whole length.
+    pub(crate) slider_keyboard_steps: f64,
     /// The width of the thumb of a bar of scrolling, and its smallest length.
     pub(crate) scroll_thumb: (i64, i64),
     /// The space between a bar of scrolling and the edge of its view.
     pub(crate) scroll_inset: i64,
+    /// The opacity of the thumb of a bar of scrolling at rest, out of 255 (full under the pointer).
+    pub(crate) scroll_rest_opacity: u8,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -328,8 +342,10 @@ impl Look {
             axis_band: px(theme::AXIS_BAND),
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
+            slider_keyboard_steps: 100.0,
             scroll_thumb: (px(6.0), px(24.0)),
             scroll_inset: px(2.0),
+            scroll_rest_opacity: 128,
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',

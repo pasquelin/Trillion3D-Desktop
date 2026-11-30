@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::canvas::Canvas;
-use crate::text::Text;
+use crate::text::{Style, Text};
 
 /// The font of the system the preview reads by default.
 const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
@@ -472,6 +472,180 @@ fn a_switch_and_a_box_turn_on_a_click_on_them() {
     );
 }
 
+#[test]
+fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let _ = &text;
+    let bounds = Rect::new(0, 0, 800, 600);
+    let rect = Rect::new(10, 10, 200, look.control);
+    let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+    let mut list = Select::default();
+    let field = (50.0, 20.0);
+    assert_eq!(
+        list.event(Event::Down(field, NONE), rect, &look, (&options, 0), bounds),
+        Intent::Opened
+    );
+    let menu = Select::menu_rect(&look, rect, options.len(), bounds);
+    assert!(menu.y >= rect.bottom(), "under the field");
+    // The third line: past the padding, two lines and two gaps down.
+    let third = (
+        50.0,
+        (menu.y + look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
+    );
+    list.event(Event::Move(third, NONE), rect, &look, (&options, 0), bounds);
+    assert_eq!(
+        list.event(Event::Down(third, NONE), rect, &look, (&options, 0), bounds),
+        Intent::None
+    );
+    assert_eq!(
+        list.event(Event::Up(third, NONE), rect, &look, (&options, 0), bounds),
+        Intent::Chosen(2)
+    );
+    assert!(!list.is_open());
+    // By the keys: open, down, down (stops at the last), up, Enter.
+    let mut intents = Vec::new();
+    for key in [Key::Space, Key::Down, Key::Down, Key::Up, Key::Enter] {
+        intents.push(list.event(Event::Key(key, NONE), rect, &look, (&options, 0), bounds));
+    }
+    assert_eq!(intents.first(), Some(&Intent::Opened));
+    assert_eq!(intents.last(), Some(&Intent::Chosen(1)));
+    // A press outside closes without choosing; near the bottom of the window it opens above.
+    list.event(
+        Event::Key(Key::Enter, NONE),
+        rect,
+        &look,
+        (&options, 0),
+        bounds,
+    );
+    assert_eq!(
+        list.event(
+            Event::Down((700.0, 500.0), NONE),
+            rect,
+            &look,
+            (&options, 0),
+            bounds
+        ),
+        Intent::Closed
+    );
+    let low = Rect::new(10, 580, 200, look.control);
+    assert!(Select::menu_rect(&look, low, options.len(), bounds).bottom() <= low.y);
+}
+
+#[test]
+fn a_slider_drags_and_lands_on_its_step() {
+    let look = Look::chart(1.0);
+    let rect = Rect::new(0, 0, 114, look.control);
+    let spec = SliderSpec {
+        min: 0.0,
+        max: 100.0,
+        step: 1.0,
+    };
+    let mut slider = Slider::default();
+    // The thumb runs from half a thumb to the end less half a thumb: 100 pixels.
+    let start = (7.0, 10.0);
+    assert_eq!(
+        slider.event(Event::Down(start, NONE), rect, &look, &spec, 50.0),
+        Intent::Changed(0.0)
+    );
+    assert_eq!(
+        slider.event(Event::Move((57.4, 10.0), NONE), rect, &look, &spec, 0.0),
+        Intent::Changed(50.0)
+    );
+    assert_eq!(
+        slider.event(Event::Up((500.0, 10.0), NONE), rect, &look, &spec, 50.0),
+        Intent::Committed(100.0)
+    );
+    assert_eq!(
+        slider.event(Event::Key(Key::Left, SHIFT), rect, &look, &spec, 100.0),
+        Intent::Committed(90.0)
+    );
+}
+
+#[test]
+fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
+    let look = Look::chart(1.0);
+    let rect = ToolButton::rect(&look, ToolHost::Bar, (0, 0));
+    let mut state = ButtonState::default();
+    let inside = (10.0, 10.0);
+    state.event(Event::Down(inside, NONE), rect);
+    assert_eq!(state.event(Event::Up(inside, NONE), rect), Intent::Pressed);
+    state.event(Event::Down(inside, NONE), rect);
+    assert_eq!(
+        state.event(Event::Up((100.0, 10.0), NONE), rect),
+        Intent::None,
+        "released away"
+    );
+    state.disabled = true;
+    state.event(Event::Down(inside, NONE), rect);
+    assert_eq!(state.event(Event::Up(inside, NONE), rect), Intent::None);
+    assert_eq!(state.cursor(), Cursor::NotAllowed);
+}
+
+#[test]
+fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
+    let look = Look::chart(1.0);
+    let view = Rect::new(0, 0, 200, 100);
+    let mut bar = ScrollBar::default();
+    let content = 400.0;
+    assert_eq!(
+        bar.event(
+            Event::Wheel((50.0, 50.0), 30.0),
+            &look,
+            view,
+            (content, 0.0)
+        ),
+        Intent::Scrolled(30.0)
+    );
+    assert_eq!(
+        bar.event(
+            Event::Wheel((50.0, 50.0), -90.0),
+            &look,
+            view,
+            (content, 30.0)
+        ),
+        Intent::Scrolled(0.0)
+    );
+    assert_eq!(
+        bar.event(
+            Event::Wheel((50.0, 50.0), 900.0),
+            &look,
+            view,
+            (content, 0.0)
+        ),
+        Intent::Scrolled(300.0)
+    );
+    // The thumb is a quarter of the track at the top; dragged to the bottom, the view ends.
+    let x = (200 - look.scroll_inset - look.scroll_thumb.0 / 2) as f32;
+    bar.event(Event::Down((x, 5.0), NONE), &look, view, (content, 0.0));
+    assert_eq!(
+        bar.event(Event::Move((x, 500.0), NONE), &look, view, (content, 0.0)),
+        Intent::Scrolled(300.0)
+    );
+    bar.event(Event::Up((x, 500.0), NONE), &look, view, (content, 300.0));
+    // When all fits, nothing scrolls.
+    assert_eq!(
+        bar.event(Event::Wheel((50.0, 50.0), 30.0), &look, view, (80.0, 0.0)),
+        Intent::None
+    );
+}
+
+#[test]
+fn a_tooltip_waits_its_delay_and_closes_at_once() {
+    let look = Look::chart(1.0);
+    let mut tip = Tooltip::default();
+    tip.hover(Some(7), 1000);
+    tip.event(Event::Tick(1999), &look);
+    assert_eq!(tip.shown(), None);
+    tip.event(Event::Tick(2000), &look);
+    assert_eq!(tip.shown(), Some(7));
+    tip.hover(Some(8), 2100);
+    assert_eq!(tip.shown(), None, "another control closes it");
+    tip.event(Event::Tick(3100), &look);
+    assert_eq!(tip.shown(), Some(8));
+    tip.event(Event::Key(Key::Escape, NONE), &look);
+    assert_eq!(tip.shown(), None);
+}
+
 /// Draws every control in its states on `canvas` at `scale` from `x`, `y`.
 fn sheet(
     canvas: &mut Canvas,
@@ -482,7 +656,7 @@ fn sheet(
 ) {
     let at = |points: f64| crate::theme::px(points, look.scale);
     let width = at(300.0);
-    canvas.fill(x, y, width, at(440.0), look.panel);
+    canvas.fill(x, y, width, at(640.0), look.panel);
     let left = x + at(8.0);
     let field_width = width - at(16.0);
     let row = |n: f64| y + at(8.0 + 32.0 * n);
@@ -582,6 +756,180 @@ fn sheet(
     }
     checkbox.disabled = true;
     checkbox.draw(canvas, look, (left + at(204.0), tick_y), Tick::On);
+    // A list, its menu open; a slider; buttons; tools; a view that scrolls; a tooltip.
+    let bounds = Rect::new(x, y, width, at(640.0));
+    let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+    let closed = Rect::new(left, row(8.0), at(180.0), look.control);
+    Select::default().draw(canvas, text, look, closed, options[0]);
+    let list_rect = Rect::new(left, row(13.0), at(150.0), look.control);
+    state.list.draw(canvas, text, look, list_rect, options[0]);
+    let slider_rect = Rect::new(
+        left + at(190.0),
+        row(8.0),
+        field_width - at(190.0),
+        look.control,
+    );
+    let spec = SliderSpec {
+        min: 0.0,
+        max: 1.0,
+        step: 0.0,
+    };
+    Slider::default().draw(canvas, look, slider_rect, &spec, 0.35);
+    let mut button_x = left;
+    for (label, kind, hover, disabled) in [
+        ("Créer", ButtonKind::Primary, false, false),
+        ("Annuler", ButtonKind::Neutral, false, false),
+        ("Survolé", ButtonKind::Neutral, true, false),
+        ("Grisé", ButtonKind::Primary, false, true),
+    ] {
+        let mut button = ButtonState::default();
+        button.disabled = disabled;
+        let rect = Rect::new(
+            button_x,
+            row(9.0),
+            Button::width(text, look, label),
+            look.control,
+        );
+        if hover {
+            button.event(
+                Event::Move((rect.x as f32 + 1.0, rect.y as f32 + 1.0), NONE),
+                rect,
+            );
+        }
+        Button::draw(canvas, text, look, rect, (label, kind), &button);
+        button_x = rect.right() + look.gap;
+    }
+    let mut tool_x = left;
+    for (host, icon, active, accented, hover, disabled) in [
+        (
+            ToolHost::Bar,
+            crate::icons::Icon::Move,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            ToolHost::Bar,
+            crate::icons::Icon::Rotate,
+            false,
+            false,
+            true,
+            false,
+        ),
+        (
+            ToolHost::Bar,
+            crate::icons::Icon::Scale,
+            true,
+            false,
+            false,
+            false,
+        ),
+        (
+            ToolHost::Bar,
+            crate::icons::Icon::Select,
+            false,
+            true,
+            false,
+            false,
+        ),
+        (
+            ToolHost::Bar,
+            crate::icons::Icon::Snap,
+            false,
+            false,
+            false,
+            true,
+        ),
+        (
+            ToolHost::Header,
+            crate::icons::Icon::Collapse,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            ToolHost::Header,
+            crate::icons::Icon::Close,
+            false,
+            false,
+            true,
+            false,
+        ),
+        (
+            ToolHost::Row,
+            crate::icons::Icon::Eye,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            ToolHost::Row,
+            crate::icons::Icon::EyeOff,
+            false,
+            false,
+            true,
+            false,
+        ),
+    ] {
+        let mut button = ButtonState::default();
+        button.disabled = disabled;
+        let (side, _) = ToolButton::sizes(look, host);
+        let top = row(10.0) + (look.control - side) / 2;
+        if hover {
+            let rect = ToolButton::rect(look, host, (tool_x, top));
+            button.event(
+                Event::Move((rect.x as f32 + 1.0, rect.y as f32 + 1.0), NONE),
+                rect,
+            );
+        }
+        ToolButton::draw(
+            canvas,
+            look,
+            (host, icon),
+            (tool_x, top),
+            &button,
+            (active, accented, None),
+        );
+        tool_x += side + at(4.0);
+    }
+    let view = Rect::new(left, row(11.0), field_width, at(56.0));
+    canvas.fill(view.x, view.y, view.w, view.h, look.surface);
+    for line in 0..3 {
+        let line_top = view.y + line * at(18.0) + at(2.0);
+        text.draw(
+            canvas,
+            (view.x + at(8.0), line_top),
+            Style::Row,
+            look.text,
+            ["Floor", "Box", "DirectionalLight"][line as usize],
+        );
+    }
+    ScrollBar::default().draw(
+        canvas,
+        look,
+        view,
+        (f64::from(at(200.0) as i32), f64::from(at(30.0) as i32)),
+    );
+    state
+        .list
+        .draw_menu(canvas, text, look, list_rect, (&options, 0), bounds);
+    let menu = Select::menu_rect(look, list_rect, options.len(), bounds);
+    let anchor = Rect::new(left, menu.bottom(), at(120.0), 0);
+    state.tooltip.draw(
+        canvas,
+        text,
+        look,
+        (anchor, Placement::Bottom),
+        &Tip {
+            name: "Aimantation",
+            shortcut: "⌘G",
+            explains: "Pose les objets sur la grille quand on les déplace, au pas choisi.",
+        },
+        bounds,
+    );
 }
 
 /// The controls of the sheet, kept from one drawing to the next as a caller keeps them.
@@ -593,6 +941,8 @@ struct SheetState {
     disabled: NumberField,
     follows: NumberField,
     mixed: NumberField,
+    list: Select,
+    tooltip: Tooltip,
 }
 
 impl SheetState {
@@ -616,6 +966,27 @@ impl SheetState {
         follows.shown = Shown::Follows;
         let mut mixed = NumberField::new(0.0);
         mixed.shown = Shown::Mixed;
+        let mut list = Select::default();
+        let bounds = Rect::new(0, 0, 1000, 1000);
+        let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
+        let list_rect = Rect::new(0, 0, 200, look.control);
+        list.event(
+            Event::Down((5.0, 5.0), NONE),
+            list_rect,
+            look,
+            (&options, 0),
+            bounds,
+        );
+        list.event(
+            Event::Key(Key::Down, NONE),
+            list_rect,
+            look,
+            (&options, 0),
+            bounds,
+        );
+        let mut tooltip = Tooltip::default();
+        tooltip.hover(Some(1), 0);
+        tooltip.event(Event::Tick(look.tooltip_delay), look);
         Self {
             search: TextField::new(FieldKind::Search, "", 64),
             typed,
@@ -628,15 +999,17 @@ impl SheetState {
             disabled,
             follows,
             mixed,
+            list,
+            tooltip,
         }
     }
 }
 
 #[test]
 fn the_sheet_of_the_controls() {
-    let mut canvas = Canvas::with_capacity(1000 * 940);
-    canvas.resize(1000, 940);
-    canvas.fill(0, 0, 1000, 940, crate::theme::CHASSIS);
+    let mut canvas = Canvas::with_capacity(1000 * 1310);
+    canvas.resize(1000, 1310);
+    canvas.fill(0, 0, 1000, 1310, crate::theme::CHASSIS);
     for (scale, x) in [(1.0, 10), (2.0, 330)] {
         let look = Look::chart(scale);
         let text = text(scale);
