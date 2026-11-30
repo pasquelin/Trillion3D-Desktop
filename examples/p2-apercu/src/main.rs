@@ -48,6 +48,8 @@ mod text;
 mod theme;
 #[cfg(target_os = "macos")]
 mod toolbar;
+#[cfg(target_os = "macos")]
+mod widgets;
 
 use std::process::ExitCode;
 

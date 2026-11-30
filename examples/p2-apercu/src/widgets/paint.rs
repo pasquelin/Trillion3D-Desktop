@@ -1,0 +1,218 @@
+//! The shapes the controls are drawn with, smoothed: a box with rounded corners and an edge, a
+//! disc, the soft shadow of what floats. Each pixel is covered by the signed distance from its
+//! center to the shape; the inside of a box away from its corners is filled row by row.
+
+use super::Rect;
+use crate::canvas::{Canvas, Pixel};
+
+/// Fixed (geometry): half a pixel, the reach of the smoothing on each side of an edge.
+const HALF: f32 = 0.5;
+
+/// The signed distance from the point `x`, `y` to the box of half sizes `half` centered at
+/// `center`, its corners rounded by `radius` (negative inside).
+fn box_distance((x, y): (f32, f32), center: (f32, f32), half: (f32, f32), radius: f32) -> f32 {
+    let qx = (x - center.0).abs() - half.0 + radius;
+    let qy = (y - center.1).abs() - half.1 + radius;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// Lays `color` over the pixel at `x`, `y` by `coverage` (0 to 1) times the alpha of `color`.
+#[inline]
+fn lay(canvas: &mut Canvas, x: i64, y: i64, color: Pixel, coverage: f32) {
+    let amount = (coverage.clamp(0.0, 1.0) * f32::from(color[3])).round() as u8;
+    if amount > 0 {
+        canvas.blend(x, y, color, amount);
+    }
+}
+
+/// Fills `rect` with `fill` (if any), its corners rounded by `radius`, with an edge of `edge`
+/// pixels in `border` (if any) inside it. Smoothed; what falls outside the canvas is not drawn.
+pub(crate) fn rounded(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: i64,
+    fill: Option<Pixel>,
+    border: Option<(Pixel, i64)>,
+) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    let radius = radius.clamp(0, rect.w.min(rect.h) / 2);
+    let edge = border.map_or(0, |(_, edge)| edge.max(0));
+    let center = (
+        rect.x as f32 + rect.w as f32 / 2.0,
+        rect.y as f32 + rect.h as f32 / 2.0,
+    );
+    let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+    let rows = rect.y.max(0)..rect.bottom().min(i64::from(canvas.height()));
+    let columns = rect.x.max(0)..rect.right().min(i64::from(canvas.width()));
+    let band = radius.max(edge);
+    for y in rows {
+        let in_band = y < rect.y + band || y >= rect.bottom() - band;
+        if !in_band {
+            // Away from the corners: the edges and the fill, whole pixels.
+            if let Some((color, _)) = border {
+                let left = (rect.x, edge.min(rect.w));
+                let right = (rect.right() - edge, edge.min(rect.w));
+                canvas.fill(left.0, y, left.1, 1, color);
+                canvas.fill(right.0, y, right.1, 1, color);
+            }
+            if let Some(color) = fill {
+                if color[3] == u8::MAX {
+                    canvas.fill(rect.x + edge, y, rect.w - 2 * edge, 1, color);
+                } else {
+                    for x in (rect.x + edge).max(0)..(rect.right() - edge).min(columns.end) {
+                        lay(canvas, x, y, color, 1.0);
+                    }
+                }
+            }
+            continue;
+        }
+        for x in columns.clone() {
+            let point = (x as f32 + HALF, y as f32 + HALF);
+            let outer = box_distance(point, center, half, radius as f32);
+            let outside = (HALF - outer).clamp(0.0, 1.0);
+            if outside <= 0.0 {
+                continue;
+            }
+            match border {
+                Some((color, _)) if edge > 0 => {
+                    let inner_radius = (radius - edge).max(0) as f32;
+                    let inner_half = (half.0 - edge as f32, half.1 - edge as f32);
+                    let inner = box_distance(point, center, inner_half, inner_radius);
+                    let inside = (HALF - inner).clamp(0.0, 1.0);
+                    lay(canvas, x, y, color, outside);
+                    if let Some(fill) = fill {
+                        lay(canvas, x, y, fill, inside);
+                    }
+                }
+                _ => {
+                    if let Some(fill) = fill {
+                        lay(canvas, x, y, fill, outside);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A disc of `color` centered at `x`, `y` (in pixels) of `radius`, smoothed.
+pub(crate) fn disc(canvas: &mut Canvas, (x, y): (f32, f32), radius: f32, color: Pixel) {
+    let reach = radius + 1.0;
+    let rows = ((y - reach).floor() as i64).max(0)
+        ..((y + reach).ceil() as i64).min(i64::from(canvas.height()));
+    let columns = ((x - reach).floor() as i64).max(0)
+        ..((x + reach).ceil() as i64).min(i64::from(canvas.width()));
+    for row in rows {
+        for column in columns.clone() {
+            let distance = (column as f32 + HALF - x).hypot(row as f32 + HALF - y) - radius;
+            lay(canvas, column, row, color, HALF - distance);
+        }
+    }
+}
+
+/// The soft shadow of `rect` (corners of `radius`), dropped by `drop` and blurred over `blur`
+/// pixels, in `color` (its alpha the darkest it gets).
+pub(crate) fn shadow(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: i64,
+    blur: i64,
+    drop: i64,
+    color: Pixel,
+) {
+    let blur = blur.max(1);
+    let center = (
+        rect.x as f32 + rect.w as f32 / 2.0,
+        (rect.y + drop) as f32 + rect.h as f32 / 2.0,
+    );
+    let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+    let rows = (rect.y + drop - blur).max(0)
+        ..(rect.bottom() + drop + blur).min(i64::from(canvas.height()));
+    let columns = (rect.x - blur).max(0)..(rect.right() + blur).min(i64::from(canvas.width()));
+    let spread = blur as f32;
+    for y in rows {
+        for x in columns.clone() {
+            if rect.contains((x as f32 + HALF, y as f32 + HALF)) {
+                continue;
+            }
+            let distance = box_distance(
+                (x as f32 + HALF, y as f32 + HALF),
+                center,
+                half,
+                radius as f32,
+            );
+            // A smooth fall from the edge of the box to the end of the blur.
+            let t = ((distance + spread / 2.0) / spread).clamp(0.0, 1.0);
+            let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+            lay(canvas, x, y, color, weight);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::rgb;
+
+    fn canvas(width: u32, height: u32) -> Canvas {
+        let mut canvas = Canvas::with_capacity(width as usize * height as usize);
+        canvas.resize(width, height);
+        canvas.fill(0, 0, i64::from(width), i64::from(height), rgb(0, 0, 0));
+        canvas
+    }
+
+    #[test]
+    fn a_rounded_box_has_its_edge_its_fill_and_soft_corners() {
+        let mut canvas = canvas(40, 30);
+        let red = rgb(255, 0, 0);
+        let blue = rgb(0, 0, 255);
+        rounded(
+            &mut canvas,
+            Rect::new(5, 5, 30, 20),
+            6,
+            Some(blue),
+            Some((red, 1)),
+        );
+        assert_eq!(canvas.pixel(20, 15), Some(blue), "inside");
+        assert_eq!(canvas.pixel(5, 15), Some(red), "the left edge");
+        assert_eq!(canvas.pixel(20, 5), Some(red), "the top edge");
+        assert_eq!(canvas.pixel(5, 5), Some(rgb(0, 0, 0)), "the corner is cut");
+        assert_eq!(canvas.pixel(4, 15), Some(rgb(0, 0, 0)), "nothing outside");
+        let corner = canvas.pixel(6, 7).unwrap_or_default();
+        assert!(
+            corner[2] > 0 && corner[2] < 255,
+            "a smoothed corner: {corner:?}"
+        );
+        // Out of the canvas: nothing fails.
+        rounded(
+            &mut canvas,
+            Rect::new(-50, -50, 300, 300),
+            8,
+            Some(blue),
+            Some((red, 2)),
+        );
+        rounded(&mut canvas, Rect::new(10, 10, 0, 5), 8, Some(blue), None);
+    }
+
+    #[test]
+    fn a_disc_and_a_shadow_are_smoothed() {
+        let mut round = canvas(40, 40);
+        disc(&mut round, (20.0, 20.0), 6.0, rgb(255, 255, 255));
+        assert_eq!(round.pixel(20, 20), Some(rgb(255, 255, 255)));
+        assert_eq!(round.pixel(20, 30), Some(rgb(0, 0, 0)));
+        let mut lit = canvas(60, 60);
+        lit.fill(0, 0, 60, 60, rgb(200, 200, 200));
+        shadow(
+            &mut lit,
+            Rect::new(20, 20, 20, 20),
+            4,
+            10,
+            4,
+            [0, 0, 0, 140],
+        );
+        let near = lit.pixel(30, 44).unwrap_or_default();
+        let far = lit.pixel(30, 58).unwrap_or_default();
+        assert!(near[0] < far[0], "darker near the box: {near:?} {far:?}");
+    }
+}
