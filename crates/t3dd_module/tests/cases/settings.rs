@@ -196,6 +196,7 @@ impl ModuleDefinition for Keyed {
         let mut declared = ModuleDeclarations::new();
         if self.keys {
             declared.setting_keys("keyed_lanes", vec![key("near")?, key("far")?]);
+            declared.resources(&KEYED_RESOURCES);
         }
         declared.error_codes(keyed_codes::ALL);
         Ok(declared)
@@ -211,6 +212,13 @@ impl ModuleDefinition for Keyed {
         ))
     }
 }
+
+/// The resources the keyed module declares, which its commands would read.
+static KEYED_RESOURCES: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+    module: "keyed",
+    resources: &[],
+    events: &[],
+};
 
 static KEYED: Keyed = Keyed { keys: true };
 static CODED: Keyed = Keyed { keys: false };
@@ -241,6 +249,30 @@ fn module_setting_keys_reach_the_builder() -> Outcome {
     differently.declare_keys(set.name, &set.keys);
     differently.declare_keys(set.name, &set.keys[..1]);
     assert!(differently.freeze().is_err());
+    Ok(())
+}
+
+/// The sets of resources a module declares reach the host as declared, the same statics, for
+/// the facade to declare at the launch, in the order of the start; a module that declares none
+/// gives none.
+#[test]
+fn module_resource_sets_reach_the_host() -> Outcome {
+    let host = ModuleHost::declare(
+        &[&P_KEYED, &P_TUNED],
+        DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    )?;
+    let sets: Vec<(&str, usize)> = host
+        .declarations()
+        .map(|(name, declared)| (name.0, declared.resource_sets().len()))
+        .collect();
+    assert_eq!(sets, [("keyed", 1), ("tuned", 0)]);
+    let reached = host
+        .declarations()
+        .flat_map(|(_, declared)| declared.resource_sets().iter())
+        .all(|set| core::ptr::eq(*set, &KEYED_RESOURCES));
+    assert!(reached, "the set reached is the one declared");
     Ok(())
 }
 
