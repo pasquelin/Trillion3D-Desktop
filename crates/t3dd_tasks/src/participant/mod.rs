@@ -55,7 +55,7 @@ pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 pub(crate) use worker::run_pooled;
 pub(crate) use worker::unpark_participant;
 
-use crate::atomics::{Backoff, Hardware};
+use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;
 use crate::fixed::TaskPool;
 use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
@@ -145,9 +145,14 @@ impl Occupant {
 pub(crate) struct SlotState {
     /// What occupies the place (`Occupant`).
     pub(crate) occupant: AtomicU8,
-    /// Whether it leaves (§3.15): `STAYING`, `ASKED_TO_LEAVE` — it finishes its task and
-    /// leaves at its next rest, unless a growth keeps it first — or `LEAVING`, decided.
-    pub(crate) departure: AtomicU8,
+    /// Whether it leaves (§3.15), in its two low bits: `STAYING`, `ASKED_TO_LEAVE` — it
+    /// finishes its task and leaves at its next rest, unless a growth keeps it first — or
+    /// `LEAVING`, decided; and, in `PRIMING_ASKED`, whether a priming task waits for it
+    /// (`crate::priming`). The loop of a worker reads it once per turn, whole.
+    pub(crate) departure: AtomicU32,
+    /// The number of the last priming task it played, all those before it played or gone:
+    /// written by its own thread only, set back to zero before a new occupant takes the place.
+    pub(crate) played: AtomicU64,
     /// The band of the task it runs, plus one; 0 when it runs none.
     pub(crate) running: AtomicU8,
     /// Whether its worker of service is at rest — not begun, outside its loop, looking for
@@ -185,39 +190,114 @@ pub(crate) struct SlotState {
 }
 
 /// Fixed (structure): a worker that stays, in the word of its departure.
-pub(crate) const STAYING: u8 = 0;
+pub(crate) const STAYING: u32 = 0;
 /// Fixed (structure): a worker asked to leave, which has not decided yet: a growth may keep it.
-pub(crate) const ASKED_TO_LEAVE: u8 = 1;
+pub(crate) const ASKED_TO_LEAVE: u32 = 1;
 /// Fixed (structure): a worker that decided to leave: its place is freed when it has.
-pub(crate) const LEAVING: u8 = 2;
+pub(crate) const LEAVING: u32 = 2;
+/// Fixed (structure): the bits of the departure in the word of its departure.
+pub(crate) const DEPARTURE_BITS: u32 = 0b11;
+/// Fixed (structure): the bit of the word of its departure that asks it to play the priming
+/// tasks published since it last played.
+pub(crate) const PRIMING_ASKED: u32 = 0b100;
+
+/// The departure the word `word` holds, the request of priming left out.
+#[inline]
+pub(crate) const fn departure_of(word: u32) -> u32 {
+    word & DEPARTURE_BITS
+}
+
+/// Whether the word `word` holds a request of priming.
+#[inline]
+pub(crate) const fn priming_asked(word: u32) -> bool {
+    word & PRIMING_ASKED != 0
+}
+
+/// Changes the word of a departure by `change` of what it holds, by compare-and-swap, until it
+/// is written or `change` declines: what it held when written, or when declined. Each access
+/// to the word goes through it but the plain reads, so that a change of the departure never
+/// writes over the request of priming, nor the request over the departure (§3.11). Written
+/// once over the atomics, for the engine and for its model.
+#[inline]
+fn change_word<A: Atomics>(
+    word: &A::U32,
+    order: Ordering,
+    change: impl Fn(u32) -> Option<u32>,
+) -> Result<u32, u32> {
+    let mut now = word.load(Ordering::Acquire);
+    loop {
+        let Some(next) = change(now) else {
+            return Err(now);
+        };
+        match word.compare_exchange_weak(now, next, order, Ordering::Acquire) {
+            Ok(held) => return Ok(held),
+            Err(seen) => now = seen,
+        }
+    }
+}
+
+/// Asks the worker of `word` to leave: whether it was staying.
+pub(crate) fn ask_to_leave_in<A: Atomics>(word: &A::U32) -> bool {
+    change_word::<A>(word, Ordering::AcqRel, |now| {
+        (departure_of(now) == STAYING).then_some((now & !DEPARTURE_BITS) | ASKED_TO_LEAVE)
+    })
+    .is_ok()
+}
+
+/// Keeps the worker of `word`, asked to leave and not decided yet: whether it stays.
+pub(crate) fn keep_in<A: Atomics>(word: &A::U32) -> bool {
+    change_word::<A>(word, Ordering::AcqRel, |now| {
+        (departure_of(now) == ASKED_TO_LEAVE).then_some((now & !DEPARTURE_BITS) | STAYING)
+    })
+    .is_ok()
+}
+
+/// The worker of `word` decides to leave, if it is still asked to: whether it leaves.
+pub(crate) fn decide_to_leave_in<A: Atomics>(word: &A::U32) -> bool {
+    match change_word::<A>(word, Ordering::AcqRel, |now| {
+        (departure_of(now) == ASKED_TO_LEAVE).then_some((now & !DEPARTURE_BITS) | LEAVING)
+    }) {
+        Ok(_) => true,
+        Err(held) => departure_of(held) == LEAVING,
+    }
+}
+
+/// Asks the participant of `word` to play the priming tasks published since it last played: a
+/// sequentially consistent write, made even when the bit is posed already, so that the
+/// participant that takes the request off reads the number published before it.
+pub(crate) fn ask_priming_in<A: Atomics>(word: &A::U32) {
+    let _held = change_word::<A>(word, Ordering::SeqCst, |now| Some(now | PRIMING_ASKED));
+}
+
+/// The participant of `word` takes the request of priming off, before it reads the number
+/// published: a request posed after stays for its next look. Whether one was posed.
+pub(crate) fn take_priming_request_in<A: Atomics>(word: &A::U32) -> bool {
+    change_word::<A>(word, Ordering::AcqRel, |now| {
+        priming_asked(now).then_some(now & !PRIMING_ASKED)
+    })
+    .is_ok()
+}
 
 impl SlotState {
     /// Asks the worker to leave: whether it was staying.
     pub(crate) fn ask_to_leave(&self) -> bool {
-        self.departure
-            .compare_exchange(STAYING, ASKED_TO_LEAVE, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        ask_to_leave_in::<Hardware>(&self.departure)
     }
 
     /// Keeps a worker asked to leave that has not decided yet: whether it stays.
     pub(crate) fn keep(&self) -> bool {
-        self.departure
-            .compare_exchange(ASKED_TO_LEAVE, STAYING, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        keep_in::<Hardware>(&self.departure)
     }
 
-    /// Whether it was asked to leave, or leaves.
+    /// Whether it was asked to leave, or leaves: the bits of the departure alone.
     #[inline]
     pub(crate) fn departure_asked(&self) -> bool {
-        self.departure.load(Ordering::Acquire) != STAYING
+        departure_of(self.departure.load(Ordering::Acquire)) != STAYING
     }
 
     /// The worker decides to leave, if it is still asked to: whether it leaves.
     pub(crate) fn decide_to_leave(&self) -> bool {
-        self.departure
-            .compare_exchange(ASKED_TO_LEAVE, LEAVING, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-            || self.departure.load(Ordering::Acquire) == LEAVING
+        decide_to_leave_in::<Hardware>(&self.departure)
     }
 }
 
@@ -245,7 +325,8 @@ impl ParticipantSlot {
             inbox: AtomicRefCell::new(None),
             state: CacheAligned(SlotState {
                 occupant: AtomicU8::new(Occupant::Free as u8),
-                departure: AtomicU8::new(STAYING),
+                departure: AtomicU32::new(STAYING),
+                played: AtomicU64::new(0),
                 running: AtomicU8::new(0),
                 resting: AtomicBool::new(false),
                 domain: AtomicU32::new(NO_DOMAIN),
@@ -458,10 +539,16 @@ pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) -> 
 
 /// A copy of what `cell` holds, waiting out a writer: writers hold it for one write.
 pub(crate) fn copy_cell<T: Copy>(cell: &AtomicRefCell<T>) -> T {
+    read_cell(cell, |held| *held)
+}
+
+/// `read` of what `cell` holds, under a read borrow kept until it returns, waiting out a
+/// writer: writers hold it for one write.
+pub(crate) fn read_cell<T, R>(cell: &AtomicRefCell<T>, read: impl FnOnce(&T) -> R) -> R {
     let mut wait = Backoff::default();
     loop {
         if let Ok(held) = cell.try_borrow() {
-            return *held;
+            return read(&*held);
         }
         wait.snooze();
     }
@@ -602,6 +689,8 @@ pub(crate) struct Shared {
     /// The changes the topics tell, and the request of a rereading (lot L5, amendment 25
     /// points 2 and 5).
     pub(crate) signals: crate::diagnostics::TaskSignals,
+    /// The priming tasks, played once on each thread that runs tasks (§3.11).
+    pub(crate) priming: crate::priming::PrimingTable,
 }
 
 impl Shared {

@@ -1363,6 +1363,22 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 /// does not export it.
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
+/// The most places of participant the settings admit: the most participants, or the workers
+/// past them, and the attached threads. What names a place in a word holds it.
+pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
+    let (most, frame, service) = (
+        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
+        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
+        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
+    );
+    let workers = if most > frame + service {
+        most
+    } else {
+        frame + service
+    };
+    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
+};
+
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
 /// (amendment 26 point 4). Read at start.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -1850,6 +1866,22 @@ pub struct TaskTimerSettings {
     pub tolerance_fraction: f64,
 }
 
+/// The settings of the domain `task.priming`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.priming_settings", version = 1, default)]
+#[settings(domain = "task.priming", group = none)]
+pub struct TaskPrimingSettings {
+    /// The cases of the table of the priming tasks, made at start; 0: no table, every
+    /// enlistment refused (`task.priming_table_full`). A case takes 120 bytes on a 64-bit
+    /// target: 30 KiB at 256.
+    #[reflect(range(0..=256), unit = "count(enlistments)")]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: one module enlists one in this generation (the graphics card, one boundary active at once); 8 leaves room for the modules that would keep a state per thread too",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the table of the priming tasks is made at start, and nothing allocates after"))]
+    pub max_entries: u32,
+}
+
 /// The settings of the domain `task.background`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.background_settings", version = 1, default)]
@@ -2321,6 +2353,8 @@ pub struct TaskSettingSets {
     pub ports: TaskPortsSettings,
     /// `task.timer.*`.
     pub timer: TaskTimerSettings,
+    /// `task.priming.*`.
+    pub priming: TaskPrimingSettings,
     /// `task.background.*`.
     pub background: TaskBackgroundSettings,
     /// `task.steal.*`.
@@ -2379,6 +2413,7 @@ pub const TASK_SETS: &[&SettingSetDecl] = &[
     GraphTableSettings::DECL,
     TaskPortsSettings::DECL,
     TaskTimerSettings::DECL,
+    TaskPrimingSettings::DECL,
     TaskBackgroundSettings::DECL,
     TaskStealSettings::DECL,
     TaskPerfHintSettings::DECL,
@@ -2583,6 +2618,7 @@ impl TaskSettingSets {
                 tolerance_fraction: self.timer.tolerance_fraction,
                 service_timer_slack_us: self.service.timer_slack_us,
             },
+            priming_max_entries: self.priming.max_entries,
             jobs: JobConfig {
                 job_slots: count(authored("task.job_slots"), task.job_slots),
                 job_slots_rule: self.job_slots.rule(),
