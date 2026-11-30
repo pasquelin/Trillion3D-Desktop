@@ -334,6 +334,9 @@ pub(crate) enum RuleFault {
     OffOfUnstartedSaidDone,
     /// RF24: the dependents of a failed start end in the order of the sort.
     EndsInSortOrder,
+    /// RF25: a module not asked on that prepares, keeping a fall or ending by it, nothing
+    /// waiting to switch it off, is shown starting.
+    FallShownStarting,
 }
 
 /// The decider.
@@ -475,10 +478,11 @@ impl SwitchRules {
         self.place(place).map_or(&[], |it| &it.named)
     }
 
-    /// The state to publish for the module at `module`: a function of the decider's state.
-    /// Asked on: on, starting (off, preparing, prepared) or blocked. Not asked: off when off;
-    /// starting for a fall kept whose outcome has not come and on which no switch-off waits;
-    /// stopping otherwise.
+    /// The state to publish for the module at `module`: of its demand and its phase alone.
+    /// Asked on: on when it runs, blocked when it is, starting otherwise (off, preparing,
+    /// prepared). Not asked: off when off, stopping otherwise — whether it keeps a fall or
+    /// not, whatever waits on it, whatever withdrew it, its end imposed done or not. A fall
+    /// decides what the end records and answers, never what is shown.
     pub(crate) fn published(&self, module: usize) -> StateByte {
         let Some(it) = self.modules.get(module) else {
             return StateByte::Off;
@@ -488,10 +492,22 @@ impl SwitchRules {
             (true, RulePhase::Blocked) => StateByte::Blocked,
             (true, _) => StateByte::Starting,
             (false, RulePhase::Off) => StateByte::Off,
-            (false, RulePhase::Preparing) if it.fall.is_some() && it.disables == 0 => {
-                StateByte::Starting
-            }
-            (false, _) => StateByte::Stopping,
+            (false, _) => fault!(
+                self,
+                FallShownStarting,
+                {
+                    let fell = it.fall.is_some()
+                        || it
+                            .ending
+                            .is_some_and(|end| end.cause == ChangeCause::Failure);
+                    if it.phase == RulePhase::Preparing && fell && it.disables == 0 {
+                        StateByte::Starting
+                    } else {
+                        StateByte::Stopping
+                    }
+                },
+                StateByte::Stopping
+            ),
         }
     }
 
@@ -1780,8 +1796,8 @@ mod tests {
     }
 
     /// A switch-on failed by the host while its preparation runs: its request is said failed at
-    /// once, the module keeps the fall and says it starts until the outcome comes, which ends
-    /// it.
+    /// once, the module keeps the fall for its outcome and, no longer asked on, is shown
+    /// stopping until the outcome comes, which ends it.
     #[test]
     fn a_failure_imposed_on_a_preparation_keeps_its_fall() {
         let (mut rules, mut out) = one_module();
@@ -1806,7 +1822,7 @@ mod tests {
             code: 42,
         };
         assert_eq!(rules.fall(0), Some(fall));
-        assert_eq!(rules.published(0), StateByte::Starting);
+        assert_eq!(rules.published(0), StateByte::Stopping);
         rules.event(HostEvent::PreparationEnded(0), &mut out);
         assert_eq!(
             (rules.phase(0), rules.published(0)),
@@ -2008,6 +2024,75 @@ mod tests {
         assert_eq!(out.acts, [Act::EndUnstarted(2), Act::EndUnstarted(1)]);
         let failed: Vec<usize> = out.failed_starts.iter().map(|it| it.module).collect();
         assert_eq!(failed, [2, 1, 0]);
+    }
+
+    /// The fall of a requirement failed: B requires A; B asked on (1), both prepare; the
+    /// preparation of A falls: B, keeping the fall, is shown stopping; asked on again (2), it
+    /// is shown starting; the cascade on A (3) withdraws both, nothing waiting on B: it is
+    /// shown stopping, its fall kept; its outcome ends it off.
+    #[test]
+    fn a_fall_kept_never_shows_a_module_not_asked_starting() {
+        let (mut rules, mut out) = chain_of(2);
+        rules.apply(0, 1, word_for(1, SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::PreparationPosted(0), &mut out);
+        rules.event(HostEvent::PreparationPosted(1), &mut out);
+        rules.event(
+            HostEvent::Fell {
+                module: 0,
+                code: 42,
+            },
+            &mut out,
+        );
+        assert_eq!(rules.published(1), StateByte::Stopping);
+        rules.apply(1, 2, word_for(1, SwitchKind::Enable), &mut out);
+        assert_eq!(rules.published(1), StateByte::Starting);
+        rules.apply(2, 3, word_for(0, SwitchKind::DisableCascade), &mut out);
+        assert!(!rules.asked(1) && !rules.has_waiting(1));
+        let fall = Ending {
+            cause: ChangeCause::Failure,
+            code: CODES.requirement_failed,
+        };
+        assert_eq!(rules.fall(1), Some(fall));
+        assert_eq!(rules.published(1), StateByte::Stopping);
+        rules.event(HostEvent::PreparationEnded(1), &mut out);
+        assert_eq!(rules.published(1), StateByte::Off);
+    }
+
+    /// The stop of the host leaves the preparations of the modules a fall took: C requires B,
+    /// which requires A; C asked on, the three prepare; the preparation of A falls: B and C,
+    /// keeping their fall, are shown stopping; the stop of the host leaves C then B, the end
+    /// imposed on B its fall; B stays stopping after the act of C, and is off after its own.
+    #[test]
+    fn the_stop_of_the_host_shows_a_fallen_preparation_stopping() {
+        let (mut rules, mut out) = chain_of(3);
+        rules.apply(0, 1, word_for(2, SwitchKind::Enable), &mut out);
+        for module in 0..3 {
+            rules.event(HostEvent::PreparationPosted(module), &mut out);
+        }
+        rules.event(
+            HostEvent::Fell {
+                module: 0,
+                code: 42,
+            },
+            &mut out,
+        );
+        let shown = |rules: &SwitchRules| (rules.published(1), rules.published(2));
+        assert_eq!(shown(&rules), (StateByte::Stopping, StateByte::Stopping));
+        rules.event(HostEvent::HostStops(ChangeCause::HostStop), &mut out);
+        assert_eq!(
+            out.acts,
+            [Act::LeavePreparation(2), Act::LeavePreparation(1)]
+        );
+        let fall = Ending {
+            cause: ChangeCause::Failure,
+            code: CODES.requirement_failed,
+        };
+        assert_eq!(rules.ending(1), Some(fall));
+        assert_eq!(shown(&rules), (StateByte::Stopping, StateByte::Stopping));
+        rules.event(HostEvent::PreparationLeft(2), &mut out);
+        assert_eq!(shown(&rules), (StateByte::Stopping, StateByte::Off));
+        rules.event(HostEvent::PreparationLeft(1), &mut out);
+        assert_eq!(shown(&rules), (StateByte::Off, StateByte::Off));
     }
 
     /// The drop of the host after a stop put off: a module running, a switch-off in its list,
@@ -2251,13 +2336,23 @@ mod tests {
     }
 
     /// A runs; B asked on prepares; the cascade on A withdraws both; A panics before its stop:
-    /// a fall posed on B, which the cascade had asked off, shows it starting where the
-    /// reference shows it stopping, at the step of the pass.
+    /// a fall posed on B, which the cascade had asked off, is recorded as its end when its
+    /// preparation ends at the rest, where the reference records the cascade.
     #[test]
-    #[should_panic(expected = "the state published is that of the reference")]
+    #[should_panic(expected = "each end recorded is that of the reference")]
     fn a_fall_kept_on_a_module_asked_off_is_found() {
         let host = started(two_modules(Some(RuleFault::FallOnWithdrawn)), &[0]);
         suite(host, &[on(1), Letter::Pass, cascade(0), Letter::Panic(0)]);
+    }
+
+    /// B asked on; A and B prepare; the preparation of A falls: B, asked off by the failure,
+    /// keeping its fall, shown starting where the reference shows it stopping, at the step of
+    /// the outcome.
+    #[test]
+    #[should_panic(expected = "the state published is that of the reference")]
+    fn a_module_not_asked_shown_starting_is_found() {
+        let host = two_modules(Some(RuleFault::FallShownStarting));
+        suite(host, &[on(1), Letter::Pass, Letter::Fell]);
     }
 
     /// The drop says unchanged the switch-off of A, which ran: seen at the answer, before the

@@ -621,27 +621,17 @@ impl Reference {
             .collect()
     }
 
-    /// Rule 19: the state published for `module`, in `phase`. Asked on: on when it runs,
-    /// blocked when it is, starting otherwise. Asked off: off when off; starting for a fall it
-    /// keeps on which no switch-off waits; stopping otherwise.
+    /// Rule 19: the state published for `module`, in `phase`: of its demand and its phase
+    /// alone. Asked on: on when it runs, blocked when it is, starting otherwise. Asked off: off
+    /// when off, stopping otherwise — whether it keeps a fall or not, whatever waits on it,
+    /// whatever withdrew it, its end imposed played or not.
     fn published(&self, module: usize, phase: RulePhase) -> StateByte {
-        if self.demand[module] {
-            return match phase {
-                RulePhase::On => StateByte::On,
-                RulePhase::Blocked => StateByte::Blocked,
-                RulePhase::Off | RulePhase::Preparing | RulePhase::Prepared => StateByte::Starting,
-            };
-        }
-        let switch_off_waits = self
-            .waiting
-            .iter()
-            .any(|it| it.target == module && it.kind.sense() == Direction::Off);
-        if phase == RulePhase::Off {
-            StateByte::Off
-        } else if self.fall[module].is_some() && !switch_off_waits {
-            StateByte::Starting
-        } else {
-            StateByte::Stopping
+        match (self.demand[module], phase) {
+            (true, RulePhase::On) => StateByte::On,
+            (true, RulePhase::Blocked) => StateByte::Blocked,
+            (true, _) => StateByte::Starting,
+            (false, RulePhase::Off) => StateByte::Off,
+            (false, _) => StateByte::Stopping,
         }
     }
 
@@ -755,11 +745,6 @@ pub(super) struct TestHost {
     asked: BTreeMap<u64, (usize, Direction)>,
     /// The published state, as the changes the decider gives say it (I2).
     table: Vec<StateByte>,
-    /// Whether the demand of each module was last changed by a command that withdrew it.
-    withdrawn_by_command: Vec<bool>,
-    /// Whether an event withdrew the demand of each module while it prepared, its preparation
-    /// not ended since: the fall it keeps from before a command.
-    fell_preparing: Vec<bool>,
     /// Whether each module asked on ran since its demand was posed (4).
     ran_asked: Vec<bool>,
     /// The requests applied and not answered, by invocation: whether their module ran since
@@ -882,8 +867,6 @@ impl TestHost {
             said: BTreeMap::new(),
             asked: BTreeMap::new(),
             table: vec![StateByte::Off; count],
-            withdrawn_by_command: vec![false; count],
-            fell_preparing: vec![false; count],
             ran_asked: vec![false; count],
             ran_since: BTreeMap::new(),
             recorded: Vec::new(),
@@ -1076,7 +1059,7 @@ impl TestHost {
         self.reference.event(event, &phases);
         let before = self.demands();
         self.rules.event(event, &mut self.out);
-        self.entered(&before, false);
+        self.entered(&before);
         self.carry_out();
     }
 
@@ -1133,14 +1116,12 @@ impl TestHost {
             .collect()
     }
 
-    /// After an entry, the demands of `before` read by the host before it, `by_command` when it
-    /// applied a request: (9), every module whose demand changed is in the list the entry
-    /// gives (`wanted`); (4), a switch-on asked that ends without the module having run is
-    /// said once a period of demand — one entry of `failed_starts`, answered by a switch-on
-    /// waiting on the module or else by the host —, never for a module not asked before the
-    /// entry; and the host notes which modules a command asked off last, which an event asked
-    /// off while they prepared, and which ran.
-    fn entered(&mut self, before: &[bool], by_command: bool) {
+    /// After an entry, the demands of `before` read by the host before it: (9), every module
+    /// whose demand changed is in the list the entry gives (`wanted`); (4), a switch-on asked
+    /// that ends without the module having run is said once a period of demand — one entry of
+    /// `failed_starts`, answered by a switch-on waiting on the module or else by the host —,
+    /// never for a module not asked before the entry; and the host notes which modules ran.
+    fn entered(&mut self, before: &[bool]) {
         for (module, &was) in before.iter().enumerate() {
             let now = self.rules.asked(module);
             assert!(
@@ -1176,21 +1157,10 @@ impl TestHost {
         }
         for (module, &was) in before.iter().enumerate() {
             let now = self.rules.asked(module);
-            let on = self.held[module].phase == RulePhase::On;
-            let preparing = self.held[module].phase == RulePhase::Preparing;
-            if was != now {
-                self.withdrawn_by_command[module] = by_command && !now;
-                if !by_command && !now && preparing {
-                    self.fell_preparing[module] = true;
-                }
-                if now {
-                    self.ran_asked[module] = false;
-                }
+            if now && !was {
+                self.ran_asked[module] = false;
             }
-            if !preparing {
-                self.fell_preparing[module] = false;
-            }
-            if now && on {
+            if now && self.held[module].phase == RulePhase::On {
                 self.ran_asked[module] = true;
             }
         }
@@ -1259,25 +1229,19 @@ impl TestHost {
                 self.played
             );
             // (1) I2′: the state published is the one the reference computes from its own
-            // state — save a module keeping a fall whose preparation the stop of the host
-            // leaves, before its act: whether it shows the fall or the stop, the text does not
-            // say. And, without the reference, a module a command asked off last is never
-            // shown starting nor on — save for a fall it kept from before the command, which a
-            // cascade from a requirement leaves shown, no switch-off waiting on it.
+            // state, for every module at every step. And, in a simple form, a module the
+            // reference does not ask on is never shown starting nor on.
             let published = self.rules.published(module);
-            if self.reference.imposed[module].is_none() || self.reference.fall[module].is_none() {
-                assert_eq!(
-                    published,
-                    self.reference.published(module, self.held[module].phase),
-                    "the state published is that of the reference: {module}, after {:?}",
-                    self.played
-                );
-            }
+            assert_eq!(
+                published,
+                self.reference.published(module, self.held[module].phase),
+                "the state published is that of the reference: {module}, after {:?}",
+                self.played
+            );
             assert!(
-                !self.withdrawn_by_command[module]
-                    || self.fell_preparing[module]
+                self.reference.demand[module]
                     || !matches!(published, StateByte::Starting | StateByte::On),
-                "a module asked off by a command is never shown starting: {module}, after {:?}",
+                "a module not asked on is never shown starting: {module}, after {:?}",
                 self.played
             );
             // (7) The phase the decider keeps is the one the host holds.
@@ -1359,7 +1323,7 @@ impl TestHost {
             self.reference.apply(invocation, request, &phases);
             let before = self.demands();
             self.rules.apply(place, invocation, word, &mut self.out);
-            self.entered(&before, true);
+            self.entered(&before);
             self.carry_out();
         }
     }
