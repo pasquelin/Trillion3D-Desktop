@@ -1288,9 +1288,10 @@ impl ModuleHost {
                     }
                 }
                 if core::mem::take(&mut module.was_blocked) {
+                    // The state first, then the pair: a reader never sees it blocked by nothing.
                     if let Some(entry) = self.board.entries.get(place) {
-                        entry.clear_blocked();
                         entry.set_byte(StateByte::Starting);
+                        entry.clear_blocked();
                     }
                     if let Some(commands) = &self.commands {
                         crate::commands::say_unblocked(commands, place);
@@ -1386,11 +1387,13 @@ impl ModuleHost {
                     .is_some_and(BoardEntry::start_pending);
             self.ask(at, false);
             if !preparing {
-                if alive {
-                    self.end_life(at, facts);
-                }
+                // Off before its life ends, which forgets what a blocked module missed: a
+                // reader never sees it blocked by nothing.
                 if let Some(entry) = self.board.entries.get(at) {
                     entry.set_byte(StateByte::Off);
+                }
+                if alive {
+                    self.end_life(at, facts);
                 }
             }
             if said {
