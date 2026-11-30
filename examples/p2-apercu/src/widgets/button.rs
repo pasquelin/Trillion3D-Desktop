@@ -16,6 +16,8 @@ pub(crate) enum ButtonKind {
     Neutral,
     /// In the accent: the main action of a form.
     Primary,
+    /// In the color of danger: an action that destroys or cannot be undone.
+    Danger,
 }
 
 /// Where a button of a glyph sits: it sets its size and the size of its glyph.
@@ -91,6 +93,8 @@ impl Button {
             (ButtonKind::Neutral, true) => (look.elevated, look.text),
             (ButtonKind::Primary, false) => (look.accent, look.accent_content),
             (ButtonKind::Primary, true) => (look.accent_hover, look.accent_content),
+            (ButtonKind::Danger, false) => (look.danger, look.accent_content),
+            (ButtonKind::Danger, true) => (look.danger_hover, look.accent_content),
         };
         paint::rounded(
             canvas,

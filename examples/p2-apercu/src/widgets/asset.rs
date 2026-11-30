@@ -8,7 +8,8 @@
 //! and the files whose name holds the words searched, in the one floating list of the widgets; the
 //! arrows, Enter and Escape act on the list.
 
-use super::menu::{Lines, Menu, MenuEntry, MenuItem};
+use super::combo::Found;
+use super::menu::Menu;
 use super::pointer::Pointer;
 use super::{
     ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint,
@@ -54,53 +55,6 @@ pub(crate) enum AssetIntent {
     Show,
     /// Open the file in a tab.
     Open,
-}
-
-/// The files whose name holds the words searched, read one by one: no list is built.
-struct Found<'a> {
-    files: &'a [&'a str],
-    query: &'a str,
-}
-
-impl Found<'_> {
-    /// Whether `name` holds the query, letters of either case alike.
-    fn holds(&self, name: &str) -> bool {
-        let query = self.query.trim();
-        query.is_empty()
-            || name
-                .char_indices()
-                .any(|(at, _)| starts_alike(&name[at..], query))
-    }
-
-    /// The index among all the files of the line at `index`.
-    fn source(&self, index: usize) -> Option<usize> {
-        self.files
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| self.holds(name))
-            .nth(index)
-            .map(|(at, _)| at)
-    }
-}
-
-impl Lines for Found<'_> {
-    fn count(&self) -> usize {
-        self.files.iter().filter(|name| self.holds(name)).count()
-    }
-
-    fn entry(&self, index: usize) -> MenuEntry<'_> {
-        let name = self.source(index).map_or("", |at| self.files[at]);
-        MenuEntry::Item(MenuItem::new(name))
-    }
-}
-
-/// Whether `text` starts with `query`, letters of either case alike.
-fn starts_alike(text: &str, query: &str) -> bool {
-    let mut text = text.chars().flat_map(char::to_lowercase);
-    query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .all(|wanted| text.next() == Some(wanted))
 }
 
 /// The state of the field of a file, kept by the caller.
@@ -192,7 +146,7 @@ impl AssetField {
                 return AssetIntent::None;
             }
             let found = Found {
-                files,
+                all: files,
                 query: self.search.text(),
             };
             return match self.list.event(event, text, look, &found, bounds) {
@@ -335,7 +289,7 @@ impl AssetField {
         let search = Self::search_rect(look, field);
         self.search.draw(canvas, text, look, search, "");
         let found = Found {
-            files,
+            all: files,
             query: self.search.text(),
         };
         self.list.draw(canvas, text, look, &found, bounds);

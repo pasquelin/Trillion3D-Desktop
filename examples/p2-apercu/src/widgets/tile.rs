@@ -1,0 +1,283 @@
+//! What shows a thing by its picture: the line with a tile (a glyph on a tile of its kind's color,
+//! a title, a sentence under it: the actors to place, the nodes of a palette, the kinds of a new
+//! document) and the grid of tiles (the content browser in icons: a picture square, its name
+//! under it, cut with an ellipsis, renamed in place by the one field of text). The line or tile
+//! chosen is on the soft accent, the one under the pointer on the surface; a second click or
+//! Enter opens; the arrows move in the grid.
+
+use super::{Event, Key, Look, Rect, TextField, paint};
+use crate::canvas::{Canvas, Pixel, mix};
+use crate::icons::{self, Icon};
+use crate::text::{Cut, Style, Text};
+
+/// What a line or a tile shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TileSpec<'a> {
+    /// Its glyph and the color of its kind.
+    pub(crate) kind: (Icon, Pixel),
+    /// Its title.
+    pub(crate) title: &'a str,
+    /// The sentence under it (a line), empty for none.
+    pub(crate) sentence: &'a str,
+}
+
+/// What a grid or a list of tiles means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileIntent {
+    /// Nothing to do.
+    None,
+    /// The tile at the index is chosen: alone, or added to the choice.
+    Choose(usize, bool),
+    /// The tile at the index is to be opened (placed, for an actor).
+    Open(usize),
+}
+
+/// Draws the tile of `kind` at `rect`: its glyph on a ground of its color, faint.
+fn draw_tile(canvas: &mut Canvas, look: &Look, rect: Rect, (icon, color): (Icon, Pixel)) {
+    let ground = mix(look.surface, color, look.tile_tint);
+    paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
+    let side = (rect.w.min(rect.h) / 2).max(look.glyph_row);
+    icons::draw(
+        canvas,
+        icon,
+        rect.x + (rect.w - side) / 2,
+        rect.y + (rect.h - side) / 2,
+        side,
+        color,
+    );
+}
+
+/// The state of a list or a grid of tiles, kept by the caller with its choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tiles {
+    /// The tile under the pointer.
+    hover: Option<usize>,
+    /// The tile chosen.
+    pub(crate) chosen: Option<usize>,
+}
+
+/// How tiles lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileLay {
+    /// Lines with a tile, a title and a sentence.
+    Lines,
+    /// A grid of tiles of the side given, their name under them.
+    Grid(i64),
+}
+
+impl Tiles {
+    /// The columns of a lay in `rect`.
+    fn columns(look: &Look, lay: TileLay, rect: Rect) -> usize {
+        match lay {
+            TileLay::Lines => 1,
+            TileLay::Grid(side) => usize::try_from((rect.w + look.gap) / (side + look.gap).max(1))
+                .unwrap_or(1)
+                .max(1),
+        }
+    }
+
+    /// The place of the tile `index` in `rect` scrolled by `offset`.
+    pub(crate) fn place(
+        text: &Text,
+        look: &Look,
+        (rect, offset): (Rect, i64),
+        lay: TileLay,
+        index: usize,
+    ) -> Rect {
+        let columns = Self::columns(look, lay, rect);
+        let (column, row) = (index % columns, index / columns);
+        let (column, row) = (
+            i64::try_from(column).unwrap_or(0),
+            i64::try_from(row).unwrap_or(0),
+        );
+        match lay {
+            TileLay::Lines => Rect::new(
+                rect.x,
+                rect.y + row * look.tile_row - offset,
+                rect.w,
+                look.tile_row,
+            ),
+            TileLay::Grid(side) => {
+                let height = side + look.gap / 2 + text.line_height(Style::Row);
+                Rect::new(
+                    rect.x + column * (side + look.gap),
+                    rect.y + row * (height + look.gap) - offset,
+                    side,
+                    height,
+                )
+            }
+        }
+    }
+
+    /// Takes `event` for `count` tiles in `rect` scrolled by `offset`.
+    pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        (lay, count): (TileLay, usize),
+    ) -> TileIntent {
+        let under = |point: (f32, f32)| {
+            rect.contains(point)
+                .then(|| {
+                    (0..count).find(|index| {
+                        Self::place(text, look, (rect, offset), lay, *index).contains(point)
+                    })
+                })
+                .flatten()
+        };
+        let columns = Self::columns(look, lay, rect);
+        let step = |by: isize| {
+            let from = self.chosen.unwrap_or(0) as isize;
+            let to = (from + by).clamp(0, count as isize - 1);
+            usize::try_from(to).unwrap_or(0)
+        };
+        let moved = match event {
+            Event::Move(point, _) => {
+                self.hover = under(point);
+                return TileIntent::None;
+            }
+            Event::Down(point, mods) => {
+                return match under(point) {
+                    Some(index) if self.chosen == Some(index) && !mods.command => {
+                        TileIntent::Open(index)
+                    }
+                    Some(index) => {
+                        self.chosen = Some(index);
+                        TileIntent::Choose(index, mods.command)
+                    }
+                    None => TileIntent::None,
+                };
+            }
+            Event::Key(Key::Enter, _) => {
+                return self.chosen.map_or(TileIntent::None, TileIntent::Open);
+            }
+            _ if count == 0 => return TileIntent::None,
+            Event::Key(Key::Right, _) => step(1),
+            Event::Key(Key::Left, _) => step(-1),
+            Event::Key(Key::Down, _) => step(columns as isize),
+            Event::Key(Key::Up, _) => step(-(columns as isize)),
+            _ => return TileIntent::None,
+        };
+        self.chosen = Some(moved);
+        TileIntent::Choose(moved, false)
+    }
+
+    /// Draws the tiles of `specs` in `rect` scrolled by `offset`, only those in view; the tile
+    /// `renamed`, if any, shows the field of its name.
+    pub(crate) fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        (lay, specs): (TileLay, &[TileSpec<'_>]),
+        renamed: Option<(usize, &mut TextField)>,
+    ) {
+        let mut renamed = renamed;
+        for (index, spec) in specs.iter().enumerate() {
+            let place = Self::place(text, look, (rect, offset), lay, index);
+            if place.bottom() < rect.y {
+                continue;
+            }
+            if place.y > rect.bottom() {
+                break;
+            }
+            let ground = if self.chosen == Some(index) {
+                Some(look.accent_soft)
+            } else if self.hover == Some(index) {
+                Some(look.surface)
+            } else {
+                None
+            };
+            if let Some(ground) = ground {
+                paint::rounded(canvas, place, look.radius_middle, Some(ground), None);
+            }
+            let field = match renamed.as_mut() {
+                Some((at, field)) if *at == index => Some(&mut **field),
+                _ => None,
+            };
+            match lay {
+                TileLay::Lines => Self::draw_line(canvas, (text, look), place, spec),
+                TileLay::Grid(side) => {
+                    Self::draw_cell(canvas, (text, look), (place, side), spec, field)
+                }
+            }
+        }
+    }
+
+    /// Draws a line with a tile at `line`.
+    fn draw_line(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        line: Rect,
+        spec: &TileSpec<'_>,
+    ) {
+        let inset = look.tab_padding;
+        let side = line.h - 2 * inset;
+        draw_tile(
+            canvas,
+            look,
+            Rect::new(line.x + inset, line.y + inset, side, side),
+            spec.kind,
+        );
+        let x = line.x + 2 * inset + side + look.gap / 2;
+        let room = (line.right() - inset - x).max(0);
+        let title = text.line_height(Style::Row);
+        let words = if spec.sentence.is_empty() {
+            0
+        } else {
+            text.line_height(look.menu_style)
+        };
+        let top = line.y + (line.h - title - words) / 2;
+        text.draw_within(
+            canvas,
+            (x, top),
+            Style::Row,
+            look.text,
+            spec.title,
+            room,
+            Cut::End,
+        );
+        if !spec.sentence.is_empty() {
+            text.draw_within(
+                canvas,
+                (x, top + title),
+                look.menu_style,
+                look.muted,
+                spec.sentence,
+                room,
+                Cut::End,
+            );
+        }
+    }
+
+    /// Draws a tile of a grid at `cell`, its picture `side` square, its name under it.
+    fn draw_cell(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (cell, side): (Rect, i64),
+        spec: &TileSpec<'_>,
+        rename: Option<&mut TextField>,
+    ) {
+        draw_tile(
+            canvas,
+            look,
+            Rect::new(cell.x, cell.y, side, side),
+            spec.kind,
+        );
+        let name = Rect::new(
+            cell.x,
+            cell.y + side + look.gap / 2,
+            cell.w,
+            text.line_height(Style::Row),
+        );
+        match rename {
+            Some(field) => field.draw(canvas, text, look, name, ""),
+            None => {
+                let fitted = text.fit_cut(Style::Row, spec.title, name.w, Cut::End);
+                let x = name.x + (name.w - fitted.width()) / 2;
+                text.draw_fitted(canvas, (x, name.y), Style::Row, look.text, fitted);
+            }
+        }
+    }
+}

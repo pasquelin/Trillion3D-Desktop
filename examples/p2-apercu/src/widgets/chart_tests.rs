@@ -1371,3 +1371,342 @@ fn the_sheet_of_the_small_components() {
         panic!("{error}");
     }
 }
+
+const WORDS: DialogWords<'static> = DialogWords {
+    title: "Éteindre le module ?",
+    message: "Le module Physique sert à trois acteurs de cette scène : ils ne tomberont plus.",
+    confirm: "Éteindre",
+    cancel: "Annuler",
+};
+
+#[test]
+fn a_dialog_confirms_by_enter_or_its_button_and_cancels_by_escape_or_its_other() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 1200, 800);
+    let kind = DialogKind::Confirm { danger: true };
+    let mut dialog = Dialog::new(kind, (&text, &look), bounds, (&WORDS, 64));
+    let play = |dialog: &mut Dialog, event| dialog.event(event, (&text, &look), bounds, &WORDS);
+    assert_eq!(
+        play(&mut dialog, Event::Key(Key::Enter, NONE)),
+        DialogIntent::Confirmed
+    );
+    assert_eq!(
+        play(&mut dialog, Event::Key(Key::Escape, NONE)),
+        DialogIntent::Cancelled
+    );
+    // Its buttons sit at its bottom right: the default at the end, the one that cancels before.
+    let mut canvas = canvas(1200, 800);
+    dialog.draw(&mut canvas, (&text, &look), bounds, &WORDS);
+    let default = (
+        (600 + look.dialog_width / 2 - look.dialog_padding - 4) as f32,
+        0.0,
+    );
+    let mut found = None;
+    for y in (0..800).rev() {
+        if canvas.pixel(default.0 as i64, y) == Some(look.danger) {
+            found = Some(y as f32);
+            break;
+        }
+    }
+    let Some(y) = found else {
+        panic!("the default button is not drawn in danger");
+    };
+    let [down, up] = click((default.0, y - 2.0));
+    play(&mut dialog, down);
+    assert_eq!(play(&mut dialog, up), DialogIntent::Confirmed);
+}
+
+#[test]
+fn a_prompt_takes_what_is_typed() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 1200, 800);
+    let mut dialog = Dialog::new(DialogKind::Prompt, (&text, &look), bounds, (&WORDS, 64));
+    dialog.event(Event::Text("Sol"), (&text, &look), bounds, &WORDS);
+    assert_eq!(dialog.typed(), "Sol");
+    assert_eq!(
+        dialog.event(Event::Key(Key::Enter, NONE), (&text, &look), bounds, &WORDS),
+        DialogIntent::Confirmed
+    );
+}
+
+const NAMES: [&str; 4] = ["Bois clair", "Bois sombre", "Métal", "Boîte"];
+
+#[test]
+fn a_field_that_proposes_filters_chooses_by_keys_and_keeps_what_is_typed() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 800, 600);
+    let rect = Rect::new(10, 10, 240, look.control);
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    let play = |combo: &mut Combo, event| combo.event(event, (&text, &look), rect, &NAMES, bounds);
+    let [down, up] = click(center(rect));
+    play(&mut combo, down);
+    play(&mut combo, up);
+    assert_eq!(play(&mut combo, Event::Text("bois")), ComboIntent::Edited);
+    assert!(combo.is_open());
+    play(&mut combo, Event::Key(Key::Down, NONE));
+    play(&mut combo, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut combo, Event::Key(Key::Enter, NONE)),
+        ComboIntent::Chosen(1)
+    );
+    assert_eq!(combo.text(), "Bois sombre");
+    // Typed freely: Enter with no line lit keeps the text.
+    play(&mut combo, down);
+    play(&mut combo, up);
+    play(&mut combo, Event::Text(" 2"));
+    assert_eq!(
+        play(&mut combo, Event::Key(Key::Enter, NONE)),
+        ComboIntent::Submitted
+    );
+    assert_eq!(combo.text(), "Bois sombre 2");
+    assert!(!combo.is_open());
+    // Escape closes the list first, then puts the text back.
+    play(&mut combo, down);
+    play(&mut combo, up);
+    play(&mut combo, Event::Text("x"));
+    assert_eq!(
+        play(&mut combo, Event::Key(Key::Escape, NONE)),
+        ComboIntent::None
+    );
+    assert!(!combo.is_open());
+    assert_eq!(
+        play(&mut combo, Event::Key(Key::Escape, NONE)),
+        ComboIntent::Reverted
+    );
+}
+
+#[test]
+fn a_palette_chooses_a_swatch() {
+    let look = Look::chart(1.0);
+    let colors = [look.accent, look.success, look.warning, look.danger];
+    let mut palette = Palette::default();
+    let third = ((2 * (look.palette_swatch + look.gap / 2) + 4) as f32, 4.0);
+    palette.event(Event::Down(third, NONE), &look, (0, 0), (&colors, 0));
+    assert_eq!(
+        palette.event(Event::Up(third, NONE), &look, (0, 0), (&colors, 0)),
+        Intent::Chosen(2)
+    );
+}
+
+#[test]
+fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 800, 600);
+    let rect = Rect::new(
+        10,
+        10,
+        MenuButton::width(&text, &look, "Affichage"),
+        look.control,
+    );
+    let mut button = MenuButton::default();
+    let [down, up] = click(center(rect));
+    button.event(down, (&text, &look), rect, &ENTRIES, bounds);
+    assert_eq!(
+        button.event(up, (&text, &look), rect, &ENTRIES, bounds),
+        Intent::Opened
+    );
+    let down = Event::Key(Key::Down, NONE);
+    button.event(down, (&text, &look), rect, &ENTRIES, bounds);
+    let chosen = button.event(
+        Event::Key(Key::Enter, NONE),
+        (&text, &look),
+        rect,
+        &ENTRIES,
+        bounds,
+    );
+    assert_eq!(
+        chosen,
+        Intent::Chosen(1),
+        "the first line that plays, under the title"
+    );
+    assert!(!button.is_open());
+}
+
+const TILES: [TileSpec<'static>; 5] = [
+    TileSpec {
+        kind: (Icon::Cube, [80, 200, 240, 255]),
+        title: "Cube",
+        sentence: "Six faces égales",
+    },
+    TileSpec {
+        kind: (Icon::Sphere, [80, 200, 240, 255]),
+        title: "Sphère",
+        sentence: "Une boule lisse",
+    },
+    TileSpec {
+        kind: (Icon::Light, [80, 200, 240, 255]),
+        title: "Ponctuelle",
+        sentence: "Rayonne partout",
+    },
+    TileSpec {
+        kind: (Icon::Camera, [80, 80, 240, 255]),
+        title: "Caméra",
+        sentence: "Un point de vue",
+    },
+    TileSpec {
+        kind: (Icon::Folder, [80, 160, 220, 255]),
+        title: "Matières",
+        sentence: "",
+    },
+];
+
+#[test]
+fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let side = look.tile.1;
+    let rect = Rect::new(0, 0, 3 * side + 2 * look.gap, 400);
+    let lay = TileLay::Grid(side);
+    let mut tiles = Tiles::default();
+    let play = |tiles: &mut Tiles, event| {
+        tiles.event(event, (&text, &look), (rect, 0), (lay, TILES.len()))
+    };
+    let second = center(Tiles::place(&text, &look, (rect, 0), lay, 1));
+    assert_eq!(
+        play(&mut tiles, Event::Down(second, NONE)),
+        TileIntent::Choose(1, false)
+    );
+    assert_eq!(
+        play(&mut tiles, Event::Down(second, NONE)),
+        TileIntent::Open(1)
+    );
+    assert_eq!(
+        play(&mut tiles, Event::Key(Key::Down, NONE)),
+        TileIntent::Choose(4, false)
+    );
+    assert_eq!(
+        play(&mut tiles, Event::Key(Key::Right, NONE)),
+        TileIntent::Choose(4, false),
+        "the last stays"
+    );
+    assert_eq!(
+        play(&mut tiles, Event::Key(Key::Enter, NONE)),
+        TileIntent::Open(4)
+    );
+    // In lines, the fourth line lies four heights down.
+    let line = Tiles::place(&text, &look, (rect, 0), TileLay::Lines, 3);
+    assert_eq!(line.y, 3 * look.tile_row);
+}
+
+/// The second group drawn: once seen, drawn again with no allocation.
+fn draw_second(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SecondState) {
+    let unit = look.control;
+    let bounds = Rect::new(0, 0, 1400, 1000);
+    let field = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
+    state
+        .combo
+        .draw(canvas, text, look, field, "Nom de la matière");
+    let colors = [
+        look.accent,
+        look.success,
+        look.warning,
+        look.danger,
+        look.axes[1],
+        look.muted,
+    ];
+    state.palette.draw(
+        canvas,
+        look,
+        (field.right() + unit, field.y + look.gap / 2),
+        (&colors, 0),
+    );
+    let width = MenuButton::width(text, look, "Affichage");
+    let swatches = 6 * (look.palette_swatch + look.gap / 2);
+    let button = Rect::new(field.right() + 2 * unit + swatches, field.y, width, unit);
+    state
+        .menu_button
+        .draw(canvas, text, look, button, "Affichage");
+    let lines = Rect::new(unit / 2, 2 * unit, 9 * unit, 4 * look.tile_row);
+    state.lines.draw(
+        canvas,
+        (text, look),
+        (lines, 0),
+        (TileLay::Lines, &TILES[..4]),
+        None,
+    );
+    let grid = Rect::new(10 * unit, 2 * unit, 3 * look.tile.0 + 2 * look.gap, 400);
+    state.grid.draw(
+        canvas,
+        (text, look),
+        (grid, 0),
+        (TileLay::Grid(look.tile.0), &TILES),
+        Some((4, &mut state.rename)),
+    );
+    state.combo.draw_list(canvas, text, look, &NAMES, bounds);
+    state
+        .dialog
+        .draw(canvas, (text, look), Rect::new(0, 600, 1400, 400), &WORDS);
+}
+
+/// The state of the second group drawn.
+struct SecondState {
+    combo: Combo,
+    palette: Palette,
+    menu_button: MenuButton,
+    lines: Tiles,
+    grid: Tiles,
+    rename: TextField,
+    dialog: Dialog,
+}
+
+impl SecondState {
+    fn new(text: &Text, look: &Look) -> Self {
+        let mut combo = Combo::new(FieldKind::Text, "", 64);
+        let field = Rect::new(
+            look.control / 2,
+            look.control / 2,
+            8 * look.control,
+            look.control,
+        );
+        let bounds = Rect::new(0, 0, 1400, 1000);
+        let [down, up] = click(center(field));
+        combo.event(down, (text, look), field, &NAMES, bounds);
+        combo.event(up, (text, look), field, &NAMES, bounds);
+        combo.event(Event::Text("Bo"), (text, look), field, &NAMES, bounds);
+        let mut lines = Tiles::default();
+        lines.chosen = Some(1);
+        let mut grid = Tiles::default();
+        grid.chosen = Some(0);
+        let mut rename = TextField::new(FieldKind::Bare, "Matières", 64);
+        let room = Rect::new(0, 0, 100, look.control);
+        rename.start(room, look, text, 100.0);
+        Self {
+            combo,
+            palette: Palette::default(),
+            menu_button: MenuButton::default(),
+            lines,
+            grid,
+            rename,
+            dialog: Dialog::new(
+                DialogKind::Confirm { danger: true },
+                (text, look),
+                Rect::new(0, 600, 1400, 400),
+                (&WORDS, 64),
+            ),
+        }
+    }
+}
+
+#[test]
+fn the_second_group_draws_again_without_allocating() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(1400, 1000);
+    let mut state = SecondState::new(&text, &look);
+    draw_second(&mut canvas, &text, &look, &mut state);
+    let counted =
+        allocation_counter::measure(|| draw_second(&mut canvas, &text, &look, &mut state));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn the_sheet_of_the_second_group() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(1400, 1000);
+    canvas.fill(0, 0, 1400, 1000, crate::theme::PANEL);
+    let mut state = SecondState::new(&text, &look);
+    draw_second(&mut canvas, &text, &look, &mut state);
+    if let Some(path) = std::env::var_os("P2_APERCU_SECOND_SHEET")
+        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
+    {
+        panic!("{error}");
+    }
+}
