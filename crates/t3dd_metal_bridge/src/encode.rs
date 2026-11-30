@@ -457,13 +457,6 @@ impl BatchParts {
         ProtocolObject::from_ref(&*self.event)
     }
 
-    /// Whether the GPU reached the value of the last submission of these parts: one message to
-    /// their event.
-    #[inline]
-    fn reached(&self) -> bool {
-        self.event.signaledValue() >= self.value
-    }
-
     /// Whether a batch may open with these parts (P38): under Metal 4, once the mark their last
     /// submission noted returned their value (one atomic read), and, for parts that presented an
     /// image, once the GPU reached it too (one message to their event, which gives the image
@@ -472,7 +465,9 @@ impl BatchParts {
     fn free_to_reopen(&self) -> bool {
         self.native
             .parts
-            .free_to_reopen_with(self.value, self.shown.is_some(), || self.reached())
+            .free_to_reopen_with(self.value, self.shown.is_some(), || {
+                value_reached(&self.event, self.value)
+            })
     }
 
     /// The drawable the batch presents, and the time aimed at, if any.
@@ -564,6 +559,15 @@ impl Parts {
         matches!(self, Self::Metal4 { feedback, .. } if feedback.awaited())
     }
 
+    /// Whether parts are free to let go (P4, P209): no commit made with their options awaits its
+    /// feedback (two atomic reads under Metal 4, none under Metal 3), and then, asked only if so,
+    /// `free_to_reopen` tells them free to reopen. The one rule of the death of parts and of the
+    /// guard that holds them.
+    #[inline]
+    fn free_to_let_go(&self, free_to_reopen: impl FnOnce() -> bool) -> bool {
+        !self.feedback_awaited() && free_to_reopen()
+    }
+
     /// The same parts, held a second time: one count more of each native object, no message, no
     /// allocation.
     fn retained_again(&self) -> Self {
@@ -651,6 +655,13 @@ pub(crate) fn commands_kept_on_this_thread() -> u64 {
     COMMANDS_KEPT_ON_THIS_THREAD.with(Cell::get)
 }
 
+/// Whether the GPU reached `value`, the value of the last submission of a set of parts, on
+/// `event`, the event of their queue: one message to the event.
+#[inline]
+fn value_reached(event: &ProtocolObject<dyn MTLSharedEvent>, value: u64) -> bool {
+    event.signaledValue() >= value
+}
+
 impl Drop for BatchParts {
     /// The parts of a batch open and let go (a fault): it is ended, never committed, and their
     /// pool, if alive, may make new ones (the weak reference raised, one store). Parts free to
@@ -680,7 +691,11 @@ impl Drop for BatchParts {
             }
         }
         // An open batch's parts were free to reopen at its opening, and still are.
-        if !self.native.parts.feedback_awaited() && (was_open || self.free_to_reopen()) {
+        if self
+            .native
+            .parts
+            .free_to_let_go(|| was_open || self.free_to_reopen())
+        {
             // Free with an image presented: the GPU reached their value. Back to its surface.
             if let Some(shown) = self.shown.take() {
                 shown.done();
@@ -715,16 +730,12 @@ impl AwaitedParts {
     /// options awaiting its feedback. Under Metal 4, three atomic reads (and one message to the
     /// event for parts that presented); under Metal 3, one message.
     pub(crate) fn free(&self) -> bool {
-        !self.native.parts.feedback_awaited()
-            && self
-                .native
-                .parts
-                .free_to_reopen_with(self.value, self.shown.is_some(), || self.reached())
-    }
-
-    /// Whether the GPU reached the value of their last submission: one message to the event.
-    fn reached(&self) -> bool {
-        self.event.signaledValue() >= self.value
+        let parts = &self.native.parts;
+        parts.free_to_let_go(|| {
+            parts.free_to_reopen_with(self.value, self.shown.is_some(), || {
+                value_reached(&self.event, self.value)
+            })
+        })
     }
 
     /// They are free: let go, the drawable they presented back to its surface.
@@ -742,7 +753,7 @@ impl AwaitedParts {
     pub(crate) fn keep_what_is_busy(mut self) -> usize {
         let mut kept = self.native.parts.keep_awaited_feedback();
         // One message to the event, read once for both.
-        let reached = self.reached();
+        let reached = value_reached(&self.event, self.value);
         if !self
             .native
             .parts
