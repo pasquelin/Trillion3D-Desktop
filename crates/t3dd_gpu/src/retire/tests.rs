@@ -2049,6 +2049,42 @@ fn the_memory_of_a_range_is_what_its_doc_says() {
 }
 
 #[test]
+fn a_span_just_sent_is_not_sent_again_with_the_fresh_one() {
+    let device = device(&DeviceOptions::default());
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    let mut received = vec![0; usize::try_from(RANGE_BYTES).unwrap_or(0)];
+    // Sent in part at one image, then written whole at the next, which has room: the rest of
+    // the span leaving goes, then the fresh span less what just went, each byte once.
+    send_within(&mut ranges, SENT_IN_PART, &mut received);
+    let rewritten = image_bytes(RANGE_BYTES, 1);
+    ranges
+        .write(range, 0, &rewritten)
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    // Room for both spans whole, so that a byte sent twice would show.
+    let handed = send_within(&mut ranges, 2 * RANGE_BYTES, &mut received);
+    assert_eq!(
+        handed,
+        vec![
+            (range.offset() + SENT_IN_PART, RANGE_BYTES - SENT_IN_PART),
+            (range.offset(), SENT_IN_PART)
+        ]
+    );
+    assert_eq!(
+        handed.iter().map(|&(_, taken)| taken).sum::<u64>(),
+        RANGE_BYTES
+    );
+    assert_eq!(bytes_of(&received, range), rewritten.as_slice());
+    // Nothing left listed for nothing.
+    assert_eq!(ranges.pending_bytes(), 0);
+    assert!(send_within(&mut ranges, RANGE_BYTES, &mut received).is_empty());
+}
+
+#[test]
 fn a_refused_range_buffer_destruction_can_be_tried_again() {
     let mut options = DeviceOptions::default();
     options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;

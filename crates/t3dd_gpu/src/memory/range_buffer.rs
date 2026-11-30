@@ -11,7 +11,8 @@
 //!
 //! What a send pays: per node listed, at most two spans handed, the one leaving and then the
 //! fresh one; per span, one indirect call and one comparison (the bytes taken against the
-//! span). A span the image does not hold whole leaves in pieces: its start only moves on, no
+//! span); and, when the span leaving left whole, four comparisons that cut what it sent off
+//! the fresh span, so that no byte leaves twice in one send. A span the image does not hold whole leaves in pieces: its start only moves on, no
 //! mark widens it (marks go to the fresh span), and its place is put last in the list, so that
 //! it never holds back the spans after it. So the end of a range rewritten at every image
 //! leaves too, and no byte leaves twice unless it was marked again.
@@ -79,6 +80,26 @@ impl Span {
     fn waits(self) -> bool {
         self.start < self.end
     }
+
+    /// This span less `gone`, which just left whole: emptied when it lies within it, cut at
+    /// the bound it overlaps, whole when `gone` lies strictly in its middle (cut in two, it
+    /// would need a third span). Four comparisons.
+    fn without(self, gone: Span) -> Span {
+        let start_in = gone.start <= self.start && self.start < gone.end;
+        let end_in = gone.start < self.end && self.end <= gone.end;
+        match (start_in, end_in) {
+            (true, true) => FRESH_EMPTY,
+            (true, false) => Span {
+                start: gone.end,
+                end: self.end,
+            },
+            (false, true) => Span {
+                start: self.start,
+                end: gone.start,
+            },
+            (false, false) => self,
+        }
+    }
 }
 
 /// What waits to be sent of the range of one node, in two spans. `sending`, the span leaving:
@@ -129,9 +150,15 @@ impl Pending {
     /// Hands its spans to `send`: the one leaving, then, once it left whole, the fresh one in
     /// its place. Two calls at most: no mark falls during a send, which holds the buffer alone.
     /// Whether nothing waits any more; a span taken in part keeps its rest, its start moved on.
+    /// What the span leaving just sent is cut off the fresh one before it takes its place: the
+    /// copy kept is the same, so those bytes would leave twice for nothing.
     fn hand_to(&mut self, kept: &[u8], send: &mut SendSpan<'_>) -> Result<bool, GpuError> {
-        if self.sending.waits() && !leave(&mut self.sending, kept, send)? {
-            return Ok(false);
+        let gone = self.sending;
+        if gone.waits() {
+            if !leave(&mut self.sending, kept, send)? {
+                return Ok(false);
+            }
+            self.fresh = self.fresh.without(gone);
         }
         if self.fresh.waits() {
             self.sending = core::mem::replace(&mut self.fresh, FRESH_EMPTY);
