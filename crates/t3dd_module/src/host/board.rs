@@ -851,7 +851,7 @@ impl ModuleBoard {
             return Err(host_stopped(name));
         }
         let Some(taken) = switches.take_place() else {
-            return Err(reserve_busy(name, switches.len()));
+            return Err(reserve_busy(name, switches.for_commands()));
         };
         let word = SwitchRequest {
             module,
@@ -1279,7 +1279,7 @@ fn reserve_busy(name: &str, places: usize) -> EngineError {
     EngineError::new(
         codes::SWITCHES_BUSY,
         t3dd_base::message!(
-            "the switch of the module {module} is refused: the {places} places of the switches are all held by switches not answered yet",
+            "the switch of the module {module} is refused: the {places} places the commands take for the switches are all held by switches not answered yet",
             module = name,
             places = places;
             hint = "try again once the modules switching have finished"

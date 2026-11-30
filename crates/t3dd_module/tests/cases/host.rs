@@ -836,3 +836,33 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     assert!(closed(born), "the host kept its board");
     Ok(())
 }
+
+/// The commands never take a place kept for the reopening: one module present, its reserve
+/// 2 × 1 × k + 1 places; 2 × k switches deposited without a pass take every place the
+/// commands may take, and the next is refused `module.switches_busy`, its message giving 2 × k.
+#[test]
+fn a_command_never_takes_a_place_kept_for_the_reopening() -> Outcome {
+    let values = values();
+    let for_commands = 2 * usize::try_from(values.switch_requests_per_module)?;
+    let host = ModuleHost::declare(&[&P_ROOT], DIRECTORY, values, MonotonicClock::start())?;
+    let board = host.board();
+    let mut held = Vec::new();
+    for at in 0..for_commands {
+        let invocation = u64::try_from(at)? + 1;
+        held.push(board.request("root", switch_of(at % 2 == 0, false, invocation))?);
+    }
+    let refused = board
+        .request("root", switch_of(true, false, 9_999))
+        .err()
+        .ok_or("a command took a place kept for the reopening")?;
+    assert_eq!(refused.code, codes::SWITCHES_BUSY);
+    let text = refused.to_string();
+    assert!(
+        text.contains(&format!("the {for_commands} places")),
+        "{text}"
+    );
+    drop(held);
+    drop(board);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}

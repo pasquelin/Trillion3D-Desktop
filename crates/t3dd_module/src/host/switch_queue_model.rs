@@ -185,7 +185,7 @@ impl Model {
     /// A world of `places` places, with `fault`.
     fn new(places: usize, fault: Fault) -> Self {
         Self {
-            queue: SwitchQueue::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN), 1),
+            queue: SwitchQueue::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN), 0, 1),
             fault,
             work: AtomicBool::new(false),
             answers: core::array::from_fn(|_| AtomicU32::new(0)),
@@ -501,8 +501,10 @@ impl Model {
             );
             free.push(used.rank);
         }
+        // The places kept apart for the reopening are never taken here: counted as free.
+        let kept_apart = self.queue.len() - self.queue.for_commands();
         assert_eq!(
-            free.len() + held.len(),
+            free.len() + held.len() + kept_apart,
             self.queue.len(),
             "each place comes back once: a place never came back"
         );

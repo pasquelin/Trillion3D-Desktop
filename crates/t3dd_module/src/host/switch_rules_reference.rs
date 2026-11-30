@@ -517,7 +517,9 @@ impl TestHost {
                 (requires[at].clone(), by)
             })
             .collect();
-        let places = 2 * count * usize::try_from(bound).unwrap_or(usize::MAX) + count;
+        // The commands take the first 2 × N × k places; the last N are kept for the reopening.
+        let for_commands = 2 * count * usize::try_from(bound).unwrap_or(usize::MAX);
+        let places = for_commands + count;
         let mut rules = SwitchRules::new(&links, needs_admin, places, bound, CODES);
         if let Some(fault) = fault {
             rules = rules.with_fault(fault);
@@ -543,7 +545,7 @@ impl TestHost {
             ],
             requires: requires.to_vec(),
             queue: VecDeque::new(),
-            free: (0..u32::try_from(places).unwrap_or(u32::MAX))
+            free: (0..u32::try_from(for_commands).unwrap_or(u32::MAX))
                 .rev()
                 .collect(),
             in_flight: VecDeque::new(),

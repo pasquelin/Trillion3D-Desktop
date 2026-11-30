@@ -125,9 +125,11 @@ switch sent after it at once.
 next launch:
 
 - `module.switch_requests_per_module` (4): the switches of one sense that may wait on one
-  module. The reserve of the requests holds twice this value per module present, plus one per
-  module; a value that would make it larger than 65 536 places is refused when the host is born
-  (`module.reserve_too_large`), the message giving the largest value admitted.
+  module. The commands have twice this value per module present of places for their
+  requests; the reserve keeps one more place per module apart, for the reopening of that
+  module, which no command takes. A value that would make the reserve larger than 65 536
+  places is refused when the host is born (`module.reserve_too_large`), the message giving the
+  largest value admitted.
 - `module.switch_outcomes_kept` (1 024): the records the ring of the outcomes keeps for
   `module.get_switch_outcome`; an outcome takes one record, plus one per 192 modules present.
   The ring always holds at least two whole outcomes.

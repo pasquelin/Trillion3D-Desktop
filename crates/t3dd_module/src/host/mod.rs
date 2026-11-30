@@ -279,9 +279,9 @@ impl ModuleHost {
     ) -> Result<Self, EngineError> {
         let placed = place(present)?;
         let count = placed.len();
-        // The reserve: twice the bound per module present, plus one place per module for the
-        // reopening the host poses itself; none without a module. Refused before the code of
-        // any module runs.
+        // The reserve: twice the bound per module present, which the commands take, plus one
+        // place per module for the reopening the host poses itself, kept out of their reach;
+        // none without a module. Refused before the code of any module runs.
         let bound = values.switch_requests_per_module;
         let places = count
             .saturating_mul(RESERVE_HALVES)
@@ -396,7 +396,7 @@ impl ModuleHost {
             })
             .collect();
         let switches = NonZeroUsize::new(places)
-            .map(|places| SwitchQueue::<Hardware>::new(places, words_for(count)));
+            .map(|places| SwitchQueue::<Hardware>::new(places, count, words_for(count)));
         let reserve = switches.as_ref().map_or(0, SwitchQueue::len);
         let ring = OutcomeRing::new(ring_capacity(values.switch_outcomes_kept.get(), count));
         if ring.capacity() > values.switch_outcomes_kept.get() {

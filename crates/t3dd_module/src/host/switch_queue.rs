@@ -361,6 +361,8 @@ pub(crate) struct SwitchQueue<A: QueueAtomics> {
     free: A::Ranks,
     deposited: A::Ranks,
     closed: A::Flag,
+    /// The places the commands may take, the first of the reserve; the others are kept apart.
+    for_commands: usize,
 }
 
 impl<A: QueueAtomics> core::fmt::Debug for SwitchQueue<A> {
@@ -374,13 +376,17 @@ impl<A: QueueAtomics> core::fmt::Debug for SwitchQueue<A> {
 
 impl<A: QueueAtomics> SwitchQueue<A> {
     /// A reserve of `places` places (at least one, at most `MOST_PLACES`), each holding
-    /// `named_words` words of bits, every place free; the queue of the requests deposited has
-    /// the same capacity, so that it is never full: a place is in it once at most.
-    pub(crate) fn new(places: NonZeroUsize, named_words: usize) -> Self {
+    /// `named_words` words of bits, every place free; the last `kept_apart` of them are kept
+    /// out of the list of the free places, which the commands take from: the place the host
+    /// poses a reopening of the module of place i in is the rank `for_commands() + i`. The
+    /// queue of the requests deposited has the capacity of the whole reserve, so that it is
+    /// never full: a place is in it once at most.
+    pub(crate) fn new(places: NonZeroUsize, kept_apart: usize, named_words: usize) -> Self {
         let count = places.get().min(MOST_PLACES);
         let capacity = NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
         let free = A::Ranks::with_capacity(capacity);
-        for rank in 0..count {
+        let for_commands = count.saturating_sub(kept_apart);
+        for rank in 0..for_commands {
             // Every rank fits: the reserve holds at most `MOST_PLACES` places, and the list of
             // the free places has room for each.
             if let Ok(rank) = u32::try_from(rank) {
@@ -392,12 +398,18 @@ impl<A: QueueAtomics> SwitchQueue<A> {
             free,
             deposited: A::Ranks::with_capacity(capacity),
             closed: A::Flag::new(false),
+            for_commands,
         }
     }
 
     /// The places of the reserve.
     pub(crate) fn len(&self) -> usize {
         self.places.len()
+    }
+
+    /// The places the commands may take: the reserve but those kept apart.
+    pub(crate) fn for_commands(&self) -> usize {
+        self.for_commands
     }
 
     /// The place of `rank`.
@@ -633,8 +645,8 @@ impl<A: QueueAtomics> SwitchQueue<A> {
         }
     }
 
-    /// Gives back the place of `used`: the word (count + 1, free), released, then the rank back
-    /// in the list of the free places — never in the other order.
+    /// Gives back the place of `used`, one the commands take: the word (count + 1, free),
+    /// released, then the rank back in the list of the free places — never in the other order.
     pub(crate) fn give_back(&self, used: PlaceUse) {
         let Some(place) = self.place(used.rank) else {
             return;
@@ -766,7 +778,7 @@ mod tests {
     /// back by the end of its wait, its count moved on.
     #[test]
     fn a_place_comes_back_with_its_count_moved_on() {
-        let queue = SwitchQueue::<Hardware>::new(NonZeroUsize::MIN, 1);
+        let queue = SwitchQueue::<Hardware>::new(NonZeroUsize::MIN, 0, 1);
         let Some(taken) = queue.take_place() else {
             panic!("the one place is free");
         };
@@ -803,7 +815,7 @@ mod tests {
     /// refuses it; the host gives the place back when it takes it.
     #[test]
     fn a_request_deposited_after_the_close_is_refused_by_its_command() {
-        let queue = SwitchQueue::<Hardware>::new(NonZeroUsize::MIN, 1);
+        let queue = SwitchQueue::<Hardware>::new(NonZeroUsize::MIN, 0, 1);
         queue.close();
         let Some(taken) = queue.take_place() else {
             panic!("the one place is free");
