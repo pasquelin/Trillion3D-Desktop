@@ -507,14 +507,57 @@ impl BatchParts {
     }
 }
 
+impl Parts {
+    /// Keeps the command buffers and, under Metal 4, the allocator, which holds their commands,
+    /// until the end of the process (P4).
+    fn keep_commands(&self) {
+        match self {
+            Self::Metal4 {
+                allocator, buffer, ..
+            } => {
+                keep_forever(allocator);
+                keep_forever(buffer);
+            }
+            Self::Metal3 {
+                buffer,
+                wait_buffer,
+                ..
+            } => {
+                if let Some(buffer) = buffer {
+                    keep_forever(buffer);
+                }
+                if let Some(waits) = wait_buffer {
+                    keep_forever(waits);
+                }
+            }
+        }
+        #[cfg(test)]
+        COMMANDS_KEPT_ON_THIS_THREAD.with(|kept| kept.set(kept.get() + 1));
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The sets of commands kept until the end of the process on this thread, for the tests.
+    static COMMANDS_KEPT_ON_THIS_THREAD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The sets of commands kept until the end of the process on this thread so far, for the tests.
+#[cfg(test)]
+pub(crate) fn commands_kept_on_this_thread() -> u64 {
+    COMMANDS_KEPT_ON_THIS_THREAD.with(Cell::get)
+}
+
 impl Drop for BatchParts {
     /// The parts of a batch open and let go (a fault): it is ended, never committed, and their
     /// pool, if alive, may make new ones (the weak reference raised, one store). The parts of a
-    /// batch the GPU has not finished (a spent batch whose pool is dead, or the pool that holds
-    /// them destroyed, while it runs): its command buffer and, under Metal 4, its allocator, which
-    /// holds its commands, are kept until the end of the process (P4), never given back under the
-    /// GPU, and so is the drawable they presented. The fence of Metal 3 is the queue's, owned by
-    /// the device, which keeps it while the GPU works (F3). One message to the queue's event. Under
+    /// batch not finished (a spent batch whose pool is dead, or the pool that holds them
+    /// destroyed, while it runs): under Metal 4, until the feedback of its commit came (one atomic
+    /// read), under Metal 3, until the GPU reached its value, its command buffer and, under Metal
+    /// 4, its allocator, which holds its commands, are kept until the end of the process (P4),
+    /// never given back under the GPU or under Metal; the drawable they presented is kept until
+    /// the GPU reached their value. The fence of Metal 3 is the queue's, owned by the device,
+    /// which keeps it while the GPU works (F3). One message to the queue's event. Under
     /// Metal 4, parts let go while a commit made with their options awaits its feedback keep the
     /// options and the block until the end of the process: Metal may still call the block (P209);
     /// two atomic reads. Parts that keep anything are counted once (`gpu.pool_dropped_in_flight`,
@@ -534,34 +577,22 @@ impl Drop for BatchParts {
             if let Some(pool) = self.lease.upgrade() {
                 pool.parts_out.store(false, Ordering::Release);
             }
-        } else if !self.reached() {
-            kept = true;
-            match &self.native.parts {
-                Parts::Metal4 {
-                    allocator, buffer, ..
-                } => {
-                    keep_forever(allocator);
-                    keep_forever(buffer);
-                }
-                Parts::Metal3 {
-                    buffer,
-                    wait_buffer,
-                    ..
-                } => {
-                    if let Some(buffer) = buffer {
-                        keep_forever(buffer);
-                    }
-                    if let Some(waits) = wait_buffer {
-                        keep_forever(waits);
-                    }
-                }
+        } else {
+            // Under Metal 4, the value reached does not say Metal gave the memory of the command
+            // buffer back to its allocator: kept until the feedback of their commit came.
+            if !self.free_to_reopen() {
+                kept = true;
+                self.native.parts.keep_commands();
             }
-            if let Some(shown) = &self.shown {
-                keep_forever(&shown.image.0);
+            if !self.reached() {
+                kept = true;
+                if let Some(shown) = &self.shown {
+                    keep_forever(&shown.image.0);
+                }
+            } else if let Some(shown) = self.shown.take() {
+                // The GPU reached their value: back to its surface.
+                shown.done();
             }
-        } else if let Some(shown) = self.shown.take() {
-            // The GPU reached their value: back to its surface.
-            shown.done();
         }
         if kept {
             // Read by `gpu.status` alone: `Relaxed`.

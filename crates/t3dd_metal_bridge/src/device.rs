@@ -4500,6 +4500,35 @@ mod tests {
         }
     }
 
+    /// `parts_let_go_before_their_feedback_keep_their_commands` (§3.10, P4): under Metal 4, the
+    /// parts of a spent batch whose pool is dead, let go once the queue's event reached their value
+    /// but before the feedback of their commit came, keep their command buffer and their allocator:
+    /// the value reached does not say Metal is done with them. The test sets the value on the
+    /// event from the processor while the GPU is held.
+    #[test]
+    fn parts_let_go_before_their_feedback_keep_their_commands() {
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        let Sent { value, spent } = send(device, batch, &[]);
+        drop(pool);
+        device.events().event(queue).must().setSignaledValue(value);
+        let before = crate::encode::commands_kept_on_this_thread();
+        drop(spent);
+        assert_eq!(
+            crate::encode::commands_kept_on_this_thread() - before,
+            1,
+            "given back before the feedback of their commit"
+        );
+        held.setSignaledValue(1);
+        wait_done(&opened, queue, value);
+    }
+
     /// `pool_let_go_with_a_batch_open_keeps_its_place` (§3.10, P209): under Metal 4, a pool let go
     /// while a batch of it is open leaves its place to no other pool while those parts live, so
     /// that no other parts arm its mark; once the parts are sent, done and let go, the place is
