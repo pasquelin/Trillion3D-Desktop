@@ -7,12 +7,16 @@
 //! until [`EndpointHandle::stop`]; then every connection is closed and every file of the host
 //! removed. At rest the thread sleeps in the wait of the system: no wake at a period, no
 //! timer; it wakes for a connection, a message, the waker the frame calls when envelopes wait
-//! (`OutboundWaker`), the nearest deadline of a wait of a connection, or the deadline of an
-//! answer a client leaves unread.
+//! (`OutboundWaker`), the nearest deadline of a wait of a connection, the deadline of an
+//! answer a client leaves unread, or the deadline of a greeting not come yet — the one
+//! deadline a connection bears before it greets, gone once it greeted.
 //!
 //! A connection is checked before any exchange: on a socket of the Unix domain, its peer must
-//! be our user (`getpeereid`, `SO_PEERCRED`); then its first message must be a greeting with
-//! the token. A message that cannot be read is refused by its code; nothing panics.
+//! be our user (`getpeereid`, `SO_PEERCRED`); then its first message, bounded by
+//! `link.greeting_max_bytes`, must be a greeting with the token, within
+//! `link.greeting_timeout_ms`. A connection that has not greeted gives its place to a new one
+//! when every place is taken; one that greeted never does. A message that cannot be read is
+//! refused by its code; nothing panics.
 
 use std::collections::VecDeque;
 use std::io::{self, Read as _, Write as _};

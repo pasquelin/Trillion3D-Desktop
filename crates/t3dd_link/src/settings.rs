@@ -231,7 +231,9 @@ pub struct LinkSettings {
               sources = "project, platform", writer = author)]
     pub(crate) socket_buffer_bytes: u64,
 
-    /// The longest message read; a longer one is refused `limit_exceeded` without being read.
+    /// The longest message read or written: a longer one read is refused `limit_exceeded`
+    /// without being read; a longer answer is not written, its call refused
+    /// `link.answer_too_large`.
     #[reflect(range(65536..=1073741824), unit = "bytes")]
     #[setting(default = 64 * MIB, machine = none,
               origin = "trillion3d: trillion3d-actions-et-mcp.md §6.3",
@@ -319,7 +321,7 @@ impl LinkSettings {
         self.socket_buffer_bytes
     }
 
-    /// The longest message read.
+    /// The longest message read or written.
     pub fn max_message_bytes(&self) -> u64 {
         self.max_message_bytes
     }
