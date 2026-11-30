@@ -252,6 +252,11 @@ pub(crate) fn attach(
     ));
     attached.arena_sequence = sequence;
     attached.seeker = Some(Seeker::new(place, occupant));
+    // Its place taken — its number played left at zero by who freed it —, a barrier, the
+    // number published read; then every enlistment of priming up to it played, before the
+    // handle is given (§3.11).
+    let published = crate::priming::placed::<crate::atomics::Hardware>(shared.priming.published());
+    crate::priming::play_born(shared, place, published);
     Ok(attached)
 }
 
@@ -313,6 +318,21 @@ impl AttachedThread {
         }
     }
 
+    /// Plays the priming tasks asked of it (§3.11): at the entry of its waits and pumps, one
+    /// read of its own word, never per task.
+    fn refresh_priming(&self) {
+        if let Some(place) = self.place
+            && super::priming_asked(
+                self.shared.slots[place]
+                    .state
+                    .departure
+                    .load(Ordering::Acquire),
+            )
+        {
+            crate::priming::play_asked(&self.shared, place);
+        }
+    }
+
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
     /// next call), and reads it back. Only its own class counts: a change of the classes of
     /// the workers costs it one read, never a call to the system nor the lock of the list.
@@ -335,6 +355,7 @@ impl AttachedThread {
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
+        self.refresh_priming();
         let shared = &self.shared;
         let (Some(place), Some(arena), Some(seeker)) =
             (self.place, self.arena.as_mut(), self.seeker.as_mut())
@@ -603,6 +624,7 @@ impl AttachedThread {
         self.refresh_class();
         self.refresh_spins();
         self.refresh_arena();
+        self.refresh_priming();
         let may_block = self.shared.provider.caller_may_block();
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.
@@ -781,6 +803,12 @@ impl Drop for AttachedThread {
             // Its own queues go to the global ones, so that the place is free again.
             hand_over_queues(shared, place);
             put_cell(&slot.thread, None);
+            // The next occupant starts from no priming played and its request taken off, both
+            // before the place is free: it plays every enlistment at its attach. A request posed
+            // after, by an enlister that still saw this thread, costs the next occupant one look.
+            slot.state.played.store(0, Ordering::Relaxed);
+            let _left =
+                super::take_priming_request_in::<crate::atomics::Hardware>(&slot.state.departure);
             slot.state
                 .occupant
                 .store(Occupant::Free as u8, Ordering::Release);
