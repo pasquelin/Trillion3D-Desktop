@@ -262,6 +262,9 @@ mod set {
     };
 
     use super::{HEX_DIGITS_PER_BYTE, board_of, invocation_number, invocation_of};
+    use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
+    use crate::host::Switch;
+    use crate::state::ModuleState;
 
     /// Fixed (format): the longest name of a module an argument gives, the longest name of the
     /// engine (`t3dd_base::NAME_MAX_BYTES`) in the width of a bound of length; the assertion
@@ -270,9 +273,6 @@ mod set {
         assert!(t3dd_base::NAME_MAX_BYTES <= u32::MAX as usize);
         t3dd_base::NAME_MAX_BYTES as u32
     };
-    use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
-    use crate::host::Switch;
-    use crate::state::ModuleState;
 
     /// One module of the engine, as `module.list` says it.
     #[t3dd_command::command_result]

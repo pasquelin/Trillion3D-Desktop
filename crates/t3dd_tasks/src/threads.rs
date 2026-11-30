@@ -783,6 +783,7 @@ mod stop_tests {
     /// The body of a dedicated thread of the tests.
     type Body = Box<dyn FnOnce(&DedicatedContext) + Send>;
 
+    /// The spec of a dedicated thread of the tests named `name`, of the role of service.
     fn spec(name: &'static str) -> DedicatedSpec {
         DedicatedSpec {
             name,

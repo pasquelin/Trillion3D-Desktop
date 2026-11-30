@@ -53,10 +53,11 @@ pub struct PrepareInputs {
 
 /// What a preparation that says itself blocked hands the host.
 pub(crate) struct Blocked {
-    /// The capability it misses; its name interned in the preparation, `None` when the table
-    /// of names refused it; and the head of the hash of the name.
+    /// The capability it misses.
     pub(crate) capability: &'static str,
+    /// Its name interned in the preparation, `None` when the table of names refused it.
     pub(crate) name: Option<NameId>,
+    /// The head of the hash of its name.
     pub(crate) head: u64,
     /// Why.
     pub(crate) reason: ErrorMessage,

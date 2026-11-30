@@ -1,8 +1,9 @@
 //! The default a module gives a key from its manifest (docs/design/reglages.md §3.3, §3.15):
 //! the schema says its origin is the manifest, and the check of the coverage names no
 //! constant for it, while a default given by a constant keeps its line. Such a default is told
-//! by the beginning of its text, `manifest:`, which a module writes (`manifest: initial-state`)
-//! with no name of this crate to build it on: this test fixes that beginning.
+//! by the beginning of its text, `manifest:` (`commands::MANIFEST_ORIGIN_PREFIX`), on which a
+//! module builds its text (`manifest: initial-state`): this test writes that beginning as text,
+//! so that a change of it is seen.
 
 mod derive_common;
 
