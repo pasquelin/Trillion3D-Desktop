@@ -16,7 +16,9 @@
 //! back once`: a rank never enters a list twice); in Q-8, as the late reader ends, I10 (`a live
 //! request is never said not found`); at rest, I3 (`every request has its answer`, the host
 //! running or stopped: the queue keeps only places refused by their command), then I8 again,
-//! counted on the list of the free places and the places held.
+//! counted on the list of the free places and the places held; at each take by a command and
+//! at rest, that the place is one of the commands, never one kept apart (Q-9). Q-8 runs at
+//! three switches of the checker, the others at two.
 //!
 //! An exchange of the command that would compare the state alone, without the use count, has
 //! no interleaving here that shows it: a place comes back only once the wait of its command
@@ -140,6 +142,8 @@ enum Fault {
     LateReadWithoutSecondWord,
     /// QF11: the late reader goes to the ring on a state changed at the same count.
     LateReadToRingOnNewState,
+    /// QF12: a place kept apart, given back, enters the list of the free places.
+    KeptPlaceFreed,
 }
 
 /// Fixed (model): the outcome of `invocation`, a function of it.
@@ -180,13 +184,23 @@ struct Model {
 }
 
 /// Fixed (model): the invocations of a game, numbered from 1, and one more for the number 0.
-const INVOCATIONS: usize = 3;
+const INVOCATIONS: usize = 4;
 
 impl Model {
     /// A world of `places` places, with `fault`.
     fn new(places: usize, fault: Fault) -> Self {
+        Self::kept_apart(places, 0, fault)
+    }
+
+    /// A world of `places` places, the last `kept` of them kept apart for the reopening, with
+    /// `fault`.
+    fn kept_apart(places: usize, kept: usize, fault: Fault) -> Self {
         Self {
-            queue: SwitchQueue::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN), 0, 1),
+            queue: SwitchQueue::new(
+                NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
+                kept,
+                1,
+            ),
             fault,
             work: AtomicBool::new(false),
             answers: core::array::from_fn(|_| AtomicU32::new(0)),
@@ -231,6 +245,7 @@ impl Model {
             self.answered(invocation);
             return None;
         };
+        self.taken_for_a_command(taken);
         let refused = if self.fault == Fault::CloseNotRead {
             // Reconstruction (QF1): written and queued, the close never read again.
             self.queue.write_request(taken, invocation, 0);
@@ -245,6 +260,29 @@ impl Model {
         }
         self.work.swap(true, Ordering::AcqRel);
         Some(taken)
+    }
+
+    /// A place taken for a command: never one kept apart for the reopening.
+    fn taken_for_a_command(&self, taken: PlaceUse) {
+        assert!(
+            usize::try_from(taken.rank).is_ok_and(|rank| rank < self.queue.for_commands()),
+            "a command never takes a kept place: {}",
+            taken.rank
+        );
+    }
+
+    /// The host poses the request of `invocation` in the first place kept apart, as the
+    /// reopening of its module will: deposited, « reader gone » raised at once — nobody waits
+    /// on it —, and the host woken.
+    fn pose_kept(&self, invocation: u64) {
+        let kept = PlaceUse {
+            rank: u32::try_from(self.queue.for_commands()).unwrap_or(u32::MAX),
+            count: 0,
+        };
+        self.queue.write_request(kept, invocation, 0);
+        self.queue.enqueue(kept.rank);
+        let _ = self.queue.raise_reader_gone(kept);
+        self.work.swap(true, Ordering::AcqRel);
     }
 
     /// The end of the wait of the place `used`: « reader gone », and the place given back when
@@ -333,6 +371,15 @@ impl Model {
                     thread::yield_now();
                 }
                 self.queue.give_back(used);
+            }
+            Fault::KeptPlaceFreed => {
+                if self
+                    .queue
+                    .mark_answered(used)
+                    .is_some_and(PlaceWord::reader_gone)
+                {
+                    self.queue.give_back_whatever_the_rank(used);
+                }
             }
             Fault::RankFreedFirst => {
                 if self
@@ -487,6 +534,7 @@ impl Model {
         }
         let mut free = Vec::new();
         while let Some(used) = self.queue.take_place() {
+            self.taken_for_a_command(used);
             assert!(
                 !free.contains(&used.rank) && !held.contains(&used.rank),
                 "each place comes back once: {} is free twice",
@@ -518,6 +566,17 @@ impl SwitchQueue<Explored> {
                 .compare_exchange(from.0, to.0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         })
+    }
+
+    /// Reconstruction (QF12): the place given back, its rank back in the list whatever it is.
+    fn give_back_whatever_the_rank(&self, used: PlaceUse) {
+        if let Some(place) = self.place(used.rank) {
+            place.word.store(
+                PlaceWord::new(used.count.wrapping_add(1), PlaceState::Free).0,
+                Ordering::Release,
+            );
+        }
+        let _ = self.free.push(used.rank);
     }
 
     /// Reconstruction (QF7): the rank back in the list first, the word written after.
@@ -595,11 +654,24 @@ impl SwitchQueue<Explored> {
     }
 }
 
-/// The checker: two switches where a thread could have gone on, as the models of the engine
-/// use (`LOOM_MAX_PREEMPTIONS` up to three).
+/// Fixed (model): the switches where a thread could have gone on, as the models of the engine
+/// use, unless `LOOM_MAX_PREEMPTIONS` asks another bound, taken as it is.
+const PREEMPTIONS: usize = 2;
+
+/// Fixed (model): the switches the late read racing the take needs: from the reader to the
+/// host after its first read of the word, from the host back to the reader right after the
+/// take, from the reader to the host before its third read — the path of its two reads again.
+const LATE_READ_PREEMPTIONS: usize = 3;
+
+/// The checker, at `PREEMPTIONS`, or at the bound asked by `LOOM_MAX_PREEMPTIONS`.
 fn checker() -> loom::model::Builder {
+    checker_at(PREEMPTIONS)
+}
+
+/// The checker at `bound` switches, or at the bound asked by `LOOM_MAX_PREEMPTIONS`.
+fn checker_at(bound: usize) -> loom::model::Builder {
     let mut model = loom::model::Builder::new();
-    model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
+    model.preemption_bound = Some(model.preemption_bound.unwrap_or(bound));
     model
 }
 
@@ -785,9 +857,10 @@ fn a_place_taken_again_under_a_late_reader(fault: Fault) {
 
 /// Q-8: one place, one request; the first command deposits it, then a late reader of it reads
 /// while the host takes and answers it and the wait of the command ends. I10: a request
-/// deposited, live, is never said « not found ».
+/// deposited, live, is never said « not found ». At three switches, the reader that sees two
+/// changes at one count — deposited, taken, answered — is explored.
 fn a_late_read_racing_the_take(fault: Fault) {
-    checker().check(move || {
+    checker_at(LATE_READ_PREEMPTIONS).check(move || {
         let model = Arc::new(Model::new(1, fault).split());
         let Some(used) = model.command(1) else {
             panic!("the place is free");
@@ -908,4 +981,43 @@ fn a_late_read_without_its_second_word_is_found() {
 #[should_panic(expected = "a live request is never said not found")]
 fn a_late_read_sent_to_the_ring_on_a_new_state_is_found() {
     a_late_read_racing_the_take(Fault::LateReadToRingOnNewState);
+}
+
+/// Q-9: one place for the commands, one kept apart for the reopening. The host poses a request
+/// in the place kept apart and serves it, on a thread of its own, while a command takes the
+/// free place and deposits; the host done, a second command asks while the first still holds
+/// its place. At each take, and at rest: the rank taken is a place of the commands.
+fn a_kept_place_beside_a_command(fault: Fault) {
+    checker().check(move || {
+        let model = Arc::new(Model::kept_apart(2, 1, fault));
+        let host = {
+            let model = Arc::clone(&model);
+            thread::spawn(move || {
+                model.pose_kept(2);
+                model.serve();
+            })
+        };
+        let used = model.command(1);
+        assert!(host.join().is_ok());
+        model.serve();
+        assert!(
+            model.command(3).is_none(),
+            "the one place of the commands is held"
+        );
+        if let Some(used) = used {
+            model.wait_ends(used);
+        }
+        model.at_rest(&[1, 2, 3]);
+    });
+}
+
+#[test]
+fn q9_a_kept_place_beside_a_command() {
+    a_kept_place_beside_a_command(Fault::None);
+}
+
+#[test]
+#[should_panic(expected = "a command never takes a kept place")]
+fn a_kept_place_entering_the_free_list_is_found() {
+    a_kept_place_beside_a_command(Fault::KeptPlaceFreed);
 }
