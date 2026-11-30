@@ -125,6 +125,8 @@ pub(crate) enum Hit {
     Colour(u8),
     /// The panel of things to place: its search, its categories, its lines.
     Shelves,
+    /// A form of a panel, by its place in [`Inputs::forms`].
+    Form(u8),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -282,15 +284,23 @@ pub(crate) struct Inputs {
     pub(crate) shelves: widgets::Shelves,
     /// The field of the file of the sky of the scene.
     pub(crate) asset: widgets::AssetField,
+    /// The choice of the model of the panel of generation.
+    pub(crate) model: widgets::ModelChoice,
+    /// The forms of the panels, by their places (`crate::panels::FORM_GENERATION`…).
+    pub(crate) forms: [widgets::Form; FORMS],
 }
+
+/// The count of the forms of the panels.
+pub(crate) const FORMS: usize = 1;
 
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
 
 impl Inputs {
     pub(crate) fn new() -> Self {
+        let look = widgets::Look::chart(1.0);
         Self {
-            look: widgets::Look::chart(1.0),
+            look,
             fields: std::array::from_fn(|_| widgets::NumberField::new(0.0)),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
@@ -303,6 +313,12 @@ impl Inputs {
             vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
             asset: widgets::AssetField::new(),
+            model: widgets::ModelChoice::new(SEARCH_BYTES),
+            forms: std::array::from_fn(|place| {
+                let place = u8::try_from(place).unwrap_or(u8::MAX);
+                let (fields, count) = crate::panels::form_fields(place, Language::English);
+                widgets::Form::new(&fields[..count], &[], &look)
+            }),
         }
     }
 }

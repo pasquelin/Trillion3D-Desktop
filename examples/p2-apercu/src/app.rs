@@ -1117,6 +1117,24 @@ impl Running {
                 self.give_shelves(event);
                 return true;
             }
+            Hit::Form(place) => {
+                // The forms of the panels hold values of example: what is typed or dragged
+                // stays in the form, which the layer shows again.
+                let (fields, count) = panels::form_fields(place, self.language);
+                let bounds = self.bounds();
+                if let Some(form) = self.inputs.forms.get_mut(usize::from(place)) {
+                    let _ = form.event(
+                        event,
+                        (&self.text, &self.inputs.look),
+                        (rect, 0),
+                        &fields[..count],
+                        bounds,
+                    );
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
             _ => return false,
         };
         self.layer_stale = true;
@@ -1368,12 +1386,7 @@ impl Running {
         );
         if let Some(rect) = zones.palette {
             if left == Some(PanelId::Generation) {
-                panels::empty_panel(
-                    &mut paint,
-                    rect,
-                    (PanelId::Generation, Label::PanelGeneration),
-                    (crate::icons::Icon::Sparkle, Label::GenerationEmpty),
-                );
+                panels::generation(&mut paint, rect, &self.folds);
             } else {
                 panels::palette(&mut paint, rect);
             }
@@ -1849,6 +1862,15 @@ impl App {
                         kind: running.windows.iter().find_map(EditorWindow::kind_chosen),
                         language: running.language,
                         opening_language: running.opening_language,
+                        typed: running
+                            .inputs
+                            .forms
+                            .iter()
+                            .map(|form| match form.value(0) {
+                                Some(widgets::FormValue::Text(typed)) => typed.to_owned(),
+                                _ => String::new(),
+                            })
+                            .collect(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2074,7 +2096,11 @@ impl App {
                     running.focus = None;
                 }
                 if let Some(
-                    hit @ (Hit::Field(_) | Hit::Search(_) | Hit::Colour(_) | Hit::Shelves),
+                    hit @ (Hit::Field(_)
+                    | Hit::Search(_)
+                    | Hit::Colour(_)
+                    | Hit::Shelves
+                    | Hit::Form(_)),
                 ) = under
                 {
                     running.focus = Some(hit);
@@ -2655,6 +2681,7 @@ impl App {
             Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
             Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
+            Gesture::Form(place, words) => self.type_into_form(place, words),
             Gesture::ChooseNearest => {
                 let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
                 let (point, entity) = nearest.ok_or("no box in the view")?;
@@ -2749,6 +2776,38 @@ impl App {
             .and_then(|running| running.ui.rect_of(hit))
             .map(|rect| rect.middle())
             .ok_or_else(|| format!("no control {hit:?} drawn"))?;
+        self.type_at(hit, point, words, replace)
+    }
+
+    /// Clicks the first line of the form of place `place` at its control, types `words`, then
+    /// presses Enter: as a person would.
+    fn type_into_form(&mut self, place: u8, words: &str) -> Result<(), String> {
+        let hit = Hit::Form(place);
+        let point = self
+            .running
+            .as_ref()
+            .and_then(|running| {
+                let rect = running.ui.rect_of(hit)?;
+                let line = Rect::new(rect.x, rect.y, rect.width, running.inputs.look.control);
+                let control = widgets::PropertyLine::at(&running.inputs.look, line.control());
+                Some((
+                    (control.control.x + control.control.w / 2) as f64,
+                    (control.control.y + control.control.h / 2) as f64,
+                ))
+            })
+            .ok_or_else(|| format!("no form {place} drawn"))?;
+        self.type_at(hit, point, words, false)
+    }
+
+    /// Clicks the control `hit` at `point`, chooses all its words when `replace`, types `words`,
+    /// then presses Enter.
+    fn type_at(
+        &mut self,
+        hit: Hit,
+        point: (f64, f64),
+        words: &str,
+        replace: bool,
+    ) -> Result<(), String> {
         self.cursor_moved(Some(point));
         self.left_button(ElementState::Pressed);
         self.left_button(ElementState::Released);
@@ -2944,6 +3003,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Search(_)
         | Hit::Colour(_)
         | Hit::Shelves
+        | Hit::Form(_)
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);

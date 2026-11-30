@@ -603,6 +603,20 @@ pub(crate) enum Label {
     ModuleOffConfirm,
     ColumnVersion,
     ColumnLicence,
+    // The panel of generation.
+    GenModel,
+    GenFamily,
+    GenFamilyImage,
+    GenOperation,
+    GenTextToImage,
+    GenChooseModel,
+    GenParameters,
+    GenPrompt,
+    GenWidth,
+    GenHeight,
+    GenSteps,
+    GenSeed,
+    Generate,
 }
 
 impl Label {
@@ -1045,6 +1059,19 @@ impl Label {
             L::ColumnVersion => ["Version", "Version", "Version", "Versión", "संस्करण", "Versi", "Versione", "バージョン", "버전", "Versão", "Версия", "Sürüm", "Phiên bản", "版本", "الإصدار"],
             L::ColumnLicence => ["Licence", "Licence", "Lizenz", "Licencia", "लाइसेंस", "Lisensi", "Licenza", "ライセンス", "라이선스", "Licença", "Лицензия", "Lisans", "Giấy phép", "许可证", "الترخيص"],
             L::AccountUse => ["Utiliser ce compte", "Use this account", "Dieses Konto verwenden", "Usar esta cuenta", "यह खाता इस्तेमाल करें", "Gunakan akun ini", "Usa questo account", "このアカウントを使う", "이 계정 사용", "Usar esta conta", "Использовать этот аккаунт", "Bu hesabı kullan", "Sử dụng tài khoản này", "使用该账户", "استخدام هذا الحساب"],
+            L::GenModel => ["Modèle", "Model", "Modell", "Modelo", "मॉडल", "Model", "Modello", "モデル", "모델", "Modelo", "Модель", "Model", "Mô hình", "模型", "النموذج"],
+            L::GenFamily => ["Famille", "Family", "Familie", "Familia", "परिवार", "Keluarga", "Famiglia", "種類", "종류", "Família", "Семейство", "Aile", "Loại", "类别", "الفئة"],
+            L::GenFamilyImage => ["Image", "Image", "Bild", "Imagen", "छवि", "Gambar", "Immagine", "画像", "이미지", "Imagem", "Изображение", "Görüntü", "Hình ảnh", "图像", "صورة"],
+            L::GenOperation => ["Opération", "Operation", "Vorgang", "Operación", "क्रिया", "Operasi", "Operazione", "操作", "작업", "Operação", "Операция", "İşlem", "Thao tác", "操作", "العملية"],
+            L::GenTextToImage => ["Texte vers image", "Text to image", "Text zu Bild", "Texto a imagen", "पाठ से छवि", "Teks ke gambar", "Testo in immagine", "テキストから画像", "텍스트를 이미지로", "Texto para imagem", "Текст в изображение", "Metinden görüntü", "Văn bản thành hình ảnh", "文本生成图像", "نص إلى صورة"],
+            L::GenChooseModel => ["Choisir un modèle", "Choose a model", "Modell wählen", "Elegir un modelo", "मॉडल चुनें", "Pilih model", "Scegli un modello", "モデルを選ぶ", "모델 선택", "Escolher um modelo", "Выбрать модель", "Model seç", "Chọn mô hình", "选择模型", "اختر نموذجًا"],
+            L::GenParameters => ["Paramètres", "Parameters", "Parameter", "Parámetros", "पैरामीटर", "Parameter", "Parametri", "パラメーター", "매개변수", "Parâmetros", "Параметры", "Parametreler", "Tham số", "参数", "المعاملات"],
+            L::GenPrompt => ["Invite", "Prompt", "Eingabe", "Indicación", "प्रॉम्प्ट", "Perintah", "Prompt", "プロンプト", "프롬프트", "Instrução", "Запрос", "İstem", "Lời nhắc", "提示词", "الموجّه"],
+            L::GenWidth => ["Largeur (px)", "Width (px)", "Breite (px)", "Ancho (px)", "चौड़ाई (px)", "Lebar (px)", "Larghezza (px)", "幅 (px)", "너비 (px)", "Largura (px)", "Ширина (px)", "Genişlik (px)", "Chiều rộng (px)", "宽度 (px)", "العرض (px)"],
+            L::GenHeight => ["Hauteur (px)", "Height (px)", "Höhe (px)", "Alto (px)", "ऊँचाई (px)", "Tinggi (px)", "Altezza (px)", "高さ (px)", "높이 (px)", "Altura (px)", "Высота (px)", "Yükseklik (px)", "Chiều cao (px)", "高度 (px)", "الارتفاع (px)"],
+            L::GenSteps => ["Étapes", "Steps", "Schritte", "Pasos", "चरण", "Langkah", "Passi", "ステップ", "단계", "Etapas", "Шаги", "Adımlar", "Số bước", "步数", "الخطوات"],
+            L::GenSeed => ["Graine", "Seed", "Startwert", "Semilla", "बीज", "Benih", "Seme", "シード", "시드", "Semente", "Зерно", "Tohum", "Hạt giống", "种子", "البذرة"],
+            L::Generate => ["Générer", "Generate", "Generieren", "Generar", "जनरेट करें", "Buat", "Genera", "生成", "생성", "Gerar", "Создать", "Üret", "Tạo", "生成", "توليد"],
         }
     }
 }

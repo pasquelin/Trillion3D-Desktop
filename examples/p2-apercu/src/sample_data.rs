@@ -444,6 +444,74 @@ pub(crate) const TEMPLATE_COUNT: usize = 2;
 /// The kind of document the window of a new document lands on: the scene.
 pub(crate) const DOCUMENT_KIND_FIRST: usize = 1;
 
+/// A model of generation of example: its name and the service it runs on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleModel {
+    pub(crate) name: &'static str,
+    pub(crate) runs_on: &'static str,
+}
+
+/// The models of example the panel of generation offers (the service of the accounts of
+/// example); the first is the one in use.
+pub(crate) static MODELS: [SampleModel; 3] = [
+    SampleModel {
+        name: "Aube 2",
+        runs_on: "Scenario",
+    },
+    SampleModel {
+        name: "Lueur XL",
+        runs_on: "Scenario",
+    },
+    SampleModel {
+        name: "Brume",
+        runs_on: "Scenario",
+    },
+];
+
+/// A field of a form of example, as a schema would declare it: its name, its kind, whether it is
+/// required, its default.
+pub(crate) type SampleField = (
+    Label,
+    crate::widgets::FormKind<'static>,
+    bool,
+    crate::widgets::FormValue<'static>,
+);
+
+/// The bytes a prompt holds.
+const PROMPT_BYTES: usize = 512;
+
+/// The fields of the model of example in use, as its schema would declare them: the prompt, the
+/// size of the image, the steps, the seed.
+pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
+    use crate::widgets::{FormKind, FormValue, NumberSpec};
+    let side = FormKind::Number(NumberSpec::new(64.0, 0).within(256.0, 2048.0));
+    [
+        (
+            Label::GenPrompt,
+            FormKind::Text(PROMPT_BYTES),
+            true,
+            FormValue::Text(""),
+        ),
+        (Label::GenWidth, side, false, FormValue::Number(1024.0)),
+        (Label::GenHeight, side, false, FormValue::Number(1024.0)),
+        (
+            Label::GenSteps,
+            FormKind::Number(NumberSpec::new(1.0, 0).within(1.0, 50.0)),
+            false,
+            FormValue::Number(28.0),
+        ),
+        (
+            Label::GenSeed,
+            FormKind::Number(NumberSpec::new(1.0, 0).within(0.0, 4_294_967_295.0)),
+            false,
+            FormValue::Number(0.0),
+        ),
+    ]
+};
+
+/// The generation of example under way, launched from the panel: how far it has got.
+pub(crate) const GENERATION_DONE: f32 = 0.4;
+
 /// The values of example now, by the rank of their line in [`ROWS`].
 #[derive(Debug)]
 pub(crate) struct Samples {

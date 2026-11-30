@@ -14,12 +14,16 @@ use crate::command::{Action, Log};
 use crate::icons::Icon;
 use crate::labels::Language;
 use crate::labels::{self, Label};
+use crate::sample_data::{GENERATION_DONE, GENERATION_FIELDS, MODELS, SampleField};
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
 use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
-use crate::widgets::{Catalog, Column, ColumnHead, Order, TileSpec, ToolHost, TreeRow, TreeSpec};
+use crate::widgets::{
+    Button, ButtonKind, ButtonState, Catalog, Column, ColumnHead, FormField, FormKind, FormValue,
+    Models, Order, TileSpec, ToolHost, TreeRow, TreeSpec,
+};
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +436,186 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
     }
 }
 
+/// The models of example of the panel of generation, as the choice of a model reads them.
+pub(crate) struct SampleModels;
+
+impl Models for SampleModels {
+    fn count(&self) -> usize {
+        MODELS.len()
+    }
+
+    fn model(&self, index: usize) -> TileSpec<'_> {
+        let model = MODELS.get(index);
+        TileSpec {
+            kind: (Icon::Sparkle, theme::TINT_EFFECTS),
+            title: model.map_or("", |model| model.name),
+            sentence: model.map_or("", |model| model.runs_on),
+        }
+    }
+
+    fn refusal(&self, _: usize) -> Option<&str> {
+        None
+    }
+}
+
+/// The most fields a form of example has.
+pub(crate) const FORM_FIELDS_MOST: usize = 8;
+
+/// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
+pub(crate) const FORM_GENERATION: u8 = 0;
+
+/// The fields of the form of example of place `place`, as its schema would declare them.
+pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
+    match place {
+        FORM_GENERATION => &GENERATION_FIELDS,
+        _ => &[],
+    }
+}
+
+/// The fields of the form of example of place `place`, named in `language`, and their count: no
+/// list is built for them.
+pub(crate) fn form_fields(
+    place: u8,
+    language: Language,
+) -> ([FormField<'static>; FORM_FIELDS_MOST], usize) {
+    let rows = form_rows(place);
+    let fields = std::array::from_fn(|index| {
+        rows.get(index).map_or(
+            FormField {
+                name: "",
+                kind: FormKind::Switch,
+                required: false,
+                default: FormValue::On(false),
+            },
+            |(name, kind, required, default)| FormField {
+                name: name.text(language),
+                kind: *kind,
+                required: *required,
+                default: *default,
+            },
+        )
+    });
+    (fields, rows.len().min(FORM_FIELDS_MOST))
+}
+
+/// The height of the form of place `place`: a line per field.
+fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
+    let count = i64::try_from(form_rows(place).len()).unwrap_or(0);
+    count * (paint.p(theme::CONTROL) + paint.p(theme::GAP))
+}
+
+/// Draws the form of place `place` in `block`, which takes the pointer and the keys.
+fn form(paint: &mut Paint<'_>, block: Rect, place: u8) {
+    paint.note(block, Hit::Form(place));
+    let (fields, count) = form_fields(place, paint.language);
+    let look = paint.inputs.look;
+    if let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) {
+        form.draw(
+            paint.canvas,
+            (paint.text, &look),
+            (block.control(), 0),
+            &fields[..count],
+        );
+    }
+}
+
+/// Paints the panel of generation at `rect` (§7.6bis « Génération par IA cloud »), as the
+/// editor of the style lays it for a project with a key: the section of the model (what it
+/// makes, the operation, the model in use), the section of the parameters (the form the model's
+/// schema declares, here of example), the generation launched from the panel and how far it has
+/// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
+/// model and the button do nothing, and their tooltips say so.
+pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
+    let panel = PanelId::Generation;
+    // Without a key in use, what stands in the way is said first, and nothing else is drawn.
+    if !crate::sample_data::ACCOUNTS
+        .iter()
+        .any(|account| account.active)
+    {
+        empty_panel(
+            paint,
+            rect,
+            (panel, Label::PanelGeneration),
+            (Icon::Sparkle, Label::GenerationEmpty),
+        );
+        return;
+    }
+    let body = paint.panel(rect, (panel, Label::PanelGeneration), true, None);
+    let control = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
+    let gap = paint.p(theme::GAP);
+    let look = paint.inputs.look;
+    // The foot keeps the button in view under the sections (§3.1, rule 7).
+    let foot_height = control + 2 * inset;
+    let foot = Rect::new(body.x, body.bottom() - foot_height, body.width, foot_height);
+    let area = Rect::new(body.x, body.y, body.width, foot.y - body.y);
+    let mut lines = Lines {
+        panel,
+        area,
+        y: area.y + paint.p(4.0),
+        control,
+        inset,
+        gap,
+        filter: "",
+        title_holds: true,
+    };
+    for (section, title) in (0..).zip([Label::GenModel, Label::GenParameters]) {
+        let open = folds.open(panel, section);
+        if !lines.head(paint, section, title, open, None) {
+            break;
+        }
+        if !open {
+            continue;
+        }
+        if section == 0 {
+            let family = paint.word(Label::GenFamilyImage);
+            lines.choice(paint, Label::GenFamily, family);
+            let operation = paint.word(Label::GenTextToImage);
+            lines.choice(paint, Label::GenOperation, operation);
+            if let Some(row) = lines.next(paint, Label::GenModel) {
+                // Its list would float over the panel: closed, it waits for a window of its own.
+                paint.note_inert(row);
+                let none = paint.word(Label::GenChooseModel);
+                paint.inputs.model.draw(
+                    paint.canvas,
+                    (paint.text, &look),
+                    row.control(),
+                    (&SampleModels, Some(0)),
+                    none,
+                );
+            }
+            continue;
+        }
+        let height = form_height(paint, FORM_GENERATION);
+        if let Some(block) = lines.block(height) {
+            form(paint, block, FORM_GENERATION);
+        }
+        // The generation of example launched from the panel, and how far it has got.
+        if let (Some(row), Some(model)) = (lines.block(control), MODELS.first()) {
+            crate::widgets::draw_task(
+                paint.canvas,
+                (paint.text, &look),
+                row.control(),
+                (model.name, GENERATION_DONE),
+            );
+        }
+    }
+    let words = paint.word(Label::Generate);
+    let width = Button::width(paint.text, &look, words);
+    let button = Rect::new(foot.right() - inset - width, foot.y + inset, width, control);
+    paint.note_inert(button);
+    let mut state = ButtonState::default();
+    state.disabled = true;
+    Button::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        button.control(),
+        (words, ButtonKind::Primary),
+        &state,
+    );
+}
+
 /// The things to place, by category, as the panel of categories reads them.
 pub(crate) struct Palette(pub(crate) Language);
 
@@ -726,6 +910,7 @@ pub(crate) fn details(
     );
     texts.end_seen = false;
     let mut lines = Lines {
+        panel: PanelId::Properties,
         area,
         y: area.y + paint.p(4.0) - texts.offset,
         control,
@@ -876,6 +1061,8 @@ fn kind_label(kind: EntityKind) -> Label {
 /// The lines of the properties, laid one under the other; with words searched, a line whose
 /// name does not hold them is not drawn, unless the title of its section does (§3.4).
 struct Lines<'f> {
+    /// The panel whose sections fold.
+    panel: PanelId,
     area: Rect,
     y: i64,
     control: i64,
@@ -905,7 +1092,7 @@ impl Lines<'_> {
                 paint.rule(self.area.x, self.y, self.area.width);
             }
             let fold = Fold {
-                panel: PanelId::Properties,
+                panel: self.panel,
                 section,
             };
             paint.section(
@@ -939,6 +1126,22 @@ impl Lines<'_> {
             return None;
         }
         Some(paint.property(line, name))
+    }
+
+    /// The room of a block `height` pixels high, as wide as the lines, if it fits whole; passed
+    /// when scrolled above the top of the panel.
+    fn block(&mut self, height: i64) -> Option<Rect> {
+        if self.y + height > self.area.bottom() {
+            return None;
+        }
+        let block = Rect::new(
+            self.area.x + self.inset,
+            self.y,
+            self.area.width - 2 * self.inset,
+            height,
+        );
+        self.y += height;
+        (block.y >= self.area.y).then_some(block)
     }
 
     /// A line whose value is a file of the project: its field, its three buttons; inert while
@@ -1002,6 +1205,13 @@ impl Lines<'_> {
                 value,
                 true,
             );
+        }
+    }
+
+    /// A line whose value is a closed list as wide as its room, not in the engine yet.
+    fn choice(&mut self, paint: &mut Paint<'_>, name: Label, value: &str) {
+        if let Some(row) = self.next(paint, name) {
+            paint.select(row, value, true);
         }
     }
 

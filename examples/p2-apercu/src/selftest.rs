@@ -141,6 +141,8 @@ pub(crate) enum Gesture {
     /// Applies this value to the setting of this name (none: its default), as OK in the window
     /// of settings does.
     Setting(&'static str, Option<&'static str>),
+    /// Clicks the first line of the form of this place, types these words, presses Enter.
+    Form(u8, &'static str),
 }
 
 /// A place the mouse is moved to.
@@ -196,6 +198,9 @@ pub(crate) struct Seen {
     /// The language of the window, and the one it opened in.
     pub(crate) language: Language,
     pub(crate) opening_language: Language,
+    /// The words of the first line of each form of the panels, by its place (empty when that
+    /// line holds no words).
+    pub(crate) typed: Vec<String>,
 }
 
 /// What a step waits for once its order is given.
@@ -243,6 +248,8 @@ enum Expect {
     ViewBack,
     /// Images after the log noted a new line of this command, played and not refused.
     Played(&'static str),
+    /// Images where the first line of the form of this place holds these words.
+    Typed(u8, &'static str),
     /// The preview asked to quit.
     Quit,
 }
@@ -554,6 +561,11 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),
                 Expect::Panel(PanelId::Generation, true),
             ),
+            // The prompt of the form of the panel of generation takes what is typed.
+            step(
+                Gesture::Form(crate::panels::FORM_GENERATION, "rocher"),
+                Expect::Typed(crate::panels::FORM_GENERATION, "rocher"),
+            ),
             step(
                 Gesture::Click(Action::Panel(PanelId::Palette, true)),
                 Expect::Panel(PanelId::Palette, true),
@@ -796,6 +808,10 @@ impl SelfTest {
             Expect::Window(kind, open) => seen.windows[kind.index()] == open,
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
+            Expect::Typed(place, words) => seen
+                .typed
+                .get(usize::from(place))
+                .is_some_and(|typed| typed == words),
             Expect::Played(name) => {
                 let new = self
                     .before
@@ -904,6 +920,7 @@ mod tests {
             kind: None,
             language: Language::French,
             opening_language: Language::French,
+            typed: Vec::new(),
         }
     }
 
