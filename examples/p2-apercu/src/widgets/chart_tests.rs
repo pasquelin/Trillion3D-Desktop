@@ -1628,6 +1628,14 @@ fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
         play(&mut crumbs, narrow, Event::Up(first, NONE)),
         Intent::None
     );
+    // A last folder wider than the whole trail is cut at its end, never drawn past it.
+    let long = ["Projet", "Un dossier au nom bien trop long pour la place"];
+    let room = Rect::new(0, 0, 120, look.control);
+    let mut cut = super::test_kit::canvas(600, 40);
+    let ground = cut.pixel(599, 39);
+    Crumbs::default().draw(&mut cut, &text, &look, room, &long);
+    let past = (room.right()..600).all(|x| (0..40).all(|y| cut.pixel(x, y) == ground));
+    assert!(past, "nothing past the trail");
 }
 
 const TOOLS: [ToolItem<'static>; 5] = [

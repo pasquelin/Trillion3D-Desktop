@@ -8,10 +8,7 @@ use super::choice::Choice;
 use super::{Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::text::{Style, Text};
-
-/// Fixed (format): what stands for the folders left out at the start.
-const ELLIPSIS: &str = "\u{2026}";
+use crate::text::{Cut, Style, Text};
 
 /// The state of a trail, kept by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,7 +25,7 @@ impl Crumbs {
 
     /// The first item of `items` shown in `rect` (those before it give way to an ellipsis).
     fn first(text: &Text, look: &Look, rect: Rect, items: &[&str]) -> usize {
-        let ellipsis = text.width(Style::Row, ELLIPSIS) + Self::joint(look);
+        let ellipsis = text.width(Style::Row, text.ellipsis()) + Self::joint(look);
         let mut width = 0;
         for (index, item) in items.iter().enumerate().rev() {
             let joint = if index + 1 < items.len() {
@@ -63,12 +60,18 @@ impl Crumbs {
         }
         let mut x = rect.x;
         if first > 0 {
-            x += text.width(Style::Row, ELLIPSIS) + Self::joint(look);
+            x += text.width(Style::Row, text.ellipsis()) + Self::joint(look);
         }
         for item in &items[first..index] {
             x += text.width(Style::Row, item) + Self::joint(look);
         }
-        Rect::new(x, rect.y, text.width(Style::Row, items[index]), rect.h)
+        Self::within(rect, x, text.width(Style::Row, items[index]))
+    }
+
+    /// The place of an item `width` wide from `x` in the trail at `rect`, cut at its end: an item
+    /// wider than the room left never reaches past the trail.
+    fn within(rect: Rect, x: i64, width: i64) -> Rect {
+        Rect::new(x, rect.y, width.min(rect.right() - x).max(0), rect.h)
     }
 
     /// Takes `event` for the trail at `rect` of `items`; gives [`Intent::Chosen`] with the folder
@@ -118,22 +121,23 @@ impl Crumbs {
         // Where the next item starts, the places laid one after the other as `place` lays them.
         let mut x = rect.x;
         if first > 0 {
-            let end = text.draw(canvas, (rect.x, top), style, look.muted, ELLIPSIS);
+            let ellipsis = text.ellipsis();
+            let end = text.draw(canvas, (rect.x, top), style, look.muted, ellipsis);
             chevron(canvas, end);
-            x += text.width(style, ELLIPSIS) + Self::joint(look);
+            x += text.width(style, ellipsis) + Self::joint(look);
         }
         for (index, item) in items.iter().enumerate().skip(first) {
-            let place = Rect::new(x, rect.y, text.width(style, item), rect.h);
+            let place = Self::within(rect, x, text.width(style, item));
             x = place.right() + Self::joint(look);
             let last = index + 1 == items.len();
             let lit = self.choice.hover() == Some(index) && !last;
             let ink = if last || lit { look.text } else { look.muted };
-            text.draw(canvas, (place.x, top), style, ink, item);
+            let end = text.draw_within(canvas, (place.x, top), style, ink, item, place.w, Cut::End);
             if lit {
                 canvas.fill(
                     place.x,
                     top + text.ascent(style) + look.edge,
-                    place.w,
+                    end - place.x,
                     look.edge,
                     ink,
                 );
