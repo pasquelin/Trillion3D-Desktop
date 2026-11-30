@@ -54,7 +54,7 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::{FactSet, FactValue};
 
 use crate::codes;
-use crate::host::ModuleBoard;
+use crate::host::{ModuleBoard, ModuleDemand};
 
 /// The box of the facts one module published and that wait.
 #[derive(Debug, Default)]
@@ -92,12 +92,10 @@ impl FactBox {
     }
 }
 
-/// What the board keeps for the facts of every module: whether a box waits, and how to wake
-/// the conductor when one starts to.
+/// What the board keeps to wake the conductor: whether a box of facts waits is a bit of the
+/// word of demand (`ModuleDemand::FACTS`).
 #[derive(Debug, Default)]
 pub(crate) struct FactBoard {
-    /// Whether a box of a module waits.
-    pending: AtomicBool,
     /// The wake of the conductor, given once by the facade.
     wake: OnceLock<WakeHandle>,
 }
@@ -116,16 +114,16 @@ impl ModuleBoard {
         }
     }
 
-    /// Whether a module published facts not taken yet: one atomic load.
+    /// Whether a module published facts not taken yet: one atomic load of the word of demand.
     pub fn facts_pending(&self) -> bool {
-        self.facts.pending.load(Ordering::Acquire)
+        self.demand().contains(ModuleDemand::FACTS)
     }
 
     /// Moves into `into` the facts every module published and that wait, without waiting for
     /// a box its module writes at this instant: that box stays, with its flag, for the next
     /// call. Off a step: it allocates the names new to `into`.
     pub fn take_facts(&self, into: &mut FactSet) {
-        if !self.facts.pending.swap(false, Ordering::AcqRel) {
+        if !self.take(ModuleDemand::FACTS) {
             return;
         }
         let mut left = false;
@@ -150,8 +148,32 @@ impl ModuleBoard {
             }
         }
         if left {
-            self.facts.pending.store(true, Ordering::Release);
+            self.raise(ModuleDemand::FACTS);
         }
+    }
+
+    /// Writes into the box of the module at `place` the facts of `absent`, each said absent:
+    /// what the host does after a life ended, without the outbox of that life, which refuses.
+    /// The facade takes them with the others (`take_facts`).
+    pub(crate) fn publish_absent(&self, place: usize, absent: &[&str]) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        if absent.is_empty() {
+            return;
+        }
+        {
+            let mut held = entry
+                .facts
+                .facts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for name in absent {
+                held.set(name, FactValue::Absent);
+            }
+            entry.facts.pending.store(true, Ordering::Release);
+        }
+        self.raise(ModuleDemand::FACTS);
     }
 
     /// The outbox of the life `instance` of the module at `place`.
@@ -216,8 +238,7 @@ impl FactOutbox {
             held.set(name, value);
             fact_box.pending.store(true, Ordering::Release);
         }
-        self.board.facts.pending.store(true, Ordering::Release);
-        self.board.wake_conductor();
+        self.board.raise(ModuleDemand::FACTS);
         Ok(())
     }
 

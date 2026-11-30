@@ -1,18 +1,24 @@
 //! The board of the modules of a host: what the commands read and ask without a lock, made
-//! once when the host is built and shared with the registry of the commands.
+//! once when the host is built and shared with the registry of the commands and the facade.
 //!
 //! The state of each module is one atomic byte, read without a lock at each call of a command;
-//! what a command asks (switch a module on or off) is one atomic flag per module and one flag
-//! for the whole board, which the service point reads (`ModuleBoard::pending`) to know whether
-//! node S3 has work: one atomic load while nothing is asked.
+//! what a command asks (switch a module on or off) is one atomic flag per module; one word of
+//! demand for the whole board says what waits — work for node S3, facts, a recipe of graphs,
+//! a trim left unfinished, a compilation or values of the scheduler ready — which the facade
+//! reads in one atomic load at each cycle of the conductor (`ModuleBoard::demand`). Two
+//! generations of the set of modules — the one wanted, the one whose graphs are in force —
+//! tell node S3 when a module asked on may be installed.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::num::NonZeroUsize;
 use std::sync::{Mutex, PoisonError};
 
-use t3dd_base::{EngineError, KnownModule, ModuleName};
-use t3dd_collections::RingReader;
+use t3dd_base::{EngineError, ErrorCode, KnownModule, ModuleName};
+use t3dd_collections::{BoundedQueue, RingReader};
+use t3dd_ecs::AuthorityCheck;
 
 use super::history::ModuleChange;
+use super::recipe::GraphRecipe;
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -111,7 +117,15 @@ pub(crate) struct BoardEntry {
     pub(crate) facts: FactBox,
     state: AtomicU8,
     asked_on: AtomicBool,
-    asked_by: AtomicU64,
+    /// A switch-on asked and not yet done or undone, and by which invocation.
+    start_asked: AtomicBool,
+    start_by: AtomicU64,
+    /// A switch-off asked and not yet done or undone, and by which invocation.
+    stop_asked: AtomicBool,
+    stop_by: AtomicU64,
+    /// The generation wanted when its last switch was accepted: it is installed once the
+    /// graphs in force reach it.
+    mark: AtomicU64,
     /// The number of its living life, 0 for none: what its handles read.
     alive: AtomicU32,
     /// Whether its service was asked: cleared by node S3 just before it serves the module, or
@@ -144,7 +158,11 @@ impl BoardEntry {
             facts: FactBox::new(gives),
             state: AtomicU8::new(StateByte::Off as u8),
             asked_on: AtomicBool::new(false),
-            asked_by: AtomicU64::new(0),
+            start_asked: AtomicBool::new(false),
+            start_by: AtomicU64::new(0),
+            stop_asked: AtomicBool::new(false),
+            stop_by: AtomicU64::new(0),
+            mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
             blocked_by: Mutex::new(""),
@@ -172,6 +190,11 @@ impl BoardEntry {
             ""
         };
         byte.state(capability)
+    }
+
+    /// Whether its service was asked: one atomic load.
+    pub(crate) fn service_asked(&self) -> bool {
+        self.service.load(Ordering::Acquire)
     }
 
     /// Takes the flag of its service: whether it was asked.
@@ -215,18 +238,138 @@ impl BoardEntry {
         self.state.store(byte as u8, Ordering::Release);
     }
 
-    /// Whether it is asked on, and by which invocation (0 for none).
-    pub(crate) fn asked(&self) -> (bool, u64) {
-        (
-            self.asked_on.load(Ordering::Acquire),
-            self.asked_by.load(Ordering::Acquire),
-        )
+    /// Whether it is asked on.
+    pub(crate) fn asked_on(&self) -> bool {
+        self.asked_on.load(Ordering::Acquire)
     }
 
-    /// Asks it on or off, by `invocation`.
-    pub(crate) fn ask(&self, on: bool, invocation: u64) {
-        self.asked_by.store(invocation, Ordering::Release);
+    /// Asks it on or off, as the host does itself, at the launch or after a failure.
+    pub(crate) fn ask(&self, on: bool) {
         self.asked_on.store(on, Ordering::Release);
+    }
+
+    /// Whether a command asked a switch-on not done yet.
+    pub(crate) fn start_pending(&self) -> bool {
+        self.start_asked.load(Ordering::Acquire)
+    }
+
+    /// Whether a command asked a switch-off not done yet.
+    pub(crate) fn stop_pending(&self) -> bool {
+        self.stop_asked.load(Ordering::Acquire)
+    }
+
+    /// The invocation of the switch-on asked, kept until it is done: 0 for one of the launch.
+    pub(crate) fn start_invocation(&self) -> u64 {
+        if self.start_pending() {
+            self.start_by.load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+
+    /// Takes the switch-on asked: its invocation, 0 for a switch-on of the launch.
+    pub(crate) fn take_start(&self) -> u64 {
+        if self.start_asked.swap(false, Ordering::AcqRel) {
+            self.start_by.load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+
+    /// Takes the switch-off asked: its invocation, 0 for none.
+    pub(crate) fn take_stop(&self) -> u64 {
+        if self.stop_asked.swap(false, Ordering::AcqRel) {
+            self.stop_by.load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+
+    /// The generation its last switch was marked with.
+    pub(crate) fn mark(&self) -> u64 {
+        self.mark.load(Ordering::Acquire)
+    }
+
+    /// Marks its switch with the generation `generation`.
+    pub(crate) fn set_mark(&self, generation: u64) {
+        self.mark.store(generation, Ordering::Release);
+    }
+
+    /// Whether the graphs in force are those of a module on: on, stopping, or blocked.
+    fn runs(&self) -> bool {
+        matches!(
+            self.byte(),
+            StateByte::On | StateByte::Stopping | StateByte::Blocked
+        )
+    }
+}
+
+/// What waits on the board, as one word: the facade reads it in one atomic load
+/// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
+/// that nothing is lost.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ModuleDemand(u8);
+
+impl ModuleDemand {
+    /// Nothing waits.
+    pub const NONE: Self = Self(0);
+    /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in force.
+    pub const WORK: Self = Self(1);
+    /// A module published facts the registry has not taken yet.
+    pub const FACTS: Self = Self(1 << 1);
+    /// A recipe of graphs waits for the facade (`ModuleBoard::take_recipe`).
+    pub const RECIPE_READY: Self = Self(1 << 2);
+    /// The trim of the modules stopped between two modules: the next lot goes on from there.
+    pub const TRIM_LEFT: Self = Self(1 << 3);
+    /// A compilation of the graphs posted its result.
+    pub const COMPILED: Self = Self(1 << 4);
+    /// Values of the settings of the scheduler wait to be applied.
+    pub const TASK_VALUES: Self = Self(1 << 5);
+
+    /// Whether nothing waits.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every bit of `other` is set.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Both sets of bits.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// What `module.status` reads of the host, kept on the board: written at a change only.
+#[derive(Debug, Default)]
+pub(crate) struct HostCounts {
+    /// The lots of the main track that came without the host.
+    pub(crate) not_lent: AtomicU64,
+    /// Whether sets taken without the host are still to be told, and how many lots took some.
+    pub(crate) settings_missed: AtomicBool,
+    pub(crate) missed_lots: AtomicU64,
+    /// The steps of modules that lasted past the share of their lot.
+    pub(crate) overran: AtomicU64,
+    /// The threads of stopped modules still watched.
+    pub(crate) waiting_threads: AtomicU32,
+    /// The generation of the last recipe built, and of the last graphs refused, with its code.
+    pub(crate) recipe_generation: AtomicU64,
+    pub(crate) refused_generation: AtomicU64,
+    pub(crate) refused_code: Mutex<Option<ErrorCode>>,
+    /// The mode of authority the main world waits for, as a byte (`authority_byte`); 0: none.
+    pub(crate) authority_waited: AtomicU8,
+    /// Whether the last compilation the facade made while a mode was waited was refused.
+    pub(crate) authority_refused: AtomicBool,
+}
+
+/// The byte of a mode of authority, 0 being none.
+fn authority_byte(mode: AuthorityCheck) -> u8 {
+    match mode {
+        AuthorityCheck::Off => 1,
+        AuthorityCheck::Remote => 2,
     }
 }
 
@@ -235,10 +378,18 @@ impl BoardEntry {
 pub struct ModuleBoard {
     directory: &'static [KnownModule],
     pub(crate) entries: Vec<BoardEntry>,
-    waiting: AtomicBool,
+    demand: AtomicU8,
     history: RingReader<ModuleChange>,
-    /// Whether a box of facts waits, and the wake of the conductor.
+    /// The wake of the conductor.
     pub(crate) facts: FactBoard,
+    /// The generation of the set of modules wanted, and that of the graphs in force.
+    wanted: AtomicU64,
+    in_force: AtomicU64,
+    /// The recipe node S3 built for the facade, and the one the facade gives back: one place
+    /// each, reserved with the board.
+    recipe_ready: BoundedQueue<GraphRecipe>,
+    recipe_back: BoundedQueue<GraphRecipe>,
+    pub(crate) counts: HostCounts,
 }
 
 impl ModuleBoard {
@@ -252,22 +403,118 @@ impl ModuleBoard {
         Self {
             directory,
             entries,
-            waiting: AtomicBool::new(false),
+            demand: AtomicU8::new(0),
             history,
             facts: FactBoard::default(),
+            wanted: AtomicU64::new(0),
+            in_force: AtomicU64::new(0),
+            recipe_ready: BoundedQueue::new(NonZeroUsize::MIN),
+            recipe_back: BoundedQueue::new(NonZeroUsize::MIN),
+            counts: HostCounts::default(),
         }
     }
 
-    /// Whether node S3 has work: a module asked on or off, or a preparation that ended. One
-    /// atomic load: what the service point of the facade reads.
+    /// What waits on the board: one atomic load, what the facade reads at each cycle of the
+    /// conductor.
     #[inline]
-    pub fn pending(&self) -> bool {
-        self.waiting.load(Ordering::Acquire)
+    pub fn demand(&self) -> ModuleDemand {
+        ModuleDemand(self.demand.load(Ordering::Acquire))
     }
 
-    /// Says node S3 has work.
+    /// Whether node S3 has work: one atomic load of the word of demand.
+    #[inline]
+    pub fn pending(&self) -> bool {
+        self.demand().contains(ModuleDemand::WORK)
+    }
+
+    /// Raises the bits `bits` of the word of demand, and wakes the conductor when the word
+    /// was empty: a producer pays one atomic or, and a wake at most once per period of
+    /// service, since the word stays up until the lot that clears it.
+    pub fn raise(&self, bits: ModuleDemand) {
+        if self.demand.fetch_or(bits.0, Ordering::AcqRel) == 0 {
+            self.wake_conductor();
+        }
+    }
+
+    /// Clears the bits `bits` of the word of demand: whether any was up. The facade clears a
+    /// bit before it empties what the bit says is ready.
+    pub fn take(&self, bits: ModuleDemand) -> bool {
+        self.demand.fetch_and(!bits.0, Ordering::AcqRel) & bits.0 != 0
+    }
+
+    /// Says node S3 has work; the conductor is woken only when the word was empty.
     pub(crate) fn wake(&self) {
-        self.waiting.store(true, Ordering::Release);
+        self.raise(ModuleDemand::WORK);
+    }
+
+    /// The generation of the set of modules wanted: raised by each switch accepted that
+    /// changes what runs, and by the host when a failure turns modules off.
+    pub fn wanted_generation(&self) -> u64 {
+        self.wanted.load(Ordering::Acquire)
+    }
+
+    /// The generation of the graphs of steps in force on the main track.
+    pub fn generation_in_force(&self) -> u64 {
+        self.in_force.load(Ordering::Acquire)
+    }
+
+    /// Raises the generation wanted by one: its new value.
+    pub(crate) fn raise_wanted(&self) -> u64 {
+        self.wanted.fetch_add(1, Ordering::AcqRel).saturating_add(1)
+    }
+
+    /// Raises the generation in force to `generation`, never lower: its value before.
+    pub(crate) fn raise_in_force(&self, generation: u64) -> u64 {
+        self.in_force.fetch_max(generation, Ordering::AcqRel)
+    }
+
+    /// The recipe of graphs node S3 built, for the facade to compile: the bit `RECIPE_READY`
+    /// is cleared first, so that a newer recipe raises it again.
+    pub fn take_recipe(&self) -> Option<GraphRecipe> {
+        self.take(ModuleDemand::RECIPE_READY);
+        self.recipe_ready.pop()
+    }
+
+    /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is told, so that a
+    /// recipe due while none was free is built at its next pass.
+    pub fn give_recipe_back(&self, recipe: GraphRecipe) {
+        // The board holds two recipes: one at most comes back while one waits here.
+        drop(self.recipe_back.push(recipe));
+        self.wake();
+    }
+
+    /// The main world waits for the mode of authority `mode`: node S3 builds a recipe for it
+    /// at its next pass. What the facade calls when `ServiceSource::authority_waits` is said.
+    pub fn authority_waits(&self, mode: AuthorityCheck) {
+        self.counts
+            .authority_waited
+            .store(authority_byte(mode), Ordering::Release);
+        self.counts
+            .authority_refused
+            .store(false, Ordering::Release);
+        self.wake();
+    }
+
+    /// The mode of authority the main world waits for.
+    pub(crate) fn authority_waited(&self) -> Option<AuthorityCheck> {
+        let byte = self.counts.authority_waited.load(Ordering::Acquire);
+        [AuthorityCheck::Off, AuthorityCheck::Remote]
+            .into_iter()
+            .find(|&mode| authority_byte(mode) == byte)
+    }
+
+    /// Puts `recipe` in its place for the facade, and gives back the one the facade had not
+    /// taken yet, if any: the newer wins.
+    pub(crate) fn post_recipe(&self, recipe: GraphRecipe) -> Option<GraphRecipe> {
+        let older = self.recipe_ready.pop();
+        drop(self.recipe_ready.push(recipe));
+        self.raise(ModuleDemand::RECIPE_READY);
+        older
+    }
+
+    /// A recipe the facade gave back.
+    pub(crate) fn recipe_back(&self) -> Option<GraphRecipe> {
+        self.recipe_back.pop()
     }
 
     /// Asks the service of the life `instance` of the module at `place`: nothing for a life
@@ -281,14 +528,12 @@ impl ModuleBoard {
             return;
         }
         entry.service.fetch_or(true, Ordering::AcqRel);
-        if !self.waiting.fetch_or(true, Ordering::AcqRel) {
-            self.wake_conductor();
-        }
+        self.wake();
     }
 
     /// Takes the flag of work: whether node S3 had some.
     pub(crate) fn take_waiting(&self) -> bool {
-        self.waiting.swap(false, Ordering::AcqRel)
+        self.take(ModuleDemand::WORK)
     }
 
     /// The directory of every module of the engine.
@@ -347,17 +592,37 @@ impl ModuleBoard {
         if !switch.dry_run && !places.is_empty() {
             for &at in &places {
                 if let Some(entry) = self.entries.get(at) {
-                    entry.ask(switch.on, switch.invocation);
-                    entry.set_byte(if switch.on {
-                        StateByte::Starting
-                    } else {
-                        StateByte::Stopping
-                    });
+                    self.accept(entry, switch.on, switch.invocation);
                 }
             }
             self.wake();
         }
         Ok(names)
+    }
+
+    /// Accepts the switch `on` of `entry` by `invocation`: the generation wanted rises when the
+    /// switch changes what runs, and the switch is marked with it; a switch that undoes the one
+    /// before raises nothing.
+    fn accept(&self, entry: &BoardEntry, on: bool, invocation: u64) {
+        let generation = if on == entry.runs() {
+            self.wanted_generation()
+        } else {
+            self.raise_wanted()
+        };
+        if on {
+            entry.start_by.store(invocation, Ordering::Release);
+            entry.start_asked.store(true, Ordering::Release);
+        } else {
+            entry.stop_by.store(invocation, Ordering::Release);
+            entry.stop_asked.store(true, Ordering::Release);
+        }
+        entry.set_mark(generation);
+        entry.ask(on);
+        entry.set_byte(if on {
+            StateByte::Starting
+        } else {
+            StateByte::Stopping
+        });
     }
 
     /// The module at `place` and every module it requires, off, in the order of the start.

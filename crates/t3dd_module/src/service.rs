@@ -1,28 +1,29 @@
-//! The nodes of the modules in the service lot of a track (`docs/design/frame.md` §3.8;
-//! `docs/design/core.md` §3.7), and the graphs of a track compiled for its modules.
+//! The nodes of the modules in the service lot of the main track (`docs/design/frame.md` §3.8;
+//! `docs/design/core.md` §3.7), which the recipe of the graphs places (`GraphRecipe::compile`).
 //!
 //! - **Node S3, the modules**: exclusive, it reaches the lot in `&mut`; the host of the modules
-//!   travels in the load of the facade (`ServiceBundle::load`) and node S3 serves it
-//!   (`ModuleHost::serve`) with the world of the track, the settings service of the main track
-//!   and its share of the budget of the lot, `module.install_budget_fraction`.
+//!   travels in the load of the facade (`ServiceBundle::load`), lent to every lot of the main
+//!   track, and node S3 serves it (`ModuleHost::serve`) with the world of the track, the
+//!   settings service and the budget of the lot. In a lot that came without the host, it
+//!   still takes the sets that changed, so that no pass piles up, notes that they are to be
+//!   told, and says it in the journal (`module.host_not_lent`).
 //! - **The trim of the modules, the exclusive part of S5**: when the demand of the lot carries
-//!   the trim, each module running and present gives back what it keeps; a module stopped by
-//!   node S3 of the same lot is skipped.
+//!   the trim, each module running and present gives back what it keeps, from where the last
+//!   trim stopped; a module stopped by node S3 of the same lot is skipped.
 //!
-//! A lot without the host of the modules pays, at each of these nodes, the test of an
-//! `Option` and one downcast.
+//! A lot of the main track pays, at node S3, the test of an `Option`, one downcast, and what
+//! `ModuleHost::serve` pays at rest; at the trim, the test of the demand.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
-use t3dd_ecs::AuthorityCheck;
+use t3dd_base::MonotonicClock;
 use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, TrackLot};
-use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
-use t3dd_frame::step::{StepTarget, StepTemplate};
-use t3dd_frame::track::FrameError;
-use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::contract::ServiceContext;
-use crate::host::{ModuleHost, ServeLent};
+use crate::host::{ModuleBoard, ModuleHost, ServeLent};
 
 t3dd_base::error_code!(
     /// A node of the modules received an input that is not the lot of a track.
@@ -44,9 +45,19 @@ fn host_of(bundle: &mut Option<ServiceBundle>) -> Option<&mut ModuleHost> {
     bundle.as_mut()?.load.as_mut()?.downcast_mut::<ModuleHost>()
 }
 
-/// Node S3 of the service lot: the modules.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ModuleServiceNode;
+/// Node S3 of the service lot: the modules. It holds the board of its host, so that a lot
+/// that came without the host loses no set changed.
+#[derive(Debug)]
+pub struct ModuleServiceNode {
+    board: Arc<ModuleBoard>,
+}
+
+impl ModuleServiceNode {
+    /// The node of the host whose board is `board`.
+    pub fn new(board: Arc<ModuleBoard>) -> Self {
+        Self { board }
+    }
+}
 
 impl ExclusiveTask for ModuleServiceNode {
     fn run(
@@ -57,31 +68,33 @@ impl ExclusiveTask for ModuleServiceNode {
         let lot = lot_of(input)?;
         let track = lot.track();
         let TrackLot { world, service, .. } = lot;
+        let main = service.main.as_deref_mut();
         let Some(host) = host_of(&mut service.bundle) else {
+            // Off the steady state: a fault of the facade, said and counted.
+            let counts = &self.board.counts;
+            counts.not_lent.fetch_add(1, Ordering::Relaxed);
+            if let Some(settings) = main.and_then(|load| load.settings.as_deref_mut())
+                && !settings.take_changed_sets().is_empty()
+            {
+                counts.settings_missed.store(true, Ordering::Release);
+                counts.missed_lots.fetch_add(1, Ordering::Relaxed);
+            }
+            t3dd_journal::journal!(
+                error,
+                "module",
+                "module.host_not_lent: a lot of the main track {} came without the host of the modules; the sets that changed are told at the first lot that lends it",
+                track.to_raw()
+            );
             return Ok(ExclusiveOutcome::Continue);
         };
-        let main = service.main.as_deref_mut();
-        let deadline = main.as_ref().map(|load| {
-            share_end(
-                load.budget.started,
-                load.budget.duration,
-                host.values.install_budget_fraction,
-            )
-        });
+        let budget = main.as_ref().map(|load| load.budget);
         let settings = main.and_then(|load| load.settings.as_deref_mut());
         host.serve(
             &mut ServiceContext { track, world },
-            ServeLent { settings, deadline },
+            ServeLent { settings, budget },
         );
         Ok(ExclusiveOutcome::Continue)
     }
-}
-
-/// The instant node S3 stops at: `share` of a lot of `duration` begun at `started`, rounded
-/// down.
-fn share_end(started: Nanos, duration: NanoDuration, share: f64) -> Nanos {
-    let part = t3dd_base::noise::whole_of(t3dd_base::noise::real(duration.0) * share);
-    Nanos(started.0.saturating_add(part))
 }
 
 /// The exclusive part of node S5 for the modules: their trim, when the demand of the lot
@@ -112,57 +125,26 @@ impl ExclusiveTask for ModuleTrimNode {
         if !asked {
             return Ok(ExclusiveOutcome::Continue);
         }
+        let end = lot.service.main.as_deref().map(|load| load.budget.end());
         let Some(host) = host_of(&mut lot.service.bundle) else {
             return Ok(ExclusiveOutcome::Continue);
         };
         // Off the steady state: the report allocates.
         let started = self.clock.now();
         let mut report = TrimReport::new();
-        host.trim(TrimScope::All, &mut report);
+        let finished = host.trim(TrimScope::All, &mut report, end);
         t3dd_journal::journal!(
             info,
             "module",
-            "the trim of the modules gave back {} bytes in {} ns",
+            "the trim of the modules gave back {} bytes in {} ns{}",
             report.total_bytes(),
-            self.clock.now().saturating_since(started).0
+            self.clock.now().saturating_since(started).0,
+            if finished {
+                ""
+            } else {
+                "; it goes on at the next lot"
+            }
         );
         Ok(ExclusiveOutcome::Continue)
-    }
-}
-
-impl ModuleHost {
-    /// The graphs of a track compiled for the modules installed, off the frame: the graph of
-    /// its steps, assembled from `template` with the families of the modules and their systems
-    /// in the order of the project, for `target`; and its graph of service. With `authority`,
-    /// the graphs of a mode of authority the world of the track waits for: the target is
-    /// compiled for it, and the graphs carry it, so that node S6 sets it on the world before it
-    /// binds them.
-    ///
-    /// # Errors
-    ///
-    /// The families of the modules refused (`setting.out_of_range`), the template refused the
-    /// systems, or the scheduler refused a graph.
-    pub fn compile_track_graphs(
-        &self,
-        scheduler: &Scheduler,
-        template: StepTemplate,
-        target: StepTarget<'_>,
-        service: ServiceTemplate,
-        authority: Option<AuthorityCheck>,
-    ) -> Result<CompiledTrackGraphs, FrameError> {
-        let target = StepTarget {
-            authority: authority.unwrap_or(target.authority),
-            ..target
-        };
-        let step = template
-            .with_families(self.families()?)
-            .assemble(&target, &self.step_systems())?
-            .compile(scheduler, None)?;
-        let service = service.compile(scheduler)?;
-        Ok(CompiledTrackGraphs {
-            step: Some(step),
-            service: Some(service),
-            authority,
-        })
     }
 }

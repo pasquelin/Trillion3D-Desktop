@@ -7,8 +7,8 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, scheduler_with,
-    unbounded, until, values, world,
+    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler,
+    scheduler_with, serve, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
@@ -119,7 +119,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let opened = core::mem::take(&mut *OPENED.lock().unwrap_or_else(PoisonError::into_inner));
     assert_eq!(opened, [Ok(())]);
     assert!(
@@ -248,13 +248,13 @@ fn serve_is_not_called_at_rest() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     for _ in 0..10 {
-        assert_eq!(host.serve(&mut ctx, unbounded()).served, 0);
+        assert_eq!(serve(&mut host, &mut ctx).served, 0);
         assert!(!host.board().pending());
     }
     NEIGHBOUR_SEEN.opener()?.request_service();
-    assert_eq!(host.serve(&mut ctx, unbounded()).served, 1);
+    assert_eq!(serve(&mut host, &mut ctx).served, 1);
     assert_eq!(NEIGHBOUR_SEEN.served(), 1);
     assert_eq!(AT_REST_SEEN.served(), 0);
     scheduler.stop();
@@ -279,11 +279,11 @@ fn serve_is_called_when_asked() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     ASKED_SEEN.opener()?.request_service();
     assert!(host.board().pending());
-    assert_eq!(host.serve(&mut ctx, unbounded()).served, 1);
-    assert_eq!(host.serve(&mut ctx, unbounded()).served, 0);
+    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut host, &mut ctx).served, 0);
     assert_eq!(ASKED_SEEN.served(), 1);
     scheduler.stop();
     Ok(())
@@ -309,7 +309,7 @@ fn a_command_requests_its_module_service() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let requester = COMMANDED_SEEN.opener()?.service_requester();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -317,7 +317,7 @@ fn a_command_requests_its_module_service() -> Outcome {
             requester.request();
         });
     });
-    assert_eq!(host.serve(&mut ctx, unbounded()).served, 1);
+    assert_eq!(serve(&mut host, &mut ctx).served, 1);
     assert_eq!(COMMANDED_SEEN.served(), 1);
 
     host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -353,10 +353,10 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
         invocation: 5,
     };
     host.board().request("early", on)?;
-    let mut report = host.serve(&mut ctx, unbounded());
+    let mut report = serve(&mut host, &mut ctx);
     while report.installed == 0 {
         std::thread::yield_now();
-        report = host.serve(&mut ctx, unbounded());
+        report = serve(&mut host, &mut ctx);
     }
     assert_eq!(report.served, 1, "{report:?}");
     assert_eq!(EARLY_SEEN.served(), 1);
@@ -402,6 +402,7 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
         &scheduler.task_opener(),
         &|_| true,
         &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), engine),
+        &mut |_| {},
     )?;
     let kept = TIMED_CLOCK
         .lock()
@@ -484,7 +485,7 @@ fn opener_refused_after_stop() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let opener = lent(&REVOKED_LENT)?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
 
@@ -599,7 +600,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let opener = lent(&RACER_LENT)?;
     let racer = std::thread::spawn(move || {
         opener
@@ -642,7 +643,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let opener = lent(&FORGETFUL_LENT)?;
     opener.arm_timer(TimerSpec {
         name: FORGOTTEN_TIMER,
@@ -686,7 +687,7 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     DEAD_SEEN.opener()?.request_service();
     for on in [false, true] {
         let switch = Switch {
@@ -702,12 +703,12 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
             t3dd_module::ModuleState::Off
         };
         assert!(until(|| {
-            host.serve(&mut ctx, unbounded());
+            serve(&mut host, &mut ctx);
             host.state_of("dead_request") == Some(wanted)
         }));
     }
     for _ in 0..3 {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
     }
     assert_eq!(
         DEAD_SEEN.served(),

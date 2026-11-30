@@ -8,30 +8,36 @@
 //! - **Prepared in the background** (`ModuleHost::prepare_all` at the start, node S3 later):
 //!   the modules of one rank at once, each giving back its own prepared value; none sees
 //!   another's.
-//! - **Installed, stopped, told of its settings at node S3** (`ModuleHost::serve`): stops in
-//!   the reverse order, installations in the order of the sort, then the sets of settings that
-//!   changed. The flag of presence of a module is set present when its installation succeeds,
-//!   absent at the start of its stop.
+//! - **Installed, stopped, told at node S3** (`ModuleHost::serve`): stops in the reverse order;
+//!   a module asked on is installed, in the order of the sort, once prepared, once what it
+//!   requires runs, and once the graphs in force carry its generation; then the sets of
+//!   settings that changed, the facts it reads that changed, and the service it asked. The flag
+//!   of presence of a module is set present when its installation succeeds, absent at the start
+//!   of its stop. The recipe of the graphs of a new set of modules is built there too.
 //! - **Trimmed at node S5** (`ModuleHost::trim`), a module whose flag says absent skipped.
 
 mod board;
 mod history;
 mod prepare_job;
+mod reads;
+mod recipe;
 mod serve;
+mod waiting;
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration};
+use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
 use t3dd_command::{Capabilities, Registry};
-use t3dd_frame::family::Families;
-use t3dd_frame::step::StepSystem;
-use t3dd_settings::DeclaredKey;
-use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener};
+use t3dd_ecs::{AuthorityCheck, FrozenTypes};
+use t3dd_frame::step::{OwnedStepTarget, StepSystem};
+use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
+use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
-pub use board::{ModuleBoard, PresentNames, Switch};
+pub use board::{ModuleBoard, ModuleDemand, PresentNames, Switch};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
+pub use recipe::GraphRecipe;
 pub use serve::{ServeLent, ServeReport};
 
 use crate::codes;
@@ -42,10 +48,13 @@ use crate::order::place;
 use crate::output::StartOutput;
 use board::{BoardEntry, DeclaredNames, StateByte};
 use prepare_job::Outcomes;
+use reads::FactReads;
+use recipe::RecipePart;
+use waiting::Waiting;
 
 /// The values the host runs with, resolved by the registry of the settings and handed by the
 /// facade: `module.history_records`, `module.install_budget_fraction`,
-/// `engine.module_prepare_warn_ms`.
+/// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ModuleHostValues {
     /// The changes of state the history keeps.
@@ -54,6 +63,18 @@ pub struct ModuleHostValues {
     pub install_budget_fraction: f64,
     /// Past this duration, a preparation is said slow in the journal; nothing is stopped.
     pub prepare_warn: NanoDuration,
+    /// The dedicated threads the scheduler may hold at once: the most threads of stopped
+    /// modules the host watches, for which it reserves its room.
+    pub max_dedicated_threads: usize,
+}
+
+/// Where the settings of the core of the engine are applied when the host has tracks: node S3
+/// is the one taker of the sets a pass changed, and tells this sink first, then the modules.
+/// The facade plugs its application of the settings of the core here.
+pub trait CoreSettingsSink: Send {
+    /// The sets of ranks `sets` changed, read in `registry`: writes of values only. What may
+    /// make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
+    fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry);
 }
 
 /// Where a module is in its steps.
@@ -79,6 +100,17 @@ struct Hosted {
     phase: Phase,
     /// What its installation registered, emptied by its stop.
     record: StartOutput,
+    /// The time its threads may take to end after its stop, read for the living life from the
+    /// setting it names (`stop_wait`), and the key of that setting once found.
+    stop_wait: NanoDuration,
+    stop_wait_key: Option<SettingKey>,
+    /// Since when its preparation waits for an offer a lease of an earlier life still holds.
+    held_since: Option<Nanos>,
+    /// Whether a switch-on of it is under way whose end is not said yet: `module.started` or
+    /// `module.start_failed` says it once.
+    starting: bool,
+    /// Whether its trim panicked: node S3, which has the world, takes it off at its next pass.
+    trim_panicked: bool,
     /// The number of its current or last life: 0 before its first switch-on.
     instance: u32,
     /// The places of the offers its living life made, held from the outcome of its
@@ -105,6 +137,40 @@ pub struct ModuleHost {
     commands: Option<Arc<Registry>>,
     /// The last number given to a life of a module: each switch-on takes the next.
     lives: u32,
+    /// What each module brings to a recipe of graphs, made at the declaration.
+    parts: Arc<[RecipePart]>,
+    /// The recipe node S3 fills next, when it is home; the target recipes are built for, given
+    /// at the launch; the generation of the last recipe built, its set and its mode; the set of
+    /// the graphs in force; whether a recipe is due while none is home; whether the types of
+    /// the main world changed.
+    spare: Option<GraphRecipe>,
+    base: Option<OwnedStepTarget>,
+    built: u64,
+    built_set: Vec<bool>,
+    built_authority: Option<AuthorityCheck>,
+    in_force_set: Vec<bool>,
+    recipe_due: bool,
+    /// The generation whose refusal without a module was said, so that it is said once.
+    failed_said: u64,
+    /// The application of the settings of the core.
+    sink: Option<Box<dyn CoreSettingsSink>>,
+    /// The ranks of the sets a pass changed, copied before the registry is read: reserved for
+    /// every set of the registry at the first lot that lends the settings service.
+    ranks: Vec<usize>,
+    /// The module that declares each set of settings, by the address of its declaration.
+    set_owner: FastMap<usize, usize>,
+    /// The facts the modules read, and what the host last saw of them.
+    reads: FactReads,
+    /// The threads of the modules stopped that still run, watched until they end or outlive
+    /// the time their module gives them; and the vector the scheduler fills at a stop.
+    waiting: Vec<Waiting>,
+    still_running: Vec<ThreadWatch>,
+    /// `module.thread_stop_grace_ms` in force.
+    grace: NanoDuration,
+    /// Where the trim of the modules goes on: the place of the next module to trim.
+    trim_cursor: usize,
+    /// Whether the host was lent to a lot: the recipe of the launch is refused from then on.
+    lent_once: bool,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -147,6 +213,11 @@ impl ModuleHost {
                 presence: ModulePresence::new_absent(),
                 phase: Phase::Off,
                 record: StartOutput::new(),
+                stop_wait: NanoDuration(0),
+                stop_wait_key: None,
+                held_since: None,
+                starting: false,
+                trim_panicked: false,
                 instance: 0,
                 offered,
                 was_blocked: false,
@@ -154,6 +225,32 @@ impl ModuleHost {
         }
         check_names(&modules)?;
         check_offers(&modules)?;
+        let parts: Arc<[RecipePart]> = modules
+            .iter()
+            .map(|module| RecipePart {
+                systems: module
+                    .declarations
+                    .systems()
+                    .iter()
+                    .map(|&decl| StepSystem {
+                        decl,
+                        presence: Some(module.presence.clone()),
+                    })
+                    .collect(),
+                families: module.declarations.families().to_vec(),
+            })
+            .collect();
+        let mut set_owner = FastMap::default();
+        for (at, module) in modules.iter().enumerate() {
+            for &set in module.declarations.setting_sets() {
+                set_owner.insert(core::ptr::from_ref(set).addr(), at);
+            }
+        }
+        let reads = FactReads::of(
+            modules
+                .iter()
+                .map(|module| module.declarations.read_facts()),
+        );
         let history = SequencedRing::new(values.history_records);
         let entries = placed
             .iter()
@@ -183,6 +280,8 @@ impl ModuleHost {
             waiter: OnceLock::new(),
             board: Arc::clone(&board),
         });
+        let count = modules.len();
+        let grace = crate::settings::ModuleStateSettings::default().thread_stop_grace_ms;
         Ok(Self {
             modules,
             board,
@@ -194,7 +293,48 @@ impl ModuleHost {
             opener: None,
             commands: None,
             lives: 0,
+            parts,
+            spare: None,
+            base: None,
+            built: 0,
+            built_set: vec![false; count],
+            built_authority: None,
+            in_force_set: vec![false; count],
+            recipe_due: false,
+            failed_said: 0,
+            sink: None,
+            ranks: Vec::new(),
+            set_owner,
+            reads,
+            waiting: Vec::with_capacity(values.max_dedicated_threads),
+            still_running: Vec::with_capacity(values.max_dedicated_threads),
+            grace: waiting::millis(u64::from(grace)),
+            trim_cursor: 0,
+            lent_once: false,
         })
+    }
+
+    /// Plugs the application of the settings of the core: node S3 tells it first of the sets
+    /// a pass changed, before the modules. Once, by the facade, before the first lot.
+    pub fn set_core_settings(&mut self, sink: Box<dyn CoreSettingsSink>) {
+        self.sink = Some(sink);
+    }
+
+    /// The values the host runs with changed (`task.max_dedicated_threads` among them): the
+    /// room of the threads watched grows at the next pass of node S3, never at a stop.
+    pub fn values_changed(&mut self, values: ModuleHostValues) {
+        self.values = values;
+    }
+
+    /// The main world changed its keys: the graphs bound to the old ones would be refused, so a
+    /// recipe is built with the types `types` at the next pass of node S3. Before the lot that
+    /// follows, by whoever rekeys the main world.
+    pub fn types_changed(&mut self, types: Arc<FrozenTypes>) {
+        if let Some(base) = &mut self.base {
+            base.types = types;
+        }
+        self.recipe_due = true;
+        self.board.wake();
     }
 
     /// Attaches the frozen registry of the commands, once it is made with the board published
@@ -224,42 +364,6 @@ impl ModuleHost {
             .iter()
             .find(|module| module.present.name.0 == name)
             .map(|module| &module.presence)
-    }
-
-    /// The systems the modules installed declared, as the template of the step receives them:
-    /// the modules in the order of the project, the systems of each in the order of their
-    /// declaration, each with the flag of presence of its module.
-    pub fn step_systems(&self) -> Vec<StepSystem> {
-        self.modules
-            .iter()
-            .filter(|module| matches!(module.phase, Phase::On(_)))
-            .flat_map(|module| {
-                module
-                    .declarations
-                    .systems()
-                    .iter()
-                    .map(|&decl| StepSystem {
-                        decl,
-                        presence: Some(module.presence.clone()),
-                    })
-            })
-            .collect()
-    }
-
-    /// The families of the systems of every module present, in the order of the start, then
-    /// of their declaration: what the template of the step is given.
-    ///
-    /// # Errors
-    ///
-    /// A family whose budget by default is not within its bounds (`setting.out_of_range`).
-    pub fn families(&self) -> Result<Families, EngineError> {
-        let mut families = Families::new();
-        for module in &self.modules {
-            for family in module.declarations.families() {
-                families.declare(family.clone())?;
-            }
-        }
-        Ok(families)
     }
 
     /// The keys of `frame.family.*.budget_permille`, one per family of the modules present,

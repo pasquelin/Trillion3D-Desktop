@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, unbounded, values,
-    world,
+    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler, serve,
+    values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
@@ -243,7 +243,7 @@ fn switch(
         ModuleState::Off
     };
     while host.state_of(name) != Some(wanted) {
-        host.serve(ctx, unbounded());
+        serve(host, ctx);
         std::thread::yield_now();
     }
     Ok(())
@@ -276,7 +276,7 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
     scheduler.stop();
     Ok(())
@@ -309,7 +309,7 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     switch(&mut host, &mut ctx, "back_window", false, false)?;
     switch(&mut host, &mut ctx, "back_window", true, false)?;
     assert_eq!(BACK_SEEN.found(), [vec![], vec![0]]);
@@ -345,7 +345,7 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     switch(&mut host, &mut ctx, "thread_window", false, false)?;
     THREAD_SEEN.release();
     switch(&mut host, &mut ctx, "thread_window", true, false)?;
@@ -356,8 +356,8 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
 }
 
 /// A taker switched on again while a thread of its earlier life still holds the value waits,
-/// unprepared, without running lots in a loop; the thread ends, the lease wakes the service
-/// point, and the taker is prepared.
+/// unprepared, the work of the board kept up for the time its stop gives that thread; the
+/// thread ends, the lease comes back, and the taker is prepared.
 #[test]
 fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     let scheduler = scheduler()?;
@@ -373,7 +373,7 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     switch(&mut host, &mut ctx, "wait_window", false, false)?;
     let on = Switch {
         on: true,
@@ -382,15 +382,20 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
         invocation: 6,
     };
     host.board().request("wait_window", on)?;
-    host.serve(&mut ctx, unbounded());
-    assert_eq!(WAIT_SEEN.found().len(), 1);
+    serve(&mut host, &mut ctx);
+    serve(&mut host, &mut ctx);
+    assert_eq!(
+        WAIT_SEEN.found().len(),
+        1,
+        "prepared while its lease is out"
+    );
     assert!(
-        !host.board().pending(),
-        "a wait for an offer runs lots in a loop"
+        host.board().pending(),
+        "a wait for a lease of an earlier life is not served again before its time"
     );
     WAIT_SEEN.release();
     while host.state_of("wait_window") == Some(ModuleState::Starting) {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         std::thread::yield_now();
     }
     assert_eq!(host.state_of("wait_window"), Some(ModuleState::On));
@@ -448,7 +453,7 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     host.board().request("panic_window", on)?;
     let mut failed = 0;
     while failed == 0 {
-        failed = host.serve(&mut ctx, unbounded()).failed;
+        failed = serve(&mut host, &mut ctx).failed;
         std::thread::yield_now();
     }
     assert_eq!(host.state_of("panic_window"), Some(ModuleState::Off));
@@ -485,7 +490,7 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
     switch(&mut host, &mut ctx, "dies_ring", false, true)?;
     assert_eq!(host.state_of("dies_window"), Some(ModuleState::Off));

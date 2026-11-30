@@ -83,6 +83,11 @@ impl PrepareInputs {
         }
     }
 
+    /// The facts as they were when the preparation was posted.
+    pub(crate) fn facts(&self) -> &FactSet {
+        &self.facts
+    }
+
     /// Poses what the module offers and the offers it may take, with their places.
     pub(crate) fn with_offers(
         mut self,

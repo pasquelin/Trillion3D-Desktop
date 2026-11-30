@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, prepared_host,
-    present, scheduler, unbounded, values, witness, world,
+    DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, install_launch,
+    prepared_host, present, scheduler, serve, values, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
@@ -45,7 +45,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
             track: TRACK,
             world: &mut world,
         };
-        host.install_all(&mut ctx)?;
+        install_launch(&mut host, &mut ctx)?;
         assert_eq!(
             ORDER_LOG.of(Step::Install),
             ["audio", "base", "net", "voice"]
@@ -74,10 +74,11 @@ static P_SECOND: PresentModule = present("second", &["first"], &SECOND);
 static P_BROKEN: PresentModule = present("third", &["second"], &BROKEN);
 static FAIL_SET: [&PresentModule; 3] = [&P_FIRST, &P_SECOND, &P_BROKEN];
 
-/// A start whose third installation fails: the two modules installed stop, in the reverse
-/// order; the error names the module and the code of its failure.
+/// A launch whose third installation fails: that module alone goes off, the resource its
+/// installation registered removed and its life closed, recorded off by a failure; the two
+/// it requires, installed before it, run on.
 #[test]
-fn failed_start_stops_what_started() -> Outcome {
+fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     FAIL_LOG.restart(1);
@@ -87,20 +88,21 @@ fn failed_start_stops_what_started() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    let Err(error) = host.install_all(&mut ctx) else {
-        return Err("a start whose installation fails succeeded".into());
-    };
-    assert_eq!(error.code, codes::STEP_FAILED);
-    let text = error.to_string();
-    assert!(
-        text.contains("third") && text.contains("witness.failed"),
-        "{text}"
-    );
+    let report = serve(&mut host, &mut ctx);
+    assert_eq!((report.installed, report.failed), (2, 1));
     assert_eq!(FAIL_LOG.of(Step::Install), ["first", "second", "third"]);
-    assert_eq!(FAIL_LOG.of(Step::Stop), ["second", "first"]);
-    for name in ["first", "second", "third"] {
-        assert_eq!(host.state_of(name), Some(ModuleState::Off));
+    assert!(FAIL_LOG.of(Step::Stop).is_empty());
+    assert_eq!(host.state_of("third"), Some(ModuleState::Off));
+    for name in ["first", "second"] {
+        assert_eq!(host.state_of(name), Some(ModuleState::On));
     }
+    let mut changes = Vec::new();
+    host.board()
+        .history()
+        .read_after(0, |_, change| changes.push(change));
+    let last = changes.last().ok_or("no change recorded")?;
+    assert_eq!((last.place, last.cause), (2, ChangeCause::Failure));
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -219,13 +221,13 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
         invocation: 9,
     };
     host.board().request("queued", on)?;
-    host.serve(&mut ctx, unbounded());
+    serve(&mut host, &mut ctx);
     assert_eq!(host.state_of("queued"), Some(ModuleState::Starting));
     let stopper = std::thread::spawn(move || scheduler.stop());
     if stopper.join().is_err() {
         return Err("the stop of the scheduler panicked".into());
     }
-    let report = host.serve(&mut ctx, unbounded());
+    let report = serve(&mut host, &mut ctx);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(host.state_of("queued"), Some(ModuleState::Off));
     assert!(QUEUED_LOG.of(Step::Prepare).is_empty());
@@ -298,6 +300,13 @@ static LEAKY: Witness = Witness {
 static P_PULSE: PresentModule = present("pulse", &[], &PULSE);
 static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
 
+/// Whether the systems of the module `name` play: its flag of presence, which each of its
+/// nodes carries.
+fn present_now(host: &ModuleHost, name: &str) -> bool {
+    host.presence(name)
+        .is_some_and(t3dd_tasks::ModulePresence::is_present)
+}
+
 /// Switches `name` by the board, then serves until it reaches `state`, its preparation running
 /// in the background: what the host had to remove after a stop.
 fn switch_and_serve(
@@ -320,7 +329,7 @@ fn switch_and_serve(
     };
     let mut left = LeftOver::default();
     while host.state_of(name) != Some(wanted) {
-        left = left.with(host.serve(ctx, unbounded()).left_over);
+        left = left.with(serve(host, ctx).left_over);
         std::thread::yield_now();
     }
     Ok(left)
@@ -340,14 +349,13 @@ fn module_restart_leaves_nothing() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     for _ in 0..100 {
         let left = switch_and_serve(&mut host, &mut ctx, "pulse", false)?;
         assert!(left.is_empty(), "{left:?}");
-        assert_eq!(
-            host.step_systems().len(),
-            1,
-            "only the systems of the leaky witness, still on"
+        assert!(
+            !present_now(&host, "pulse") && present_now(&host, "leaky"),
+            "only the systems of the leaky witness, still on, play"
         );
         switch_and_serve(&mut host, &mut ctx, "pulse", true)?;
     }
@@ -388,9 +396,9 @@ fn switches_follow_requirements() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.state_of("leaf"), Some(ModuleState::Off));
-    assert!(host.step_systems().is_empty());
+    assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
     switch_and_serve(&mut host, &mut ctx, "leaf", true)?;
     assert_eq!(host.state_of("root"), Some(ModuleState::On));
     assert_eq!(SWITCH_LOG.of(Step::Install), ["root", "leaf"]);
@@ -426,7 +434,7 @@ fn switches_follow_requirements() -> Outcome {
     );
     assert_eq!(host.state_of("root"), Some(ModuleState::On));
     let mut report = TrimReport::new();
-    host.trim(TrimScope::All, &mut report);
+    host.trim(TrimScope::All, &mut report, None);
     assert_eq!(SWITCH_LOG.of(Step::Trim), ["root", "leaf"]);
     host.board().request(
         "root",
@@ -437,16 +445,16 @@ fn switches_follow_requirements() -> Outcome {
             invocation: 10,
         },
     )?;
-    let served = host.serve(&mut ctx, unbounded());
+    let served = serve(&mut host, &mut ctx);
     assert_eq!(served.stopped, 2);
     assert_eq!(SWITCH_LOG.of(Step::Stop), ["leaf", "root"]);
-    host.trim(TrimScope::All, &mut report);
+    host.trim(TrimScope::All, &mut report, None);
     assert_eq!(
         SWITCH_LOG.of(Step::Trim).len(),
         2,
         "a module off is not trimmed"
     );
-    assert!(host.step_systems().is_empty());
+    assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
     let mut changes = Vec::new();
     host.board()
         .history()
@@ -474,11 +482,11 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let mut served = ServeReport::default();
     let counted = allocation_counter::measure(|| {
         for _ in 0..1_000 {
-            served = host.serve(&mut ctx, unbounded());
+            served = serve(&mut host, &mut ctx);
         }
     });
     assert_eq!(counted.count_total, 0);
@@ -529,7 +537,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
         if served > MOST_SERVICE_POINTS {
             return Err("the dependent waits for a requirement that failed".into());
         }
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         std::thread::yield_now();
     }
     assert!(BRITTLE_LOG.of(Step::Install).is_empty());
@@ -607,7 +615,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let mut given = Vec::new();
     host.capabilities(&mut given);
     assert_eq!(given, ["audio_device"]);
@@ -617,11 +625,8 @@ fn a_withheld_capability_is_absent() -> Outcome {
     assert!(given.is_empty(), "{given:?}");
 
     let mut host = prepared_host(&[&P_OVERREACHING], true, &scheduler, &commands)?;
-    let Err(error) = host.install_all(&mut ctx) else {
-        return Err("an installation withholding an undeclared capability succeeded".into());
-    };
-    assert_eq!(error.code, codes::STEP_FAILED);
-    assert!(error.to_string().contains("overreaching"), "{error}");
+    let report = serve(&mut host, &mut ctx);
+    assert_eq!((report.installed, report.failed), (0, 1));
     assert_eq!(host.state_of("overreaching"), Some(ModuleState::Off));
     scheduler.stop();
     Ok(())

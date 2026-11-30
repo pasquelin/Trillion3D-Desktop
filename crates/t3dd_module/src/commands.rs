@@ -16,8 +16,8 @@ use crate::output::LeftOver;
 
 pub use set::{
     AccountEntry, BLOCKED, ChangeEntry, ChangeList, ChangesArgs, DisableArgs, ModuleDescription,
-    ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET, STARTED, STOP_LEFT_OVER, STOPPED,
-    Switched, UNBLOCKED,
+    ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET, START_FAILED, STARTED,
+    STOP_CANCELLED, STOP_LEFT_OVER, STOPPED, Switched, UNBLOCKED,
 };
 
 /// The board of the modules, published with the registry of the commands.
@@ -104,6 +104,44 @@ pub(crate) fn say_blocked(registry: &Registry, place: usize, capability: &str) {
 pub(crate) fn say_unblocked(registry: &Registry, place: usize) {
     let place = u64::try_from(place).unwrap_or(u64::MAX);
     emit_words(registry, UNBLOCKED.name, &[place]);
+}
+
+/// Says the switch-on of the module `name` at `place`, asked by `invocation` (0 for the
+/// launch), failed with `code`: `module.start_failed`, with the head of the hash of the code.
+pub(crate) fn say_start_failed(
+    registry: &Registry,
+    place: usize,
+    name: ModuleName,
+    invocation: u64,
+    code: t3dd_base::ErrorCode,
+) {
+    let place = u64::try_from(place).unwrap_or(u64::MAX);
+    emit(
+        registry,
+        START_FAILED.name,
+        place,
+        name,
+        (invocation, name_head(code.as_str())),
+    );
+}
+
+/// Says the switch-off of the module `name` at `place`, asked by `invocation`, was undone by a
+/// switch-on before it was done: `module.stop_cancelled`.
+pub(crate) fn say_stop_cancelled(
+    registry: &Registry,
+    place: usize,
+    name: ModuleName,
+    invocation: u64,
+) {
+    let place = u64::try_from(place).unwrap_or(u64::MAX);
+    let code = crate::codes::STOP_CANCELLED;
+    emit(
+        registry,
+        STOP_CANCELLED.name,
+        place,
+        name,
+        (invocation, name_head(code.as_str())),
+    );
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
@@ -637,4 +675,19 @@ mod set {
     /// Its place alone.
     #[event_topic(name = "module.unblocked")]
     pub type Unblocked = ModuleEventWords;
+
+    /// A switch-on of a module failed or was cancelled.
+    ///
+    /// Its preparation, its installation or its graphs failed, a module it requires failed, or
+    /// a switch-off came first. Its place, the head of the hash of its name, the number of the command that asked the
+    /// switch-on (0 for the launch) and the head of the hash of the code of the failure.
+    #[event_topic(name = "module.start_failed")]
+    pub type StartFailed = ModuleEventWords;
+
+    /// A switch-off of a module was undone by a switch-on.
+    ///
+    /// The switch-on came before the switch-off was done: the module runs on. Its place, the head of the hash of its name, the number of the command that asked the
+    /// switch-off and the head of the hash of the code `module.stop_cancelled`.
+    #[event_topic(name = "module.stop_cancelled")]
+    pub type StopCancelled = ModuleEventWords;
 }

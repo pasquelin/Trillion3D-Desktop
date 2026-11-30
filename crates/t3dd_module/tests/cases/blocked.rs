@@ -8,8 +8,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, command_settings, commands, host_facts, prepared_host, present,
-    scheduler, unbounded, until, values, world,
+    DIRECTORY, Outcome, TRACK, command_settings, commands, host_facts, install_launch,
+    prepared_host, present, scheduler, serve, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
@@ -176,10 +176,10 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     for _ in 0..5 {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         assert_eq!(host.state_of("restart_watch"), blocked);
     }
     assert_eq!(RESTART_SEEN.took_back(), [None]);
@@ -192,7 +192,7 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
         arrive.send(())?;
     }
     while host.state_of("restart_watch") != Some(ModuleState::On) {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         std::thread::yield_now();
     }
     assert_eq!(RESTART_SEEN.took_back(), [None, Some(7)]);
@@ -219,7 +219,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     assert_eq!(
         host.state_of("disabled_watch"),
         Some(ModuleState::Blocked { capability: CARD })
@@ -232,7 +232,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
     };
     host.board().request("disabled_watch", off)?;
     while host.state_of("disabled_watch") != Some(ModuleState::Off) {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         std::thread::yield_now();
     }
     assert_eq!(DISABLED_SEEN.dropped.load(Ordering::Relaxed), 1);
@@ -272,6 +272,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         &scheduler.task_opener(),
         &|_| false,
         &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+        &mut |_| {},
     )?;
     host.attach_commands(Arc::clone(&commands));
     let topics = [
@@ -299,7 +300,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     host.board().request("saying_watch", on)?;
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     assert!(until(|| {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         host.state_of("saying_watch") == blocked
     }));
     if let Some(arrive) = SAYING_SEEN
@@ -311,7 +312,7 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         arrive.send(())?;
     }
     assert!(until(|| {
-        host.serve(&mut ctx, unbounded());
+        serve(&mut host, &mut ctx);
         host.state_of("saying_watch") == Some(ModuleState::On)
     }));
     commands.sort_events(&mut sorter);

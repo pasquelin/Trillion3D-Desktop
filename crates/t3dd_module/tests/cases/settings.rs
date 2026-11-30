@@ -5,7 +5,8 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, values, world,
+    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler, values,
+    world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
@@ -117,10 +118,13 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let mut world = world()?;
     world.install_settings(registry.track_born(TRACK, None, None))?;
     let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
-    host.install_all(&mut ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    })?;
+    install_launch(
+        &mut host,
+        &mut ServiceContext {
+            track: TRACK,
+            world: &mut world,
+        },
+    )?;
     let told = TOLD.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // The width its world reads: the default of the declaration.
     assert_eq!(
@@ -140,8 +144,14 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
 #[test]
 fn families_and_their_budget_keys_come_from_the_modules() -> Outcome {
     let host = ModuleHost::declare(&[&P_TUNED], DIRECTORY, values(), MonotonicClock::start())?;
-    let families = host.families()?;
-    assert!(families.get("tuned_family").is_some());
+    let declared = host
+        .declarations()
+        .flat_map(|(_, declarations)| declarations.families())
+        .any(|family| family.name.as_str() == "tuned_family");
+    assert!(
+        declared,
+        "the family of the module is declared for the recipe"
+    );
     let keys = host.family_budget_keys();
     assert_eq!(keys.len(), 1);
     assert_eq!(keys[0].key.as_str(), "tuned_family");

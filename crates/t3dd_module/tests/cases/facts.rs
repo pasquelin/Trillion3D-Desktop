@@ -6,8 +6,8 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, unbounded, values,
-    world,
+    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler, serve,
+    values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
@@ -198,7 +198,7 @@ fn nothing_published_costs_one_load() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let board = host.board();
     let mut taken = FactSet::new();
     let mut pending = false;
@@ -314,7 +314,7 @@ static OUTBOX_KEEPER: OutboxKeeper = OutboxKeeper;
 static P_OUTBOX_KEEPER: PresentModule = present("facade", &[], &OUTBOX_KEEPER);
 
 /// The outbox of a life that stopped refuses to publish, and what it published before the
-/// stop is dropped with its box; the outbox of the next life publishes.
+/// stop is dropped with its box: the fact goes absent; the outbox of the next life publishes.
 #[test]
 fn a_fact_published_after_stop_is_refused() -> Outcome {
     let scheduler = scheduler()?;
@@ -326,7 +326,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.install_all(&mut ctx)?;
+    install_launch(&mut host, &mut ctx)?;
     let first = KEPT_BY_LIFE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -341,8 +341,10 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     );
     let mut taken = FactSet::new();
     board.take_facts(&mut taken);
-    assert!(
-        taken.is_empty(),
+    let held: Vec<(&str, &FactValue)> = taken.iter().collect();
+    assert_eq!(
+        held,
+        [(GIVEN, &FactValue::Absent)],
         "the box of a stopped life was not emptied"
     );
 
@@ -381,7 +383,7 @@ fn switch(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, on: bool) -> Outc
         ModuleState::Off
     };
     while host.state_of("facade") != Some(wanted) {
-        host.serve(ctx, unbounded());
+        serve(host, ctx);
         std::thread::yield_now();
     }
     Ok(())

@@ -19,7 +19,7 @@ use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_module::{
     HeldResource, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
     ModuleHostValues, PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule,
-    ServeLent, ServiceContext, StartOutput, StopContext,
+    ServeLent, ServeReport, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_settings::FactSet;
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, ThreadProvider};
@@ -270,6 +270,7 @@ pub fn values() -> ModuleHostValues {
         history_records: NonZeroUsize::MIN.saturating_add(255),
         install_budget_fraction: 0.25,
         prepare_warn: NanoDuration(100_000_000),
+        max_dedicated_threads: 8,
     }
 }
 
@@ -356,16 +357,41 @@ pub fn prepared_host(
         &scheduler.task_opener(),
         &|_| all_on,
         &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default(), clock),
+        &mut |_| {},
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(host)
 }
 
-/// What a service point of the tests is lent: no settings service, no deadline.
-pub fn unbounded() -> ServeLent<'static> {
-    ServeLent {
-        settings: None,
-        deadline: None,
+/// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
+/// the graphs of the generation wanted said in force, then the host served with no settings
+/// service and no budget.
+pub fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+    let wanted = host.board().wanted_generation();
+    host.graphs_in_force(wanted);
+    host.serve(
+        ctx,
+        ServeLent {
+            settings: None,
+            budget: None,
+        },
+    )
+}
+
+/// The modules of the launch installed by the first service point, once the graphs of their
+/// generation are in force: an installation that failed is the error.
+pub fn install_launch(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+) -> Result<(), EngineError> {
+    let report = serve(host, ctx);
+    if report.failed == 0 {
+        Ok(())
+    } else {
+        Err(EngineError::new(
+            t3dd_module::codes::STEP_FAILED,
+            t3dd_base::message!("an installation of the launch failed"),
+        ))
     }
 }
 

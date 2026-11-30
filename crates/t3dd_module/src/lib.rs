@@ -50,8 +50,9 @@ pub use declarations::{DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDec
 pub use facts::FactOutbox;
 pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
 pub use host::{
-    ChangeCause, HostDeclarations, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues,
-    PresentNames, RecordedState, ServeLent, ServeReport, Switch,
+    ChangeCause, CoreSettingsSink, GraphRecipe, HostDeclarations, ModuleBoard, ModuleChange,
+    ModuleDemand, ModuleHost, ModuleHostValues, PresentNames, RecordedState, ServeLent,
+    ServeReport, Switch,
 };
 pub use offer::OfferLease;
 pub use opener::{ModuleOpener, ServiceRequester};
