@@ -852,6 +852,62 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
 }
 
 #[test]
+fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the_system() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 260, look.control);
+    let mut asset = AssetField::new();
+    asset.set_browse(Some("Parcourir…"));
+    let play = |asset: &mut AssetField, event| {
+        asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
+    };
+    let field = Rect::new(rect.x, rect.y, 100, rect.h);
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    let head = look.control + look.menu_gap;
+    let height = |count: i64| {
+        head + count * look.control + (count - 1) * look.menu_gap + 2 * look.menu_padding
+    };
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(
+        surface.size.1,
+        height(5),
+        "its four files and the line at their foot"
+    );
+    // The search keeps it: one file found, and the line.
+    play(&mut asset, Event::Text("sa"));
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(surface.size.1, height(2));
+    // Reached by the keys as a line: Down twice, then Enter.
+    play(&mut asset, Event::Key(Key::Down, NONE));
+    play(&mut asset, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut asset, Event::Key(Key::Enter, NONE)),
+        AssetIntent::Browse
+    );
+    // Pressed in its own pixels.
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    let placed = surface.place(WORK);
+    let size = (placed.w, placed.h);
+    let (x, y) = line_middle(&look, 4);
+    let [down, up] = click((x, y + head as f32));
+    asset.event_surface(down, (&text, &look), &FILES, size);
+    assert_eq!(
+        asset.event_surface(up, (&text, &look), &FILES, size),
+        AssetIntent::Browse
+    );
+}
+
+#[test]
 fn a_list_of_files_opened_again_allocates_nothing() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let rect = Rect::new(20, 20, 260, look.control);
