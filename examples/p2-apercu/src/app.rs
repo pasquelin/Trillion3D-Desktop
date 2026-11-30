@@ -3819,11 +3819,19 @@ impl App {
                         ModifiersState::empty()
                     };
                 }
-                // Escape is read by its meaning, as a control reads it; the others by their place.
-                let logical = if code == winit::keyboard::KeyCode::Escape {
-                    Key::Named(winit::keyboard::NamedKey::Escape)
-                } else {
-                    Key::Unidentified(NativeKey::Unidentified)
+                // Escape and the arrows up and down are read by their meaning, as a control reads
+                // them; the others by their place.
+                let logical = match code {
+                    winit::keyboard::KeyCode::Escape => {
+                        Key::Named(winit::keyboard::NamedKey::Escape)
+                    }
+                    winit::keyboard::KeyCode::ArrowDown => {
+                        Key::Named(winit::keyboard::NamedKey::ArrowDown)
+                    }
+                    winit::keyboard::KeyCode::ArrowUp => {
+                        Key::Named(winit::keyboard::NamedKey::ArrowUp)
+                    }
+                    _ => Key::Unidentified(NativeKey::Unidentified),
                 };
                 // The question open is the system's alert, which takes the keys alone: Enter plays
                 // its first button, the one that keeps (as the system does); any other key does

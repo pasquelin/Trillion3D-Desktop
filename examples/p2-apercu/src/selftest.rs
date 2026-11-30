@@ -784,6 +784,9 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::List(GAME_VIEW))),
             ),
             step(Gesture::ChooseInSurface(1), Expect::List(GAME_VIEW, 1)),
+            // Closed with the focus, Down and Up change its value without opening it.
+            step(key(KeyCode::ArrowDown), Expect::List(GAME_VIEW, 2)),
+            step(key(KeyCode::ArrowUp), Expect::List(GAME_VIEW, 1)),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
                 Expect::Panel(PanelId::SceneTree, true),
