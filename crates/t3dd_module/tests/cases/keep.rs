@@ -481,6 +481,79 @@ fn a_replaced_value_drops_caught() -> Outcome {
     Ok(())
 }
 
+/// Opened by the test once the host ended: the late keeper hands its value then.
+static LATE_LATCH: Latch = Latch::new();
+/// Whether the preparation of the late keeper waits behind its latch.
+static LATE_BEGAN: AtomicBool = AtomicBool::new(false);
+/// Whether the preparation of the late keeper handed its value.
+static LATE_KEPT: AtomicBool = AtomicBool::new(false);
+
+/// A module whose preparation waits behind its latch, then hands the host a value whose drop
+/// panics.
+struct LateKeeper;
+
+impl ModuleDefinition for LateKeeper {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        LATE_BEGAN.store(true, Ordering::Release);
+        LATE_LATCH.pass()?;
+        context.keep_for_host(Arc::new(Bomb));
+        LATE_KEPT.store(true, Ordering::Release);
+        Ok(Box::new(Inert))
+    }
+}
+
+static LATE_KEEPER: LateKeeper = LateKeeper;
+static P_LATE_KEEPER: PresentModule = present("keeper_late", &[], &LATE_KEEPER);
+
+/// A value handed to the host by a preparation still running when the host ended drops caught
+/// once the last preparation lets the outcomes go: a drop that panics is said in the journal
+/// and never leaves the worker.
+#[test]
+fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
+    let after = t3dd_journal::newest_sequence();
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_LATE_KEEPER], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let latch = LATE_LATCH.held();
+    ask(&mut host, "keeper_late", true, 1)?;
+    serve(&mut host, &mut ctx);
+    if !until(|| LATE_BEGAN.load(Ordering::Acquire)) {
+        return Err("the preparation never began".into());
+    }
+    let board = Arc::downgrade(&host.board());
+    drop(host);
+    // The host ended: the value is handed now, to the cell the preparation still holds.
+    latch.open();
+    assert!(
+        until(|| board.upgrade().is_none()),
+        "the outcomes kept the board"
+    );
+    assert!(
+        LATE_KEPT.load(Ordering::Acquire),
+        "the value was never handed"
+    );
+    let said = format!(
+        "{}: a value the module keeper_late made",
+        codes::DROP_PANICKED.as_str()
+    );
+    assert_eq!(journal_lines_after(after, &said)?, 1);
+    scheduler.stop();
+    drop(commands);
+    Ok(())
+}
+
 /// The registry the preparation of the holder shared with its thread, as the thread read it
 /// once the preparation had ended.
 static HELD_REGISTRY: Mutex<Option<Arc<Registry>>> = Mutex::new(None);
