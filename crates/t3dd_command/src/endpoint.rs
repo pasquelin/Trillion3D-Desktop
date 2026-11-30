@@ -439,6 +439,18 @@ impl CallSource {
         }
     }
 
+    /// Lets go the keys held in flight by the calls `invocations`, which will never be answered
+    /// (the source ended while they waited for a person or for events): a call again under
+    /// their key runs anew. One pass over the table.
+    pub(crate) fn drop_keys_in_flight(&mut self, invocations: &[InvocationId]) {
+        if invocations.is_empty() {
+            return;
+        }
+        self.request_keys.retain(|entry| {
+            !matches!(entry.state, KeyState::Running(first) if invocations.contains(&first))
+        });
+    }
+
     /// Takes the envelope its host gives back for a call that carried a key of request, of
     /// `bytes` as the host measured it, so that calling again with the key gives it instead of
     /// applying again. Only the call the gate noted in flight under the key is kept, by an

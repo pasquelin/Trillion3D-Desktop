@@ -403,6 +403,36 @@ fn an_answer_that_cannot_be_written_frees_no_key() -> Outcome {
 }
 
 #[test]
+fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let start = Instant::now();
+    // A call that waits for a person, under a key; its client goes once told so.
+    let mut first = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    push_keyed_call(&mut sent, 1, "probe.text.remove", r#"{"bytes":1}"#);
+    send_raw(&mut first, &sent)?;
+    first.shutdown(Shutdown::Write)?;
+    stepped.turn_until(start, |endpoint| {
+        let status = endpoint.handle().status();
+        status.accepted == 1 && status.open == 0
+    })?;
+    let (source, _) = welcomed(&mut first)?;
+    let (id, asked) = answered(&mut first)?;
+    assert_eq!(id, Some(1));
+    assert!(asked.contains("command.needs_confirmation"), "{asked}");
+    // Its source taken back, called again under the key: answered, a person asked again.
+    let mut again = Vec::new();
+    push_keyed_call(&mut again, 2, "probe.text.remove", r#"{"bytes":1}"#);
+    let mut back = taken_back(&mut stepped, start, source, &again)?;
+    stepped.turn_until(start, |_| readable(&back))?;
+    let (id, asked) = answered(&mut back)?;
+    assert_eq!(id, Some(2));
+    assert!(asked.contains("command.needs_confirmation"), "{asked}");
+    Ok(())
+}
+
+#[test]
 fn the_sources_kept_follow_the_places_posted() -> Outcome {
     let opened = LinkSettings::default();
     let mut stepped = Stepped::open(opened.clone())?;

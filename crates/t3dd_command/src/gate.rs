@@ -343,18 +343,22 @@ impl Confirmations {
     }
 
     /// Takes every call of `source` out of the table, approved ones included: its
-    /// connection ended, no one is left to take them again nor to be told.
-    pub(crate) fn drop_source(&self, source: crate::ids::SourceId) {
+    /// connection ended, no one is left to take them again nor to be told. The invocations
+    /// dropped, whose keys of request no answer will free.
+    pub(crate) fn drop_source(&self, source: crate::ids::SourceId) -> Vec<InvocationId> {
+        let mut dropped = Vec::new();
         let Ok(mut table) = self.table.lock() else {
-            return;
+            return dropped;
         };
         let mut approved = 0;
         for place in &mut table.places {
             if let Some(parked) = place.take_if(|parked| parked.call.invocation.source == source) {
                 approved += u32::from(parked.approved);
+                dropped.push(parked.call.invocation);
             }
         }
         self.approved_gone(approved);
+        dropped
     }
 
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are

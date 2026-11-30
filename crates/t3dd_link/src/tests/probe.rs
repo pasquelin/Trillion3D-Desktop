@@ -1,6 +1,6 @@
 //! The module `probe` of the tests: a call whose answer comes later, from a job the test steps
 //! itself; a call whose answer has the length the test asks; a call whose answer cannot be
-//! written; a game action, queued for the boundary of its track.
+//! written; a call that waits for a person; a game action, queued for the boundary of its track.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,7 +44,9 @@ pub struct ProbeNumber {
 /// The module `probe`.
 #[command_set(module = "probe")]
 pub mod commands {
-    use t3dd_command::{CommandError, JobCtx, JobStep, NoResult, ObserveCtx, Plan, PlayCtx};
+    use t3dd_command::{
+        CommandError, DestroyCtx, JobCtx, JobStep, NoResult, ObserveCtx, Plan, PlayCtx,
+    };
 
     use super::{ProbeArgs, ProbeNumber, ProbeText, text_of};
 
@@ -79,6 +81,19 @@ pub mod commands {
     ) -> Result<JobStep, CommandError> {
         result.value = f64::NAN;
         Ok(JobStep::Done)
+    }
+
+    /// Remove nothing, as a command that waits for a person.
+    #[command(name = "probe.text.remove", effect = destroy,
+              example(args = r#"{"bytes": 1}"#))]
+    fn remove(_args: &ProbeArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+
+    /// What `probe.text.remove` would change: nothing.
+    #[plan]
+    fn remove_plan(_args: &ProbeArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
     }
 
     /// Do nothing, as a game action queued for the boundary of its track.

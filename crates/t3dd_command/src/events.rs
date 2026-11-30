@@ -613,11 +613,31 @@ impl Registry {
         Ok(())
     }
 
-    /// The end of a connection: its subscriptions given back, its waits dropped.
+    /// The end of a connection: its subscriptions given back, its waits dropped, and the keys
+    /// of request of the calls that will never be answered let go.
     pub fn end_source(&self, source: &mut crate::endpoint::CallSource) {
         self.end_subscriptions(source.id());
-        // Its calls waiting for a person, approved ones too, leave the table with it.
-        self.confirmations.drop_source(source.id());
+        // Its calls waiting for a person, approved ones too, leave the table with it; so do its
+        // waits that only a service of the waits answers (events, the report of a job). The
+        // calls queued for a boundary, its jobs and its prepared calls are answered all the
+        // same, through the outbound queue: their keys stay in flight.
+        let mut unanswered = self.confirmations.drop_source(source.id());
+        if !source.request_keys.is_empty() {
+            unanswered.extend(
+                source
+                    .waits
+                    .iter()
+                    .filter(|waiting| {
+                        matches!(
+                            waiting.on,
+                            crate::jobs::WaitOn::Events { .. }
+                                | crate::jobs::WaitOn::Job { report: true, .. }
+                        )
+                    })
+                    .map(|waiting| waiting.invocation),
+            );
+            source.drop_keys_in_flight(&unanswered);
+        }
         source.subscriptions.clear();
         source.waits.clear();
     }

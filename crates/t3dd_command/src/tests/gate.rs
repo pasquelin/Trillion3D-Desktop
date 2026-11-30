@@ -1075,3 +1075,49 @@ fn a_key_of_another_command_is_refused() -> Outcome {
     assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
     Ok(())
 }
+
+#[test]
+fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
+    let registry = registry()?;
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let mut agent = agent_under_confirmation();
+    agent.set_grants(agent.grants().grant(Effect::Control));
+    // A call waiting for a person, a read waiting for events, a job waited for: each under a
+    // key, each in flight.
+    let remove = || CallRequest::json("demo.remove", "{}").key("parked");
+    let asked = ready(registry.call(&mut agent, remove()))?;
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    agent.remember(&asked, 0);
+    let args = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{}}}",
+        crate::settings::defaults::EVENT_READ_WAIT_MAX_MS
+    );
+    let read = || CallRequest::json("event.read", &args).key("read");
+    let waiting = ready(registry.call(&mut agent, read()))?;
+    assert!(waiting.answer_follows, "{waiting:?}");
+    agent.remember(&waiting, 0);
+    let run = || {
+        CallRequest::json("demo.run", "{}")
+            .key("job")
+            .wait(crate::settings::defaults::JOB_WAIT_MAX_MS)
+    };
+    let CallTicket::Queued(job) = registry.call(&mut agent, run()) else {
+        return Err("the call waits for its job".into());
+    };
+    // The connection ends, its source kept and taken back: the call parked and the read are
+    // gone, never to be answered, and called again they run anew; the job answers all the
+    // same, its call again still joins it.
+    registry.end_source(&mut agent);
+    let again = ready(registry.call(&mut agent, remove()))?;
+    assert_ne!(again.invocation, asked.invocation);
+    assert_eq!(again.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    let reread = ready(registry.call(&mut agent, read()))?;
+    assert_ne!(reread.invocation, waiting.invocation);
+    assert!(matches!(
+        registry.call(&mut agent, run()),
+        CallTicket::Queued(joined) if joined == job
+    ));
+    assert_eq!(runner.bands.lock().map_or(0, |bands| bands.len()), 1);
+    Ok(())
+}
