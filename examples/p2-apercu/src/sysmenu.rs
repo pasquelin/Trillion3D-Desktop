@@ -126,11 +126,9 @@ impl SystemMenu {
                 let words = row.label().text(language);
                 let item: Box<dyn IsMenuItem> = match row {
                     Row::Separator => Box::new(PredefinedMenuItem::separator()),
-                    Row::Inert(_) => Box::new(MenuItem::new(
-                        format!("{words} — {}", Label::NotYet.text(language)),
-                        false,
-                        None,
-                    )),
+                    // Greyed as the editor of the style greys a row it cannot play; a heading
+                    // greyed too, the system's menus having no heading of their own.
+                    Row::Inert(_) | Row::Heading(_) => Box::new(MenuItem::new(words, false, None)),
                     _ => match row.ticked(editor, paused) {
                         Some(on) => {
                             let check = CheckMenuItem::with_id(

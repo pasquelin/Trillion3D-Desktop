@@ -36,6 +36,8 @@ pub(crate) enum Row {
     SaveAs,
     /// Not in the engine yet: dim, it does nothing.
     Inert(Label),
+    /// The heading of a group of rows: dim, never played.
+    Heading(Label),
     /// A rule between two groups.
     Separator,
 }
@@ -70,16 +72,40 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Act(Action::Window(WindowKind::Modules, true)),
         ],
     ),
+    // As the editor of the style: a heading per family, then what it places; what the engine
+    // does not place yet is greyed.
     (
         Label::MenuActor,
         &[
+            Row::Heading(Label::GroupShapes),
             Row::Act(Action::CreateBox),
-            Row::Separator,
-            Row::Act(Action::MoreBoxes),
-            Row::Act(Action::FewerBoxes),
-            Row::Separator,
-            Row::Inert(Label::Lights),
+            Row::Inert(Label::PlaceSphere),
+            Row::Inert(Label::PlaceCylinder),
+            Row::Inert(Label::PlaceCone),
+            Row::Inert(Label::PlaceTorus),
+            Row::Inert(Label::PlacePlane),
+            Row::Inert(Label::PlaceShapeCapsule),
+            Row::Heading(Label::GroupLights),
+            Row::Inert(Label::PlaceSun),
+            Row::Inert(Label::PlacePoint),
+            Row::Inert(Label::PlaceSpot),
+            Row::Inert(Label::LightRect),
+            Row::Inert(Label::LightAmbient),
+            Row::Inert(Label::LightSky),
+            Row::Heading(Label::GroupGameplay),
+            Row::Inert(Label::PlaceStart),
+            Row::Inert(Label::PlaceTrigger),
             Row::Inert(Label::PlaceCamera),
+            Row::Inert(Label::PlaceGroup),
+            Row::Heading(Label::GroupVisualEffects),
+            Row::Inert(Label::PlaceParticles),
+            Row::Heading(Label::GroupAudio),
+            Row::Inert(Label::PlaceAmbientSound),
+            Row::Inert(Label::PlaceAudioVolume),
+            Row::Heading(Label::GroupCinematic),
+            Row::Inert(Label::PlaceSequencePlayer),
+            Row::Inert(Label::PlaceCameraRail),
+            Row::Inert(Label::PlaceCameraCrane),
         ],
     ),
     (
@@ -142,7 +168,9 @@ impl Row {
             // The window of settings, whose page the menu chooses first.
             Self::Shortcuts => Some(Action::Settings(true)),
             // A box of the system, which the menu asks.
-            Self::Import | Self::SaveAs | Self::Inert(_) | Self::Separator => None,
+            Self::Import | Self::SaveAs | Self::Inert(_) | Self::Heading(_) | Self::Separator => {
+                None
+            }
         }
     }
 
@@ -158,7 +186,7 @@ impl Row {
             Self::Shortcuts => Label::Shortcuts,
             Self::Import => Label::ImportFiles,
             Self::SaveAs => Label::SaveSceneAs,
-            Self::Inert(label) => label,
+            Self::Inert(label) | Self::Heading(label) => label,
             Self::Separator => Label::Brand,
         }
     }
@@ -658,7 +686,11 @@ mod tests {
                     assert!(
                         matches!(
                             row,
-                            Row::Inert(_) | Row::Separator | Row::Import | Row::SaveAs
+                            Row::Inert(_)
+                                | Row::Heading(_)
+                                | Row::Separator
+                                | Row::Import
+                                | Row::SaveAs
                         ),
                         "the row {place} of the menu {menu} plays nothing"
                     );
