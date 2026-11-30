@@ -13,9 +13,9 @@ use t3dd_command::CommandError;
 pub(crate) use set::SET;
 pub(crate) use status::{INPUT_RESOURCES, InputState};
 
-/// Fixed (format): the longest identifier of a device given in an argument, the text of its
-/// handle, `<slot>v<generation>`, as `input.device.list` writes it; the assertion makes the
-/// cast exact, at compile time.
+/// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a device given in an
+/// argument, the text of its handle, `<slot>v<generation>`, as `input.device.list` writes it;
+/// the assertion makes the cast exact, at compile time.
 pub(crate) const DEVICE_ARG_MAX_BYTES: u32 = {
     assert!(t3dd_base::RAW_HANDLE_TEXT_BYTES <= u32::MAX as usize);
     t3dd_base::RAW_HANDLE_TEXT_BYTES as u32

@@ -694,13 +694,52 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     for cause in ["input.inject.max_events", "TEXT_PIECE_BYTES"] {
         assert!(said.contains(cause), "{said}");
     }
-    for (name, args) in [
-        ("input.device.get", r#"{"id":"99v1"}"#),
-        ("input.state.get", r#"{"device":"99v1"}"#),
+    // The longest identifier a handle writes passes the schema, and names no device; one byte
+    // more is refused by the registry, before the command.
+    let longest = format!("{max}v{max}", max = u32::MAX);
+    assert_eq!(
+        longest.len(),
+        usize::try_from(crate::commands::DEVICE_ARG_MAX_BYTES)?
+    );
+    let past = format!("{longest}0");
+    for (name, args, code) in [
+        (
+            "input.device.get",
+            r#"{"id":"99v1"}"#.to_owned(),
+            codes::UNKNOWN_DEVICE,
+        ),
+        (
+            "input.state.get",
+            r#"{"device":"99v1"}"#.to_owned(),
+            codes::UNKNOWN_DEVICE,
+        ),
+        (
+            "input.device.get",
+            format!(r#"{{"id":"{longest}"}}"#),
+            codes::UNKNOWN_DEVICE,
+        ),
+        (
+            "input.device.get",
+            format!(r#"{{"id":"{past}"}}"#),
+            t3dd_command::codes::INVALID_ARGUMENTS,
+        ),
+        (
+            "input.state.get",
+            format!(r#"{{"device":"{past}"}}"#),
+            t3dd_command::codes::INVALID_ARGUMENTS,
+        ),
+        (
+            "input.event.simulate",
+            format!(
+                r#"{{"events":[{{"kind":"key","code":1,"value":[1.0,0.0],"device":"{past}"}}]}}"#
+            ),
+            t3dd_command::codes::INVALID_ARGUMENTS,
+        ),
     ] {
         assert_eq!(
-            gate.refusal(ctx.world, name, args)?,
-            codes::UNKNOWN_DEVICE.as_str()
+            gate.refusal(ctx.world, name, &args)?,
+            code.as_str(),
+            "{args}"
         );
     }
     // What passed waits in the queue: the three events of the first call.
