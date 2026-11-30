@@ -638,11 +638,11 @@ impl ModuleHost {
                         }
                         None => {
                             share.moved_on();
-                            let posted = self.inputs_now(place, ctx, facts).and_then(|inputs| {
-                                let name = self.modules[place].present.name;
-                                self.post(place, inputs, false)
-                                    .map_err(|error| step_failed("prepare", name, &error))
-                            });
+                            // A refusal fails the switch-on with its own code, as at the
+                            // launch: the job refused, the lives exhausted, no registry.
+                            let posted = self
+                                .inputs_now(place, ctx, facts)
+                                .and_then(|inputs| self.post(place, inputs, false));
                             if let Err(error) = posted {
                                 t3dd_journal::journal!(
                                     warn,
@@ -1095,14 +1095,11 @@ impl ModuleHost {
     ) -> Result<PrepareInputs, EngineError> {
         let module = &self.modules[place];
         let Some(commands) = &self.commands else {
-            return Err(step_failed(
-                "prepare",
-                module.present.name,
-                &EngineError::new(
-                    t3dd_command::codes::UNAVAILABLE,
-                    t3dd_base::message!(
-                        "no registry of commands is attached to the host of the modules"
-                    ),
+            return Err(EngineError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!(
+                    "no registry of commands is attached to the host of the modules: the module {module} is not prepared",
+                    module = module.present.name.0
                 ),
             ));
         };
@@ -1128,7 +1125,8 @@ impl ModuleHost {
     }
 
     /// Posts again the preparation of the module at `place`, blocked, for the same life: with
-    /// fresh copies of the facts and the settings, and what it kept.
+    /// fresh copies of the facts and the settings, and what it kept. A refusal is the error
+    /// with its own code.
     fn prepare_again(
         &mut self,
         place: usize,
@@ -1147,15 +1145,14 @@ impl ModuleHost {
             }
         };
         inputs.kept = kept;
-        let name = self.modules[place].present.name;
         self.post(place, inputs, true)
-            .map_err(|error| step_failed("prepare", name, &error))
     }
 
     /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
     /// `again` for its living one, blocked. What it reads of the facts is noted as seen. A
     /// refusal is the error with its own code — the code of the scheduler for a job refused —:
-    /// at the launch, the switch-on fails with it, whatever the length of its message.
+    /// at the launch as while the host runs, the switch-on fails with it, whatever the length
+    /// of its message.
     fn post(
         &mut self,
         place: usize,
@@ -1922,7 +1919,7 @@ impl ModuleHost {
                 .recipe_generation
                 .store(wanted, Ordering::Release);
             // No wake: `switch_on`, next in this pass, reads the generation in force raised
-            // here; a module still prepared is woken by its outcome.
+            // here; a module still preparing is woken by its outcome.
             self.board.raise_in_force(wanted);
             return true;
         }

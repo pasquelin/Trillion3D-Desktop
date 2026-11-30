@@ -20,6 +20,7 @@ pub mod opener;
 pub mod panics;
 pub mod refusal_text;
 pub mod release;
+pub mod running_refusal;
 pub mod service_lot;
 pub mod settings;
 pub mod threads;
