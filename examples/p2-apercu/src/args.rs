@@ -66,7 +66,8 @@ Options:
                      view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, details.background, quality.<rank>, outliner.order,
                      generation.family, generation.operation, game.view, scene.view,
-                     scene.interface; colour (the box nearest the eye chosen, the picker of its
+                     scene.interface; status.jobs, status.activity (the flyout of that face of
+                     the status bar); colour (the box nearest the eye chosen, the picker of its
                      colour opened: when the details show it whole); welcome (the tab of the
                      scene closed) or document.<place> (that recent document opened from the
                      welcome: 1 a material, 2 a script…)

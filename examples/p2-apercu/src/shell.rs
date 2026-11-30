@@ -521,13 +521,13 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         rect.width / 4,
     );
     // From the end, as the editor of the style lays them: the activity, the tasks, the
-    // generations, the bridge, the counts. The list each opens over the content waits for its
-    // component; they do nothing yet.
+    // generations, the bridge, the counts. The activity and the generations open their flyout
+    // over the bar; the list of the tasks waits for the engine's.
     let icon_y = rect.y + (rect.height - small) / 2;
     let mut right = rect.right() - pad;
     // The activity: the journal, never silent.
     let history = Rect::new(right - small, icon_y, small, small);
-    paint.note_inert(history);
+    paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
     paint.icon(
         Icon::History,
         (history.x, history.y),
@@ -569,20 +569,21 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             theme::ICON_SMALL,
             theme::MUTED,
         );
-        let width = paint.width(Style::Row, words)
-            + look.gap
-            + look.progress.1
-            + look.gap
-            + paint.width(Style::Figures, JOB_SHARE_WIDEST);
+        // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
+        // its bar, its share.
+        let width = crate::widgets::status_task_width(paint.text, &look, words);
         let face =
             crate::widgets::Rect::new(chevron.x - paint.p(4.0) - width, rect.y, width, rect.height);
-        crate::widgets::draw_task(
+        crate::widgets::draw_status_task(
             paint.canvas,
             (paint.text, &look),
             face,
             (words, crate::sample_data::GENERATION_DONE),
         );
-        paint.note_inert(Rect::new(face.x, rect.y, right - face.x, rect.height));
+        paint.note(
+            Rect::new(face.x, rect.y, right - face.x, rect.height),
+            Hit::Status(crate::ui::STATUS_JOBS),
+        );
         right = face.x - pad * 2;
     }
     let bridge = paint.word(Label::BridgeOff);
@@ -609,10 +610,6 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         state.counts,
     );
 }
-
-/// The widest share of a generation the status bar writes: its room, so the bar does not move as
-/// the figures grow.
-const JOB_SHARE_WIDEST: &str = "100 %";
 
 #[cfg(test)]
 mod tests {

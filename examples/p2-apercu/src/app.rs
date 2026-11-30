@@ -1033,6 +1033,13 @@ impl Running {
         if let Some(surface) = self.inputs.documents.surface(setup) {
             return Some((Owner::Tabs, surface, false));
         }
+        for place in [crate::ui::STATUS_JOBS, crate::ui::STATUS_ACTIVITY] {
+            let (lines, count) = self.status_lines(place);
+            let flyout = self.inputs.status.get(usize::from(place))?;
+            if let Some(surface) = flyout.surface(&self.inputs.look, &lines[..count]) {
+                return Some((Owner::Status(place), surface, false));
+            }
+        }
         let (lines, count) = shell::project_lines(
             self.language,
             (&self.project.name, &self.inputs.recent_projects),
@@ -1089,6 +1096,39 @@ impl Running {
             .or_else(model)
             .or_else(asset)
             .map(|(owner, surface)| (owner, surface, false))
+    }
+
+    /// The lines of the flyout of the face `place` of the status bar, and their count.
+    fn status_lines(&self, place: u8) -> ([widgets::StatusLine<'_>; command::LOG_LINES], usize) {
+        status_lines(
+            place,
+            (&self.log, self.language),
+            (&self.session.samples, &self.inputs.list_chosen),
+        )
+    }
+
+    /// Gives `event` to the face `place` of the status bar at `rect`: a press opens its flyout
+    /// over the bar, or closes it; the keys go to the flyout open (Escape closes it).
+    fn give_status(&mut self, place: u8, event: widgets::Event<'_>, rect: widgets::Rect) {
+        let look = self.inputs.look;
+        let size = self.surface.size();
+        let (lines, count) = status_lines(
+            place,
+            (&self.log, self.language),
+            (&self.session.samples, &self.inputs.list_chosen),
+        );
+        let Some(flyout) = self.inputs.status.get_mut(usize::from(place)) else {
+            return;
+        };
+        if event.is_pointer() {
+            flyout.event_face(event, rect);
+        } else {
+            flyout.event_surface(event, &look, &lines[..count], size);
+        }
+        if matches!(event, widgets::Event::Up(..)) && !flyout.is_open() {
+            self.focus = None;
+        }
+        self.woken = true;
     }
 
     /// What the documents asked: drawn again when what they show changed, the window of a new
@@ -1276,6 +1316,29 @@ impl Running {
                 let ask = self.inputs.documents.event_surface(event, &look, size);
                 self.take_documents(ask);
             }
+            Some(Owner::Status(place)) => {
+                let look = self.inputs.look;
+                let (lines, count) = status_lines(
+                    place,
+                    (&self.log, self.language),
+                    (&self.session.samples, &self.inputs.list_chosen),
+                );
+                if let Some(flyout) = self.inputs.status.get_mut(usize::from(place))
+                    && let Intent::Chosen(_) =
+                        flyout.event_surface(event, &look, &lines[..count], size)
+                {
+                    // A line taken: the engine has nothing to show of it yet; the flyout closes.
+                    flyout.close();
+                }
+                if self
+                    .inputs
+                    .status
+                    .get(usize::from(place))
+                    .is_some_and(|flyout| !flyout.is_open())
+                {
+                    self.focus = None;
+                }
+            }
             None => {}
         }
         self.surface.touch();
@@ -1370,6 +1433,19 @@ impl Running {
                 let documents = &self.inputs.documents;
                 self.surface.draw((&mut self.gpu, main), |canvas, size| {
                     documents.draw_surface(canvas, setup, size);
+                })
+            }
+            Some(Owner::Status(place)) => {
+                let (lines, count) = status_lines(
+                    place,
+                    (&self.log, self.language),
+                    (&self.session.samples, &self.inputs.list_chosen),
+                );
+                let Some(flyout) = self.inputs.status.get(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    flyout.draw_surface(canvas, setup, &lines[..count], size);
                 })
             }
             None => Ok(()),
@@ -2231,6 +2307,10 @@ impl Running {
                 let setup = (&self.text, &self.inputs.look);
                 let ask = self.inputs.documents.event_home(event, setup);
                 self.take_documents(ask);
+                return true;
+            }
+            Hit::Status(place) => {
+                self.give_status(place, event, rect);
                 return true;
             }
             Hit::Collections => {
@@ -3324,7 +3404,8 @@ impl App {
                     | Hit::Collections
                     | Hit::Tools(_)
                     | Hit::Tabs
-                    | Hit::Home),
+                    | Hit::Home
+                    | Hit::Status(_)),
                 ) = under
                 {
                     let same = running.focus == Some(hit);
@@ -3889,6 +3970,12 @@ impl App {
                 .map(|(bar, index)| Gesture::ClickTool(bar, index)),
             Some(("palette", "category")) => Some(Gesture::Categories),
             Some(("browser", "order")) => Some(Gesture::BrowserMenu),
+            Some(("status", "jobs")) => {
+                Some(Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)))
+            }
+            Some(("status", "activity")) => {
+                Some(Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)))
+            }
             _ if name == "project" => Some(Gesture::ClickPiece(Hit::Project)),
             _ if name == "swatch" => Some(Gesture::Swatch),
             // The welcome: the tab of the scene closed.
@@ -4805,6 +4892,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Collections
         | Hit::Tabs
         | Hit::Home
+        | Hit::Status(_)
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
@@ -5109,6 +5197,31 @@ impl ApplicationHandler<Wake> for App {
         }
         self.finish();
     }
+}
+
+/// The lines of the flyout of the face `place` of the status bar, and their count: the generation
+/// of example under way (the operation chosen in the panel of generation, its share); or the
+/// activity, the lines of `log`, the newest first. No allocation.
+fn status_lines<'a>(
+    place: u8,
+    (log, language): (&'a Log, Language),
+    (samples, chosen): (&crate::sample_data::Samples, &[usize; panels::LISTS]),
+) -> ([widgets::StatusLine<'a>; command::LOG_LINES], usize) {
+    let mut lines: [widgets::StatusLine<'a>; command::LOG_LINES] = [("", None); command::LOG_LINES];
+    if place == crate::ui::STATUS_JOBS {
+        let (words, count, at) =
+            panels::list_choices(panels::LIST_GEN_OPERATION, language, (samples, chosen));
+        let operation = words[..count].get(at).copied().unwrap_or_default();
+        lines[0] = (operation, Some(crate::sample_data::GENERATION_DONE));
+        return (lines, 1);
+    }
+    let mut count = 0;
+    for (slot, line) in lines.iter_mut().zip(log.lines()) {
+        *slot = (line.text.as_str(), None);
+        count += 1;
+    }
+    lines[..count].reverse();
+    (lines, count)
 }
 
 /// The field of a colour `owner` names, among the controls of the main window and the lines of

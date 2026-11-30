@@ -1066,6 +1066,22 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
             ),
+            // The faces of the status bar: the generations and the activity open their flyout
+            // over the bar, in a window of its own; Escape closes it; a press on the face again
+            // too.
+            step(
+                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)),
+                Expect::Surface(Some(Owner::Status(crate::ui::STATUS_JOBS))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)),
+                Expect::Surface(Some(Owner::Status(crate::ui::STATUS_ACTIVITY))),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)),
+                Expect::Surface(None),
+            ),
             // The handles between the zones: the right column and the low band dragged wider.
             step(
                 Gesture::DragEdge(Edge::Right, -EDGE_DRAG, 0.0),

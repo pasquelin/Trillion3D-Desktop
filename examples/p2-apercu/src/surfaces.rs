@@ -39,6 +39,8 @@ pub(crate) enum Owner {
     Project,
     /// The menu of the tabs of the documents that do not fit in their band.
     Tabs,
+    /// The flyout of a face of the status bar, by its place.
+    Status(u8),
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of
