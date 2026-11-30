@@ -9,6 +9,7 @@
 mod image_period;
 mod l2_common;
 mod poll;
+mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -17,6 +18,7 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
+use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
@@ -1449,15 +1451,6 @@ fn perf_hint_opens_with_the_first_period() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Lets a held task go when dropped: a test that fails leaves no worker held.
-struct LetGo(Arc<AtomicBool>);
-
-impl Drop for LetGo {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 /// What a thread was answered when it asked to be attached.
 type AttachAnswer = Arc<Mutex<Option<Result<(), TaskError>>>>;
 
@@ -1529,7 +1522,7 @@ fn wait_inside_task_refused() {
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Arc::new(Scheduler::start(&config, &one_level(4))?);
         let release = Arc::new(AtomicBool::new(false));
-        let let_go = LetGo(Arc::clone(&release));
+        let released = Released(Arc::clone(&release));
         // The task the wait below would wait for: held on a worker of service.
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let threads = scheduler.thread_list().len();
@@ -1582,7 +1575,7 @@ fn wait_inside_task_refused() {
         // No thread slept, none was attached by a task: the two attachments of the test only.
         assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
         assert_eq!(scheduler.thread_list().len(), threads + 2);
-        drop(let_go);
+        drop(released);
         let Some((mut second, held)) = SECOND.take() else {
             panic!("the second attachment is kept");
         };
@@ -1673,7 +1666,7 @@ fn wait_inside_timer_task_refused() {
         config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let let_go = LetGo(Arc::clone(&release));
+        let released = Released(Arc::clone(&release));
         // The task the wait would wait for: held on the worker of frame.
         let held = hold(&scheduler, Band::Frame, &release)?;
         let mut me = scheduler
@@ -1691,7 +1684,7 @@ fn wait_inside_timer_task_refused() {
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
         assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
-        drop(let_go);
+        drop(released);
         let Some((mut second, held)) = SECOND.take() else {
             panic!("the second attachment is kept");
         };
@@ -1723,7 +1716,7 @@ fn wait_inside_priming_task_refused() {
         config.service_workers = Count::Set(2);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let let_go = LetGo(Arc::clone(&release));
+        let released = Released(Arc::clone(&release));
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let _enlisted = scheduler.enlist_priming(t3dd_tasks::PrimingSpec {
             kind: &WAIT_FROM_PRIMING,
@@ -1741,7 +1734,7 @@ fn wait_inside_priming_task_refused() {
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
         assert_eq!(scheduler.status().counter(Counter::BlockingWaits), 0);
-        drop(let_go);
+        drop(released);
         let Some((mut second, held)) = SECOND.take() else {
             panic!("the second attachment is kept");
         };
@@ -1814,7 +1807,7 @@ fn thread_count_constant_under_load() {
         let (live, workers, threads) = threads_of(&scheduler);
         assert_eq!((live, workers), (4, 4));
         let release = Arc::new(AtomicBool::new(false));
-        let let_go = LetGo(Arc::clone(&release));
+        let released = Released(Arc::clone(&release));
         let blocking = TaskTraits {
             blocking: true,
             family: None,
@@ -1857,7 +1850,7 @@ fn thread_count_constant_under_load() {
                 .collect();
             let slept = until(|| scheduler.status().counter(Counter::BlockingWaits) >= 2);
             let during = threads_of(scheduler);
-            drop(let_go);
+            drop(released);
             for waiter in waiters {
                 assert_eq!(waiter.join().ok(), Some(Ok(WaitReport::Done)));
             }

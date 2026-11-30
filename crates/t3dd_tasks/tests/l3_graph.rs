@@ -9,6 +9,7 @@
 mod image_period;
 mod l3_common;
 mod poll;
+mod released;
 
 use core::any::Any;
 use core::ops::Range;
@@ -22,6 +23,7 @@ use l3_common::{
     Back, Excl, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
+use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -3213,15 +3215,6 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
     });
 }
 
-/// Lets a held task go when dropped.
-struct LetGo(Arc<AtomicBool>);
-
-impl Drop for LetGo {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 /// The names of the tasks of a test, in the order they ran.
 type RunOrder = Arc<std::sync::Mutex<Vec<&'static str>>>;
 
@@ -3320,7 +3313,7 @@ fn urgent_first() {
         );
         let (running, held) = (Arc::clone(&started), Arc::clone(&release));
         // A test that fails lets the holder go too.
-        let let_go = LetGo(Arc::clone(&release));
+        let released = Released(Arc::clone(&release));
         let holder = harness.scheduler.spawn_boxed(
             Band::Frame,
             t3dd_tasks::TaskTraits::default(),
@@ -3354,7 +3347,7 @@ fn urgent_first() {
         // The worker of frame held, a task of a frame waits in its own queue and another on the
         // global shelf, then an urgent one comes.
         let posted = [post(Band::Frame, "frame"), post(Band::Urgent, "urgent")];
-        drop(let_go);
+        drop(released);
         assert!(until(|| {
             ran(order).len() == 3
                 && posted

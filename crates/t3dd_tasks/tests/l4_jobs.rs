@@ -9,13 +9,15 @@ mod image_period;
 mod l4_common;
 mod l4_holds;
 mod poll;
+mod released;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use l4_common::{one_level, until, within, workers};
-use l4_holds::{Released, family_of_thread, hold};
+use l4_holds::{family_of_thread, hold};
+use released::Released;
 use t3dd_base::{
     HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
     SessionSeed,
