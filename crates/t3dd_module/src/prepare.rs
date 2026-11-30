@@ -16,6 +16,23 @@
 //!     context.task()
 //! }
 //! ```
+//!
+//! A preparation enlists the priming task of its module through its context
+//! (`PrepareContext::enlist_priming`), borrowed for the time of `prepare` only: kept nowhere,
+//! it is never reached from node S3 nor from a step, so no enlistment happens inside a batch,
+//! and the compiler alone holds that rule. The module keeps the `Priming` in its prepared value,
+//! then in its running state: it falls with the module, and nothing of it goes to the register
+//! of the stop (`priming_context_cannot_be_kept`):
+//!
+//! ```compile_fail,E0521
+//! // A preparation that sends its context away, to enlist after `prepare` returned.
+//! fn keep(
+//!     context: &mut t3dd_module::PrepareContext<'_>,
+//!     send: std::sync::mpsc::Sender<&'static mut t3dd_module::PrepareContext<'static>>,
+//! ) {
+//!     let _ = send.send(context);
+//! }
+//! ```
 
 use core::any::Any;
 use std::sync::Arc;
@@ -354,4 +371,300 @@ fn offer_error(
             hint = "declare offers with ModuleDeclarations::offers and takes; a module takes an offer of a module it requires, once"
         ),
     )
+}
+
+impl PrepareContext<'_> {
+    /// Enlists the priming task `kind`, with `payload`, under the module prepared (§3.7,
+    /// §3.11): played once on each thread that runs tasks, off the image. The module keeps the
+    /// `Priming` in its prepared value, then in its running state: dropped with it, it is
+    /// withdrawn. It waits for no thread to play it, only for another enlistment under way, a
+    /// few writes.
+    ///
+    /// # Errors
+    ///
+    /// `task.priming_table_full` when every case of `task.priming.max_entries` is taken, or
+    /// that setting is 0; `task.stopping`.
+    pub fn enlist_priming(
+        &mut self,
+        kind: &'static t3dd_tasks::PrimingKind,
+        payload: t3dd_tasks::TaskPayload,
+    ) -> Result<t3dd_tasks::Priming, t3dd_tasks::TaskError> {
+        self.opener.tasks().enlist_priming(t3dd_tasks::PrimingSpec {
+            kind,
+            payload,
+            module: self.module,
+        })
+    }
+}
+
+#[cfg(test)]
+mod priming_tests {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use core::time::Duration;
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use t3dd_alloc::{TrimReport, TrimScope};
+    use t3dd_base::{
+        EngineError, ErrorCode, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock,
+        NanoDuration, SessionSeed, TrackId,
+    };
+    use t3dd_command::{
+        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
+    };
+    use t3dd_settings::FactSet;
+    use t3dd_tasks::{
+        Count, Priming, PrimingKind, PrimingSpec, Scheduler, SchedulerConfig, TaskPayload,
+    };
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use super::{PrepareContext, PrepareInputs};
+    use crate::contract::{
+        InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
+    };
+    use crate::declarations::ModuleDeclarations;
+    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
+    use crate::host::{ModuleHost, ModuleHostValues, ServeLent, Switch, SwitchSense};
+    use crate::output::{StartOutput, StopContext};
+    use crate::{ChangeCause, ModuleState, ServiceContext};
+
+    /// Fixed (structure): the bound of a wait for something that must come. Only a hang
+    /// reaches it.
+    const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+    /// Fixed (structure): the pause between two looks of a wait.
+    const LOOK_PAUSE: Duration = Duration::from_micros(100);
+
+    /// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > WAIT_LIMIT {
+                return false;
+            }
+            std::thread::sleep(LOOK_PAUSE);
+        }
+        true
+    }
+
+    /// The plays of the priming task of the module of the test.
+    static PLAYS: AtomicU32 = AtomicU32::new(0);
+
+    fn count_play(_payload: TaskPayload) -> Result<(), ErrorCode> {
+        PLAYS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    static COUNT_PLAY: PrimingKind = PrimingKind {
+        name: "test.priming.module",
+        run: count_play,
+    };
+
+    fn play_nothing(_payload: TaskPayload) -> Result<(), ErrorCode> {
+        Ok(())
+    }
+
+    static PLAY_NOTHING: PrimingKind = PrimingKind {
+        name: "test.priming.other",
+        run: play_nothing,
+    };
+
+    /// A module that enlists its priming task at its preparation and keeps it.
+    struct Primer;
+
+    /// The module prepared, then running: the enlistment it keeps, held for its drop alone.
+    struct Keeping {
+        _priming: Priming,
+    }
+
+    impl ModuleDefinition for Primer {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            Ok(ModuleDeclarations::new())
+        }
+
+        fn prepare(
+            &self,
+            context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            let priming = context
+                .enlist_priming(&COUNT_PLAY, TaskPayload([0; 4]))
+                .map_err(|_refused| {
+                    EngineError::new(
+                        crate::codes::STEP_FAILED,
+                        t3dd_base::message!("the enlistment of the preparation was refused"),
+                    )
+                })?;
+            Ok(Box::new(Keeping { _priming: priming }))
+        }
+    }
+
+    impl PreparedModule for Keeping {
+        fn install(
+            self: Box<Self>,
+            _ctx: &mut ServiceContext<'_>,
+            _output: &mut StartOutput,
+        ) -> Result<Box<dyn RunningModule>, EngineError> {
+            Ok(self)
+        }
+    }
+
+    impl RunningModule for Keeping {
+        fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+        /// Nothing to give back by hand: the enlistment drops with the running state.
+        fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    }
+
+    static PRIMER: Primer = Primer;
+
+    static PRESENT: PresentModule = PresentModule {
+        name: ModuleName("primer"),
+        extra_domains: &[],
+        requires: &[],
+        hosts: HostSet::of(&[HostKind::Game]),
+        switch_needs_admin: false,
+        needs: &[],
+        initial_state: InitialState {
+            development: true,
+            shipped: true,
+        },
+        module: &PRIMER,
+        reloadable: false,
+        fingerprint: LoadFingerprint {
+            toolchain: [0; FINGERPRINT_PART_BYTES],
+            build_options: [0; FINGERPRINT_PART_BYTES],
+            api_catalog: [0; FINGERPRINT_PART_BYTES],
+        },
+    };
+
+    /// Fixed (structure): the cases of the table of the priming tasks of the test — one, so
+    /// that a case held refuses the next enlistment.
+    const ONE_CASE: u32 = 1;
+
+    /// Whether another enlistment finds a case free: the one it took is withdrawn at once.
+    fn a_case_is_free(scheduler: &Scheduler) -> bool {
+        scheduler
+            .enlist_priming(PrimingSpec {
+                kind: &PLAY_NOTHING,
+                payload: TaskPayload([0; 4]),
+                module: ModuleName("test.other"),
+            })
+            .is_ok()
+    }
+
+    /// A preparation enlists the priming task of its module through its context; the workers
+    /// play it while the module runs, which holds the one case of the table; switched off, the
+    /// module drops it with its running state, its `stop` doing nothing, and the case is free
+    /// again.
+    #[test]
+    fn a_priming_enlisted_by_the_preparation_falls_with_its_module()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let topology = CpuTopology::from_description(&TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 4)],
+            128,
+            16_384,
+        ))?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        config.priming_max_entries = ONE_CASE;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let facts = HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        };
+        let commands = Arc::new(
+            RegistryBuilder::new(
+                &[],
+                &CommandSettingsValues::with_rules(None, 1 << 30),
+                facts,
+            )
+            .freeze()?,
+        );
+        let clock = MonotonicClock::start();
+        let values = ModuleHostValues {
+            history_records: NonZeroUsize::MIN.saturating_add(15),
+            install_budget_fraction: 0.25,
+            prepare_warn: NanoDuration(100_000_000),
+            max_dedicated_threads: 1,
+            switch_requests_per_module: 4,
+            switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(15),
+            blocked_reasons_kept: 16,
+        };
+        let mut host = ModuleHost::declare(&[&PRESENT], &[], values, clock)?;
+        host.prepare_all(
+            &scheduler.job_spawner(),
+            &scheduler.task_opener(),
+            &|_| true,
+            &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+            &mut |_| {},
+        )?;
+        host.attach_commands(Arc::clone(&commands));
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        let mut world = t3dd_ecs::World::new(&types, &rules)?;
+        let mut ctx = ServiceContext {
+            track: TrackId::from_raw(0),
+            world: &mut world,
+        };
+        let mut serve_until = |host: &mut ModuleHost, wanted: ModuleState| {
+            until(|| {
+                // The graphs the conductor installs are those the host wants, at once.
+                let wanted_graphs = host.board().wanted_generation();
+                host.graphs_in_force(wanted_graphs);
+                host.serve(
+                    &mut ctx,
+                    ServeLent {
+                        settings: None,
+                        budget: None,
+                    },
+                );
+                host.board().state_of(PRESENT.name.0) == Some(wanted)
+            })
+        };
+
+        assert!(serve_until(&mut host, ModuleState::On), "never on");
+        assert!(
+            until(|| PLAYS.load(Ordering::Relaxed) > 0),
+            "no worker played the enlistment of the preparation"
+        );
+        assert!(
+            !a_case_is_free(&scheduler),
+            "the running module does not hold its enlistment"
+        );
+
+        drop(host.board().request(
+            PRESENT.name.0,
+            Switch {
+                sense: SwitchSense::Off { cascade: false },
+                admin: true,
+                invocation: 1,
+            },
+        )?);
+        assert!(serve_until(&mut host, ModuleState::Off), "never off");
+        assert!(
+            a_case_is_free(&scheduler),
+            "the enlistment outlived the module switched off"
+        );
+
+        let _ = host.stop_all(&mut ctx, ChangeCause::HostStop);
+        let _ = scheduler.stop();
+        Ok(())
+    }
 }
