@@ -42,6 +42,9 @@ impl Found<'_> {
 
     /// The index among all the lines of the line found at `index`.
     pub(crate) fn source(&self, index: usize) -> Option<usize> {
+        if !searches(self.query) {
+            return (index < self.all.len()).then_some(index);
+        }
         self.all
             .iter()
             .enumerate()
@@ -53,6 +56,9 @@ impl Found<'_> {
 
 impl Lines for Found<'_> {
     fn count(&self) -> usize {
+        if !searches(self.query) {
+            return self.all.len();
+        }
         self.all.iter().filter(|name| self.holds(name)).count()
     }
 
