@@ -360,11 +360,16 @@ impl InputShared {
     /// receives them: `input.focus_loss.release` for the next loss of focus;
     /// `input.background` in the word « presses are accepted », its bit only, which a producer
     /// off the main thread reads at its next event (the rings of the main thread and of the
-    /// raw input at their next change of focus). Two atomic writes.
+    /// raw input at their next change of focus). One atomic write, and a second only when the
+    /// bit changes: the module is its one writer, so the read before it sees its last write.
     pub(crate) fn set_focus_rules(&self, focus: FocusRules) {
         self.focus_loss_release
             .store(focus.release, Ordering::Relaxed);
-        if focus.background == Background::Keep {
+        let keep = focus.background == Background::Keep;
+        if (self.presses.load(Ordering::Relaxed) & KEEP_BIT != 0) == keep {
+            return;
+        }
+        if keep {
             self.presses.fetch_or(KEEP_BIT, Ordering::Relaxed);
         } else {
             self.presses.fetch_and(!KEEP_BIT, Ordering::Relaxed);

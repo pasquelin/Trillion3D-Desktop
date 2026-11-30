@@ -357,20 +357,25 @@ fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
         state.os_timestamp = base.os_timestamp;
         state.focus.background = base.background;
         state.read_retries = base.read_retries;
+        apply_stamps(state);
+        state.shared.set_focus_rules(state.focus);
     } else if let Some(timestamp) = value_as::<InputTimestampSettings>(values) {
         state.max_skew_ms = timestamp.max_skew_ms;
+        apply_stamps(state);
     } else if let Some(focus_loss) = value_as::<InputFocusLossSettings>(values) {
         state.focus.release = focus_loss.release;
+        state.shared.set_focus_rules(state.focus);
     } else if let Some(inject) = value_as::<InputInjectSettings>(values) {
         state.max_events = inject.max_events;
-    } else {
-        return;
     }
+}
+
+/// Writes the rules of the time the state holds where the producers read them.
+fn apply_stamps(state: &InputState) {
     state
         .shared
         .stamps
         .set(state.os_timestamp == OsTimestamp::Auto, state.max_skew_ms);
-    state.shared.set_focus_rules(state.focus);
 }
 
 /// Takes the state of the module out of `world`: whether it was there.
