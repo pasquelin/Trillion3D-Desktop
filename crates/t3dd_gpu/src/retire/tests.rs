@@ -447,6 +447,14 @@ fn submit_everywhere(device: &GpuDevice) -> Vec<(NativeQueue, u64)> {
         .collect()
 }
 
+/// Submits nothing on every native queue of `device`, then lets each reach what it signals:
+/// every queue past everything retired before.
+fn pass_every_queue(device: &GpuDevice) {
+    for (queue, value) in submit_everywhere(device) {
+        reference(device).simulate_progress(queue, value);
+    }
+}
+
 #[test]
 fn retired_resource_outlives_every_queue() {
     let device = device(&every_queue_native());
@@ -720,8 +728,7 @@ fn memory_pressure_trims() {
         .memory()
         .used_bytes
         .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
-    // Between the two thresholds: a warning.
-    // Between the two thresholds: the budget whose share in use is their middle.
+    // Between the two thresholds, a warning: the budget whose share in use is their middle.
     let thresholds = DeviceOptions::default().objects.memory;
     let middle = (thresholds.warning_permille + thresholds.critical_permille) / 2;
     realization.set_budget(used * PERMILLE / u64::from(middle));
@@ -1842,9 +1849,7 @@ fn a_slot_not_announced_is_never_released() {
         .buffers
         .live(small.raw(), "buffer")
         .unwrap_or_else(|error| panic!("live: {error}"));
-    for (queue, value) in submit_everywhere(&device) {
-        reference(&device).simulate_progress(queue, value);
-    }
+    pass_every_queue(&device);
     // Live, every queue past it, never retired: the realization refuses its release.
     assert_eq!(
         ObjectBackend::release(reference(&device), native),
@@ -1867,16 +1872,11 @@ fn a_placed_resource_keeps_its_heap() {
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
         .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
-    let pass_every_queue = || {
-        for (queue, value) in submit_everywhere(&device) {
-            reference(&device).simulate_progress(queue, value);
-        }
-    };
     // The heap destroyed first: it waits on its placed buffer, whatever the counters say.
     device
         .destroy(DeviceObject::Heap(heap))
         .unwrap_or_else(|error| panic!("the heap destroyed: {error}"));
-    pass_every_queue();
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 0);
     assert!(
         device
@@ -1887,7 +1887,7 @@ fn a_placed_resource_keeps_its_heap() {
     device
         .destroy(DeviceObject::Buffer(placed))
         .unwrap_or_else(|error| panic!("the buffer destroyed: {error}"));
-    pass_every_queue();
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(device.resource(DeviceObject::Buffer(placed)), None);
     assert_eq!(device.serve_objects().released, 1);
@@ -1978,9 +1978,7 @@ fn a_critical_pressure_trims_only_once_a_block_empties() {
     device
         .destroy(DeviceObject::Buffer(small))
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
-    for (queue, value) in submit_everywhere(&device) {
-        reference(&device).simulate_progress(queue, value);
-    }
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     let report = device.serve_objects();
     assert_eq!(walks(), 1);
@@ -2169,9 +2167,7 @@ fn a_dry_trim_changes_nothing() {
     device
         .destroy(DeviceObject::Buffer(small))
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
-    for (queue, value) in submit_everywhere(&device) {
-        reference(&device).simulate_progress(queue, value);
-    }
+    pass_every_queue(&device);
     assert_eq!(device.serve_objects().released, 1);
     let before = device.memory_report();
     let places = device.objects.places.load(Ordering::Relaxed);
