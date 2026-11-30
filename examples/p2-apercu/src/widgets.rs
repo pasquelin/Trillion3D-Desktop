@@ -441,6 +441,19 @@ impl Cursor {
     }
 }
 
+/// The widths of the controls of a line of a setting, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SettingControls {
+    /// The most a list takes (as wide as its widest choice below).
+    pub(crate) most: i64,
+    /// A field of text or of a number.
+    pub(crate) field: i64,
+    /// A slider, and its value after it.
+    pub(crate) slider: (i64, i64),
+    /// A button of a shortcut.
+    pub(crate) shortcut: i64,
+}
+
 /// The look of the controls: colors and measures, in pixels at one density. The caller fills it
 /// from its settings; [`Look::chart`] gives the values of the chart of the interface.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -642,6 +655,9 @@ pub(crate) struct Look {
     pub(crate) setting_padding: i64,
     /// The share of a line of a setting its name takes, in thousandths.
     pub(crate) setting_share: i64,
+    /// The widths of the controls of a line of a setting: the most a list takes, a field, a
+    /// slider and its value, a button of a shortcut.
+    pub(crate) setting_controls: SettingControls,
     /// The style of the name of a setting.
     pub(crate) setting_style: Style,
     /// The words that explain a line of a window, and their style.
@@ -828,6 +844,12 @@ impl Look {
             nav: (px(224.0), px(8.0)),
             setting_padding: px(12.0),
             setting_share: 400,
+            setting_controls: SettingControls {
+                most: px(theme::SETTING_CONTROL_MOST),
+                field: px(theme::SETTING_FIELD),
+                slider: (px(theme::SETTING_SLIDER.0), px(theme::SETTING_SLIDER.1)),
+                shortcut: px(theme::SHORTCUT_BUTTON),
+            },
             setting_style: Style::Button,
             caption: (
                 crate::canvas::mix(theme::CHASSIS, theme::TEXT, theme::CAPTION_SHARE),

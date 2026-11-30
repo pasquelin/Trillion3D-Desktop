@@ -144,6 +144,17 @@ impl Select {
             .draw_surface((Level::List, canvas), (text, look), lines, size);
     }
 
+    /// The width of the field of a select of `options`: its widest choice, the chevron after it,
+    /// as a list of the system sizes itself.
+    pub(crate) fn width(text: &Text, look: &Look, options: &[&str]) -> i64 {
+        let widest = options
+            .iter()
+            .map(|option| text.width(look.field_style, option))
+            .max()
+            .unwrap_or_default();
+        widest + 2 * look.button_padding + look.gap + look.glyph_small
+    }
+
     /// Draws the field of the select at `rect`, showing `label`.
     pub(crate) fn draw(
         &self,

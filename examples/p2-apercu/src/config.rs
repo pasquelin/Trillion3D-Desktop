@@ -1193,7 +1193,15 @@ impl Config {
             .find(|(item, rect)| {
                 *item == Item::Row(index) && rect.y >= view.y && rect.bottom() <= view.bottom()
             })
-            .map(|(_, rect)| SettingLine::at(text, look, *rect).control)
+            .map(|(_, rect)| self.own_control(index, (text, look), *rect))
+    }
+
+    /// The rectangle of the control of the line `index` drawn at `rect` ([`own_rect`]).
+    fn own_control(&self, index: usize, (text, look): (&Text, &Look), rect: Rect) -> Rect {
+        let room = SettingLine::at(text, look, rect).control;
+        self.rows
+            .get(index)
+            .map_or(room, |row| own_rect(&row.control, (text, look), room))
     }
 
     /// What the pointer looks like over `point`: over the search, the list of pages, a chip of
@@ -1245,7 +1253,7 @@ impl Config {
             };
             return Cursor::hand(!differs);
         }
-        if !line.control.contains(point) {
+        if !own_rect(&row.control, (text, look), line.control).contains(point) {
             return Cursor::Default;
         }
         if !row.settable {
@@ -1562,7 +1570,7 @@ impl Config {
             } else {
                 self.visible.iter().find_map(|(item, rect)| match *item {
                     Item::Row(index)
-                        if SettingLine::at(text, look, *rect).control.contains(point)
+                        if self.own_control(index, (text, look), *rect).contains(point)
                             && matches!(
                                 self.rows[index].control,
                                 Control::Text(_) | Control::Number(..)
@@ -1642,7 +1650,8 @@ impl Config {
                     if let Some(call) = self.reset_event(index, event, line.reset) {
                         return ConfigIntent::Calls(vec![call], false);
                     }
-                    self.row_event(index, event, line.control, (text, look));
+                    let control = self.own_control(index, (text, look), rect);
+                    self.row_event(index, event, control, (text, look));
                 }
                 Item::Conflict => {
                     let Some(row) = self.conflict_row(text, look) else {
@@ -2331,6 +2340,7 @@ impl Config {
         index: usize,
         rect: Rect,
     ) {
+        let control = self.own_control(index, (text, look), rect);
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -2342,7 +2352,6 @@ impl Config {
             (&row.title, row.help),
             row.staged.is_some(),
         );
-        let control = line.control;
         match &mut row.control {
             Control::Toggle(toggle, on) => {
                 toggle.draw(canvas, look, Toggle::at_end(look, control, 0), *on);
@@ -2456,9 +2465,34 @@ fn holder_of(
         .find_map(held_in)
 }
 
+/// The rectangle of `control` in `room`, the room its line keeps for it: at the end of it, as wide
+/// as the web editor draws it (a list as its widest choice, a field, a slider and its value, the
+/// buttons of a shortcut, a button as its word); a switch, a colour, a readout and keys take the
+/// room and lay themselves in it.
+fn own_rect(control: &Control, (text, look): (&Text, &Look), room: Rect) -> Rect {
+    let widths = look.setting_controls;
+    let width = match control {
+        Control::Choice(_, options, _) => Select::width(text, look, options).min(widths.most),
+        Control::Number(..) | Control::Text(_) => widths.field,
+        Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1,
+        Control::Capture(_) => {
+            let count = i64::try_from(SLOTS).unwrap_or(1);
+            count * widths.shortcut + (count - 1) * look.gap
+        }
+        Control::Action(_, words) => Button::width(text, look, words),
+        Control::Toggle(..)
+        | Control::Color(_)
+        | Control::Readout(_)
+        | Control::Keys(_)
+        | Control::None => room.w,
+    }
+    .min(room.w);
+    Rect::new(room.right() - width, room.y, width, room.h)
+}
+
 /// The rail of a slider and the readout of its value at its end, in `control`.
 fn slider_parts(control: Rect, look: &Look) -> (Rect, Rect) {
-    let readout = look.readout_width.min(control.w / 2);
+    let readout = look.setting_controls.slider.1.min(control.w / 2);
     let track = Rect::new(
         control.x,
         control.y,
@@ -2778,6 +2812,72 @@ mod tests {
         let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
         let intent = config.event(Event::Key(Key::Escape, mods), setup, &session);
         assert_eq!(intent, ConfigIntent::Close);
+    }
+
+    #[test]
+    fn each_control_of_a_setting_has_a_width_of_its_own_at_the_end_of_its_line() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 1520, 2000),
+            Some(PageId::Appearance),
+        );
+        // The control of the first line shown whole that `pick` takes on `page`, and the room its
+        // line keeps for it.
+        let mut seen = |page: PageId, pick: &dyn Fn(&Control) -> bool| {
+            let line = config
+                .pages
+                .iter()
+                .position(|one| one.id == page && one.group.is_none())
+                .unwrap_or_default();
+            config.choose(line, &text, &look);
+            let layout = config.layout(&text, &look);
+            config.place(&layout, &text, &look);
+            let found = config.visible.iter().find_map(|(item, rect)| match item {
+                Item::Row(index) if pick(&config.rows[*index].control) => Some((*index, *rect)),
+                _ => None,
+            });
+            let Some((index, rect)) = found else {
+                panic!("a line of {page:?}")
+            };
+            let Some(control) = config.control_of(index, &text, &look) else {
+                panic!("seen whole")
+            };
+            (control, SettingLine::at(&text, &look, rect).control)
+        };
+        let controls = look.setting_controls;
+        // A slider of 160 and its value of 40 after it, at the end of the room.
+        let (slider, room) = seen(PageId::Appearance, &|control| {
+            matches!(control, Control::Slider(..))
+        });
+        assert_eq!(slider.w, controls.slider.0 + look.gap + controls.slider.1);
+        assert_eq!(slider.right(), room.right());
+        // A list as wide as its widest choice.
+        let (list, room) = seen(PageId::Appearance, &|control| {
+            matches!(control, Control::Choice(..))
+        });
+        assert!(list.w < controls.most, "{} wide", list.w);
+        assert_eq!(list.right(), room.right());
+        // A field of text of 150.
+        let (field, _) = seen(PageId::Project, &|control| {
+            matches!(control, Control::Text(_))
+        });
+        assert_eq!(field.w, controls.field);
+        // The two places of a shortcut, a button of 160 each.
+        let (shortcut, _) = seen(PageId::Shortcuts, &|control| {
+            matches!(control, Control::Capture(_))
+        });
+        assert_eq!(shortcut.w, 2 * controls.shortcut + look.gap);
     }
 
     #[test]
