@@ -738,7 +738,7 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
     let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     let sphere = (
         150.0,
-        (body + look.control + look.tile_row + look.tile_row / 2) as f32,
+        (body + look.control + pitch(&look) + look.tile_row / 2) as f32,
     );
     play(&mut panel, Event::Move(sphere, NONE));
     assert_eq!(panel.hovered(), Some((0, 1)), "named for its tooltip");
@@ -779,7 +779,7 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
     };
     assert!(line(body + look.control), "the cube is written in the text");
     assert!(
-        !line(body + look.control + look.tile_row),
+        !line(body + look.control + pitch(&look)),
         "the sphere is faded"
     );
 }
@@ -794,7 +794,7 @@ fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
     let line = |index: i64| {
         (
             150.0,
-            (body + look.control + index * look.tile_row + 2) as f32,
+            (body + look.control + index * pitch(&look) + 2) as f32,
         )
     };
     panel.event(Event::Down(line(30), NONE), (&text, &look), rect, &many);
@@ -802,7 +802,7 @@ fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
     // Scrolled under a pointer that stays: the line under it is the one seen there now.
     panel.event(Event::Move(line(1), NONE), (&text, &look), rect, &many);
     assert_eq!(panel.hovered(), Some((0, 1)));
-    let rows = look.tile_row as f32 * 3.0;
+    let rows = pitch(&look) as f32 * 3.0;
     panel.event(Event::Wheel(line(1), rows), (&text, &look), rect, &many);
     assert_eq!(panel.hovered(), Some((0, 4)), "three lines on");
     // Lit, then gone from the catalog: let go, Enter takes nothing.
@@ -858,7 +858,7 @@ fn a_panel_says_when_what_is_seen_changed_and_only_then() {
         Event::Move(
             (
                 150.0,
-                (body + look.control + index * look.tile_row + look.tile_row / 2 + dy) as f32,
+                (body + look.control + index * pitch(&look) + look.tile_row / 2 + dy) as f32,
             ),
             NONE,
         )
@@ -1025,6 +1025,11 @@ fn panel_rect(look: &Look) -> (Rect, i64) {
     (Rect::new(0, 0, 300, 600), look.control + 2 * look.gap)
 }
 
+/// The pixels from the top of a line of a panel of categories to the top of the next.
+fn pitch(look: &Look) -> i64 {
+    look.tile_row + look.row_gap
+}
+
 #[test]
 fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
     let (look, text) = (Look::chart(1.0), text(1.0));
@@ -1056,6 +1061,74 @@ fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
 }
 
 #[test]
+fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, _) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let part = |part| panel.part_rect(&look, (rect, false), &shelf, part);
+    let (Some(first), Some(second), Some(last), Some(head)) = (
+        part(ShelfPart::Thing(0, 0)),
+        part(ShelfPart::Thing(0, 1)),
+        part(ShelfPart::Thing(0, SHAPES.len() - 1)),
+        part(ShelfPart::Head(1)),
+    ) else {
+        panic!("the shapes and the head of the lights are in view");
+    };
+    // 48 points high, 4 between two lines, set in 12 at the start and 4 at the end besides the
+    // room of the bar, 8 under the last line of a section.
+    assert_eq!(first.h, look.tile_row);
+    assert_eq!(second.y - first.bottom(), look.row_gap);
+    assert_eq!(first.x, rect.x + look.list_inset.0);
+    assert_eq!(
+        first.right(),
+        rect.right() - look.scroll_room - look.list_inset.1
+    );
+    assert_eq!(head.y - last.bottom(), look.section_foot);
+    assert_eq!(head.x, rect.x, "a head runs from the edge");
+    // Drawn: the tile of 32 points at the middle of the box of the picture, the title 8 points
+    // after that box, the ground of the line chosen at the small radius.
+    for event in click(center(first)) {
+        panel.event(event, (&text, &look), rect, &shelf);
+    }
+    let mut canvas = canvas(300, 600);
+    canvas.fill(0, 0, 300, 600, look.panel);
+    panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+    let (tile, _) = look.tile_mark;
+    let inset = (look.tile_row - tile) / 2;
+    let ground = |x: i64, y: i64| canvas.pixel(first.x + x, first.y + y);
+    assert_eq!(ground(inset - 1, look.tile_row / 2), Some(look.accent_soft));
+    assert_ne!(ground(inset, look.tile_row / 2), Some(look.accent_soft));
+    assert_ne!(
+        ground(inset + tile - 1, look.tile_row / 2),
+        Some(look.accent_soft)
+    );
+    assert_eq!(
+        ground(inset + tile, look.tile_row / 2),
+        Some(look.accent_soft)
+    );
+    let words = look.row_padding + (look.tile_row - 2 * look.row_padding) + look.gap;
+    // Ink of the title, even where a letter only grazes a pixel: lighter than the ground.
+    let written = |columns: std::ops::Range<i64>| {
+        columns.into_iter().any(|x| {
+            (0..look.tile_row).any(|y| {
+                ground(x, y).is_some_and(|pixel| pixel[..3].iter().all(|channel| *channel > 0x60))
+            })
+        })
+    };
+    assert!(
+        !written(inset + tile..words),
+        "nothing written between the tile and the title"
+    );
+    assert!(written(words..words + 3), "the title starts there");
+    assert_eq!(
+        ground(2, 1),
+        Some(look.accent_soft),
+        "a corner of the small radius: filled whole there, a larger one is not"
+    );
+}
+
+#[test]
 fn a_panel_of_categories_lights_takes_and_folds() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
@@ -1063,7 +1136,7 @@ fn a_panel_of_categories_lights_takes_and_folds() {
     let mut panel = Shelves::new(3, 64);
     let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     let line = |y: i64| (150.0, (body + y) as f32);
-    let second = line(look.control + look.tile_row + look.tile_row / 2);
+    let second = line(look.control + pitch(&look) + look.tile_row / 2);
     assert_eq!(
         play(&mut panel, Event::Down(second, NONE)),
         ShelfIntent::Lit(0, 1)
@@ -1135,7 +1208,7 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     // The second line found lies under the head of the lights: the cameras are gone.
     let spot = (
         150.0,
-        (body + 2 * look.control + look.tile_row + look.tile_row / 2) as f32,
+        (body + 2 * look.control + look.tile_row + look.section_foot + look.tile_row / 2) as f32,
     );
     assert_eq!(
         play(&mut panel, Event::Down(spot, NONE)),

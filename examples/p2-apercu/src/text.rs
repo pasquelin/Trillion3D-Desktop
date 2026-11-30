@@ -75,6 +75,8 @@ pub(crate) enum Style {
     Group,
     /// 10 points, semibold, in capitals spaced wider: the title of a block of the welcome.
     Block,
+    /// 10 points, digits proportional: the sentence under the title of a line.
+    Caption,
 }
 
 /// The weights of the chart; none beyond semibold.
@@ -160,7 +162,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
 }
 
 /// The looks of the styles, in the order of their places.
-const STYLES: [Look; 12] = [
+const STYLES: [Look; 13] = [
     Look {
         tabular: true,
         direct: true,
@@ -203,6 +205,7 @@ const STYLES: [Look; 12] = [
         tracking: TRACKING_WIDER,
         ..look(Style::Block, 10.0, Weight::Semibold)
     },
+    look(Style::Caption, 10.0, Weight::Regular),
 ];
 
 /// Default (setting): the monospace fonts tried in order: the monospace of the system, then the

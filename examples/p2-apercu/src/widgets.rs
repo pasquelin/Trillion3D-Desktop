@@ -635,6 +635,14 @@ pub(crate) struct Look {
     pub(crate) palette_swatch: i64,
     /// The height of a line with a tile (a picture, a title, a sentence).
     pub(crate) tile_row: i64,
+    /// The side of the tile of such a line, and of its glyph.
+    pub(crate) tile_mark: (i64, i64),
+    /// The space between two lines of a list of things under a head.
+    pub(crate) row_gap: i64,
+    /// The space such a list keeps at its start and at its end, besides the room of its bar.
+    pub(crate) list_inset: (i64, i64),
+    /// The space under the last line of a section, above the rule of the next.
+    pub(crate) section_foot: i64,
     /// The side of a tile of a grid, and its least and greatest.
     pub(crate) tile: (i64, i64, i64),
     /// How much of the color of its kind the ground of a tile takes, out of 255.
@@ -771,7 +779,11 @@ impl Look {
             dialog_width: px(420.0),
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),
-            tile_row: px(44.0),
+            tile_row: px(48.0),
+            tile_mark: (px(32.0), px(18.0)),
+            row_gap: px(4.0),
+            list_inset: (px(12.0), px(4.0)),
+            section_foot: px(8.0),
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
             ghost_hover: theme::GHOST_HOVER,

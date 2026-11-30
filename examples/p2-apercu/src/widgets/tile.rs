@@ -33,19 +33,18 @@ pub(crate) enum TileIntent {
     Open(usize),
 }
 
-/// Draws the tile of `kind` at `rect`: its glyph on a ground of its color, faint; faded when it
-/// cannot be played.
+/// Draws the tile of `kind` at `rect`: its glyph `side` square on a ground of its color, faint;
+/// faded when it cannot be played.
 fn draw_tile(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
-    rect: Rect,
+    (rect, side): (Rect, i64),
     (icon, color): (Icon, Pixel),
     disabled: bool,
 ) {
     let color = look.faded(color, disabled);
     let ground = look.faded(mix(look.surface, color, look.tile_tint), disabled);
     paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
-    let side = (rect.w.min(rect.h) / 2).max(look.glyph_row);
     text.icon(
         canvas,
         icon,
@@ -100,24 +99,30 @@ fn draw_line(
     (chosen, disabled): (bool, bool),
 ) {
     if chosen {
-        paint::chosen(canvas, look, line, look.radius_middle);
+        paint::chosen(canvas, look, line, look.radius_small);
     }
+    // The box of the picture: the line less its padding above and under; the tile at its middle.
     let inset = look.row_padding;
-    let side = line.h - 2 * inset;
+    let (box_side, (tile, glyph)) = ((line.h - 2 * inset).max(0), look.tile_mark);
+    let tile = tile.min(box_side);
+    let at = (
+        line.x + inset + (box_side - tile) / 2,
+        line.y + (line.h - tile) / 2,
+    );
     draw_tile(
         canvas,
         (text, look),
-        Rect::new(line.x + inset, line.y + inset, side, side),
+        (Rect::new(at.0, at.1, tile, tile), glyph.min(tile)),
         spec.kind,
         disabled,
     );
-    let x = line.x + 2 * inset + side + look.gap / 2;
+    let x = line.x + inset + box_side + look.gap;
     let room = (line.right() - inset - x).max(0);
     let title = text.line_height(Style::Row);
     let words = if spec.sentence.is_empty() {
         0
     } else {
-        text.line_height(look.menu_style)
+        text.line_height(Style::Caption)
     };
     let top = line.y + (line.h - title - words) / 2;
     text.draw_within(
@@ -133,7 +138,7 @@ fn draw_line(
         text.draw_within(
             canvas,
             (x, top + title),
-            look.menu_style,
+            Style::Caption,
             look.faded(if chosen { look.text } else { look.muted }, disabled),
             spec.sentence,
             room,
@@ -378,7 +383,10 @@ impl Tiles {
         draw_tile(
             canvas,
             (text, look),
-            Rect::new(cell.x, cell.y, side, side),
+            (
+                Rect::new(cell.x, cell.y, side, side),
+                (side / 2).max(look.glyph_row),
+            ),
             spec.kind,
             false,
         );

@@ -367,9 +367,13 @@ impl Shelves {
     ) -> i64 {
         let finds = self.finds(catalog);
         let found = finds.as_deref().map(Vec::as_slice);
-        // The room of the bar, drawn over the lines, kept at their end.
+        // The room of the bar, drawn over the lines, kept at their end; the lines set in from the
+        // heads at both ends, a space between two of them and under the last.
         let width = (body.w - look.scroll_room).max(0);
-        let (head, pitch) = (look.control, look.tile_row.max(1));
+        let (start, end) = look.list_inset;
+        let (line_x, line_w) = (body.x + start, (width - start - end).max(0));
+        let (head, line) = (look.control, look.tile_row.max(1));
+        let pitch = line + look.row_gap.max(0);
         let top = body.y - self.scroll.offset;
         let seen = |y: i64, h: i64| all || (top + y + h > body.y && top + y < body.bottom());
         let mut stopped = false;
@@ -391,9 +395,12 @@ impl Shelves {
                 continue;
             }
             let count = things.count();
+            // The lines and the spaces between them, then the space under the last.
             let height = i64::try_from(count)
                 .unwrap_or(i64::MAX)
-                .saturating_mul(pitch);
+                .saturating_mul(pitch)
+                .saturating_sub(if count == 0 { 0 } else { pitch - line })
+                .saturating_add(look.section_foot);
             if !stopped {
                 let first = if all {
                     0
@@ -402,12 +409,16 @@ impl Shelves {
                 };
                 for place in first..count {
                     let at = y + i64::try_from(place).unwrap_or(i64::MAX) * pitch;
-                    if !seen(at, pitch) {
+                    if !seen(at, line) {
+                        // The first line counted may end in the space above the view.
+                        if top + at < body.y {
+                            continue;
+                        }
                         break;
                     }
                     stopped = visit(
                         Place::Item(category, things.index(place)),
-                        Rect::new(body.x, top + at, width, pitch),
+                        Rect::new(line_x, top + at, line_w, line),
                     );
                     if stopped {
                         break;
