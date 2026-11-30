@@ -184,14 +184,14 @@ impl MenuButton {
     pub(crate) fn draw_glyph(
         &self,
         canvas: &mut Canvas,
-        look: &Look,
+        (text, look): (&Text, &Look),
         (host, icon): (ToolHost, Icon),
         at: (i64, i64),
     ) {
         let active = self.menu.is_open();
-        ToolButton::draw(
+        ToolButton::draw_kept(
             canvas,
-            look,
+            (text, look),
             (host, icon),
             at,
             &self.button,

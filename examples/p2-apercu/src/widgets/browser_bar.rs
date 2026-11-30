@@ -454,8 +454,12 @@ impl BrowserBar {
             }
         }
         if let Some(at) = parts.more {
-            self.more
-                .draw_glyph(canvas, look, (ToolHost::Header, Icon::More), (at.x, at.y));
+            self.more.draw_glyph(
+                canvas,
+                (text, look),
+                (ToolHost::Header, Icon::More),
+                (at.x, at.y),
+            );
         }
     }
 

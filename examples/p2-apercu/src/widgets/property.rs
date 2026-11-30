@@ -104,18 +104,41 @@ impl ResetButton {
         self.state.cursor()
     }
 
-    /// Draws the button at `rect`, played only while `differs`.
-    pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect, differs: bool) {
+    /// Draws the button at `rect`, played only while `differs`, its glyph from the cache of icons
+    /// of `text`.
+    pub(crate) fn draw_kept(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        differs: bool,
+    ) {
         let mut state = self.state;
         state.disabled = !differs;
-        ToolButton::draw(
+        ToolButton::draw_kept(
             canvas,
-            look,
+            (text, look),
             (ToolHost::Row, Icon::Reset),
             (rect.x, rect.y),
             &state,
             (false, false, None),
         );
+    }
+
+    /// Draws the button as [`ResetButton::draw_kept`] does, its glyph rasterized again at each
+    /// draw: the old form, withdrawn once its last caller passes the text.
+    pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect, differs: bool) {
+        let mut state = self.state;
+        state.disabled = !differs;
+        let (x, y, side, ink) = ToolButton::draw_ground(
+            canvas,
+            look,
+            ToolHost::Row,
+            (rect.x, rect.y),
+            &state,
+            (false, false, None),
+        );
+        crate::icons::draw(canvas, Icon::Reset, x, y, side, ink);
     }
 }
 

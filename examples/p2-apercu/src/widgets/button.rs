@@ -6,7 +6,7 @@
 use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// The kind of a button of text.
@@ -150,22 +150,8 @@ impl ToolButton {
 
     /// Draws the button of `icon` at `host` with its top left at `x`, `y`: at rest clear and
     /// muted, under the pointer or `active` on the raised surface in the color of text,
-    /// `accented` in the accent; `tone`, if any, colors its glyph (a state).
-    pub(crate) fn draw(
-        canvas: &mut Canvas,
-        look: &Look,
-        (host, icon): (ToolHost, Icon),
-        at: (i64, i64),
-        state: &ButtonState,
-        (active, accented, tone): (bool, bool, Option<Pixel>),
-    ) {
-        let (x, y, glyph, ink) =
-            Self::draw_ground(canvas, look, host, at, state, (active, accented, tone));
-        icons::draw(canvas, icon, x, y, glyph, ink);
-    }
-
-    /// Draws the button as [`ToolButton::draw`] does, its glyph through the cache of icons of
-    /// `text`: the one to call where the text is at hand.
+    /// `accented` in the accent; `tone`, if any, colors its glyph (a state). Its glyph comes from
+    /// the cache of icons of `text`.
     pub(crate) fn draw_kept(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
@@ -180,7 +166,7 @@ impl ToolButton {
 
     /// Draws the ground of the button at `host` with its top left at `at`; gives where its glyph
     /// goes, its side and its ink.
-    fn draw_ground(
+    pub(super) fn draw_ground(
         canvas: &mut Canvas,
         look: &Look,
         host: ToolHost,

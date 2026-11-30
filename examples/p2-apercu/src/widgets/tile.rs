@@ -8,7 +8,7 @@
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, TextField, paint};
 use crate::canvas::{Canvas, Pixel, mix};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// What a line or a tile shows.
@@ -37,7 +37,7 @@ pub(crate) enum TileIntent {
 /// cannot be played.
 fn draw_tile(
     canvas: &mut Canvas,
-    look: &Look,
+    (text, look): (&Text, &Look),
     rect: Rect,
     (icon, color): (Icon, Pixel),
     disabled: bool,
@@ -46,7 +46,7 @@ fn draw_tile(
     let ground = look.faded(mix(look.surface, color, look.tile_tint), disabled);
     paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
     let side = (rect.w.min(rect.h) / 2).max(look.glyph_row);
-    icons::draw(
+    text.icon(
         canvas,
         icon,
         rect.x + (rect.w - side) / 2,
@@ -105,7 +105,7 @@ fn draw_line(
     let side = line.h - 2 * inset;
     draw_tile(
         canvas,
-        look,
+        (text, look),
         Rect::new(line.x + inset, line.y + inset, side, side),
         spec.kind,
         disabled,
@@ -371,7 +371,7 @@ impl Tiles {
     ) {
         draw_tile(
             canvas,
-            look,
+            (text, look),
             Rect::new(cell.x, cell.y, side, side),
             spec.kind,
             false,

@@ -480,7 +480,7 @@ impl ColorField {
         self.hex.draw(canvas, text, look, hex_rect, "");
         if let (Some(reset_rect), Some(default)) = (reset, self.default) {
             self.reset
-                .draw(canvas, look, reset_rect, self.color != default);
+                .draw_kept(canvas, (text, look), reset_rect, self.color != default);
         }
     }
 

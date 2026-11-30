@@ -343,7 +343,7 @@ impl TabStrip {
         if let Some(button) = lay.overflow {
             self.more.draw_glyph(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, Icon::More),
                 (button.x, button.y),
             );

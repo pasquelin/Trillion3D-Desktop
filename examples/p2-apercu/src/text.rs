@@ -466,6 +466,12 @@ impl Text {
             .draw(canvas, icon, (x, y), size, color);
     }
 
+    /// The icons its cache holds (each icon and side apart).
+    #[cfg(test)]
+    pub(crate) fn icons_kept(&self) -> usize {
+        self.icons.borrow().len()
+    }
+
     /// Whether the font was read (else the font of dots draws).
     #[cfg(test)]
     pub(crate) fn smooth(&self) -> bool {

@@ -819,34 +819,58 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
 }
 
 #[test]
-fn a_button_of_a_glyph_kept_draws_as_drawn_and_again_with_no_allocation() {
+fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocation() {
+    use crate::icons::Icon;
     let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(200, 200);
     let state = ButtonState::default();
-    let at = (4, 4);
-    let mut drawn = canvas(80, 80);
-    ToolButton::draw(
-        &mut drawn,
-        &look,
-        (ToolHost::Bar, crate::icons::Icon::Settings),
-        at,
-        &state,
-        (true, false, None),
-    );
-    let mut kept = canvas(80, 80);
-    let draw = |canvas: &mut Canvas| {
-        ToolButton::draw_kept(
-            canvas,
-            (&text, &look),
-            (ToolHost::Bar, crate::icons::Icon::Settings),
-            at,
-            &state,
-            (true, false, None),
-        );
+    let more = MenuButton::default();
+    let reset = ResetButton::default();
+    let checkbox = Checkbox::default();
+    let tile = TileSpec {
+        kind: (Icon::Cloud, look.accent),
+        title: "Nuage",
+        sentence: "",
     };
-    draw(&mut kept);
-    assert!(kept.bytes() == drawn.bytes());
-    let counted = allocation_counter::measure(|| draw(&mut kept));
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    let draws: [&dyn Fn(&mut Canvas); 5] = [
+        &|canvas| {
+            ToolButton::draw_kept(
+                canvas,
+                (&text, &look),
+                (ToolHost::Bar, Icon::Settings),
+                (4, 4),
+                &state,
+                (true, false, None),
+            );
+        },
+        &|canvas| reset.draw_kept(canvas, (&text, &look), Rect::new(4, 4, 40, 40), true),
+        &|canvas| {
+            more.draw_glyph(
+                canvas,
+                (&text, &look),
+                (ToolHost::Header, Icon::More),
+                (4, 4),
+            )
+        },
+        &|canvas| checkbox.draw(canvas, (&text, &look), (4, 4), Tick::Mixed),
+        &|canvas| {
+            tile::draw_tile_line(
+                canvas,
+                (&text, &look),
+                Rect::new(0, 0, 200, 60),
+                &tile,
+                (false, false),
+            );
+        },
+    ];
+    for draw in draws {
+        let before = text.icons_kept();
+        draw(&mut canvas);
+        assert_eq!(text.icons_kept(), before + 1);
+        let counted = allocation_counter::measure(|| draw(&mut canvas));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(text.icons_kept(), before + 1);
+    }
 }
 
 #[test]
@@ -1048,13 +1072,13 @@ fn sheet(
         let column = i64::try_from(index).unwrap_or_default();
         checkbox.draw(
             canvas,
-            look,
+            (text, look),
             (left + at(120.0) + column * at(28.0), tick_y),
             tick,
         );
     }
     checkbox.disabled = true;
-    checkbox.draw(canvas, look, (left + at(204.0), tick_y), Tick::On);
+    checkbox.draw(canvas, (text, look), (left + at(204.0), tick_y), Tick::On);
     // A list, its menu open (in a window of its own, not drawn here); a slider; buttons; tools; a
     // view that scrolls.
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
@@ -1190,9 +1214,9 @@ fn sheet(
                 rect,
             );
         }
-        ToolButton::draw(
+        ToolButton::draw_kept(
             canvas,
-            look,
+            (text, look),
             (host, icon),
             (tool_x, top),
             &button,
@@ -1293,7 +1317,7 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
     let draw_all = |canvas: &mut Canvas, state: &mut SheetState| {
         sheet(canvas, &text, &look, (10, 10), state);
         text.draw(canvas, (20, 20), Style::Body, look.text, "Détails · 7,17");
-        crate::icons::draw(canvas, crate::icons::Icon::Cloud, 40, 40, 32, look.muted);
+        text.icon(canvas, crate::icons::Icon::Cloud, 40, 40, 32, look.muted);
     };
     draw_all(&mut canvas, &mut state);
     let counted = allocation_counter::measure(|| draw_all(&mut canvas, &mut state));
