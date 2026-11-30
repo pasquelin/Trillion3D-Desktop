@@ -11,13 +11,18 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
 
 use super::{
-    FrameCadenceSettings, FrameClockSourceSettings, FrameFamilySettings, FrameIdleSettings,
-    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
-    FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings,
-    FrameReloadSettings, FrameServiceSettings, FrameSimSettings, FrameTimeSettings,
-    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+    FrameCadenceSettings, FrameClockSourceSettings, FrameFamilyBudgets, FrameFamilySettings,
+    FrameIdleSettings, FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings,
+    FramePublishSettings, FrameReloadSettings, FrameServiceSettings, FrameSimSettings,
+    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
 use crate::step::FRAME_MODULE;
+
+/// The name of the set of keys of `frame.family.*.budget_permille`: one key per family of
+/// systems the host knows. The host declares it, with its families or none, before it
+/// inscribes the sets `frame.*`; a host with no family declares it empty, and shows no budget.
+pub const FAMILY_KEYS: &str = "frame_families";
 
 /// Every set `frame.*` this crate declares, once each, in the order `declare_sets_to_show`
 /// inscribes them: the list a host reads, never copied. A set enters it in the work that
@@ -35,6 +40,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FramePacingSettings::DECL,
     FrameWaitSettings::DECL,
     FrameFamilySettings::DECL,
+    FrameFamilyBudgets::DECL,
     FrameReloadSettings::DECL,
     FrameServiceSettings::DECL,
     FrameIdleSettings::DECL,
@@ -52,9 +58,12 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
 /// conductor does not call it: it inscribes only the sets whose every setting has a reader at
 /// its scope.
 ///
+/// The host declares the set of keys `FAMILY_KEYS` in `builder` before, with the families it
+/// knows, none if it has none: the budget of each family is a setting per key of it.
+///
 /// # Errors
 ///
-/// What the builder refuses (a name declared twice).
+/// What the builder refuses (a name declared twice, a set of keys not declared before).
 pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
     for decl in SETTING_SETS {
         builder.add_set(FRAME_MODULE, decl)?;
@@ -131,17 +140,27 @@ pub struct FrameWaitHelperSettings {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
-    use t3dd_settings::SettingsBuilder;
+    use t3dd_settings::{DeclaredKey, SettingsBuilder};
 
-    use super::super::PUBLISH_SETS;
     use super::super::conductor::CONDUCTOR_SETS;
-    use super::{SETTING_SETS, declare_sets_to_show};
+    use super::super::{FrameFamilyBudgets, PUBLISH_SETS};
+    use super::{FAMILY_KEYS, SETTING_SETS, declare_sets_to_show};
 
-    /// The published list holds each set once, among them every set the conductor reads and
-    /// every set the publication reads, and the inscription to show them inscribes it whole,
-    /// and nothing else.
+    /// The published list holds each set once, among them every set the conductor reads,
+    /// every set the publication reads and the budgets of the families, and the inscription to
+    /// show them inscribes it whole, and nothing else, once the host has declared its families,
+    /// here none.
     #[test]
     fn sets_to_show_are_all_declared() {
+        // A host with no family: the keys of the budgets, declared empty.
+        let families: &[DeclaredKey] = &[];
+        assert_eq!(
+            FrameFamilyBudgets::BUDGET_PERMILLE
+                .decl()
+                .and_then(|setting| setting.keys),
+            Some(FAMILY_KEYS),
+            "the budget of a family is a setting per key of FAMILY_KEYS"
+        );
         for (rank, set) in SETTING_SETS.iter().enumerate() {
             let twice = SETTING_SETS
                 .iter()
@@ -153,6 +172,7 @@ mod tests {
             .iter()
             .map(|set| (set, "the conductor"))
             .chain(PUBLISH_SETS.iter().map(|set| (set, "the publication")))
+            .chain([(&FrameFamilyBudgets::DECL, "the boundary of a step")])
         {
             assert!(
                 SETTING_SETS
@@ -164,6 +184,7 @@ mod tests {
         }
         let frozen = |show: bool| {
             let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+            builder.declare_keys(FAMILY_KEYS, families);
             if show && let Err(error) = declare_sets_to_show(&mut builder) {
                 panic!("the sets frame.* are taken: {error}");
             }
@@ -180,8 +201,19 @@ mod tests {
                 set.type_name
             );
         }
-        // Beside what a registry declares by itself, the settings of the list, no other.
-        let listed: usize = SETTING_SETS.iter().map(|set| set.settings.len()).sum();
+        // Beside what a registry declares by itself, the settings of the list, no other: a
+        // setting per key once per key the host declared, none here.
+        let listed: usize = SETTING_SETS
+            .iter()
+            .flat_map(|set| set.settings)
+            .map(|setting| match setting.keys {
+                Some(keys) => {
+                    assert_eq!(keys, FAMILY_KEYS, "{} has its keys", setting.name);
+                    families.len()
+                }
+                None => 1,
+            })
+            .sum();
         assert_eq!(
             registry.decl_index().len(),
             frozen(false).decl_index().len() + listed,

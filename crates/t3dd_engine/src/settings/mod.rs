@@ -103,7 +103,8 @@ fn inscribe(
 /// Inscribes every set of the host, in a fixed order: those of the registry of settings and of
 /// the scheduler first, as their crates declare them; the two of the facade; the world, the
 /// conductor; the sets the program passes (`host_sets`). The keys of `journal.level.*` are the
-/// channels of the journal known now.
+/// channels of the journal known now; those of `frame.family.*.budget_permille`, the families
+/// of systems of the host, none yet.
 pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],
@@ -119,6 +120,7 @@ pub(crate) fn inscribe_every_set(
     for set in EcsSettings::SETS {
         inscribe(builder, ECS_MODULE, set)?;
     }
+    builder.declare_keys(t3dd_frame::FAMILY_KEYS, &[]);
     for set in t3dd_frame::SETTING_SETS {
         inscribe(builder, FRAME_MODULE, set)?;
     }

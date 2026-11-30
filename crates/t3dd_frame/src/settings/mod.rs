@@ -20,7 +20,8 @@ pub use conductor::{
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
 pub use history::{
-    FrameInterpolationBlendSettings, FrameWaitHelperSettings, SETTING_SETS, declare_sets_to_show,
+    FAMILY_KEYS, FrameInterpolationBlendSettings, FrameWaitHelperSettings, SETTING_SETS,
+    declare_sets_to_show,
 };
 pub use idle::FrameIdleSettings;
 pub use publish::{

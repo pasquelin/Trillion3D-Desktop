@@ -36,4 +36,4 @@ pub mod settings;
 pub mod step;
 pub mod track;
 
-pub use settings::SETTING_SETS;
+pub use settings::{FAMILY_KEYS, SETTING_SETS};
