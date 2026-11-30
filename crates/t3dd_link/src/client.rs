@@ -31,7 +31,8 @@ pub struct ClientIdentity {
     pub resume: Option<u32>,
     /// How long the attach waits for the host — to connect over the loopback of TCP, to send
     /// the greeting, to read the welcome —; `None`: for ever. Past it, a host that does not
-    /// answer (stopped in a debugger, for one) gives [`LinkError::NotWelcomed`]. The reads
+    /// answer (stopped in a debugger, for one) gives [`LinkError::NotWelcomed`]; a connection
+    /// over the loopback of TCP that is not made in time gives [`LinkError::Io`]. The reads
     /// after the attach wait as [`LinkClient::set_read_timeout`] says.
     pub wait: Option<Duration>,
 }

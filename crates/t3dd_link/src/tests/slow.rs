@@ -51,6 +51,28 @@ fn a_long_message_gives_back_its_room() -> Outcome {
 }
 
 #[test]
+fn the_buffers_of_the_system_keep_their_room() -> Outcome {
+    use nix::sys::socket::{getsockopt, sockopt};
+
+    // 0: the buffers of the system. The room kept is the buffer it holds for a socket, never
+    // the least the setting asks of it.
+    let settings = LinkSettings {
+        socket_buffer_bytes: 0,
+        ..LinkSettings::default()
+    };
+    let mut stepped = Stepped::open(settings)?;
+    let mut raw = stepped.raw()?;
+    send_raw(&mut raw, &hello(&stepped.token))?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    let (ours, _theirs) = UnixStream::pair()?;
+    let system = u64::try_from(getsockopt(&ours, sockopt::SndBuf)?)?;
+    let room = usize::try_from(system.max(crate::SOCKET_BUFFER_LEAST))?;
+    assert_eq!(stepped.endpoint.largest_room(), room);
+    Ok(())
+}
+
+#[test]
 fn a_client_that_reads_nothing_holds_one_answer() -> Outcome {
     let settings = small_buffers(60_000);
     let unread = Duration::from_millis(u64::from(settings.write_timeout_ms));

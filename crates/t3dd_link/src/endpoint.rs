@@ -1029,6 +1029,17 @@ impl Endpoint {
             .count()
     }
 
+    /// The largest room a connection keeps once empty, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_room(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.room)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The largest room held to read from a connection, for the tests that look at the memory.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_inbox(&self) -> usize {
