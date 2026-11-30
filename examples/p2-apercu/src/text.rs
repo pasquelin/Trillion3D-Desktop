@@ -658,6 +658,32 @@ impl Text {
         &text[..kept]
     }
 
+    /// The byte of `text` in `style` between two clusters of characters nearest the point `x`
+    /// pixels from its start: the line laid out once (as it is drawn), its clusters walked in the
+    /// order of the text until `x`. No allocation once the text was drawn.
+    pub(crate) fn nearest(&self, style: Style, text: &str, x: f32) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let Some(smooth) = &self.smooth else {
+            let advance = (font::ADVANCE * self.dot(style)) as f32;
+            let signs = (x / advance).round().max(0.0) as usize;
+            return text
+                .char_indices()
+                .nth(signs)
+                .map_or(text.len(), |(at, _)| at);
+        };
+        let look = STYLES[place(style)];
+        let sizes = self.sizes(&look);
+        let mut smooth = smooth.borrow_mut();
+        if look.direct && text.chars().all(is_direct) {
+            return smooth.nearest_direct(&look, sizes, text, x);
+        }
+        let place = smooth.place(&look, sizes, text);
+        let shown = nearest_cluster(smooth.layouts.get(place), x);
+        source_index(text, shown, (look.case, Cut::End))
+    }
+
     /// `text` in `style`, cut between clusters of characters at `cut` with an ellipsis if it is
     /// wider than `room` pixels. When even the ellipsis is wider, nothing stays.
     pub(crate) fn fit_cut<'t>(
@@ -1057,6 +1083,26 @@ impl Smooth {
         (kept, used)
     }
 
+    /// See [`Text::nearest`], for a text of `look` whose characters are all direct: character by
+    /// character from the table.
+    fn nearest_direct(&mut self, look: &Look, sizes: Sizes, text: &str, x: f32) -> usize {
+        let style = place(look.style);
+        let mut reach = 0.0;
+        for (at, character) in text.char_indices() {
+            self.hold(look, sizes, character);
+            let advance = self
+                .chars
+                .get(style, character)
+                .map_or(0.0, |held| held.advance);
+            // Past the middle of the character, the boundary after it is the nearer.
+            if reach + advance / 2.0 > x {
+                return at;
+            }
+            reach += advance;
+        }
+        text.len()
+    }
+
     /// The place of the line of `text` in `look` at `sizes`, laid out on first use. Off the
     /// images when new: the shaping and the layout allocate.
     fn place(&mut self, look: &Look, sizes: Sizes, text: &str) -> usize {
@@ -1286,6 +1332,23 @@ fn keep_clusters(layout: &Layout<()>, room: f32, cut: Cut) -> (usize, f32) {
             (kept, used)
         }
     }
+}
+
+/// The byte of the text of `layout` between two clusters nearest the point `x` pixels from its
+/// start, the clusters walked in the order of the text.
+fn nearest_cluster(layout: &Layout<()>, x: f32) -> usize {
+    let mut reach = 0.0;
+    let mut cluster = Cluster::from_byte_index(layout, 0);
+    while let Some(current) = cluster {
+        let advance = current.advance();
+        // Past the middle of the cluster, the boundary after it is the nearer.
+        if reach + advance / 2.0 > x {
+            return current.text_range().start;
+        }
+        reach += advance;
+        cluster = current.next_logical();
+    }
+    layout.text_len()
 }
 
 /// The byte of `text` whose line, laid out in `case` without the characters it leaves out, starts

@@ -509,6 +509,27 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
 }
 
 #[test]
+fn a_text_never_seen_is_clicked_and_selected_by_the_pointer_without_allocating() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let rect = Rect::new(10, 10, 400, look.control);
+    let mut canvas = canvas(420, 80);
+    let mut field = TextField::new(FieldKind::Text, "Une forêt de pins sous la neige", 64);
+    field.draw(&mut canvas, &text, &look, rect, "");
+    let y = (rect.y + rect.h / 2) as f32;
+    let counted = allocation_counter::measure(|| {
+        field.event(Event::Down((30.0, y), NONE), rect, &look, &text);
+        for step in 0..40 {
+            let x = 30.0 + step as f32 * 8.0;
+            field.event(Event::Move((x, y), NONE), rect, &look, &text);
+        }
+        field.event(Event::Up((350.0, y), NONE), rect, &look, &text);
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    field.event(Event::Key(Key::Letter('c'), COMMAND), rect, &look, &text);
+    assert!(field.clip().len() > 10, "{:?}", field.clip());
+}
+
+#[test]
 fn a_search_clears_by_escape_and_by_its_button() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Search, "", 64);

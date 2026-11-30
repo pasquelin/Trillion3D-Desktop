@@ -690,3 +690,26 @@ fn ideographs_take_a_regular_face_and_a_bold_one_from_the_families_set_first() {
     };
     assert!(heavy > light, "{bold} at {heavy}");
 }
+
+#[test]
+fn the_boundary_nearest_a_point_is_found_in_the_line_as_drawn() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    for (style, line) in [
+        (Style::Row, "Forêt sous la neige"),
+        (Style::Figures, "12.50"),
+    ] {
+        assert_eq!(text.nearest(style, line, -5.0), 0);
+        assert_eq!(text.nearest(style, line, 10_000.0), line.len());
+        for (at, _) in line.char_indices().skip(1) {
+            let reach = text.width(style, &line[..at]) as f32;
+            assert_eq!(
+                text.nearest(style, line, reach - 0.5),
+                at,
+                "{line:?} at {at}"
+            );
+        }
+    }
+    assert_eq!(text.nearest(Style::Row, "", 30.0), 0);
+}
