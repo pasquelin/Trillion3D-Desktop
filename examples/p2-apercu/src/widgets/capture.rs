@@ -98,7 +98,7 @@ impl KeyCapture {
     }
 
     /// Draws the field at `rect`: the keys of `shortcut` named by `words`, or `prompt` while it
-    /// waits.
+    /// waits; empty at rest, nothing.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
@@ -106,19 +106,36 @@ impl KeyCapture {
         rect: Rect,
         (shortcut, words, prompt): (Option<(Key, Mods)>, &KeyWords<'_>, &str),
     ) {
+        self.draw_with_help(canvas, (text, look), rect, (shortcut, words), (prompt, ""));
+    }
+
+    /// Draws the field at `rect`: the keys of `shortcut` named by `words`, or `prompt` while it
+    /// waits; empty at rest (its combination taken by another command, or never given), `help`
+    /// muted, which says there is none and invites to give one.
+    pub(crate) fn draw_with_help(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (shortcut, words): (Option<(Key, Mods)>, &KeyWords<'_>),
+        (prompt, help): (&str, &str),
+    ) {
         let edge = self.waiting.then_some(look.accent);
         paint::field_frame(canvas, look, rect, self.button.disabled, edge);
         let x = rect.x + look.field_padding;
-        if self.waiting {
-            let style = look.field_style;
-            let top = text.centred(style, rect.y, rect.h);
-            let room = (rect.w - 2 * look.field_padding).max(0);
-            text.draw_within(canvas, (x, top), style, look.muted, prompt, room, Cut::End);
-            return;
-        }
-        if let Some((key, mods)) = shortcut {
+        let muted = if self.waiting {
+            prompt
+        } else if let Some((key, mods)) = shortcut {
             draw_combination(canvas, (text, look), (x, rect), (key, mods), words);
-        }
+            return;
+        } else {
+            help
+        };
+        let style = look.field_style;
+        let top = text.centred(style, rect.y, rect.h);
+        let room = (rect.w - 2 * look.field_padding).max(0);
+        let ink = look.faded(look.muted, self.button.disabled);
+        text.draw_within(canvas, (x, top), style, ink, muted, room, Cut::End);
     }
 }
 

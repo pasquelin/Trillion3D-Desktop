@@ -228,6 +228,22 @@ impl Tiles {
         super::Cursor::hand(false)
     }
 
+    /// What the pointer looks like over `point` of `count` tiles in `rect` scrolled by `offset`:
+    /// the hand over a tile, the arrow between them and after the last.
+    pub(crate) fn cursor_at(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        (lay, count): (TileLay, usize),
+        point: (f32, f32),
+    ) -> super::Cursor {
+        if Self::at(text, look, (rect, offset), (lay, count), point).is_some() {
+            self.cursor()
+        } else {
+            super::Cursor::Default
+        }
+    }
+
     /// The columns of a lay in `rect`.
     fn columns(look: &Look, lay: TileLay, rect: Rect) -> usize {
         match lay.cell(look) {

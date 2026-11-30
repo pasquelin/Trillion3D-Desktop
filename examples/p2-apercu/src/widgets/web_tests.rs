@@ -507,3 +507,93 @@ fn the_folders_stand_in_columns_each_the_content_of_the_one_chosen_before() {
     }
     assert_eq!(chosen, Intent::ChosenIn(5, 0));
 }
+
+#[test]
+fn an_empty_place_of_a_shortcut_says_so_at_rest() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let words = KeyWords {
+        mods: ["⇧", "⌘", "⌥"],
+        keys: &[],
+    };
+    let rect = Rect::new(0, 0, 160, look.control);
+    let words_room = Rect::new(look.field_padding, 2, 100, look.control - 4);
+    let draw = |help: &str| {
+        let mut canvas = canvas(160, look.control as u32);
+        canvas.fill(0, 0, 160, look.control, look.panel);
+        KeyCapture::default().draw_with_help(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            (None, &words),
+            ("Appuyez…", help),
+        );
+        canvas
+    };
+    assert!(!drawn(&draw(""), words_room, look.surface));
+    assert!(
+        drawn(&draw("Aucune"), words_room, look.surface),
+        "its help, muted"
+    );
+}
+
+#[test]
+fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    // Tiles: the hand over a tile, the arrow in the space after the last.
+    let tiles = Tiles::default();
+    let rect = Rect::new(0, 0, 400, 400);
+    let lay = (TileLay::Grid(96), 2);
+    assert_eq!(
+        tiles.cursor_at((&text, &look), (rect, 0), lay, (40.0, 40.0)),
+        Cursor::Pointer
+    );
+    assert_eq!(
+        tiles.cursor_at((&text, &look), (rect, 0), lay, (390.0, 390.0)),
+        Cursor::Default
+    );
+    // A rail: the hand over a button, not allowed over one greyed, the arrow between.
+    let side = look.rail_button.0;
+    let rail = [((6, 6), false), ((6, 6 + side + 4), true)];
+    let over = |y: i64| ToolButton::cursor_at(&look, ToolHost::Rail, &rail, (12.0, y as f32));
+    assert_eq!(over(10), Cursor::Pointer);
+    assert_eq!(over(6 + side + 10), Cursor::NotAllowed);
+    assert_eq!(over(6 + side + 2), Cursor::Default);
+    // The bar of a collection: the bar of text over its search, not allowed over larger at its
+    // greatest.
+    let (_, _, greatest) = look.tile;
+    let orders = ["Nom"];
+    let view = BarView {
+        grid: true,
+        tile: greatest,
+        orders: &orders,
+        order: 0,
+    };
+    let bar = BrowserBar::new(32);
+    let at = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let search = BrowserBar::part_rect((&text, &look), at, &view, BarPart::Search)
+        .map_or((0.0, 0.0), center);
+    assert_eq!(
+        bar.cursor_at((&text, &look), at, (&view, search)),
+        Cursor::Text
+    );
+    let larger = BrowserBar::part_rect((&text, &look), at, &view, BarPart::Larger)
+        .map_or((0.0, 0.0), center);
+    assert_eq!(
+        bar.cursor_at((&text, &look), at, (&view, larger)),
+        Cursor::NotAllowed
+    );
+    // A form: the double arrow over a number, not allowed over its reset at the default.
+    let fields = [FormField {
+        name: "Intensité",
+        kind: FormKind::Number(NumberSpec::new(0.1, 1)),
+        required: false,
+        default: FormValue::Number(1.0),
+    }];
+    let form = Form::new(&fields, &[], &look);
+    let area = Rect::new(0, 0, 400, 200);
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 400, look.control));
+    let cursor = |point| form.cursor_at(&look, (area, 0), (&fields, point));
+    assert_eq!(cursor(center(line.control)), Cursor::ResizeHorizontal);
+    assert_eq!(cursor(center(line.action(&look, 1))), Cursor::NotAllowed);
+    assert_eq!(cursor((200.0, 150.0)), Cursor::Default);
+}

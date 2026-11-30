@@ -149,6 +149,21 @@ impl ToolButton {
         Rect::new(x, y, side, side)
     }
 
+    /// What the pointer looks like over `point` for the buttons at `host` whose tops left are
+    /// `buttons` (with whether each cannot be played): the hand over one, not allowed over one
+    /// greyed, the arrow between them (a rail, a row of buttons laid by its host).
+    pub(crate) fn cursor_at(
+        look: &Look,
+        host: ToolHost,
+        buttons: &[((i64, i64), bool)],
+        point: (f32, f32),
+    ) -> Cursor {
+        buttons
+            .iter()
+            .find(|(at, _)| Self::rect(look, host, *at).contains(point))
+            .map_or(Cursor::Default, |(_, disabled)| Cursor::hand(*disabled))
+    }
+
     /// Draws the button of `icon` at `host` with its top left at `x`, `y`: at rest clear and
     /// muted, under the pointer or `active` on the raised surface in the color of text,
     /// `accented` in the accent; `tone`, if any, colors its glyph (a state). Its glyph comes from

@@ -5,6 +5,7 @@
 //! a color), and the button that puts back its default at the end of the line. Nothing of its
 //! own: every part is a control written elsewhere. Only the lines in view are played and drawn.
 
+use super::Cursor;
 use super::color::PickerWords;
 use super::paint;
 use super::scroll::Rows;
@@ -405,6 +406,52 @@ impl Form {
     ) {
         if let Some((_, field)) = self.picker_field() {
             field.draw_window(canvas, (text, look), window);
+        }
+    }
+
+    /// What the pointer looks like over `point` of the form at `rect` (scrolled by `offset`) of
+    /// `fields`: over a control what it says (the double arrow over a number, the bar of text over
+    /// a line of text, the hand over a switch, a slider, a list, a color), over the button of the
+    /// default the hand (not allowed while the value is its default); the arrow elsewhere.
+    pub(crate) fn cursor_at(
+        &self,
+        look: &Look,
+        (rect, offset): (Rect, i64),
+        (fields, point): (&[FormField<'_>], (f32, f32)),
+    ) -> Cursor {
+        let rows = self.rows(look, (rect, offset), fields);
+        let Some((index, field)) = rows
+            .at(point)
+            .and_then(|index| Some((index, fields.get(index)?)))
+        else {
+            return Cursor::Default;
+        };
+        let line = Self::line(look, &rows, index);
+        if line.action(look, 1).contains(point) {
+            return Cursor::hand(self.value(index) == Some(field.default_value()));
+        }
+        let control = line.control;
+        match self.controls.get(index) {
+            Some(Control::Switch(toggle, _))
+                if Toggle::at_end(look, control, 0).contains(point) =>
+            {
+                toggle.cursor()
+            }
+            Some(Control::Number(number, slider)) if control.contains(point) => {
+                let (rail, typed) = match slider {
+                    Some(_) => Self::split(look, control),
+                    None => (Rect::default(), control),
+                };
+                match slider {
+                    Some((slider, _)) if rail.contains(point) => slider.cursor(),
+                    _ if typed.contains(point) => number.cursor(),
+                    _ => Cursor::Default,
+                }
+            }
+            Some(Control::Text(text)) if control.contains(point) => text.cursor(),
+            Some(Control::Choice(select, _)) if control.contains(point) => select.cursor(),
+            Some(Control::Color(color)) if control.contains(point) => color.cursor(),
+            _ => Cursor::Default,
         }
     }
 

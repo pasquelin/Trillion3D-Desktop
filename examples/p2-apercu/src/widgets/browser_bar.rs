@@ -403,6 +403,34 @@ impl BrowserBar {
         }
     }
 
+    /// What the pointer looks like over `point` of the bar at `rect` laid as `lay` showing `view`:
+    /// over the search, what its field says (the bar of text, the hand over its button that
+    /// clears); the hand over a button, not allowed over smaller or larger at their bound; the
+    /// arrow elsewhere.
+    pub(crate) fn cursor_at(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, point): (&BarView<'_>, (f32, f32)),
+    ) -> super::Cursor {
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let (_, least, greatest) = look.tile;
+        let over = |part: Option<Rect>| part.is_some_and(|part| part.contains(point));
+        if parts.search.contains(point) {
+            self.search.cursor()
+        } else if let Some(index) = parts
+            .sizes
+            .and_then(|sizes| sizes.iter().position(|size| size.contains(point)))
+        {
+            let bound = [view.tile <= least, view.tile >= greatest];
+            super::Cursor::hand(bound[index])
+        } else if over(parts.order) || over(parts.view) || over(parts.more) {
+            super::Cursor::Pointer
+        } else {
+            super::Cursor::Default
+        }
+    }
+
     /// The buttons of smaller and larger tiles that cannot play at the side of `view`: smaller at
     /// the least, larger at the greatest.
     fn bound_sizes(&mut self, look: &Look, view: &BarView<'_>) {
