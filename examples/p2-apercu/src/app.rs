@@ -1,7 +1,9 @@
 //! The window and its loop of events (`winit`, on the main thread, as macOS asks): it opens the
 //! window, composes each image on the processor and gives it to the presenter, follows the size
-//! and the density of the window, and closes by its button, by Escape and by Cmd+Q.
+//! and the density of the window, the mouse and the keys, and closes by its button, by Escape and
+//! by Cmd+Q.
 
+use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -9,18 +11,33 @@ use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::args::{self, Options, Parsed};
 use crate::canvas::{Canvas, pixel_count};
+use crate::card::{self, Pattern};
+use crate::overlay::Overlay;
 use crate::presenter::{self, Presenter, Shown};
-use crate::{card, snapshot};
+use crate::snapshot;
 
-/// The title of the window.
+/// The title of the window, before the figures.
 const TITLE: &str = "Trillion3D Desktop";
+
+/// How often the figures of the title are written: twice a second, never at every image.
+const TITLE_PERIOD: Duration = Duration::from_millis(500);
+
+/// The room reserved for the title, in bytes: written again in place, never grown.
+const TITLE_BYTES: usize = 256;
+
+/// The period of the screen assumed until the screen gives its own (60 images a second), in
+/// milliseconds: it only sets the scale of the graph.
+const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
+
+/// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
+const MILLI: f32 = 1000.0;
 
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
 pub(crate) fn run() -> ExitCode {
@@ -52,7 +69,7 @@ pub(crate) fn run() -> ExitCode {
     app.exit_code()
 }
 
-/// The counts of the images, for the line written at the end.
+/// The counts of the images, for the title and the line written at the end.
 #[derive(Debug, Default)]
 struct Stats {
     /// Images presented.
@@ -72,21 +89,29 @@ struct Stats {
 }
 
 impl Stats {
-    /// Counts what became of one image, at `now`.
-    fn count(&mut self, shown: Shown, now: Instant) {
+    /// Counts what became of one image, at `now`; gives the time since the image presented
+    /// before, for an image presented after another.
+    fn count(&mut self, shown: Shown, now: Instant) -> Option<Duration> {
         match shown {
             Shown::Presented => {
                 self.presented += 1;
-                if let Some(last) = self.last {
-                    let interval = now - last;
+                let interval = self.last.map(|last| now - last);
+                if let Some(interval) = interval {
                     self.total += interval;
                     self.worst = self.worst.max(interval);
                 }
                 self.first.get_or_insert(now);
                 self.last = Some(now);
+                interval
             }
-            Shown::InFlight => self.in_flight += 1,
-            Shown::NoImage => self.no_image += 1,
+            Shown::InFlight => {
+                self.in_flight += 1;
+                None
+            }
+            Shown::NoImage => {
+                self.no_image += 1;
+                None
+            }
         }
     }
 
@@ -107,17 +132,69 @@ impl Stats {
     }
 }
 
+/// The figures of the title, written again every [`TITLE_PERIOD`].
+#[derive(Debug)]
+struct Title {
+    /// When they were last written.
+    since: Instant,
+    /// The images presented then.
+    presented: u64,
+    /// The text, its room reserved once.
+    text: String,
+}
+
 /// The open window and what draws into it. The presenter is first, so that the surface ends
 /// before the window it is attached to.
 struct Running {
     presenter: Presenter,
     window: Window,
     adapter_name: String,
-    /// The test card, drawn once per size of the image.
+    /// The pattern shown.
+    pattern: Pattern,
+    /// The pattern, drawn once per size of the image and per pattern.
     card: Canvas,
     /// Whether the card is drawn at the size of the surface.
     card_drawn: bool,
+    /// The image composed at each image: the card, then the live elements over it.
+    frame: Canvas,
+    overlay: Overlay,
+    /// The period of the screen of the window, in milliseconds.
+    period_ms: f32,
+    title: Title,
     modifiers: ModifiersState,
+}
+
+impl Running {
+    /// Writes the figures in the title, and reads the period of the screen again (the window may
+    /// have moved to another screen), once every [`TITLE_PERIOD`]. Off the image: the title is
+    /// written in its reserved room, the system copies it.
+    fn update_title(&mut self, stats: &Stats, now: Instant) {
+        let elapsed = now - self.title.since;
+        if elapsed < TITLE_PERIOD {
+            return;
+        }
+        self.period_ms = screen_period_ms(&self.window);
+        let images = stats.presented - self.title.presented;
+        let seconds = elapsed.as_secs_f64();
+        let extent = self.presenter.extent();
+        self.title.text.clear();
+        let _ = write!(
+            self.title.text,
+            "{TITLE} | {} | {}x{} | {:.1} images/s | {:.2} ms",
+            self.adapter_name,
+            extent.width,
+            extent.height,
+            images as f64 / seconds,
+            if images > 0 {
+                seconds * f64::from(MILLI) / images as f64
+            } else {
+                0.0
+            },
+        );
+        self.window.set_title(&self.title.text);
+        self.title.since = now;
+        self.title.presented = stats.presented;
+    }
 }
 
 /// The preview.
@@ -162,7 +239,7 @@ impl App {
 
     /// Opens the window, the device and the surface.
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
-        let main = main_thread().map_err(|error| format!("the main thread: {error}"))?;
+        let main = main_marker()?;
         let attributes = Window::default_attributes()
             .with_title(TITLE)
             .with_inner_size(LogicalSize::new(
@@ -177,7 +254,8 @@ impl App {
         let opened = presenter::open_device(&adapter)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
-        // The upload ring holds an image of the largest screen without being made again.
+        // The upload ring and the images hold an image of the largest screen without being made
+        // again.
         let largest_pixels = event_loop
             .available_monitors()
             .map(|monitor| {
@@ -191,17 +269,31 @@ impl App {
             .window_handle()
             .map_err(|error| format!("the handle of the window: {error}"))?;
         let presenter = Presenter::new(opened, &handle, extent, largest_pixels, main)?;
+        let period_ms = screen_period_ms(&window);
         Ok(Running {
             presenter,
             window,
             adapter_name: adapter.name,
+            pattern: self.options.pattern,
             card: Canvas::with_capacity(largest_pixels),
             card_drawn: false,
+            frame: Canvas::with_capacity(largest_pixels),
+            overlay: Overlay::new(),
+            period_ms,
+            title: Title {
+                since: Instant::now(),
+                presented: 0,
+                text: String::with_capacity(TITLE_BYTES),
+            },
             modifiers: ModifiersState::empty(),
         })
     }
 
     /// Composes and presents one image.
+    ///
+    /// Cost: the copy of the pattern into the image composed, the live elements drawn over it,
+    /// the presentation. No allocation, no file, no change of the title but every
+    /// [`TITLE_PERIOD`].
     fn draw(&mut self) -> Result<(), String> {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
@@ -214,15 +306,42 @@ impl App {
             running.presenter.resize(extent, main_marker()?)?;
             running.card_drawn = false;
         }
+        let scale = running.window.scale_factor();
         if !running.card_drawn {
             let extent = running.presenter.extent();
             running.card.resize(extent.width, extent.height);
-            card::draw(&mut running.card, running.window.scale_factor());
+            card::draw(&mut running.card, scale, running.pattern);
             running.card_drawn = true;
         }
-        let shown = running.presenter.present(running.card.bytes())?;
-        self.stats.count(shown, Instant::now());
+        running.frame.copy_from(&running.card);
+        running
+            .overlay
+            .draw(&mut running.frame, scale, running.period_ms);
+        let shown = running.presenter.present(running.frame.bytes())?;
+        let now = Instant::now();
+        if let Some(interval) = self.stats.count(shown, now) {
+            running
+                .overlay
+                .record_time((interval.as_secs_f64() * f64::from(MILLI)) as f32);
+        }
+        running.update_title(&self.stats, now);
         Ok(())
+    }
+
+    /// A key pressed: Escape or Cmd+Q closes, Space changes the pattern.
+    fn key(&mut self, event_loop: &ActiveEventLoop, logical: &Key, physical: PhysicalKey) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let command = running.modifiers.super_key();
+        if *logical == Key::Named(NamedKey::Escape)
+            || (command && physical == PhysicalKey::Code(KeyCode::KeyQ))
+        {
+            event_loop.exit();
+        } else if *logical == Key::Named(NamedKey::Space) {
+            running.pattern = running.pattern.next();
+            running.card_drawn = false;
+        }
     }
 
     /// Writes the end: the snapshot, then the line of the counts; ends the surface, then the
@@ -236,7 +355,7 @@ impl App {
             return;
         };
         if let Some(path) = &self.options.snapshot {
-            match snapshot::write(&running.card, path) {
+            match snapshot::write(&running.frame, path) {
                 Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
                 Err(message) => {
                     eprintln!("p2-apercu: {message}");
@@ -253,11 +372,13 @@ impl App {
         };
         println!(
             "p2-apercu: {} images presented in {span:.2} s ({per_second:.1} per second); \
-             frame time mean {:.2} ms, worst {:.2} ms; image {}x{} pixels; adapter {}; {}; \
+             frame time mean {:.2} ms, worst {:.2} ms; screen period {:.2} ms; \
+             image {}x{} pixels; adapter {}; {}; \
              skipped {} (GPU still reading), {} (no image from the surface)",
             self.stats.presented,
             millis(self.stats.mean()),
             millis(self.stats.worst),
+            running.period_ms,
             extent.width,
             extent.height,
             running.adapter_name,
@@ -303,15 +424,25 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
+            } => self.key(event_loop, &logical_key, physical_key),
+            // The position is in pixels of the window, which are the pixels of the image.
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(running) = self.running.as_mut() {
+                    running.overlay.set_cursor(Some((position.x, position.y)));
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(running) = self.running.as_mut() {
+                    running.overlay.set_cursor(None);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
             } => {
-                let command = self
-                    .running
-                    .as_ref()
-                    .is_some_and(|running| running.modifiers.super_key());
-                let quit = logical_key == Key::Named(NamedKey::Escape)
-                    || (command && physical_key == PhysicalKey::Code(KeyCode::KeyQ));
-                if quit {
-                    event_loop.exit();
+                if let Some(running) = self.running.as_mut() {
+                    running.overlay.mark();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -351,6 +482,18 @@ fn extent_of(size: PhysicalSize<u32>) -> Option<LayerExtent> {
     })
 }
 
+/// The period of the screen of `window`, in milliseconds, as the system gives its rate; else
+/// [`ASSUMED_PERIOD_MS`].
+fn screen_period_ms(window: &Window) -> f32 {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .filter(|millihertz| *millihertz > 0)
+        .map_or(ASSUMED_PERIOD_MS, |millihertz| {
+            MILLI * MILLI / millihertz as f32
+        })
+}
+
 /// The marker of the main thread, where the loop of events runs.
 fn main_marker() -> Result<MainThreadMarker, String> {
     main_thread().map_err(|error| format!("the main thread: {error}"))
@@ -358,7 +501,7 @@ fn main_marker() -> Result<MainThreadMarker, String> {
 
 /// A duration, in milliseconds.
 fn millis(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1000.0
+    duration.as_secs_f64() * f64::from(MILLI)
 }
 
 /// The name of a path of Metal.

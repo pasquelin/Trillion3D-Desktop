@@ -67,10 +67,80 @@ const CIRCLE_SHARE: f64 = 0.28;
 /// The thickness of the circle, in points.
 const CIRCLE_POINTS: f64 = 3.0;
 
-/// Draws the test card over the whole of `canvas`, `scale` pixels to the point.
-pub(crate) fn draw(canvas: &mut Canvas, scale: f64) {
+/// The blue of the color field, constant across it.
+const FIELD_BLUE: u8 = 128;
+
+/// The lines of the grid of the color field, every so many points.
+const GRID_POINTS: f64 = 32.0;
+
+/// The lines of the grid of the color field.
+const GRID: Pixel = rgb(255, 255, 255);
+
+/// The last value of a channel, as a number to scale.
+const CHANNEL_TOP: f64 = 255.0;
+
+/// The patterns the preview shows, one after the other at a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pattern {
+    /// The test card.
+    Card,
+    /// A field of colors, red growing to the right and green downwards, under a grid of lines
+    /// of one pixel.
+    Field,
+}
+
+impl Pattern {
+    /// The pattern after this one.
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Card => Self::Field,
+            Self::Field => Self::Card,
+        }
+    }
+}
+
+/// Draws `pattern` over the whole of `canvas`, `scale` pixels to the point.
+pub(crate) fn draw(canvas: &mut Canvas, scale: f64, pattern: Pattern) {
+    match pattern {
+        Pattern::Card => draw_card(canvas, scale),
+        Pattern::Field => draw_field(canvas, scale),
+    }
+}
+
+/// The pixels of `points` points, at least one.
+fn to_pixels(points: f64, scale: f64) -> i64 {
+    (points * scale).round().max(1.0) as i64
+}
+
+/// The color field, its grid and its edge.
+fn draw_field(canvas: &mut Canvas, scale: f64) {
     let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
-    let points = |value: f64| (value * scale).round().max(1.0) as i64;
+    let last_column = (width - 1).max(1) as f64;
+    let last_row = (height - 1).max(1) as f64;
+    let step = to_pixels(GRID_POINTS, scale);
+    for row in 0..height {
+        let green = (row as f64 / last_row * CHANNEL_TOP).round() as u8;
+        if row % step == 0 {
+            canvas.fill(0, row, width, 1, GRID);
+            continue;
+        }
+        for column in 0..width {
+            let color = if column % step == 0 {
+                GRID
+            } else {
+                let red = (column as f64 / last_column * CHANNEL_TOP).round() as u8;
+                rgb(red, green, FIELD_BLUE)
+            };
+            canvas.put(column, row, color);
+        }
+    }
+    canvas.frame(0, 0, width, height, EDGE_PIXELS, EDGE);
+}
+
+/// Draws the test card over the whole of `canvas`, `scale` pixels to the point.
+fn draw_card(canvas: &mut Canvas, scale: f64) {
+    let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+    let points = |value: f64| to_pixels(value, scale);
     canvas.fill(0, 0, width, height, BACKGROUND);
 
     let margin = points(MARGIN_POINTS);
@@ -207,7 +277,7 @@ mod tests {
     fn the_card_has_its_edge_and_its_parts() {
         let mut canvas = Canvas::with_capacity(400 * 300);
         canvas.resize(400, 300);
-        draw(&mut canvas, 1.0);
+        draw(&mut canvas, 1.0, Pattern::Card);
         for (x, y) in [(0, 0), (399, 0), (0, 299), (399, 299), (200, 0), (0, 150)] {
             assert_eq!(at(&canvas, x, y), EDGE, "edge at {x}, {y}");
         }

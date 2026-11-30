@@ -4,6 +4,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::card::Pattern;
+
 /// Default: the width of the window at its opening, in points (logical pixels).
 const DEFAULT_WIDTH_POINTS: f64 = 1280.0;
 
@@ -21,9 +23,10 @@ Options:
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (default 1280)
   --height <points>  height of the window at its opening, in points (default 800)
+  --pattern <name>   the pattern at the opening: card (default) or field
   --help             print this help
 
-In the window: Escape or Cmd+Q closes it.";
+In the window: Escape or Cmd+Q closes it, Space changes the pattern, a click leaves a mark.";
 
 /// What the preview runs with.
 #[derive(Debug, Clone)]
@@ -36,6 +39,8 @@ pub(crate) struct Options {
     pub(crate) width_points: f64,
     /// The height of the window at its opening, in points.
     pub(crate) height_points: f64,
+    /// The pattern shown at the opening.
+    pub(crate) pattern: Pattern,
 }
 
 /// What the command line asks.
@@ -59,6 +64,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         snapshot: None,
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
+        pattern: Pattern::Card,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -68,6 +74,14 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => options.width_points = positive(&name, arguments.next())?,
             "--height" => options.height_points = positive(&name, arguments.next())?,
+            "--pattern" => {
+                let value = arguments.next().unwrap_or_default();
+                options.pattern = match value.to_string_lossy().as_ref() {
+                    "card" => Pattern::Card,
+                    "field" => Pattern::Field,
+                    other => return Err(format!("{name} is card or field, not {other:?}")),
+                };
+            }
             "--snapshot" => {
                 let path = arguments
                     .next()
@@ -112,6 +126,11 @@ mod tests {
         assert_eq!(options.seconds, Some(5.0));
         assert_eq!(options.snapshot, Some(PathBuf::from("out.bmp")));
         assert_eq!(options.width_points, 640.0);
+        let Ok(Parsed::Run(options)) = parse(words("--pattern field")) else {
+            panic!("a pattern is read");
+        };
+        assert_eq!(options.pattern, Pattern::Field);
+        assert!(parse(words("--pattern stripes")).is_err());
     }
 
     #[test]

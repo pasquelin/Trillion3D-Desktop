@@ -1,0 +1,256 @@
+//! What is drawn over the pattern at every image: a square that moves by a fixed step per image
+//! (its smoothness shows the regularity of the images), the graph of the time of the last images
+//! with the line of the period of the screen, the marks the clicks left, and a cross that follows
+//! the mouse. Its storage is fixed: nothing is allocated per image.
+
+use crate::canvas::{Canvas, Pixel, rgb};
+
+/// The images the graph shows, the newest on the right.
+pub(crate) const GRAPH_IMAGES: usize = 240;
+
+/// The height of the graph, in points.
+const GRAPH_POINTS: f64 = 110.0;
+
+/// The width of a bar of the graph at most, in points.
+const BAR_POINTS: f64 = 3.0;
+
+/// The margin between the edge of the image and the graph, in points.
+const MARGIN_POINTS: f64 = 12.0;
+
+/// The periods of the screen the height of the graph spans.
+const GRAPH_PERIODS: f32 = 3.0;
+
+/// An image whose time passes this many periods of the screen is late: its bar turns red.
+const LATE_PERIODS: f32 = 1.5;
+
+/// The background of the graph.
+const GRAPH_BACKGROUND: Pixel = rgb(16, 16, 20);
+
+/// The frame of the graph.
+const GRAPH_FRAME: Pixel = rgb(150, 150, 150);
+
+/// A bar of an image on time.
+const ON_TIME: Pixel = rgb(60, 210, 90);
+
+/// A bar of a late image.
+const LATE: Pixel = rgb(240, 60, 50);
+
+/// The line of one period of the screen.
+const PERIOD_LINE: Pixel = rgb(0, 220, 255);
+
+/// The line of two periods of the screen.
+const TWO_PERIODS_LINE: Pixel = rgb(0, 110, 130);
+
+/// The side of the moving square, in points.
+const MOVER_POINTS: f64 = 40.0;
+
+/// The step of the moving square at each image, in points.
+const MOVER_STEP_POINTS: f64 = 8.0;
+
+/// The gap between the moving square and the graph, in points.
+const MOVER_GAP_POINTS: f64 = 10.0;
+
+/// The moving square.
+const MOVER: Pixel = rgb(255, 255, 255);
+
+/// The outline of the moving square.
+const MOVER_OUTLINE: Pixel = rgb(0, 0, 0);
+
+/// The half length of an arm of the cross of the mouse, in points.
+const CROSS_POINTS: f64 = 14.0;
+
+/// The thickness of the cross of the mouse, in points.
+const CROSS_THICKNESS_POINTS: f64 = 1.0;
+
+/// The cross of the mouse.
+const CROSS: Pixel = rgb(0, 255, 255);
+
+/// The marks the clicks leave, the oldest replaced past this count.
+const MAX_MARKS: usize = 64;
+
+/// The side of a mark, in points.
+const MARK_POINTS: f64 = 10.0;
+
+/// A mark.
+const MARK: Pixel = rgb(255, 0, 200);
+
+/// The outline of a mark.
+const MARK_OUTLINE: Pixel = rgb(0, 0, 0);
+
+/// The live elements, and what they remember.
+#[derive(Debug)]
+pub(crate) struct Overlay {
+    /// The times of the last images, in milliseconds, a ring.
+    times_ms: [f32; GRAPH_IMAGES],
+    /// Where the next time goes in the ring.
+    next_time: usize,
+    /// The times recorded, up to the ring's length.
+    recorded: usize,
+    /// The images drawn: the position of the moving square.
+    images: u64,
+    /// The mouse, in pixels of the image, if over the window.
+    cursor: Option<(i64, i64)>,
+    /// The marks, in pixels of the image, a ring.
+    marks: [(i64, i64); MAX_MARKS],
+    /// Where the next mark goes in the ring.
+    next_mark: usize,
+    /// The marks left, up to the ring's length.
+    mark_count: usize,
+}
+
+impl Overlay {
+    /// Nothing recorded yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            times_ms: [0.0; GRAPH_IMAGES],
+            next_time: 0,
+            recorded: 0,
+            images: 0,
+            cursor: None,
+            marks: [(0, 0); MAX_MARKS],
+            next_mark: 0,
+            mark_count: 0,
+        }
+    }
+
+    /// Records the time of an image, in milliseconds.
+    pub(crate) fn record_time(&mut self, milliseconds: f32) {
+        self.times_ms[self.next_time] = milliseconds;
+        self.next_time = (self.next_time + 1) % GRAPH_IMAGES;
+        self.recorded = (self.recorded + 1).min(GRAPH_IMAGES);
+    }
+
+    /// The mouse moved to `x`, `y` pixels of the image, or left the window.
+    pub(crate) fn set_cursor(&mut self, position: Option<(f64, f64)>) {
+        self.cursor = position.map(|(x, y)| (x.round() as i64, y.round() as i64));
+    }
+
+    /// Leaves a mark where the mouse is, if over the window.
+    pub(crate) fn mark(&mut self) {
+        if let Some(position) = self.cursor {
+            self.marks[self.next_mark] = position;
+            self.next_mark = (self.next_mark + 1) % MAX_MARKS;
+            self.mark_count = (self.mark_count + 1).min(MAX_MARKS);
+        }
+    }
+
+    /// Draws the live elements over `canvas`, `scale` pixels to the point; the period of the
+    /// screen, `period_ms`, sets the scale of the graph. Moves the square by one step.
+    pub(crate) fn draw(&mut self, canvas: &mut Canvas, scale: f64, period_ms: f32) {
+        let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
+        let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+        let margin = pixels(MARGIN_POINTS);
+
+        // The graph, at the bottom left.
+        let bar = pixels(BAR_POINTS)
+            .min((width - 2 * margin) / GRAPH_IMAGES as i64)
+            .max(1);
+        let graph_width = bar * GRAPH_IMAGES as i64;
+        let graph_height = pixels(GRAPH_POINTS).min(height / 3);
+        let graph_left = margin;
+        let graph_top = height - margin - graph_height;
+        self.draw_graph(
+            canvas,
+            (graph_left, graph_top, graph_width, graph_height),
+            bar,
+            period_ms,
+        );
+
+        // The moving square, above the graph, one step per image, across the image.
+        let side = pixels(MOVER_POINTS);
+        let track = (width - 2 * margin - side).max(1);
+        let travelled = (self.images as i64).wrapping_mul(pixels(MOVER_STEP_POINTS));
+        let x = margin + travelled.rem_euclid(track);
+        let y = graph_top - pixels(MOVER_GAP_POINTS) - side;
+        canvas.fill(x, y, side, side, MOVER);
+        canvas.frame(x, y, side, side, 1, MOVER_OUTLINE);
+        self.images = self.images.wrapping_add(1);
+
+        // The marks of the clicks.
+        let mark = pixels(MARK_POINTS);
+        for &(mark_x, mark_y) in &self.marks[..self.mark_count] {
+            let (left, top) = (mark_x - mark / 2, mark_y - mark / 2);
+            canvas.fill(left, top, mark, mark, MARK);
+            canvas.frame(left, top, mark, mark, 1, MARK_OUTLINE);
+        }
+
+        // The cross of the mouse, on top.
+        if let Some((cursor_x, cursor_y)) = self.cursor {
+            let arm = pixels(CROSS_POINTS);
+            let thickness = pixels(CROSS_THICKNESS_POINTS);
+            canvas.fill(cursor_x - arm, cursor_y, 2 * arm + 1, thickness, CROSS);
+            canvas.fill(cursor_x, cursor_y - arm, thickness, 2 * arm + 1, CROSS);
+        }
+    }
+
+    /// The graph in the rectangle `left`, `top`, `width`, `height`: a bar of `bar` pixels per
+    /// image, its height its time, the lines of one and two periods of the screen.
+    fn draw_graph(
+        &self,
+        canvas: &mut Canvas,
+        (left, top, width, height): (i64, i64, i64, i64),
+        bar: i64,
+        period_ms: f32,
+    ) {
+        canvas.fill(left, top, width, height, GRAPH_BACKGROUND);
+        let span_ms = period_ms * GRAPH_PERIODS;
+        let to_height = |milliseconds: f32| {
+            ((milliseconds / span_ms).clamp(0.0, 1.0) * height as f32).round() as i64
+        };
+        // Oldest first, the newest at the right edge.
+        let first_slot = GRAPH_IMAGES - self.recorded;
+        for age in 0..self.recorded {
+            let index = (self.next_time + GRAPH_IMAGES - self.recorded + age) % GRAPH_IMAGES;
+            let time = self.times_ms[index];
+            let color = if time > period_ms * LATE_PERIODS {
+                LATE
+            } else {
+                ON_TIME
+            };
+            let bar_height = to_height(time).max(1);
+            let x = left + (first_slot + age) as i64 * bar;
+            canvas.fill(x, top + height - bar_height, bar, bar_height, color);
+        }
+        for (periods, color) in [(1.0, PERIOD_LINE), (2.0, TWO_PERIODS_LINE)] {
+            let y = top + height - to_height(period_ms * periods);
+            canvas.fill(left, y, width, 1, color);
+        }
+        canvas.frame(left - 1, top - 1, width + 2, height + 2, 1, GRAPH_FRAME);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rings_keep_their_newest() {
+        let mut overlay = Overlay::new();
+        for image in 0..(GRAPH_IMAGES + 5) {
+            overlay.record_time(image as f32);
+        }
+        assert_eq!(overlay.recorded, GRAPH_IMAGES);
+        // The newest is just before the next place.
+        let newest = (overlay.next_time + GRAPH_IMAGES - 1) % GRAPH_IMAGES;
+        assert_eq!(overlay.times_ms[newest], (GRAPH_IMAGES + 4) as f32);
+        overlay.mark();
+        assert_eq!(overlay.mark_count, 0, "no mark without the mouse");
+        overlay.set_cursor(Some((3.4, 7.6)));
+        overlay.mark();
+        assert_eq!(overlay.marks[0], (3, 8));
+    }
+
+    #[test]
+    fn drawing_stays_inside_any_size() {
+        let mut overlay = Overlay::new();
+        overlay.record_time(8.0);
+        overlay.record_time(40.0);
+        overlay.set_cursor(Some((0.0, 0.0)));
+        overlay.mark();
+        for (width, height) in [(1, 1), (7, 3), (640, 400)] {
+            let mut canvas = Canvas::with_capacity(640 * 400);
+            canvas.resize(width, height);
+            overlay.draw(&mut canvas, 2.0, 8.3);
+        }
+    }
+}

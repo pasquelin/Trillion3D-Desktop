@@ -55,6 +55,22 @@ impl Canvas {
             .resize(pixel_count(width, height), Pixel::default());
     }
 
+    /// Takes the size and the pixels of `other`. No allocation within the storage reserved.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.resize(other.width, other.height);
+        self.pixels.copy_from_slice(&other.pixels);
+    }
+
+    /// Sets the pixel at `x`, `y`, if inside.
+    #[inline]
+    pub(crate) fn put(&mut self, x: i64, y: i64, color: Pixel) {
+        let inside =
+            (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
+        if inside {
+            self.pixels[y as usize * self.width as usize + x as usize] = color;
+        }
+    }
+
     /// Fills the rectangle of corner `x`, `y` and of size `width` by `height`, its part inside.
     pub(crate) fn fill(&mut self, x: i64, y: i64, width: i64, height: i64, color: Pixel) {
         let left = x.clamp(0, i64::from(self.width));
