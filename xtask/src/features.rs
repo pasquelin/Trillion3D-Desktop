@@ -179,13 +179,12 @@ impl Selection {
         }
     }
 
-    /// The names of the members it takes; `apple_mobile` names those of
-    /// [`Selection::AppleMobile`]: [`APPLE_MOBILE_CRATES`], or a witness in a test.
-    fn crates(self, members: &[Package], apple_mobile: &[&str]) -> Vec<String> {
+    /// The names of the members it takes.
+    fn crates(self, members: &[Package]) -> Vec<String> {
         match self {
             Self::Foundation => selected(members, |member| member.is_kind(KIND_SOCLE)),
             Self::AppleMobile => selected(members, |member| {
-                apple_mobile.contains(&member.name.as_str())
+                APPLE_MOBILE_CRATES.contains(&member.name.as_str())
             }),
             Self::Web => selected(members, |member| member.web_target),
         }
@@ -195,6 +194,16 @@ impl Selection {
     /// under `cfg(test)` for a system the machine is not would otherwise never be compiled.
     fn every_target(self) -> bool {
         self == Self::AppleMobile
+    }
+
+    /// The Cargo command of its analysis of the crates of `chosen`, run at `root` for `target`,
+    /// or none when it is not analysed.
+    fn analysis(self, root: &Path, target: &str, chosen: &[&str]) -> Option<process::Command> {
+        match self {
+            Self::Foundation => None,
+            Self::AppleMobile => Some(ordinary_analysis(root, target, chosen)),
+            Self::Web => Some(web_analysis(root, target, chosen)),
+        }
     }
 }
 
@@ -291,7 +300,7 @@ pub fn check_targets(
     echo: &mut dyn Write,
 ) -> Result<TargetReport> {
     let (workspace, members) = manifest::read_workspace(directory)?;
-    let crates = selection.crates(&members, APPLE_MOBILE_CRATES);
+    let crates = selection.crates(&members);
     target_check(&workspace.root, selection, crates, echo)
 }
 
@@ -330,13 +339,8 @@ fn target_check(
         let mut check = cargo_for_target(root, TargetStep::Check, target);
         check.args(&chosen);
         run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
-        let analysis = match selection {
-            Selection::Foundation => None,
-            Selection::AppleMobile => Some(ordinary_analysis(root, target, &chosen)),
-            Selection::Web => Some(web_analysis(root, target, &chosen)),
-        };
-        if let Some(mut analysis) = analysis
-            && outcome.failed_step.is_none()
+        if outcome.failed_step.is_none()
+            && let Some(mut analysis) = selection.analysis(root, target, &chosen)
         {
             run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
         }
@@ -359,14 +363,12 @@ fn ordinary_analysis(root: &Path, target: &str, chosen: &[&str]) -> process::Com
 /// feeds refused, any expectation not met in the crates analysed refused, and the condition
 /// of compilation of this analysis set.
 fn web_analysis(root: &Path, target: &str, selection: &[&str]) -> process::Command {
-    let mut analysis = cargo_for_target(root, TargetStep::Analysis, target);
+    let mut analysis = ordinary_analysis(root, target, selection);
     analysis
         .env(
             ANALYSIS_CONFIGURATION_VARIABLE,
             root.join(WEB_ANALYSIS_CONFIGURATION),
         )
-        .arg("--no-deps")
-        .args(selection)
         .arg("--");
     for lint in WEB_ANALYSIS_LINTS.iter().chain([&UNMET_EXPECTATION_LINT]) {
         analysis.args([DENY_OPTION, lint]);
@@ -566,6 +568,7 @@ fn selected(members: &[Package], chosen: impl Fn(&Package) -> bool) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crate_graph::read::ENGINE_DIRECTORY;
     use crate::test_support::{TemporaryDirectory, package_manifest};
 
     /// The list on a workspace written for the test: a feature tied to macOS is in the
@@ -664,7 +667,12 @@ mod tests {
                 .current_dir(directory.path()),
         )?;
         let (workspace, members) = manifest::read_workspace(directory.path())?;
-        let crates = selection.crates(&members, &[WITNESS]);
+        // The list of `apple_mobile` names crates of the engine: the witness stands for them.
+        let crates = if selection == Selection::AppleMobile {
+            vec![WITNESS.to_owned()]
+        } else {
+            selection.crates(&members)
+        };
         target_check(&workspace.root, selection, crates, &mut std::io::stderr())
     }
 
@@ -896,7 +904,7 @@ mod tests {
     fn apple_mobile_selection_holds_the_metal_layer() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let (_, members) = manifest::read_workspace(root)?;
-        let mut crates = Selection::AppleMobile.crates(&members, APPLE_MOBILE_CRATES);
+        let mut crates = Selection::AppleMobile.crates(&members);
         crates.sort_unstable();
         let mut listed = APPLE_MOBILE_CRATES.to_vec();
         listed.sort_unstable();
@@ -918,9 +926,6 @@ mod tests {
     /// fails here: add it to the list. The marks are read as `rustfmt` writes a condition.
     #[test]
     fn every_engine_crate_with_code_of_apple_mobile_systems_is_compiled_for_them() -> Result<()> {
-        // The folder, under the root, of the crates of the engine (`crates/*` in the manifest of
-        // the workspace).
-        const ENGINE_FOLDER: &str = "crates";
         let marks = ["target_os = \"ios\"", "target_vendor = \"apple\""];
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let (workspace, members) = manifest::read_workspace(root)?;
@@ -946,7 +951,7 @@ mod tests {
                 }
             }
         }
-        let engine = workspace.root.join(ENGINE_FOLDER);
+        let engine = workspace.root.join(ENGINE_DIRECTORY);
         let mut missing = Vec::new();
         for member in &members {
             let name = member.name.as_str();
@@ -958,24 +963,8 @@ mod tests {
                 continue;
             }
             let mut read = vec![member.manifest.clone()];
-            let mut folders: Vec<std::path::PathBuf> = member
-                .manifest
-                .parent()
-                .into_iter()
-                .map(Path::to_path_buf)
-                .collect();
-            while let Some(folder) = folders.pop() {
-                for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
-                    let path = entry.map_err(Error::io("read", &folder))?.path();
-                    if path.is_dir() {
-                        folders.push(path);
-                    } else if path
-                        .extension()
-                        .is_some_and(|extension| extension == crate::math_api::RUST_EXTENSION)
-                    {
-                        read.push(path);
-                    }
-                }
+            if let Some(folder) = member.manifest.parent() {
+                read.extend(crate::math_api::rust_files(folder)?);
             }
             for path in read {
                 let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;

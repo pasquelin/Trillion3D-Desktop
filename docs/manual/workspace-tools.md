@@ -832,10 +832,12 @@ selected, the result says so (no crate in `crates`, no target in `targets`) and 
 succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
 The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
 the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis, for
-the web and for `apple_mobile`), the `refused_crates`, named by their package (a build script that does not compile
-is its package's), and, for the analysis, the `refused_calls`, each with its file, its line
-and its lint. A build script that compiles but fails when it runs (the C of an allocator
-without the right compiler, for instance) gives no message of the compiler: the step is
+the web and for `apple_mobile`), the `refused_crates`, named by their package (a build
+script that does not compile is its package's), and, for the analysis for the web, the
+`refused_calls`, each with its file, its line and its lint; a refusal of the analysis for
+`apple_mobile` names its crate only, and the text on standard error says where. A build
+script that compiles but fails when it runs (the C of an allocator without the right
+compiler, for instance) gives no message of the compiler: the step is
 failed, `refused_crates` stays empty, and only the text Cargo writes on standard error names
 the crate. A warning fails its step too, as the ordinary checks refuse one: Cargo does not
 fail a build for its warnings when it gives its messages as JSON, so the command refuses each
