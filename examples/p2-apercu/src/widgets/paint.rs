@@ -119,20 +119,6 @@ pub(crate) fn field_frame(
     );
 }
 
-/// The frame of what floats (a menu, a list, a picker, a tooltip) at `rect` with corners of
-/// `radius`: its shadow, the surface, its edge. One drawing for every floating surface.
-pub(crate) fn floating(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) {
-    let (blur, drop) = look.float_shadow;
-    shadow(canvas, rect, radius, blur, drop, look.shadow);
-    rounded(
-        canvas,
-        rect,
-        radius,
-        Some(look.surface),
-        Some((look.border, look.edge)),
-    );
-}
-
 /// The frame of a surface of its own (a list, a picker, a tooltip in a window of the system
 /// without a frame) at `rect`, its whole canvas: the surface and its edge; its shadow is the
 /// system's. One drawing for every surface.
@@ -152,19 +138,16 @@ pub(crate) fn clip(canvas: &mut Canvas, rect: Rect) -> crate::canvas::Clip {
     canvas.clip_to((rect.x, rect.y, rect.w, rect.h))
 }
 
-/// Lays `color` over what is drawn in `rect`, at `coverage` out of 255: a veil.
-pub(crate) fn veil(canvas: &mut Canvas, rect: Rect, color: Pixel, coverage: u8) {
+/// Greys what is drawn in `rect` over `ground`, as a control that cannot be played is faded: the
+/// ground laid over it at the opacity of what cannot be played.
+pub(crate) fn grey(canvas: &mut Canvas, look: &Look, rect: Rect, ground: Pixel) {
+    let coverage = u8::MAX - look.disabled_opacity;
     let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
     for y in rect.y.max(0)..rect.bottom().min(height) {
         for x in rect.x.max(0)..rect.right().min(width) {
-            canvas.blend(x, y, color, coverage);
+            canvas.blend(x, y, ground, coverage);
         }
     }
-}
-
-/// Greys what is drawn in `rect` over `ground`, as a control that cannot be played is faded.
-pub(crate) fn grey(canvas: &mut Canvas, look: &Look, rect: Rect, ground: Pixel) {
-    veil(canvas, rect, ground, u8::MAX - look.disabled_opacity);
 }
 
 /// A disc of `color` centered at `x`, `y` (in pixels) of `radius`, smoothed.

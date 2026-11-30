@@ -1,9 +1,10 @@
 //! A list to choose from (a select): closed, it is a field showing the choice and a small chevron
 //! at its end; a click, or Enter, Space or an arrow when it has the focus, opens the floating list
-//! of the widgets under it (the one list of [`super::menu`]), the choice ticked and lit. The list
-//! is drawn by [`Select::draw_menu`], after everything else, so that it lies over it.
+//! of the widgets under it (the one list of [`super::menu`]), the choice ticked and lit, in a
+//! surface of its own ([`Select::surface`]).
 
 use super::menu::{Choices, Level, Lines, Menu};
+use super::menu_button::opens_at;
 use super::surface::Surface;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -34,58 +35,24 @@ impl Select {
         }
     }
 
-    /// The rectangle of the open list of `options`, if open.
-    pub(crate) fn menu_rect(
-        &self,
-        text: &Text,
-        look: &Look,
-        (options, chosen): (&[&str], usize),
-        bounds: Rect,
-    ) -> Option<Rect> {
-        self.list
-            .rect(text, look, &Choices { options, chosen }, bounds)
-    }
-
-    /// Takes `event` for the select at `rect` of `options`, `chosen` chosen, within `bounds`;
-    /// gives [`Intent::Opened`], [`Intent::Chosen`] or [`Intent::Closed`].
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        rect: Rect,
-        (text, look): (&Text, &Look),
-        (options, chosen): (&[&str], usize),
-        bounds: Rect,
-    ) -> Intent {
-        if self.disabled {
-            return self.list.close();
-        }
-        if self.list.is_open() {
-            let choices = Choices { options, chosen };
-            return self
-                .list
-                .event_under(event, (text, look), rect, &choices, bounds);
-        }
-        self.open(event, rect, chosen)
-    }
-
     /// Opens the list under the field at `rect`, `chosen` lit, at a press on the field, or at
-    /// Enter, Space or an arrow when it has the focus.
-    fn open(&mut self, event: Event<'_>, rect: Rect, chosen: usize) -> Intent {
-        let opens = match event {
-            Event::Key(Key::Enter | Key::Space | Key::Down | Key::Up, _) => true,
-            Event::Down(point, _) => rect.contains(point),
-            _ => false,
-        };
-        if opens {
-            self.list.open_under(rect, Some(chosen));
-            Intent::Opened
-        } else {
-            Intent::None
+    /// Enter or Space when it has the focus; the arrows change the choice among `count` without
+    /// opening it.
+    fn open(&mut self, event: Event<'_>, rect: Rect, (chosen, count): (usize, usize)) -> Intent {
+        match event {
+            Event::Key(Key::Down, _) if chosen + 1 < count => Intent::Chosen(chosen + 1),
+            Event::Key(Key::Up, _) if chosen > 0 && chosen < count => Intent::Chosen(chosen - 1),
+            _ if opens_at(event, rect) => {
+                self.list.open_under(rect, Some(chosen));
+                Intent::Opened
+            }
+            _ => Intent::None,
         }
     }
 
     /// Takes `event` of the window the field at `rect` is in, its list of `options` (`chosen`
-    /// chosen) in a surface of its own: closed, it opens as [`Self::event`] says; open, the keys
+    /// chosen) in a surface of its own: closed, a press on it or Enter or Space opens it, an arrow
+    /// changes the choice; open, the keys
     /// go to the list, and a press, the wheel or the loss of the focus there close it. Gives
     /// [`Intent::Opened`], [`Intent::Chosen`] or [`Intent::Closed`].
     pub(crate) fn event_field(
@@ -111,7 +78,7 @@ impl Select {
         if self.list.is_open() {
             return self.list.event_opener(event, lines);
         }
-        self.open(event, rect, chosen)
+        self.open(event, rect, (chosen, lines.count()))
     }
 
     /// What its open list of `options` opens over the content, hanging from the field where it
@@ -212,18 +179,5 @@ impl Select {
             (chevron_x - look.gap - left).max(0),
             Cut::End,
         );
-    }
-
-    /// Draws the open list of `options`, `chosen` ticked, within `bounds`; nothing when closed.
-    pub(crate) fn draw_menu(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        (options, chosen): (&[&str], usize),
-        bounds: Rect,
-    ) {
-        self.list
-            .draw(canvas, text, look, &Choices { options, chosen }, bounds);
     }
 }

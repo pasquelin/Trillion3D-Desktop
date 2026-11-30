@@ -9,9 +9,10 @@
 //! A click on the swatch opens the picker under it (over it when the room below is short): a
 //! square of saturation (across) and brightness (down) in the hue chosen, a band of hues under
 //! it, and the fields of red, green and blue (0 to 255). A drag in the square or the band, or a
-//! value typed, changes the color as it goes and is one step of undo when it ends. Escape or a
-//! press outside closes the picker. The picture of the square is made again only when the hue or
-//! the size changes.
+//! value typed, changes the color as it goes; all that is done while the picker is open is one
+//! step of undo when a press outside or the loss of the focus closes it, and Escape closes it
+//! putting back the color it opened with, no step. The picture of the square is made again only
+//! when the hue or the size changes.
 
 use std::fmt::Write;
 
@@ -88,6 +89,8 @@ pub(crate) struct ColorField {
     reset: ResetButton,
     /// Whether the picker is open.
     open: bool,
+    /// The color when the picker opened: what Escape puts back.
+    opened_with: Pixel,
     /// What is dragged in the picker.
     drag: Option<Drag>,
     /// The color before the value in hexadecimal began to be typed, while it is.
@@ -115,6 +118,7 @@ impl ColorField {
                 .styled(Style::Readout),
             reset: ResetButton::default(),
             open: false,
+            opened_with: color,
             drag: None,
             typed_from: None,
             channels: [red, green, blue].map(|channel| NumberField::new(f64::from(channel))),
@@ -251,32 +255,9 @@ impl ColorField {
         }
     }
 
-    /// Takes `event` for the field at `rect`, its picker within `bounds`.
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        rect: Rect,
-        look: &Look,
-        text: &Text,
-        bounds: Rect,
-    ) -> ColorIntent {
-        if self.disabled {
-            return ColorIntent::None;
-        }
-        if self.open {
-            let Some(surface) = self.surface(look, rect) else {
-                return ColorIntent::None;
-            };
-            let picker = Self::picker(look, surface.place(bounds));
-            let (swatch, _, _) = self.parts(look, rect);
-            return self.picker_event(event, (text, look), picker, Some(swatch));
-        }
-        self.field_event(event, rect, look, text)
-    }
-
     /// Takes `event` of the window the field at `rect` is in, its picker in a surface of its own:
-    /// closed, as [`Self::event`]; open, a press, the wheel, Escape or the loss of the focus there
-    /// close it.
+    /// closed, a click on the swatch opens it, the value in hexadecimal is edited and the reset
+    /// plays; open, a press, the wheel, Escape or the loss of the focus there close it.
     pub(crate) fn event_field(
         &mut self,
         event: Event<'_>,
@@ -289,11 +270,10 @@ impl ColorField {
         }
         if self.open {
             return match event {
-                Event::Down(..)
-                | Event::Secondary(..)
-                | Event::Wheel(..)
-                | Event::Key(Key::Escape, _)
-                | Event::FocusLost => self.close(),
+                Event::Down(..) | Event::Secondary(..) | Event::Wheel(..) | Event::FocusLost => {
+                    self.close()
+                }
+                Event::Key(Key::Escape, _) => self.cancel(),
                 _ => ColorIntent::None,
             };
         }
@@ -311,7 +291,7 @@ impl ColorField {
             return ColorIntent::None;
         }
         let picker = Self::picker(look, Rect::new(0, 0, size.0, size.1));
-        self.picker_event(event, (text, look), picker, None)
+        self.picker_event(event, (text, look), picker)
     }
 
     /// Takes `event` for the field at `rect`, its picker closed.
@@ -362,29 +342,26 @@ impl ColorField {
         }
         if self.swatch.click(event, swatch) {
             self.open = true;
+            self.opened_with = self.color;
             self.sync();
             return ColorIntent::Opened;
         }
         ColorIntent::None
     }
 
-    /// Takes `event` for the picker at `picker` while it is open, its swatch at `swatch` when the
-    /// two are in the same pixels.
+    /// Takes `event` for the picker at `picker` while it is open.
     fn picker_event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         picker: Picker,
-        swatch: Option<Rect>,
     ) -> ColorIntent {
         for (index, field_rect) in picker.channels.iter().enumerate() {
             let spec = channel_spec(index);
-            match self.channels[index].event(event, *field_rect, &spec, look, text) {
-                Intent::Changed(value) | Intent::Cancelled(value) => {
-                    return self.channel(index, value, false);
-                }
-                Intent::Committed(value) => return self.channel(index, value, true),
-                _ => {}
+            if let Intent::Changed(value) | Intent::Cancelled(value) | Intent::Committed(value) =
+                self.channels[index].event(event, *field_rect, &spec, look, text)
+            {
+                return self.channel(index, value);
             }
         }
         match event {
@@ -397,31 +374,30 @@ impl ColorField {
                     self.drag = Some(Drag::Hue);
                     return self.dragged(&picker, point);
                 }
-                if picker.frame.contains(point) || swatch.is_some_and(|rect| rect.contains(point)) {
+                if picker.frame.contains(point) {
                     return ColorIntent::None;
                 }
                 self.close()
             }
             Event::Move(point, _) if self.drag.is_some() => self.dragged(&picker, point),
-            Event::Up(..) if self.drag.take().is_some() => ColorIntent::Committed(self.color),
-            Event::Key(Key::Escape, _) | Event::FocusLost => self.close(),
+            // The end of a drag is no step of undo: the picker is one gesture, final when it
+            // closes.
+            Event::Up(..) if self.drag.take().is_some() => ColorIntent::Changed(self.color),
+            Event::Key(Key::Escape, _) => self.cancel(),
+            Event::FocusLost => self.close(),
             _ => ColorIntent::None,
         }
     }
 
-    /// The channel `index` set to `value`: the color changes, or ends when `ends`.
-    fn channel(&mut self, index: usize, value: f64, ends: bool) -> ColorIntent {
+    /// The channel `index` set to `value`: the color changes as it goes.
+    fn channel(&mut self, index: usize, value: f64) -> ColorIntent {
         let byte = value.round().clamp(0.0, 255.0) as u8;
         let [blue, green, red, _] = self.color;
         let mut channels = [red, green, blue];
         channels[index] = byte;
         let color = rgb(channels[0], channels[1], channels[2]);
         self.take(color);
-        if ends {
-            ColorIntent::Committed(color)
-        } else {
-            ColorIntent::Changed(color)
-        }
+        ColorIntent::Changed(color)
     }
 
     /// The color under `point` of what is dragged.
@@ -457,14 +433,27 @@ impl ColorField {
         }
     }
 
-    /// Closes the picker; a drag cut short by the loss of the focus ends with the color it
-    /// reached, as its release would.
+    /// Closes the picker, keeping the color reached: one step of undo for all that was done in
+    /// it (a drag cut short by the loss of the focus too), none when nothing changed.
     fn close(&mut self) -> ColorIntent {
         self.open = false;
-        if self.drag.take().is_some() {
-            return ColorIntent::Committed(self.color);
+        self.drag = None;
+        if self.color == self.opened_with {
+            return ColorIntent::Closed;
         }
-        ColorIntent::Closed
+        ColorIntent::Committed(self.color)
+    }
+
+    /// Closes the picker, putting back the color it opened with: no step of undo.
+    fn cancel(&mut self) -> ColorIntent {
+        self.open = false;
+        self.drag = None;
+        if self.color == self.opened_with {
+            return ColorIntent::Closed;
+        }
+        let before = self.opened_with;
+        self.take(before);
+        ColorIntent::Cancelled(before)
     }
 
     /// Draws the field at `rect`.
@@ -493,24 +482,6 @@ impl ColorField {
             self.reset
                 .draw(canvas, look, reset_rect, self.color != default);
         }
-    }
-
-    /// Draws the picker of the field at `rect` within `bounds` when it is open: after everything
-    /// else, so that it lies over it.
-    pub(crate) fn draw_picker(
-        &mut self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        rect: Rect,
-        bounds: Rect,
-    ) {
-        let Some(surface) = self.surface(look, rect) else {
-            return;
-        };
-        let picker = Self::picker(look, surface.place(bounds));
-        paint::floating(canvas, look, picker.frame, look.radius_large);
-        self.draw_parts(canvas, (text, look), picker);
     }
 
     /// Draws its picker at (0, 0) of the canvas of its surface, `size` large, when it is open.

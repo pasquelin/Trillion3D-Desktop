@@ -1,6 +1,8 @@
 //! The capture of a shortcut: a field that shows the keys of a shortcut; a click on it waits for
-//! the next combination (its edge in the accent, a sentence that says so), which it gives; Escape,
-//! a press away or the focus lost leave it as it was. The keys are drawn as every shortcut is.
+//! the next combination (its edge in the accent, a sentence that says so): the first key that is
+//! not a modifier ends it, a key alone too, Escape as any other; a press away or the focus lost
+//! leave it as it was. A combination another command holds is not taken: the host is told which.
+//! The keys are drawn as every shortcut is: Command, Option, Shift, then the key.
 
 use super::{ButtonState, Event, Intent, Key, Look, Mods, Rect, Small, draw_keys, paint};
 use crate::canvas::Canvas;
@@ -9,8 +11,8 @@ use crate::text::{Cut, Text};
 /// The names of the keys, from the table of labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KeyWords<'a> {
-    /// The names of Shift, Command (Control elsewhere) and Option (Alt elsewhere), written in
-    /// this order before the key.
+    /// The names of Shift, Command (Control elsewhere) and Option (Alt elsewhere), in this order;
+    /// drawn Command, Option, Shift before the key.
     pub(crate) mods: [&'a str; 3],
     /// The names of the keys that are not a letter.
     pub(crate) keys: &'a [(Key, &'a str)],
@@ -27,6 +29,9 @@ pub(crate) enum CaptureIntent {
     Captured(Key, Mods),
     /// It no longer waits; the shortcut is as it was.
     Cancelled,
+    /// This combination is held by the command of this index of the same context: it is not
+    /// taken; the host warns, and takes it only if asked to replace.
+    Conflict(Key, Mods, usize),
 }
 
 /// The state of the capture of a shortcut, kept by the caller.
@@ -44,8 +49,19 @@ impl KeyCapture {
         self.waiting
     }
 
-    /// Takes `event` for the field at `rect`.
+    /// Takes `event` for the field at `rect`, no combination held by another command.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect) -> CaptureIntent {
+        self.event_against(event, rect, &|_| None)
+    }
+
+    /// Takes `event` for the field at `rect`; `held` names the command of the same context that
+    /// holds a combination, if one does.
+    pub(crate) fn event_against(
+        &mut self,
+        event: Event<'_>,
+        rect: Rect,
+        held: &dyn Fn((Key, Mods)) -> Option<usize>,
+    ) -> CaptureIntent {
         if !self.waiting {
             let pressed = event.is_pointer() && self.button.event(event, rect) == Intent::Pressed;
             if pressed || matches!(event, Event::Key(Key::Enter, _)) {
@@ -54,14 +70,21 @@ impl KeyCapture {
             }
             return CaptureIntent::None;
         }
-        let ends = match event {
-            Event::Key(Key::Escape, _) | Event::FocusLost => Some(CaptureIntent::Cancelled),
-            Event::Key(key, mods) => Some(CaptureIntent::Captured(key, mods)),
+        // The first key that is not a modifier ends it, Escape as any other; only the focus lost,
+        // or a press away, leave it as it was.
+        let combination = match event {
+            Event::Key(key, mods) => Some((key, mods)),
             // A key of one character pressed alone or with Shift comes as the text it types.
-            Event::Text(typed) => {
-                single_key(typed).map(|(key, mods)| CaptureIntent::Captured(key, mods))
-            }
-            Event::Down(point, _) if !rect.contains(point) => Some(CaptureIntent::Cancelled),
+            Event::Text(typed) => single_key(typed),
+            _ => None,
+        };
+        let ends = match (event, combination) {
+            (_, Some((key, mods))) => Some(match held((key, mods)) {
+                Some(holder) => CaptureIntent::Conflict(key, mods, holder),
+                None => CaptureIntent::Captured(key, mods),
+            }),
+            (Event::FocusLost, _) => Some(CaptureIntent::Cancelled),
+            (Event::Down(point, _), _) if !rect.contains(point) => Some(CaptureIntent::Cancelled),
             _ => None,
         };
         match ends {
@@ -148,11 +171,17 @@ pub(crate) fn draw_combination(
             .find(|(named, _)| *named == other)
             .map_or("", |(_, name)| name),
     };
-    let held = [mods.shift, mods.command, mods.alt];
+    // Command (Control elsewhere), then Option (Alt), then Shift, then the key.
+    let [shift, command, option] = words.mods;
+    let held = [
+        (mods.command, command),
+        (mods.alt, option),
+        (mods.shift, shift),
+    ];
     let mut names = [""; 4];
     let mut count = 0;
-    for (on, word) in held.iter().zip(words.mods) {
-        if *on {
+    for (on, word) in held {
+        if on {
             names[count] = word;
             count += 1;
         }

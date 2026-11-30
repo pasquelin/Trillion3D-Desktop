@@ -270,8 +270,15 @@ impl Tiles {
         let under = |point| Self::at(text, look, (rect, offset), (lay, count), point);
         let columns = Self::columns(look, lay, rect);
         let last = count.saturating_sub(1);
-        // The first key with none chosen takes the first tile (the last going back); up and down
-        // stay on the first row and on the last, down over a shorter last row takes its last.
+        // A page: as many whole rows as the view shows, one at least.
+        let lines = Self::lines(text, look, (rect, offset), (lay, count));
+        let page = usize::try_from(lines.view.h / lines.pitch.max(1))
+            .unwrap_or(0)
+            .max(1)
+            .saturating_mul(columns);
+        // The first key with none chosen takes the first tile (the last going back); left and
+        // right pass to the row next at its ends; up and down stay on the first row and on the
+        // last, down over a shorter last row takes its last.
         let step = |forward: bool, by: usize| match self.chosen {
             None if forward => 0,
             None => last,
@@ -307,8 +314,16 @@ impl Tiles {
             Event::Key(Key::Left, _) => step(false, 1),
             Event::Key(Key::Down, _) => step(true, columns),
             Event::Key(Key::Up, _) => step(false, columns),
+            Event::Key(Key::PageDown, _) => step(true, page),
+            Event::Key(Key::PageUp, _) => step(false, page),
+            Event::Key(Key::Home, _) => 0,
+            Event::Key(Key::End, _) => last,
             _ => return TileIntent::None,
         };
+        // A key that moves nothing does nothing.
+        if self.chosen == Some(moved) {
+            return TileIntent::None;
+        }
         self.chosen = Some(moved);
         TileIntent::Choose(moved, false)
     }

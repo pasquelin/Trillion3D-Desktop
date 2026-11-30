@@ -149,11 +149,8 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
     };
     let mut english = Look::chart(1.0);
     english.decimal = '.';
-    // In English a comma parts thousands: never 1.
-    assert_eq!(
-        typed(&english, "1,000"),
-        [Intent::Changed(1000.0), Intent::Committed(1000.0)]
-    );
+    // In English a comma is no number: the value of before comes back, never 1 nor 1000.
+    assert_eq!(typed(&english, "1,000"), [Intent::Cancelled(3.0)]);
     assert_eq!(
         typed(&english, "1.5"),
         [Intent::Changed(1.5), Intent::Committed(1.5)]
@@ -168,6 +165,107 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
         typed(&french, "2.25"),
         [Intent::Changed(2.25), Intent::Committed(2.25)]
     );
+}
+
+#[test]
+fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_value() {
+    let text = text(1.0);
+    let look = Look::chart(1.0);
+    let spec = NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    };
+    let inside = (40.0, 20.0);
+    let committed = |typed: &str| {
+        let mut field = NumberField::new(3.0);
+        let events = [
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text(typed),
+            Event::Key(Key::Enter, NONE),
+        ];
+        play_number(&mut field, &events, &spec, &look, &text)
+            .last()
+            .copied()
+    };
+    for (typed, value) in [
+        ("2*3", 6.0),
+        ("10/4", 2.5),
+        ("1+2-3", 0.0),
+        ("2+3*4", 14.0),
+        ("-(1+1)*2", -4.0),
+        ("1,5*2", 3.0),
+        ("+=5", 8.0),
+        ("-=1", 2.0),
+        ("*=2", 6.0),
+        ("/=2", 1.5),
+    ] {
+        assert_eq!(
+            committed(typed),
+            Some(Intent::Committed(value)),
+            "{typed} from 3"
+        );
+    }
+    for typed in ["1/0", "/=0", "2*", "abc", "3)", "(3"] {
+        assert_eq!(
+            committed(typed),
+            Some(Intent::Cancelled(3.0)),
+            "{typed}: the value of before"
+        );
+    }
+    // Read at each key typed: nothing allocated.
+    let counted = allocation_counter::measure(|| {
+        assert_eq!(read_number("-(1,5+2)*2e1", ',', 3.0), Some(-70.0));
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 300, look.control);
+    let inside = center(rect);
+    let away = Event::Down((900.0, 900.0), NONE);
+    // A line of text.
+    let mut line = TextField::new(FieldKind::Text, "Sol", 64);
+    for event in click(inside) {
+        line.event(event, rect, &look, &text);
+    }
+    line.event(Event::Text("eil"), rect, &look, &text);
+    assert_eq!(line.event(away, rect, &look, &text), Intent::Submitted);
+    assert!(line.text().ends_with("eil"));
+    // An axis of a vector.
+    let spec = NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    };
+    let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
+    let first = (rect.x as f32 + 20.0, inside.1);
+    for event in [
+        Event::Down(first, NONE),
+        Event::Up(first, NONE),
+        Event::Key(Key::Letter('a'), COMMAND),
+        Event::Text("7"),
+    ] {
+        vector.event(event, rect, &spec, &look, &text);
+    }
+    assert_eq!(
+        vector.event(away, rect, &spec, &look, &text),
+        VectorIntent::Axis(0, Intent::Committed(7.0))
+    );
+    // A field that proposes, its list open: the text typed is kept.
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    let names = ["Bois", "Métal"];
+    for event in click(inside) {
+        combo.event_field(event, (&text, &look), rect, &names);
+    }
+    combo.event_field(Event::Text("Verre"), (&text, &look), rect, &names);
+    assert_eq!(
+        combo.event_field(away, (&text, &look), rect, &names),
+        ComboIntent::Submitted
+    );
+    assert_eq!(combo.text(), "Verre");
 }
 
 #[test]
@@ -618,25 +716,31 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
     let rect = Rect::new(10, 10, 200, look.control);
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
     let mut list = Select::default();
-    let play = |list: &mut Select, event: Event<'_>| {
-        list.event(event, rect, (&text, &look), (&options, 0), bounds)
+    let play = |list: &mut Select, event: Event<'_>| list.event_field(event, rect, (&options, 0));
+    let placed = |list: &Select, rect: Rect| {
+        list.surface((&text, &look), (&options, 0))
+            .map(|surface| surface.place(bounds))
+            .unwrap_or_else(|| panic!("the list under {rect:?} is open"))
     };
     let field = (50.0, 20.0);
     assert_eq!(play(&mut list, Event::Down(field, NONE)), Intent::Opened);
-    let Some(menu) = list.menu_rect(&text, &look, (&options, 0), bounds) else {
-        panic!("the list is open");
-    };
+    let menu = placed(&list, rect);
     assert!(menu.y >= rect.bottom(), "under the field");
     assert!(menu.w >= rect.w, "at least as wide as the field");
-    // The third line: past the padding, two lines and two gaps down.
+    // The third line, in the pixels of its surface: past the padding, two lines and two gaps.
     let third = (
         50.0,
-        (menu.y + look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
+        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
     );
+    let size = (menu.w, menu.h);
+    let in_list = |list: &mut Select, event| list.event_surface(event, &look, (&options, 0), size);
     play(&mut list, Event::Up(field, NONE));
-    play(&mut list, Event::Move(third, NONE));
-    assert_eq!(play(&mut list, Event::Down(third, NONE)), Intent::None);
-    assert_eq!(play(&mut list, Event::Up(third, NONE)), Intent::Chosen(2));
+    in_list(&mut list, Event::Move(third, NONE));
+    assert_eq!(in_list(&mut list, Event::Down(third, NONE)), Intent::None);
+    assert_eq!(
+        in_list(&mut list, Event::Up(third, NONE)),
+        Intent::Chosen(2)
+    );
     assert!(!list.is_open());
     // By the keys: open, down, down, up, Enter: from the choice, the second line.
     let mut intents = Vec::new();
@@ -645,30 +749,23 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
     }
     assert_eq!(intents.first(), Some(&Intent::Opened));
     assert_eq!(intents.last(), Some(&Intent::Chosen(1)));
-    // A press outside closes without choosing.
+    // A press in its window away from the list closes it without choosing.
     play(&mut list, Event::Key(Key::Enter, NONE));
     assert_eq!(
         play(&mut list, Event::Down((700.0, 500.0), NONE)),
         Intent::Closed
     );
-    // A press on the field of the open list closes it without choosing.
+    // A press on the field of the open list closes it without choosing, and its release does
+    // not open it again.
     play(&mut list, Event::Key(Key::Enter, NONE));
     assert_eq!(play(&mut list, Event::Down(field, NONE)), Intent::Closed);
+    assert_eq!(play(&mut list, Event::Up(field, NONE)), Intent::None);
     assert!(!list.is_open());
-    // Near the bottom of the window it opens above its field.
+    // Near the bottom of the screen it opens above its field.
     let low = Rect::new(10, 580, 200, look.control);
     let mut low_list = Select::default();
-    low_list.event(
-        Event::Key(Key::Enter, NONE),
-        low,
-        (&text, &look),
-        (&options, 0),
-        bounds,
-    );
-    let Some(above) = low_list.menu_rect(&text, &look, (&options, 0), bounds) else {
-        panic!("the list is open");
-    };
-    assert!(above.bottom() <= low.y);
+    low_list.event_field(Event::Key(Key::Enter, NONE), low, (&options, 0));
+    assert!(placed(&low_list, low).bottom() <= low.y);
 }
 
 #[test]
@@ -834,7 +931,7 @@ fn a_bar_scrolls_by_the_wheel_and_by_its_thumb_within_the_content() {
 fn a_tooltip_waits_its_delay_and_closes_at_once() {
     let look = Look::chart(1.0);
     let delay = look.tooltip_delay;
-    let mut tip = Tooltip::default();
+    let mut tip = drawn_tooltip();
     tip.hover(Some(7), 1000);
     tip.event(Event::Tick(1000 + delay - 1), &look);
     assert_eq!(tip.shown(), None);
@@ -958,24 +1055,17 @@ fn sheet(
     }
     checkbox.disabled = true;
     checkbox.draw(canvas, look, (left + at(204.0), tick_y), Tick::On);
-    // A list, its menu open; a slider; buttons; tools; a view that scrolls; a tooltip.
-    let bounds = Rect::new(x, y, width, at(640.0));
+    // A list, its menu open (in a window of its own, not drawn here); a slider; buttons; tools; a
+    // view that scrolls.
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
     let closed = Rect::new(left, row(8.0), at(180.0), look.control);
     Select::default().draw(canvas, text, look, closed, options[0]);
     let list_rect = Rect::new(left, row(13.0), at(150.0), look.control);
     if !state.list.is_open() {
-        let open = Event::Key(Key::Enter, NONE);
-        state
-            .list
-            .event(open, list_rect, (text, look), (&options, 0), bounds);
-        state.list.event(
-            Event::Key(Key::Down, NONE),
-            list_rect,
-            (text, look),
-            (&options, 0),
-            bounds,
-        );
+        for key in [Key::Enter, Key::Down] {
+            let key = Event::Key(key, NONE);
+            state.list.event_field(key, list_rect, (&options, 0));
+        }
     }
     state.list.draw(canvas, text, look, list_rect, options[0]);
     let slider_rect = Rect::new(
@@ -1128,26 +1218,6 @@ fn sheet(
         view,
         (f64::from(at(200.0) as i32), f64::from(at(30.0) as i32)),
     );
-    state
-        .list
-        .draw_menu(canvas, text, look, (&options, 0), bounds);
-    let menu = state
-        .list
-        .menu_rect(text, look, (&options, 0), bounds)
-        .unwrap_or(list_rect);
-    let anchor = Rect::new(left, menu.bottom(), at(120.0), 0);
-    state.tooltip.draw(
-        canvas,
-        text,
-        look,
-        (anchor, Placement::Bottom),
-        &Tip {
-            name: "Aimantation",
-            shortcut: "⌘G",
-            explains: "Pose les objets sur la grille quand on les déplace, au pas choisi.",
-        },
-        bounds,
-    );
 }
 
 /// The controls of the sheet, kept from one drawing to the next as a caller keeps them.
@@ -1160,7 +1230,6 @@ struct SheetState {
     follows: NumberField,
     mixed: NumberField,
     list: Select,
-    tooltip: Tooltip,
 }
 
 impl SheetState {
@@ -1185,9 +1254,6 @@ impl SheetState {
         let mut mixed = NumberField::new(0.0);
         mixed.shown = Shown::Mixed;
         let list = Select::default();
-        let mut tooltip = Tooltip::default();
-        tooltip.hover(Some(1), 0);
-        tooltip.event(Event::Tick(look.tooltip_delay), look);
         Self {
             search: TextField::new(FieldKind::Search, "", 64),
             typed,
@@ -1201,7 +1267,6 @@ impl SheetState {
             follows,
             mixed,
             list,
-            tooltip,
         }
     }
 }

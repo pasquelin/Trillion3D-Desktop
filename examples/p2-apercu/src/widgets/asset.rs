@@ -4,9 +4,9 @@
 //! buttons, always drawn and played only when they can be: take the file chosen in the browser,
 //! show it in the browser, open it in a tab. The reset is the one of the line of property.
 //!
-//! A click on the field opens its list under it: a search at its head, which takes what is typed,
-//! and the files whose name holds the words searched, in the one floating list of the widgets; the
-//! arrows, Enter and Escape act on the list.
+//! A click on the field opens its list under it, in a surface of its own: a search at its head,
+//! which takes what is typed, and the files whose name holds the words searched, in the one
+//! floating list of the widgets; the arrows, Enter and Escape act on the list.
 
 use super::combo::Found;
 use super::menu::Menu;
@@ -124,38 +124,6 @@ impl AssetField {
         )
     }
 
-    /// Takes `event` for the field at `rect` showing `spec`, its list of `files` within `bounds`.
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        (rect, spec): (Rect, &AssetSpec<'_>),
-        files: &[&str],
-        bounds: Rect,
-    ) -> AssetIntent {
-        if self.disabled {
-            self.list.close();
-            return AssetIntent::None;
-        }
-        let (field, _) = Self::parts(look, rect);
-        let search = Self::search_rect(look, field);
-        if self.list.is_open() {
-            if Self::typed(event)
-                || matches!(event, Event::Down(point, _) if search.contains(point))
-            {
-                self.search.event(event, search, look, text);
-                return AssetIntent::None;
-            }
-            let found = Found {
-                all: files,
-                query: self.search.text(),
-            };
-            let intent = self.list.event(event, text, look, &found, bounds);
-            return Self::meant(intent, &found);
-        }
-        self.closed_event(event, (text, look), (rect, spec))
-    }
-
     /// What `intent` of the list of `found` means.
     fn meant(intent: Intent, found: &Found<'_>) -> AssetIntent {
         match intent {
@@ -175,7 +143,8 @@ impl AssetField {
     }
 
     /// Takes `event` of the window the field at `rect` (showing `spec`) is in, its list of
-    /// `files` and its search in a surface of their own: closed, as [`Self::event`]; open, what is
+    /// `files` and its search in a surface of their own: closed, a click on the field or Enter or
+    /// Space opens it, and its buttons play; open, what is
     /// typed goes to the search, the arrows, Enter and Escape to the list, and a press, the wheel
     /// or the loss of the focus there close it.
     pub(crate) fn event_field(
@@ -390,28 +359,5 @@ impl AssetField {
                 (false, false, None),
             );
         }
-    }
-
-    /// Draws the open list of `files` of the field at `rect`, within `bounds`: its search and its
-    /// lines, after everything else.
-    pub(crate) fn draw_list(
-        &mut self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        (rect, files): (Rect, &[&str]),
-        bounds: Rect,
-    ) {
-        if !self.list.is_open() {
-            return;
-        }
-        let (field, _) = Self::parts(look, rect);
-        let search = Self::search_rect(look, field);
-        self.search.draw(canvas, text, look, search, "");
-        let found = Found {
-            all: files,
-            query: self.search.text(),
-        };
-        self.list.draw(canvas, text, look, &found, bounds);
     }
 }

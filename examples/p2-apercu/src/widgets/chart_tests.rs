@@ -31,16 +31,15 @@ const ENTRIES: [MenuEntry<'static>; 6] = [
     }),
 ];
 
+/// Where a menu of a button opens in these tests.
+const OPENER: Rect = Rect::new(100, 100, 40, 20);
+
 #[test]
-fn a_context_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
+fn a_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
     let mut menu = Menu::default();
-    menu.open((100, 100));
+    menu.open_under(OPENER, None);
     assert!(menu.is_open());
-    let key = |menu: &mut Menu, key: Key| {
-        menu.event(Event::Key(key, NONE), &text, &look, &ENTRIES, bounds)
-    };
+    let key = |menu: &mut Menu, key: Key| menu.event_opener(Event::Key(key, NONE), &ENTRIES);
     // Down lands on « Dupliquer » (the title is skipped), then skips « Coller », which cannot play.
     key(&mut menu, Key::Down);
     key(&mut menu, Key::Down);
@@ -52,72 +51,43 @@ fn a_context_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu()
     key(&mut menu, Key::Down);
     assert_eq!(key(&mut menu, Key::Enter), Intent::ChosenIn(4, 1));
     assert!(!menu.is_open());
-    // Escape closes; a press outside closes.
-    menu.open((100, 100));
+    // Escape closes; a press in the window that opened it closes.
+    menu.open_under(OPENER, None);
     assert_eq!(key(&mut menu, Key::Escape), Intent::Closed);
-    menu.open((100, 100));
+    menu.open_under(OPENER, None);
     assert_eq!(
-        menu.event(
-            Event::Down((700.0, 500.0), NONE),
-            &text,
-            &look,
-            &ENTRIES,
-            bounds
-        ),
+        menu.event_opener(Event::Down((700.0, 500.0), NONE), &ENTRIES),
         Intent::Closed
     );
 }
 
 #[test]
-fn a_context_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
+fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
     let mut menu = Menu::default();
-    menu.open((100, 100));
-    let mut first = canvas(800, 600);
-    menu.draw(&mut first, &text, &look, &ENTRIES, bounds);
-    // The lines: padding, title, Dupliquer, Coller, rule, Ajouter, Supprimer.
+    menu.open_under(OPENER, None);
+    let Some(surface) = menu.surface((&text, &look), &ENTRIES) else {
+        panic!("the menu is open");
+    };
+    let size = surface.size;
+    // The lines, in the pixels of its surface: padding, title, Dupliquer, Coller.
     let line = |index: i64| {
         (
-            150.0,
-            (100 + look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2)
-                as f32,
+            (size.0 / 2) as f32,
+            (look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2) as f32,
         )
     };
-    let mut intents = Vec::new();
-    for event in click(line(2)) {
-        intents.push(menu.event(event, &text, &look, &ENTRIES, bounds));
-    }
+    let play = |menu: &mut Menu, point| {
+        click(point).map(|event| menu.event_surface((Level::List, event), &look, &ENTRIES, size))
+    };
     assert_eq!(
-        intents,
-        vec![Intent::None, Intent::None],
+        play(&mut menu, line(2)),
+        [Intent::None, Intent::None],
         "« Coller » cannot play"
     );
     assert!(menu.is_open());
-    let mut intents = Vec::new();
-    for event in click(line(1)) {
-        intents.push(menu.event(event, &text, &look, &ENTRIES, bounds));
-    }
-    assert_eq!(intents.last(), Some(&Intent::Chosen(1)));
-    // Near the corner of the window it opens to the other side, inside.
-    menu.open((790, 590));
-    let mut canvas = canvas(800, 600);
-    menu.draw(&mut canvas, &text, &look, &ENTRIES, bounds);
-    assert_ne!(
-        canvas.pixel(700, 500),
-        Some([0, 0, 0, 0]),
-        "drawn up and to the left"
-    );
-    let Some(placed) = menu.rect(&text, &look, &ENTRIES, bounds) else {
-        panic!("the menu is open");
-    };
-    assert!(
-        placed.x >= bounds.x
-            && placed.y >= bounds.y
-            && placed.right() <= bounds.right()
-            && placed.bottom() <= bounds.bottom(),
-        "inside the window: {placed:?}"
-    );
+    assert_eq!(play(&mut menu, line(1))[1], Intent::Chosen(1));
+    assert!(!menu.is_open());
 }
 
 #[test]
@@ -281,14 +251,23 @@ fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_with_its_color() {
 #[test]
 fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 220, look.control);
     let default = rgb(0x33, 0x36, 0x3b);
     let mut field = ColorField::new(default, Some(default));
     let play = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
         events
             .iter()
-            .map(|event| field.event(*event, rect, &look, &text, bounds))
+            .map(|event| field.event_field(*event, rect, &look, &text))
+            .filter(|intent| *intent != ColorIntent::None)
+            .collect()
+    };
+    let in_picker = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
+        let Some(size) = field.surface(&look, rect).map(|surface| surface.size) else {
+            return Vec::new();
+        };
+        events
+            .iter()
+            .map(|event| field.event_surface(*event, (&text, &look), size))
             .filter(|intent| *intent != ColorIntent::None)
             .collect()
     };
@@ -323,50 +302,66 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     );
     assert_eq!(play(&mut field, &click(reset)), vec![]);
     // The swatch opens the picker; a drag to the top right of its square gives a full color of
-    // its hue, one step of undo at the release; Escape closes it.
+    // its hue, shown as it goes; Escape puts back the color of before it opened, no step of undo.
     let swatch = (20.0, 20.0);
     assert_eq!(play(&mut field, &click(swatch)), vec![ColorIntent::Opened]);
     assert!(field.is_open());
-    let picker_top = 10 + look.control + look.menu_gap + look.gap;
-    let middle = ((10 + look.gap + 100) as f32, (picker_top + 70) as f32);
-    let corner = ((10 + look.gap + 200) as f32, (picker_top + 1) as f32);
-    let intents = play(&mut field, &drag(middle, corner, NONE));
+    // In the pixels of its surface: its square starts an inset from its corner.
+    let middle = ((look.gap + 100) as f32, (look.gap + 70) as f32);
+    let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
+    let intents = in_picker(&mut field, &drag(middle, corner, NONE));
     assert_eq!(intents.len(), 3, "{intents:?}");
-    assert!(matches!(intents[1], ColorIntent::Changed(_)), "{intents:?}");
-    let ColorIntent::Committed(picked) = intents[2] else {
-        panic!("{intents:?}");
+    let ColorIntent::Changed(picked) = intents[2] else {
+        panic!("shown as it goes, final only when the picker closes: {intents:?}");
     };
     // Near the top right of the square: about the most value and the most saturation.
     let most = picked[0].max(picked[1]).max(picked[2]);
     let least = picked[0].min(picked[1]).min(picked[2]);
     assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
     assert_eq!(
-        play(&mut field, &[Event::Key(Key::Escape, NONE)]),
-        vec![ColorIntent::Closed]
+        in_picker(&mut field, &[Event::Key(Key::Escape, NONE)]),
+        vec![ColorIntent::Cancelled(default)]
     );
-    // Opened again, a press outside closes it.
+    assert_eq!(field.color(), default);
+    // Opened again, two drags, then a press in the window that opened it: one step of undo for
+    // the whole, with the color reached.
+    play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(middle, corner, NONE));
+    let intents = in_picker(&mut field, &drag(corner, middle, NONE));
+    assert!(
+        intents
+            .iter()
+            .all(|intent| matches!(intent, ColorIntent::Changed(_))),
+        "{intents:?}"
+    );
+    let reached = field.color();
+    assert_eq!(
+        play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
+        vec![ColorIntent::Committed(reached)]
+    );
+    assert!(!field.is_open());
+    // Opened and closed with nothing changed: no step.
     play(&mut field, &click(swatch));
     assert_eq!(
         play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
         vec![ColorIntent::Closed]
     );
-    let mut canvas = canvas(800, 600);
-    field.draw(&mut canvas, &text, &look, rect);
-    field.draw_picker(&mut canvas, &text, &look, rect, bounds);
-    assert!(!field.is_open());
 }
 
 #[test]
 fn a_channel_typed_in_the_picker_changes_the_color() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 220, look.control);
     let mut field = ColorField::new(rgb(0, 0, 0), None);
-    field.event(Event::Down((20.0, 20.0), NONE), rect, &look, &text, bounds);
-    field.event(Event::Up((20.0, 20.0), NONE), rect, &look, &text, bounds);
-    // The field of red, first of the row under the band of hues.
-    let row = 10 + look.control + look.menu_gap + look.gap * 3 + 140 + 12;
-    let red = ((10 + look.gap + 30) as f32, (row + look.control / 2) as f32);
+    for event in click((20.0, 20.0)) {
+        field.event_field(event, rect, &look, &text);
+    }
+    let Some(size) = field.surface(&look, rect).map(|surface| surface.size) else {
+        panic!("the picker is open");
+    };
+    // The field of red, first of the row under the band of hues, in the pixels of the surface.
+    let row = look.gap * 3 + 140 + 12;
+    let red = ((look.gap + 30) as f32, (row + look.control / 2) as f32);
     let mut last = ColorIntent::None;
     for event in [
         Event::Down(red, NONE),
@@ -375,13 +370,18 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
         Event::Text("200"),
         Event::Key(Key::Enter, NONE),
     ] {
-        let intent = field.event(event, rect, &look, &text, bounds);
+        let intent = field.event_surface(event, (&text, &look), size);
         if intent != ColorIntent::None {
             last = intent;
         }
     }
-    assert_eq!(last, ColorIntent::Committed(rgb(200, 0, 0)));
+    assert_eq!(last, ColorIntent::Changed(rgb(200, 0, 0)));
     assert!(field.is_open(), "the picker stays open");
+    assert_eq!(
+        field.event_surface(Event::FocusLost, (&text, &look), size),
+        ColorIntent::Committed(rgb(200, 0, 0)),
+        "final when the picker closes"
+    );
 }
 
 /// Draws the controls of the chart in their states at `scale` on `canvas` from `x`.
@@ -433,32 +433,6 @@ fn chart_sheet(canvas: &mut Canvas, x: i64, scale: f64) {
         line.control.w,
         "Une aide sous la ligne",
     );
-    // The picker of a color, open.
-    let picked = row(4.0);
-    let mut open = ColorField::new(rgb(0x34, 0x6e, 0xf2), None);
-    open.event(
-        Event::Down((picked.x as f32 + 4.0, picked.y as f32 + 4.0), NONE),
-        picked,
-        &look,
-        &text,
-        bounds,
-    );
-    open.event(
-        Event::Up((picked.x as f32 + 4.0, picked.y as f32 + 4.0), NONE),
-        picked,
-        &look,
-        &text,
-        bounds,
-    );
-    open.draw(canvas, &text, &look, picked);
-    open.draw_picker(canvas, &text, &look, picked, bounds);
-    // A context menu, its submenu open.
-    let mut menu = Menu::default();
-    menu.open((x + at(250.0), at(380.0)));
-    for key in [Key::Down, Key::Down, Key::Down, Key::Right] {
-        menu.event(Event::Key(key, NONE), &text, &look, &ENTRIES, bounds);
-    }
-    menu.draw(canvas, &text, &look, &ENTRIES, bounds);
 }
 
 #[test]
@@ -851,48 +825,6 @@ fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into
 }
 
 #[test]
-fn a_window_moves_by_its_bar_resizes_by_its_corner_within_the_editor_and_closes() {
-    let look = Look::chart(1.0);
-    let bounds = Rect::new(0, 0, 1200, 800);
-    let mut window = FloatingWindow::new(Rect::new(100, 100, 600, 400));
-    window.event(Event::Down((300.0, 120.0), NONE), &look, bounds);
-    assert_eq!(
-        window.event(Event::Move((350.0, 170.0), NONE), &look, bounds),
-        WindowIntent::Moved
-    );
-    assert_eq!(window.rect(), Rect::new(150, 150, 600, 400));
-    window.event(Event::Move((5000.0, 5000.0), NONE), &look, bounds);
-    assert_eq!(
-        window.rect(),
-        Rect::new(600, 400, 600, 400),
-        "kept in the editor"
-    );
-    window.event(Event::Up((5000.0, 5000.0), NONE), &look, bounds);
-    // The corner: never under the least size.
-    let corner = (1198.0, 798.0);
-    window.event(Event::Down(corner, NONE), &look, bounds);
-    window.event(Event::Move((0.0, 0.0), NONE), &look, bounds);
-    assert_eq!((window.rect().w, window.rect().h), look.window_min);
-    window.event(Event::Up((0.0, 0.0), NONE), &look, bounds);
-    // The button that closes, and Escape.
-    let bar = window.rect();
-    let close = (
-        (bar.right() - look.gap / 2 - look.control / 2) as f32,
-        (bar.y + look.title_bar / 2) as f32,
-    );
-    window.event(Event::Down(close, NONE), &look, bounds);
-    assert_eq!(
-        window.event(Event::Up(close, NONE), &look, bounds),
-        WindowIntent::Close
-    );
-    assert_eq!(window.rect(), bar, "a press on the button does not move it");
-    assert_eq!(
-        window.event(Event::Key(Key::Escape, NONE), &look, bounds),
-        WindowIntent::Close
-    );
-}
-
-#[test]
 fn a_sash_moves_within_the_least_sizes_and_steps_by_the_keys_when_focused() {
     let look = Look::chart(1.0);
     let spec = SashSpec {
@@ -1087,11 +1019,10 @@ const ASSETS: [&str; 4] = ["sol.png", "ciel.hdr", "Ciel du soir.hdr", "arbre.glb
 #[test]
 fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 300, look.control);
     let mut field = AssetField::new();
     let play = |field: &mut AssetField, event| {
-        field.event(event, (&text, &look), (rect, &ASSET), &ASSETS, bounds)
+        field.event_field(event, (&text, &look), (rect, &ASSET), &ASSETS)
     };
     // The three buttons at the end: the first cannot play, the second shows the file.
     let side = look.control_inline;
@@ -1224,8 +1155,7 @@ fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelS
     state.row.draw(canvas, (text, look), tree, &ROW, None);
     let asset = Rect::new(left, tree.bottom() + unit / 2, 14 * unit, unit);
     state.asset.draw(canvas, text, look, asset, &ASSET);
-    state.window.draw(canvas, text, look, "Réglages");
-    let empty = state.window.content(look);
+    let empty = Rect::new(1500, 120, 560, 440);
     let waiting = (Icon::Cube, "Aucun module dans ce projet.", Some(0.42));
     EmptyState::draw(canvas, text, look, empty, waiting);
 }
@@ -1238,7 +1168,6 @@ struct PanelState {
     table: Table,
     row: TreeRow,
     asset: AssetField,
-    window: FloatingWindow,
     sash: Sash,
 }
 
@@ -1256,7 +1185,6 @@ impl PanelState {
             table,
             row: TreeRow::default(),
             asset: AssetField::new(),
-            window: FloatingWindow::new(Rect::new(1500, 120, 560, 440)),
             sash,
         }
     }
@@ -1515,12 +1443,10 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     let [down, up] = click(center(list));
     assert_eq!(
         bar.event(down, (&text, &look), at, &items),
-        ToolIntent::None
+        ToolIntent::Opened(2),
+        "a list opens at the press"
     );
-    assert_eq!(
-        bar.event(up, (&text, &look), at, &items),
-        ToolIntent::Opened(2)
-    );
+    assert_eq!(bar.event(up, (&text, &look), at, &items), ToolIntent::None);
     let Some(surface) = bar.surface((Level::List, Rect::default()), (&text, &look), &items) else {
         panic!("its lines open over the content");
     };
@@ -1563,12 +1489,12 @@ fn a_tool_with_modes_opens_them_at_its_right_in_a_column_at_a_click_or_at_a_righ
     let mut bar = Toolbar::new(free.len(), ToolHost::Bar, Lay::Column);
     let tool = item_center(&look, at, 1, None);
     let [down, up] = click(tool);
-    bar.event(down, (&text, &look), at, &free);
     assert_eq!(
-        bar.event(up, (&text, &look), at, &free),
+        bar.event(down, (&text, &look), at, &free),
         ToolIntent::Opened(1),
-        "no mode armed: a click opens its modes"
+        "no mode armed: a press opens its modes"
     );
+    bar.event(up, (&text, &look), at, &free);
     let Some(surface) = bar.surface((Level::List, Rect::default()), (&text, &look), &free) else {
         panic!("its modes open");
     };
@@ -1770,52 +1696,39 @@ const WORDS: DialogWords<'static> = DialogWords {
 };
 
 #[test]
-fn a_dialog_confirms_by_enter_or_its_button_and_cancels_by_escape_or_its_other() {
+fn a_dialog_says_where_its_buttons_are_and_a_press_there_plays_them() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 1200, 800);
     let kind = DialogKind::Confirm { danger: true };
-    let mut dialog = Dialog::new(kind, (&text, &look), bounds, (&WORDS, 64));
-    let play = |dialog: &mut Dialog, event| dialog.event(event, (&text, &look), bounds, &WORDS);
-    assert_eq!(
-        play(&mut dialog, Event::Key(Key::Enter, NONE)),
-        DialogIntent::Confirmed
-    );
-    assert_eq!(
-        play(&mut dialog, Event::Key(Key::Escape, NONE)),
-        DialogIntent::Cancelled
-    );
-    // Its buttons sit at its bottom right: the default at the end, the one that cancels before.
-    let mut canvas = canvas(1200, 800);
-    dialog.draw(&mut canvas, (&text, &look), bounds, &WORDS);
-    let default = (
-        (600 + look.dialog_width / 2 - look.dialog_padding - 4) as f32,
-        0.0,
-    );
-    let mut found = None;
-    for y in (0..800).rev() {
-        if canvas.pixel(default.0 as i64, y) == Some(look.danger) {
-            found = Some(y as f32);
-            break;
-        }
-    }
-    let Some(y) = found else {
-        panic!("the default button is not drawn in danger");
+    let size = Dialog::size(kind, (&text, &look), &WORDS);
+    let mut dialog = Dialog::in_window(kind, (&text, &look), (&WORDS, 64));
+    let (confirm, cancel) = dialog.buttons((&text, &look), &WORDS, size);
+    let Some(cancel) = cancel else {
+        panic!("a confirmation has a button that cancels");
     };
-    let [down, up] = click((default.0, y - 2.0));
-    play(&mut dialog, down);
-    assert_eq!(play(&mut dialog, up), DialogIntent::Confirmed);
-}
-
-#[test]
-fn a_prompt_takes_what_is_typed() {
-    let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 1200, 800);
-    let mut dialog = Dialog::new(DialogKind::Prompt, (&text, &look), bounds, (&WORDS, 64));
-    dialog.event(Event::Text("Sol"), (&text, &look), bounds, &WORDS);
-    assert_eq!(dialog.typed(), "Sol");
+    assert!(
+        cancel.right() <= confirm.x && confirm.right() <= size.0 && confirm.bottom() <= size.1,
+        "the default at the end, the one that cancels before it, inside the window"
+    );
+    // Drawn where it says: the default in danger.
+    let mut own = canvas(size.0 as u32, size.1 as u32);
+    dialog.draw_window(&mut own, (&text, &look), &WORDS, size);
     assert_eq!(
-        dialog.event(Event::Key(Key::Enter, NONE), (&text, &look), bounds, &WORDS),
-        DialogIntent::Confirmed
+        own.pixel(confirm.x + look.radius_middle, confirm.y + confirm.h / 2),
+        Some(look.danger)
+    );
+    let play = |dialog: &mut Dialog, at: Rect| {
+        click(center(at)).map(|event| dialog.event_window(event, (&text, &look), &WORDS, size))
+    };
+    assert_eq!(play(&mut dialog, cancel)[1], DialogIntent::Cancelled);
+    assert_eq!(play(&mut dialog, confirm)[1], DialogIntent::Confirmed);
+    // An alert has only its default.
+    let alert = Dialog::in_window(DialogKind::Alert, (&text, &look), (&WORDS, 64));
+    let alert_size = Dialog::size(DialogKind::Alert, (&text, &look), &WORDS);
+    assert!(
+        alert
+            .buttons((&text, &look), &WORDS, alert_size)
+            .1
+            .is_none()
     );
 }
 
@@ -1824,10 +1737,9 @@ const NAMES: [&str; 4] = ["Bois clair", "Bois sombre", "Métal", "Boîte"];
 #[test]
 fn a_field_that_proposes_filters_chooses_by_keys_and_keeps_what_is_typed() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(10, 10, 240, look.control);
     let mut combo = Combo::new(FieldKind::Text, "", 64);
-    let play = |combo: &mut Combo, event| combo.event(event, (&text, &look), rect, &NAMES, bounds);
+    let play = |combo: &mut Combo, event| combo.event_field(event, (&text, &look), rect, &NAMES);
     let [down, up] = click(center(rect));
     play(&mut combo, down);
     play(&mut combo, up);
@@ -1892,7 +1804,6 @@ fn a_palette_chooses_a_swatch() {
 #[test]
 fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 600);
     let rect = Rect::new(
         10,
         10,
@@ -1901,20 +1812,10 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     );
     let mut button = MenuButton::default();
     let [down, up] = click(center(rect));
-    button.event(down, (&text, &look), rect, &ENTRIES, bounds);
-    assert_eq!(
-        button.event(up, (&text, &look), rect, &ENTRIES, bounds),
-        Intent::Opened
-    );
-    let down = Event::Key(Key::Down, NONE);
-    button.event(down, (&text, &look), rect, &ENTRIES, bounds);
-    let chosen = button.event(
-        Event::Key(Key::Enter, NONE),
-        (&text, &look),
-        rect,
-        &ENTRIES,
-        bounds,
-    );
+    assert_eq!(button.event_button(down, rect, &ENTRIES), Intent::Opened);
+    button.event_button(up, rect, &ENTRIES);
+    button.event_button(Event::Key(Key::Down, NONE), rect, &ENTRIES);
+    let chosen = button.event_button(Event::Key(Key::Enter, NONE), rect, &ENTRIES);
     assert_eq!(
         chosen,
         Intent::Chosen(1),
@@ -1923,13 +1824,10 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     assert!(!button.is_open());
     // A press on the button while its menu is open closes it.
     let [press, release] = click(center(rect));
-    button.event(press, (&text, &look), rect, &ENTRIES, bounds);
-    button.event(release, (&text, &look), rect, &ENTRIES, bounds);
+    button.event_button(press, rect, &ENTRIES);
+    button.event_button(release, rect, &ENTRIES);
     assert!(button.is_open());
-    assert_eq!(
-        button.event(press, (&text, &look), rect, &ENTRIES, bounds),
-        Intent::Closed
-    );
+    assert_eq!(button.event_button(press, rect, &ENTRIES), Intent::Closed);
     assert!(!button.is_open());
 }
 
@@ -1986,7 +1884,7 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     );
     assert_eq!(
         play(&mut tiles, Event::Key(Key::Right, NONE)),
-        TileIntent::Choose(4, false),
+        TileIntent::None,
         "the last stays"
     );
     assert_eq!(
@@ -1996,6 +1894,57 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     // In lines, the fourth line lies four heights down.
     let line = Tiles::place(&text, &look, (rect, 0), TileLay::Lines, 3);
     assert_eq!(line.y, 3 * look.tile_row);
+}
+
+#[test]
+fn the_keys_of_a_grid_pass_to_the_next_row_at_its_ends_and_jump_to_its_ends_and_by_pages() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let side = look.tile.1;
+    // Three to a row: rows 0 1 2, 3 4 5, 6 7; a view two rows high, a page of six tiles.
+    let lay = TileLay::Grid(side);
+    let wide = Rect::new(0, 0, 3 * side + 2 * look.gap, 0);
+    let pitch = Tiles::place(&text, &look, (wide, 0), lay, 3).y;
+    let rect = Rect {
+        h: 2 * pitch,
+        ..wide
+    };
+    let mut tiles = Tiles::default();
+    let mut key = |key| tiles.event(Event::Key(key, NONE), (&text, &look), (rect, 0), (lay, 8));
+    assert_eq!(key(Key::End), TileIntent::Choose(7, false));
+    assert_eq!(key(Key::Home), TileIntent::Choose(0, false));
+    assert_eq!(
+        key(Key::Up),
+        TileIntent::None,
+        "up on the first row does nothing"
+    );
+    assert_eq!(key(Key::Left), TileIntent::None, "nothing before the first");
+    key(Key::Right);
+    key(Key::Right);
+    assert_eq!(
+        key(Key::Right),
+        TileIntent::Choose(3, false),
+        "right at the end of a row: the start of the next"
+    );
+    assert_eq!(
+        key(Key::Left),
+        TileIntent::Choose(2, false),
+        "left at the start of a row: the end of the one before"
+    );
+    assert_eq!(
+        key(Key::PageDown),
+        TileIntent::Choose(7, false),
+        "past the end: the last"
+    );
+    assert_eq!(
+        key(Key::PageUp),
+        TileIntent::Choose(1, false),
+        "two rows up"
+    );
+    assert_eq!(
+        key(Key::PageUp),
+        TileIntent::None,
+        "on the first row it stays"
+    );
 }
 
 #[test]
@@ -2019,8 +1968,8 @@ fn the_keys_of_tiles_start_from_the_first_stay_in_the_source_and_bring_the_choic
     );
     assert_eq!(
         play(&mut tiles, key(Key::Up), 5),
-        TileIntent::Choose(0, false),
-        "up on the first row stays"
+        TileIntent::None,
+        "up on the first row does nothing"
     );
     play(&mut tiles, key(Key::Right), 5);
     play(&mut tiles, key(Key::Right), 5);
@@ -2045,7 +1994,6 @@ fn the_keys_of_tiles_start_from_the_first_stay_in_the_source_and_bring_the_choic
 /// The second group drawn: once seen, drawn again with no allocation.
 fn draw_second(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SecondState) {
     let unit = look.control;
-    let bounds = Rect::new(0, 0, 1400, 1000);
     let field = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
     state
         .combo
@@ -2086,10 +2034,11 @@ fn draw_second(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Second
         (TileLay::Grid(look.tile.0), &TILES),
         Some((4, &mut state.rename)),
     );
-    state.combo.draw_list(canvas, text, look, &NAMES, bounds);
-    state
-        .dialog
-        .draw(canvas, (text, look), Rect::new(0, 600, 1400, 400), &WORDS);
+    // What floats, each in the canvas of its own window.
+    let (list, size) = &mut state.list;
+    state.combo.draw_surface(list, (text, look), &NAMES, *size);
+    let (dialog, own, size) = &mut state.dialog;
+    dialog.draw_window(own, (text, look), &WORDS, *size);
 }
 
 /// The state of the second group drawn.
@@ -2100,7 +2049,10 @@ struct SecondState {
     lines: Tiles,
     grid: Tiles,
     rename: TextField,
-    dialog: Dialog,
+    /// A dialog, the canvas of its window and its size.
+    dialog: (Dialog, Canvas, (i64, i64)),
+    /// The canvas of the surface of the list of the field that proposes, and its size.
+    list: (Canvas, (i64, i64)),
 }
 
 impl SecondState {
@@ -2112,11 +2064,15 @@ impl SecondState {
             8 * look.control,
             look.control,
         );
-        let bounds = Rect::new(0, 0, 1400, 1000);
-        let [down, up] = click(center(field));
-        combo.event(down, (text, look), field, &NAMES, bounds);
-        combo.event(up, (text, look), field, &NAMES, bounds);
-        combo.event(Event::Text("Bo"), (text, look), field, &NAMES, bounds);
+        for event in click(center(field)) {
+            combo.event_field(event, (text, look), field, &NAMES);
+        }
+        combo.event_field(Event::Text("Bo"), (text, look), field, &NAMES);
+        let kind = DialogKind::Confirm { danger: true };
+        let dialog_size = Dialog::size(kind, (text, look), &WORDS);
+        let list_size = combo
+            .surface((text, look), &NAMES)
+            .map_or((0, 0), |surface| surface.size);
         let mut lines = Tiles::default();
         lines.chosen = Some(1);
         let mut grid = Tiles::default();
@@ -2131,12 +2087,12 @@ impl SecondState {
             lines,
             grid,
             rename,
-            dialog: Dialog::new(
-                DialogKind::Confirm { danger: true },
-                (text, look),
-                Rect::new(0, 600, 1400, 400),
-                (&WORDS, 64),
+            dialog: (
+                Dialog::in_window(kind, (text, look), (&WORDS, 64)),
+                canvas(dialog_size.0 as u32, dialog_size.1 as u32),
+                dialog_size,
             ),
+            list: (canvas(list_size.0 as u32, list_size.1 as u32), list_size),
         }
     }
 }

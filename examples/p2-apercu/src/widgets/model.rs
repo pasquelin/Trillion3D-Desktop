@@ -90,13 +90,6 @@ impl ModelChoice {
             .count()
     }
 
-    /// The list of `found` lines under the control at `rect` within `bounds`, its search, and the
-    /// view of its lines: as tall as its lines up to the height of the look, over the control when
-    /// the room below is short.
-    fn list(look: &Look, (rect, bounds): (Rect, Rect), found: usize) -> (Rect, Rect, Rect) {
-        Self::inside(look, Self::surface_of(look, rect, found).place(bounds))
-    }
-
     /// The surface of a list of `found` lines under the control at `rect`: as tall as its search
     /// and its lines up to the height of the look, down to one line.
     fn surface_of(look: &Look, rect: Rect, found: usize) -> Surface {
@@ -187,31 +180,6 @@ impl ModelChoice {
         self.scroll.offset = 0;
         // Emptied even while it is edited: the next opening starts from every model.
         self.search.replace("");
-    }
-
-    /// Takes `event` for the control at `rect` of `models`, its list within `bounds`.
-    pub(crate) fn event<M: Models + ?Sized>(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        models: &M,
-        bounds: Rect,
-    ) -> ModelIntent {
-        if !self.open {
-            return self.open_at(event, (text, look), rect);
-        }
-        let found = self.found_count(models);
-        let parts = Self::list(look, (rect, bounds), found);
-        if let Event::Down(point, _) = event
-            && !parts.0.contains(point)
-        {
-            self.close();
-            // A press on the control closes the list; it does not open it again.
-            self.button.event(Event::FocusLost, rect);
-            return ModelIntent::Closed;
-        }
-        self.play(event, (text, look), models, parts)
     }
 
     /// Opens the list at Enter, Space, Down or a click on the control at `rect`.
@@ -392,25 +360,6 @@ impl ModelChoice {
             side,
             look.muted,
         );
-    }
-
-    /// Draws its open list under the control at `rect` within `bounds`, after everything else,
-    /// `placeholder` in its empty search.
-    pub(crate) fn draw_list<M: Models + ?Sized>(
-        &mut self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        (rect, bounds): (Rect, Rect),
-        models: &M,
-        placeholder: &str,
-    ) {
-        if !self.open {
-            return;
-        }
-        let found = self.found_count(models);
-        let (frame, search, view) = Self::list(look, (rect, bounds), found);
-        paint::floating(canvas, look, frame, look.radius_large);
-        self.draw_inside(canvas, (text, look), models, (search, view), placeholder);
     }
 
     /// Draws its open list of `models` at (0, 0) of the canvas of its surface, `size` large,

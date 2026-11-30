@@ -3,13 +3,13 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, canvas, center, click, drag, text};
+use super::test_kit::{NONE, canvas, center, click, drag, drawn_tooltip, text};
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
     ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
     Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
-    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS, Select,
-    SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS,
+    SYSTEM_TIPS, Select, SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
 use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
@@ -109,25 +109,69 @@ fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened
 }
 
 #[test]
+fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_arrows_change_a_closed_one()
+ {
+    let field = Rect::new(10, 10, 200, 24);
+    let [down, up] = click(center(field));
+    // A button with a menu: open at the press; a press on it open closes it, its release does
+    // not open it again.
+    let mut button = MenuButton::default();
+    assert_eq!(button.event_button(down, field, &ENTRIES), Intent::Opened);
+    assert_eq!(button.event_button(up, field, &ENTRIES), Intent::None);
+    assert_eq!(button.event_button(down, field, &ENTRIES), Intent::Closed);
+    assert_eq!(button.event_button(up, field, &ENTRIES), Intent::None);
+    assert!(!button.is_open());
+    // A press away closes it and is not swallowed: the host plays it on what is under it.
+    button.event_button(down, field, &ENTRIES);
+    let away = Event::Down((500.0, 500.0), NONE);
+    assert_eq!(button.event_button(away, field, &ENTRIES), Intent::Closed);
+    // A select: the same; the wheel over it closed changes nothing; the arrows with the focus
+    // change its value without opening it.
+    let options = (&OPTIONS[..], 1);
+    let mut select = Select::default();
+    assert_eq!(select.event_field(down, field, options), Intent::Opened);
+    select.event_field(up, field, options);
+    assert_eq!(select.event_field(down, field, options), Intent::Closed);
+    assert_eq!(select.event_field(up, field, options), Intent::None);
+    let wheel = Event::Wheel(center(field), 30.0);
+    assert_eq!(select.event_field(wheel, field, options), Intent::None);
+    let key = |key| Event::Key(key, NONE);
+    assert_eq!(
+        select.event_field(key(Key::Down), field, options),
+        Intent::Chosen(2)
+    );
+    assert_eq!(
+        select.event_field(key(Key::Up), field, options),
+        Intent::Chosen(0)
+    );
+    let last = (&OPTIONS[..], OPTIONS.len() - 1);
+    assert_eq!(
+        select.event_field(key(Key::Down), field, last),
+        Intent::None
+    );
+    assert!(!select.is_open());
+}
+
+#[test]
 fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     let (text, look) = (text(1.0), Look::chart(1.0));
-    // A window too low for the list under or over its field: drawn in it, the list covers the
-    // field.
-    let bounds = Rect::new(0, 0, 300, look.control + 2 * look.menu_padding);
     let field = Rect::new(10, 0, 200, look.control);
     let options = (&OPTIONS[..], 1);
     let mut select = Select::default();
     let [down, up] = click(center(field));
-    assert_eq!(
-        select.event(down, field, (&text, &look), options, bounds),
-        Intent::Opened
-    );
-    let Some(list) = select.menu_rect(&text, &look, options, bounds) else {
+    assert_eq!(select.event_field(down, field, options), Intent::Opened);
+    assert_eq!(select.event_field(up, field, options), Intent::None);
+    assert!(select.is_open());
+    // A release over its first line, with no press nor move on the list before, chooses nothing.
+    let Some(size) = select
+        .surface((&text, &look), options)
+        .map(|surface| surface.size)
+    else {
         panic!("open");
     };
-    assert!(list.contains(center(field)), "the list covers its field");
+    let first = (20.0, (look.menu_padding + look.control / 2) as f32);
     assert_eq!(
-        select.event(up, field, (&text, &look), options, bounds),
+        select.event_surface(Event::Up(first, NONE), &look, options, size),
         Intent::None
     );
     assert!(select.is_open());
@@ -268,10 +312,28 @@ const TIP: Tip<'static> = Tip {
 };
 
 #[test]
+fn where_the_system_shows_the_bubbles_of_help_ours_opens_nothing_nor_wakes_the_host() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let mut tip = Tooltip::default();
+    tip.hover(Some(7), 1000);
+    tip.event(Event::Tick(1000 + look.tooltip_delay), &look);
+    let at = (Rect::new(300, 380, 24, 20), Placement::Bottom);
+    let opened = tip.surface((&text, &look), at, &TIP).is_some();
+    assert_eq!(opened, !SYSTEM_TIPS, "ours only where the system has none");
+    let mut systems = drawn_tooltip();
+    systems.drawn = false;
+    systems.hover(Some(7), 1000);
+    assert_eq!(systems.due(&look), None, "no wake for a bubble never shown");
+    systems.event(Event::Tick(1000 + look.tooltip_delay), &look);
+    assert_eq!(systems.shown(), None);
+    assert!(systems.surface((&text, &look), at, &TIP).is_none());
+}
+
+#[test]
 fn a_tooltip_opens_in_a_surface_the_pointer_goes_through_past_the_edge_of_its_window() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let control = Rect::new(300, 380, 24, 20);
-    let mut tip = Tooltip::default();
+    let mut tip = drawn_tooltip();
     tip.hover(Some(7), 1000);
     let at = (control, Placement::Bottom);
     assert!(tip.surface((&text, &look), at, &TIP).is_none(), "not yet");
@@ -301,7 +363,7 @@ fn a_tooltip_opens_in_a_surface_the_pointer_goes_through_past_the_edge_of_its_wi
 fn a_tooltip_closed_stays_closed_over_the_same_control_and_says_when_it_opens() {
     let look = Look::chart(1.0);
     let delay = look.tooltip_delay;
-    let mut tip = Tooltip::default();
+    let mut tip = drawn_tooltip();
     tip.hover(Some(7), 1000);
     assert_eq!(tip.due(&look), Some(1000 + delay));
     tip.event(Event::Tick(1000 + delay), &look);
@@ -369,7 +431,7 @@ fn a_color_opens_its_picker_in_a_surface_that_takes_the_keys_and_draws_nothing_i
     let [
         ColorIntent::Changed(_),
         ColorIntent::Changed(_),
-        ColorIntent::Committed(picked),
+        ColorIntent::Changed(picked),
     ] = intents[..]
     else {
         panic!("{intents:?}");
@@ -377,14 +439,17 @@ fn a_color_opens_its_picker_in_a_surface_that_takes_the_keys_and_draws_nothing_i
     let most = picked[0].max(picked[1]).max(picked[2]);
     let least = picked[0].min(picked[1]).min(picked[2]);
     assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
-    for closing in [
-        Event::Key(Key::Escape, NONE),
-        Event::Down((300.0, 300.0), NONE),
+    // Escape in its window puts back the color it opened with; then, nothing changed, a press
+    // away closes it with no step.
+    let before = crate::canvas::rgb(40, 80, 160);
+    for (closing, meant) in [
+        (
+            Event::Key(Key::Escape, NONE),
+            ColorIntent::Cancelled(before),
+        ),
+        (Event::Down((300.0, 300.0), NONE), ColorIntent::Closed),
     ] {
-        assert_eq!(
-            field.event_field(closing, rect, &look, &text),
-            ColorIntent::Closed
-        );
+        assert_eq!(field.event_field(closing, rect, &look, &text), meant);
         assert!(field.surface(&look, rect).is_none());
         for event in click(center(swatch)) {
             field.event_field(event, rect, &look, &text);

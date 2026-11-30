@@ -987,18 +987,9 @@ fn play_bar(
     view: &BarView<'_>,
     events: &[Event<'_>],
 ) -> BarIntent {
-    let bounds = Rect::new(0, 0, 1200, 800);
     events
         .iter()
-        .map(|event| {
-            bar.event(
-                *event,
-                (text, look),
-                (rect, lay),
-                (view, &BAR_WORDS),
-                bounds,
-            )
-        })
+        .map(|event| bar.event_bar(*event, (text, look), (rect, lay), (view, &BAR_WORDS)))
         .filter(|intent| *intent != BarIntent::None)
         .last()
         .unwrap_or(BarIntent::None)
@@ -1455,9 +1446,8 @@ fn form_line(look: &Look, index: i64) -> PropertyLine {
 fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);
-    let bounds = Rect::new(0, 0, 800, 800);
     let mut form = Form::new(&FIELDS, &[], &look);
-    let play = |form: &mut Form, event| form.event(event, (&text, &look), rect, &FIELDS, bounds);
+    let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
     let clicked = |form: &mut Form, point| {
         let [down, up] = click(point);
         let first = play(form, down);
@@ -1620,25 +1610,38 @@ fn studio(many: usize) -> Studio {
     }
 }
 
-/// The control of a choice of a model, and the middle of the line `place` of its open list.
+/// The control of a choice of a model, and the middle of the line `place` of its open list, in
+/// the pixels of its surface.
 fn model_places(look: &Look) -> (Rect, impl Fn(i64) -> (f32, f32)) {
     let rect = Rect::new(10, 10, 300, look.control);
-    let top = rect.bottom() + look.menu_gap + look.menu_padding + look.control + look.gap;
+    let top = look.menu_padding + look.control + look.gap;
     let row = look.tile_row;
     (rect, move |place| {
         (100.0, (top + place * row + row / 2) as f32)
     })
 }
 
+/// The size of the surface of the open list of `choice` of `models` under `rect`, `(0, 0)` closed.
+fn model_size<M: Models>(choice: &ModelChoice, look: &Look, rect: Rect, models: &M) -> (i64, i64) {
+    choice
+        .surface(look, rect, models)
+        .map_or((0, 0), |surface| surface.size)
+}
+
 #[test]
 fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 800);
     let (rect, line) = model_places(&look);
     let models = studio(0);
     let mut choice = ModelChoice::new(64);
+    // The window that opened it, and its surface.
     let play = |choice: &mut ModelChoice, event| {
-        choice.event(event, (&text, &look), rect, &models, bounds)
+        let size = model_size(choice, &look, rect, &models);
+        choice.event_field(event, (&text, &look), (rect, &models), size)
+    };
+    let in_list = |choice: &mut ModelChoice, event| {
+        let size = model_size(choice, &look, rect, &models);
+        choice.event_surface(event, (&text, &look), &models, size)
     };
     let [down, up] = click(center(rect));
     play(&mut choice, down);
@@ -1665,15 +1668,15 @@ fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
     play(&mut choice, down);
     play(&mut choice, up);
     assert_eq!(
-        play(&mut choice, Event::Down(line(2), NONE)),
+        in_list(&mut choice, Event::Down(line(2), NONE)),
         ModelIntent::None
     );
     assert!(choice.is_open());
     assert_eq!(
-        play(&mut choice, Event::Down(line(1), NONE)),
+        in_list(&mut choice, Event::Down(line(1), NONE)),
         ModelIntent::Chosen(1)
     );
-    // Escape, or a press outside, closes.
+    // Escape, or a press in the window that opened it, closes.
     play(&mut choice, down);
     play(&mut choice, up);
     assert_eq!(
@@ -1692,83 +1695,40 @@ fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
 #[test]
 fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_allocating() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 800, 800);
     let (rect, _) = model_places(&look);
     let models = studio(5_000);
     let mut choice = ModelChoice::new(64);
-    choice.event(
+    choice.event_field(
         Event::Key(Key::Down, NONE),
         (&text, &look),
-        rect,
-        &models,
-        bounds,
+        (rect, &models),
+        (0, 0),
     );
+    let size = model_size(&choice, &look, rect, &models);
     let mut canvas = canvas(800, 800);
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    let draw = |canvas: &mut Canvas, list: &mut Canvas, choice: &mut ModelChoice| {
+        choice.draw(canvas, (&text, &look), rect, (&models, Some(7)), "Aucun");
+        let placeholder = "Chercher un modèle";
+        choice.draw_surface(list, (&text, &look), &models, placeholder, size);
+    };
     models.reads.set(0);
-    choice.draw(
-        &mut canvas,
-        (&text, &look),
-        rect,
-        (&models, Some(7)),
-        "Aucun",
-    );
-    choice.draw_list(
-        &mut canvas,
-        (&text, &look),
-        (rect, bounds),
-        &models,
-        "Chercher un modèle",
-    );
+    draw(&mut canvas, &mut list, &mut choice);
     let in_view = usize::try_from(look.flyout_height / look.tile_row + 3).unwrap_or(0);
     assert!(models.reads.get() <= in_view, "{} read", models.reads.get());
-    let counted = allocation_counter::measure(|| {
-        choice.draw(
-            &mut canvas,
-            (&text, &look),
-            rect,
-            (&models, Some(7)),
-            "Aucun",
-        );
-        choice.draw_list(
-            &mut canvas,
-            (&text, &look),
-            (rect, bounds),
-            &models,
-            "Chercher un modèle",
-        );
-    });
+    let counted = allocation_counter::measure(|| draw(&mut canvas, &mut list, &mut choice));
     assert_eq!(counted.count_total, 0, "{counted:?}");
     // Nothing chosen, nothing found, no room: nothing breaks.
     let none = studio(0);
     let mut choice = ModelChoice::new(8);
     let tiny = Rect::new(0, 0, 2, 2);
-    choice.event(
-        Event::Key(Key::Down, NONE),
-        (&text, &look),
-        tiny,
-        &none,
-        tiny,
-    );
-    choice.event(Event::Text("zzz"), (&text, &look), tiny, &none, tiny);
-    choice.event(
-        Event::Key(Key::Down, NONE),
-        (&text, &look),
-        tiny,
-        &none,
-        tiny,
-    );
-    assert_eq!(
-        choice.event(
-            Event::Key(Key::Enter, NONE),
-            (&text, &look),
-            tiny,
-            &none,
-            tiny
-        ),
-        ModelIntent::None
-    );
+    let mut play = |event| choice.event_field(event, (&text, &look), (tiny, &none), (2, 2));
+    play(Event::Key(Key::Down, NONE));
+    play(Event::Text("zzz"));
+    play(Event::Key(Key::Down, NONE));
+    assert_eq!(play(Event::Key(Key::Enter, NONE)), ModelIntent::None);
     choice.draw(&mut canvas, (&text, &look), tiny, (&none, None), "Aucun");
-    choice.draw_list(&mut canvas, (&text, &look), (tiny, tiny), &none, "");
+    choice.draw_surface(&mut canvas, (&text, &look), &none, "", (2, 2));
 }
 
 /// Twelve pages of a window of settings, the second holding two pages under it.
@@ -1906,43 +1866,46 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
 #[test]
 fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
     let (look, text) = (Look::chart(1.0), text(1.0));
-    let bounds = Rect::new(0, 0, 1200, 800);
+    let size = (600, 400);
     let scopes: [Answer<'_>; 2] = [(None, "Tout le projet"), (None, "Cette scène seulement")];
-    let mut window = FloatingWindow::new(Rect::new(100, 100, 600, 400));
-    window.tools = Segmented::total(&text, &look, &scopes);
-    let tools = window.tools_rect(&look);
-    assert_eq!(tools.w, window.tools);
+    let mut head = WindowHead::WINDOW;
+    head.tools = Segmented::total(&text, &look, &scopes);
+    let tools = head.tools_rect(&look, size.0);
+    assert_eq!(tools.w, head.tools);
     let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
-    assert!(
-        tools.right() <= 700 - side,
-        "before the button that closes it"
-    );
-    assert!(
-        tools.y >= 100 && tools.bottom() <= 100 + look.title_bar,
-        "in the bar"
-    );
-    // A press and a drag on them does not move the window; the switch in them chooses.
-    let mut switch = Segmented::default();
-    let second = (tools.right() as f32 - 10.0, center(tools).1);
-    for event in drag(second, (second.0 - 200.0, second.1 + 100.0), NONE) {
-        assert_eq!(window.event(event, &look, bounds), WindowIntent::None);
+    if !SYSTEM_BUTTONS {
+        assert!(
+            tools.right() <= size.0 - side,
+            "before the button that closes it"
+        );
     }
-    assert_eq!(window.rect(), Rect::new(100, 100, 600, 400));
+    assert!(
+        tools.y >= 0 && tools.bottom() <= WindowHead::height(&look),
+        "in the head"
+    );
+    // A press on them is the content, not the head that moves the window; the switch in them
+    // chooses.
+    let second = (tools.right() as f32 - 10.0, center(tools).1);
+    assert_eq!(
+        head.part_at(&look, (size, true), second),
+        WindowPart::Content
+    );
+    let mut switch = Segmented::default();
     let [down, up] = click(second);
     switch.event(down, (&text, &look), tools, (&scopes, 0));
     assert_eq!(
         switch.event(up, (&text, &look), tools, (&scopes, 0)),
         Intent::Chosen(1)
     );
-    // Elsewhere on the bar, it moves.
-    let bar = (130.0, 120.0);
-    for event in drag(bar, (230.0, 120.0), NONE) {
-        window.event(event, &look, bounds);
-    }
-    assert_eq!(window.rect().x, 200);
-    // Wider than its bar: kept within it.
-    window.tools = 10_000;
-    assert!(window.tools_rect(&look).x >= window.rect().x);
+    // Elsewhere on the head, pulling moves the window.
+    let away = (
+        (look.window_start.0 + 10) as f32,
+        (look.title_bar / 2) as f32,
+    );
+    assert_eq!(head.part_at(&look, (size, true), away), WindowPart::Drag);
+    // Wider than its head: kept within it.
+    head.tools = 10_000;
+    assert!(head.tools_rect(&look, size.0).x >= 0);
 }
 
 const KEY_WORDS: KeyWords<'static> = KeyWords {
@@ -1996,15 +1959,37 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     capture.event(up, rect);
     assert_eq!(capture.event(Event::Text("ab"), rect), CaptureIntent::None);
     assert_eq!(capture.event(Event::Text(" "), rect), CaptureIntent::None);
+    // Escape is a key like another; a press away, or the focus lost, leaves it as it was.
     assert_eq!(
         capture.event(Event::Key(Key::Escape, NONE), rect),
-        CaptureIntent::Cancelled
+        CaptureIntent::Captured(Key::Escape, NONE)
     );
     capture.event(down, rect);
     capture.event(up, rect);
     assert_eq!(
         capture.event(Event::Down((500.0, 500.0), NONE), rect),
         CaptureIntent::Cancelled
+    );
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event(Event::FocusLost, rect),
+        CaptureIntent::Cancelled
+    );
+    // A combination another command holds is not taken: the host is told which holds it.
+    let held = |combination: (Key, Mods)| (combination == (Key::Letter('s'), COMMAND)).then_some(4);
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event_against(Event::Key(Key::Letter('s'), COMMAND), rect, &held),
+        CaptureIntent::Conflict(Key::Letter('s'), COMMAND, 4)
+    );
+    assert!(!capture.is_waiting());
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event_against(Event::Key(Key::Letter('d'), COMMAND), rect, &held),
+        CaptureIntent::Captured(Key::Letter('d'), COMMAND)
     );
     // Drawn as every shortcut is: the keys held, then the key, its letter in capitals.
     let mut other = canvas(400, 60);
@@ -2021,7 +2006,8 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         (Key::Letter('k'), shift_k),
         &KEY_WORDS,
     );
-    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⇧", "⌘", "K"]);
+    // Command, then Option, then Shift, then the key.
+    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⌘", "⇧", "K"]);
     assert_eq!(end, same);
     assert!(
         canvas.bytes() == other.bytes(),
@@ -2141,7 +2127,6 @@ fn sheet_rect() -> Rect {
 /// The components drawn: once seen, drawn again with no allocation.
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
     let unit = look.control;
-    let bounds = sheet_rect();
     let rail = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
     state
         .slider
@@ -2173,9 +2158,6 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         state
             .bar
             .draw(canvas, (text, look), rect, (&view, &BAR_WORDS));
-        state
-            .bar
-            .draw_menu(canvas, (text, look), rect, (&view, &BAR_WORDS), bounds);
         y += unit + look.gap;
     }
     // A group that waits: a button and a slider, greyed together.
@@ -2228,10 +2210,7 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         0,
     );
     state.form.draw(canvas, (text, look), rect, &FIELDS);
-    state
-        .form
-        .draw_floating(canvas, (text, look), rect, &FIELDS, bounds);
-    // The choice of a model, its list open.
+    // The choice of a model, its list open in the canvas of its own window.
     let model = Rect::new(unit / 2, 11 * unit, 8 * unit, unit);
     state.model.draw(
         canvas,
@@ -2240,13 +2219,11 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         (&state.studio, Some(0)),
         "Aucun",
     );
-    state.model.draw_list(
-        canvas,
-        (text, look),
-        (model, bounds),
-        &state.studio,
-        "Chercher un modèle",
-    );
+    let (list, size) = &mut state.model_list;
+    let placeholder = "Chercher un modèle";
+    state
+        .model
+        .draw_surface(list, (text, look), &state.studio, placeholder, *size);
 }
 
 /// The state of the components drawn.
@@ -2260,6 +2237,8 @@ struct ComposedState {
     monitor: Monitor,
     form: Form,
     model: ModelChoice,
+    /// The canvas of the surface of the list of the model, and its size.
+    model_list: (Canvas, (i64, i64)),
     studio: Studio,
 }
 
@@ -2269,10 +2248,14 @@ impl ComposedState {
         let studio = studio(0);
         let mut model = ModelChoice::new(64);
         let rect = Rect::new(0, 0, 400, look.control);
-        for _ in 0..2 {
-            let down = Event::Key(Key::Down, NONE);
-            model.event(down, (text, look), rect, &studio, sheet_rect());
-        }
+        model.event_field(
+            Event::Key(Key::Down, NONE),
+            (text, look),
+            (rect, &studio),
+            (0, 0),
+        );
+        let size = model_size(&model, look, rect, &studio);
+        model.event_surface(Event::Key(Key::Down, NONE), (text, look), &studio, size);
         Self {
             slider: Slider::default(),
             tree: ScrolledTree::default(),
@@ -2287,6 +2270,7 @@ impl ComposedState {
                 look,
             ),
             model,
+            model_list: (canvas(size.0 as u32, size.1 as u32), size),
             studio,
         }
     }

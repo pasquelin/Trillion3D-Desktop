@@ -331,37 +331,6 @@ impl BrowserBar {
         }
     }
 
-    /// Takes `event` for the bar at `rect` laid as `lay`, showing `view` with `words`, its menus
-    /// within `bounds`.
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        (rect, lay): (Rect, BarLay),
-        (view, words): (&BarView<'_>, &BarWords<'_>),
-        bounds: Rect,
-    ) -> BarIntent {
-        self.play(
-            event,
-            (text, look),
-            (rect, lay),
-            (view, words),
-            Some(bounds),
-        )
-    }
-
-    /// Takes `event` of the window the bar at `rect` (laid as `lay`, showing `view` with
-    /// `words`) is in, its menus in surfaces of their own.
-    pub(crate) fn event_bar(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        (rect, lay): (Rect, BarLay),
-        (view, words): (&BarView<'_>, &BarWords<'_>),
-    ) -> BarIntent {
-        self.play(event, (text, look), (rect, lay), (view, words), None)
-    }
-
     /// What the line `index` of the menu « ⋯ » folded as `folded` means.
     fn folded_intent(
         look: &Look,
@@ -377,15 +346,14 @@ impl BrowserBar {
         }
     }
 
-    /// Takes `event` for the bar, its menus drawn in its window within `bounds`, or in surfaces of
-    /// their own when `None`.
-    fn play(
+    /// Takes `event` of the window the bar at `rect` (laid as `lay`, showing `view` with
+    /// `words`) is in, its menus in surfaces of their own.
+    pub(crate) fn event_bar(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         (rect, lay): (Rect, BarLay),
         (view, words): (&BarView<'_>, &BarWords<'_>),
-        bounds: Option<Rect>,
     ) -> BarIntent {
         let parts = Self::parts(text, look, (rect, lay), view);
         // A part folded into « ⋯ » or out of it (the window resized from its edge) closes its
@@ -400,11 +368,7 @@ impl BrowserBar {
         if let Some(at) = parts.order
             && (self.order.is_open() || event.is_pointer())
         {
-            let intent = match bounds {
-                Some(bounds) => self.order.event(event, (text, look), at, &choices, bounds),
-                None => self.order.event_button(event, at, &choices),
-            };
-            match intent {
+            match self.order.event_button(event, at, &choices) {
                 Intent::Chosen(order) => return BarIntent::Order(order),
                 Intent::None => {}
                 _ => return BarIntent::None,
@@ -417,11 +381,7 @@ impl BrowserBar {
             && (self.more.is_open() || event.is_pointer())
         {
             let folded = Folded::new(view, words, parts.folds, look);
-            let intent = match bounds {
-                Some(bounds) => self.more.event(event, (text, look), at, &folded, bounds),
-                None => self.more.event_button(event, at, &folded),
-            };
-            match intent {
+            match self.more.event_button(event, at, &folded) {
                 Intent::Chosen(index) => {
                     return Self::folded_intent(look, view, &folded, index);
                 }
@@ -497,22 +457,6 @@ impl BrowserBar {
             self.more
                 .draw_glyph(canvas, look, (ToolHost::Header, Icon::More), (at.x, at.y));
         }
-    }
-
-    /// Draws its open menu, after everything else, within `bounds`.
-    pub(crate) fn draw_menu(
-        &self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        (rect, lay): (Rect, BarLay),
-        (view, words): (&BarView<'_>, &BarWords<'_>),
-        bounds: Rect,
-    ) {
-        let parts = Self::parts(text, look, (rect, lay), view);
-        let choices = view.choices();
-        self.order.draw_menu(canvas, text, look, &choices, bounds);
-        let folded = Folded::new(view, words, parts.folds, look);
-        self.more.draw_menu(canvas, text, look, &folded, bounds);
     }
 
     /// What its open menu (the order, or « ⋯ ») opens over the content, if one is open.

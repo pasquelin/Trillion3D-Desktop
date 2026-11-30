@@ -131,40 +131,6 @@ impl Combo {
         self.list.is_open()
     }
 
-    /// Takes `event` for the field at `rect`, its list of `all` within `bounds`.
-    pub(crate) fn event(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        all: &[&str],
-        bounds: Rect,
-    ) -> ComboIntent {
-        let found = Found {
-            all,
-            query: self.field.text(),
-        };
-        let list = self.list.rect(text, look, &found, bounds);
-        let to_list = list.is_some_and(|list| match event {
-            Event::Key(Key::Up | Key::Down | Key::Enter | Key::Escape, _) => true,
-            Event::Down(point, _) | Event::Up(point, _) | Event::Move(point, _) => {
-                list.contains(point)
-            }
-            _ => false,
-        });
-        if to_list {
-            let intent = self.list.event(event, text, look, &found, bounds);
-            if let Some(chosen) = self.take(intent, (text, look), rect, all) {
-                return chosen;
-            }
-            // Enter with no line lit validates what is typed; Escape closes the list first.
-            if !matches!(event, Event::Key(Key::Enter, _)) {
-                return ComboIntent::None;
-            }
-        }
-        self.field_event(event, (text, look), rect)
-    }
-
     /// The line of the list `intent` chose, taken into the field at `rect`, if it chose one.
     fn take(
         &mut self,
@@ -308,21 +274,5 @@ impl Combo {
         placeholder: &str,
     ) {
         self.field.draw(canvas, text, look, rect, placeholder);
-    }
-
-    /// Draws its open list of `all` within `bounds`, after everything else.
-    pub(crate) fn draw_list(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        all: &[&str],
-        bounds: Rect,
-    ) {
-        let found = Found {
-            all,
-            query: self.field.text(),
-        };
-        self.list.draw(canvas, text, look, &found, bounds);
     }
 }

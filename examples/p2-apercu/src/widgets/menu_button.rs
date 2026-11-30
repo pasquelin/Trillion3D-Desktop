@@ -4,7 +4,9 @@
 
 use super::menu::{Level, Lines, Menu};
 use super::surface::Surface;
-use super::{Button, ButtonKind, ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
+use super::{
+    Button, ButtonKind, ButtonState, Event, Intent, Key, Look, Rect, ToolButton, ToolHost,
+};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::{Cut, Text};
@@ -18,6 +20,16 @@ pub(crate) struct MenuButton {
     menu: Menu,
 }
 
+/// Whether `event` opens a list from the control at `rect`: a press on it (a list opens at the
+/// press, as a desktop does, not at the release), or Enter or Space when it has the focus.
+pub(super) fn opens_at(event: Event<'_>, rect: Rect) -> bool {
+    match event {
+        Event::Down(point, _) => rect.contains(point),
+        Event::Key(Key::Enter | Key::Space, _) => true,
+        _ => false,
+    }
+}
+
 impl MenuButton {
     /// Whether its menu is open.
     pub(crate) fn is_open(&self) -> bool {
@@ -27,24 +39,6 @@ impl MenuButton {
     /// The width of the button of `label`, its chevron counted.
     pub(crate) fn width(text: &Text, look: &Look, label: &str) -> i64 {
         Button::width(text, look, label) + look.glyph_small + look.gap / 2
-    }
-
-    /// Takes `event` for the button at `rect` and its menu of `lines` within `bounds`; gives
-    /// [`Intent::Opened`], [`Intent::Chosen`], [`Intent::ChosenIn`] or [`Intent::Closed`].
-    pub(crate) fn event<L: Lines + ?Sized>(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        lines: &L,
-        bounds: Rect,
-    ) -> Intent {
-        if self.menu.is_open() {
-            return self
-                .menu
-                .event_under(event, (text, look), rect, lines, bounds);
-        }
-        self.open(event, rect)
     }
 
     /// Its button: what a bar of tools plays when the button acts instead of opening.
@@ -72,18 +66,23 @@ impl MenuButton {
         self.menu.close()
     }
 
-    /// Opens the menu under the button at `rect` when `event` presses it.
+    /// Opens the menu under the button at `rect` at the press on it (not at its release), or at
+    /// Enter or Space.
     fn open(&mut self, event: Event<'_>, rect: Rect) -> Intent {
-        if self.button.event(event, rect) == Intent::Pressed {
+        if !self.button.disabled && opens_at(event, rect) {
+            self.button.event(event, rect);
+            self.button.event(Event::FocusLost, rect);
             self.menu.open_under(rect, None);
             return Intent::Opened;
         }
+        self.button.event(event, rect);
         Intent::None
     }
 
     /// Takes `event` of the window the button at `rect` is in, its menu of `lines` in a surface
     /// of its own: closed, a click opens it; open, the keys go to the menu, and a press, the wheel
-    /// or the loss of the focus there close it.
+    /// or the loss of the focus there close it. Gives [`Intent::Opened`], [`Intent::Chosen`],
+    /// [`Intent::ChosenIn`] or [`Intent::Closed`].
     pub(crate) fn event_button<L: Lines + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -91,8 +90,10 @@ impl MenuButton {
         lines: &L,
     ) -> Intent {
         if self.menu.is_open() {
-            // The button under the pointer is no longer lit once its menu closes.
+            // The button under the pointer is no longer lit once its menu closes; the press that
+            // closes it is no click of the button, its release opens nothing.
             self.button.event(event, rect);
+            self.button.event(Event::FocusLost, rect);
             return self.menu.event_opener(event, lines);
         }
         self.open(event, rect)
@@ -196,17 +197,5 @@ impl MenuButton {
             &self.button,
             (active, false, None),
         );
-    }
-
-    /// Draws its open menu of `lines` within `bounds`, after everything else.
-    pub(crate) fn draw_menu<L: Lines + ?Sized>(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        lines: &L,
-        bounds: Rect,
-    ) {
-        self.menu.draw(canvas, text, look, lines, bounds);
     }
 }
