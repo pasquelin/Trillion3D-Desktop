@@ -1286,7 +1286,9 @@ mod tests {
     /// device gives is the one a placement keeps to: in a heap of exactly its bytes, the resource
     /// is placed at the start, and refused one alignment further; in a heap of its bytes and one
     /// alignment, it is placed at that alignment, and refused at half of it (an alignment above
-    /// one). A description a placement refuses is refused alike. On each path.
+    /// one). A description a placement refuses is refused alike, its room as its placement: an
+    /// empty buffer, a texture of no width, and a texture one texel wider than the largest side
+    /// of the family, read on the device. On each path.
     #[test]
     fn footprint_matches_the_heap_placement() {
         for (adapter, api) in paths() {
@@ -1297,13 +1299,14 @@ mod tests {
                 usage: BufferUsage::COPY_SOURCE,
                 upload_ring: false,
             });
-            let texture = ResourceDesc::Texture(TextureDesc {
+            let placed = TextureDesc {
                 width: PLACED_TEXTURE_SIDE,
                 height: PLACED_TEXTURE_SIDE,
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsage::SHADER_READ,
                 kind: MemoryKind::Device,
-            });
+            };
+            let texture = ResourceDesc::Texture(placed);
             for desc in [buffer, texture] {
                 let Footprint { bytes, align } = opened.device.resource_footprint(&desc).must();
                 assert!(bytes > 0 && align.is_power_of_two(), "{api:?}: {desc:?}");
@@ -1347,11 +1350,37 @@ mod tests {
                 usage: BufferUsage::COPY_SOURCE,
                 upload_ring: false,
             });
-            assert_eq!(
-                opened.device.resource_footprint(&empty).err(),
-                Some(BridgeError::InvalidDescription),
-                "{api:?}"
-            );
+            let wide = |width| ResourceDesc::Texture(TextureDesc { width, ..placed });
+            let past = opened.device.largest_texture_side().checked_add(1).must();
+            let heap = opened
+                .device
+                .create_heap(&HeapDesc {
+                    bytes: opened.device.resource_footprint(&texture).must().bytes,
+                    kind: MemoryKind::Device,
+                })
+                .must();
+            let mut creator = opened.service.make_resident(&opened.device, heap).must();
+            let device = &opened.device;
+            for desc in [empty, wide(0), wide(past)] {
+                assert_eq!(
+                    device.resource_footprint(&desc).err(),
+                    Some(BridgeError::InvalidDescription),
+                    "{api:?}: {desc:?}, its room"
+                );
+                let placing = match &desc {
+                    ResourceDesc::Buffer(buffer) => {
+                        device.place_buffer(&mut creator, buffer, 0).map(|_| ())
+                    }
+                    ResourceDesc::Texture(texture) => {
+                        device.place_texture(&mut creator, texture, 0).map(|_| ())
+                    }
+                };
+                assert_eq!(
+                    placing.err(),
+                    Some(BridgeError::InvalidDescription),
+                    "{api:?}: {desc:?}, its placement"
+                );
+            }
         }
     }
 }
