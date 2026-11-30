@@ -471,6 +471,9 @@ pub(crate) struct Look {
     pub(crate) rail_button: (i64, i64),
     /// The space at the start of the head of a panel (before its title) and at its end.
     pub(crate) panel_head_inset: (i64, i64),
+    /// A card (a template of a new document): its glyph, the space between two cards and between
+    /// its glyph and its name, and the space inside it.
+    pub(crate) card: (i64, i64, i64),
     /// The space between two buttons of the head of a panel.
     pub(crate) panel_head_gap: i64,
     /// The rule before the button that closes a panel: its height, and the space at each side.
@@ -711,6 +714,7 @@ impl Look {
             control_inline: px(theme::CONTROL_INLINE),
             rail_button: (px(36.0), px(22.0)),
             panel_head_inset: (px(theme::HEADER_START), px(6.0)),
+            card: (px(32.0), px(6.0), px(8.0)),
             panel_head_gap: px(2.0),
             panel_head_rule: (px(16.0), px(4.0)),
             tick: px(16.0),

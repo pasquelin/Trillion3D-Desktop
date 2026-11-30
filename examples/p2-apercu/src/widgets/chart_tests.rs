@@ -2324,6 +2324,51 @@ const TILES: [TileSpec<'static>; 5] = [
 ];
 
 #[test]
+fn the_cards_of_templates_lie_6_apart_and_show_their_kind_their_choice_and_the_pointer() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (TileLay::Cards(96), TILES.len());
+    let rect = Rect::new(0, 0, 400, 200);
+    let mut tiles = Tiles::default();
+    tiles.chosen = Some(0);
+    let second = Tiles::place(&text, &look, (rect, 0), TileLay::Cards(96), 1);
+    assert_eq!((second.x, second.w, second.h), (96 + 6, 96, 96));
+    tiles.event(
+        Event::Move(center(second), NONE),
+        (&text, &look),
+        (rect, 0),
+        lay,
+    );
+    let mut canvas = canvas(400, 200);
+    canvas.fill(0, 0, 400, 200, look.panel);
+    tiles.draw(
+        &mut canvas,
+        (&text, &look),
+        (rect, 0),
+        (TileLay::Cards(96), &TILES),
+        None,
+    );
+    assert_eq!(canvas.pixel(48, 0), Some(look.border), "its edge");
+    assert_eq!(
+        canvas.pixel(10, 10),
+        Some(look.accent_soft),
+        "the card chosen"
+    );
+    assert_eq!(
+        canvas.pixel(second.x + 10, 10),
+        Some(look.elevated),
+        "under the pointer"
+    );
+    let third = Tiles::place(&text, &look, (rect, 0), TileLay::Cards(96), 2);
+    assert_eq!(
+        canvas.pixel(third.x + 10, 10),
+        Some(look.surface),
+        "at rest"
+    );
+    let glyph = (0..96).any(|x| (0..96).any(|y| canvas.pixel(x, y) == Some(TILES[0].kind.1)));
+    assert!(glyph, "the glyph in the color of its kind");
+}
+
+#[test]
 fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let side = look.tile.1;
