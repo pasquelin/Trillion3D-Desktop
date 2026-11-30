@@ -243,6 +243,8 @@ pub struct Records {
     values: Vec<Box<dyn Reflect>>,
     /// Each block kept: why, its type, its text.
     pub kept: Vec<(KeptReason, String, String)>,
+    /// Each block kept: its type and the version it carries.
+    pub kept_versions: Vec<(String, u32)>,
     /// Each field unknown to its type: its path in ranks (`#2/2`), its name, its text.
     pub unknown: Vec<(String, String, String)>,
     /// Each field filled.
@@ -295,6 +297,8 @@ impl RecordSink for Records {
             block.type_name.to_owned(),
             block.text.to_owned(),
         ));
+        self.kept_versions
+            .push((block.type_name.to_owned(), block.version));
     }
 
     fn end_object(&mut self) {

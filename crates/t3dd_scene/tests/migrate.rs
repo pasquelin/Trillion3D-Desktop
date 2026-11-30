@@ -7,16 +7,22 @@
 #![cfg(feature = "engine")]
 
 mod common;
+#[path = "common/documents.rs"]
+mod documents;
 
-use t3dd_scene::format::{KeptReason, SceneError, codes};
+use t3dd_base::StableId;
+use t3dd_scene::document::{Document, DocumentWriter, Replaced};
+use t3dd_scene::format::{KeptReason, ReadReport, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
     StepAction, ValueOp,
 };
 
+use documents::{open_document, read_document};
+
 use common::types::{
     Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, SECOND_OBJECT, STEPS, Surface,
-    migrations, one_object, read, read_with,
+    migrations, one_object, read, read_with, types,
 };
 
 /// The outcome of a test: a failure says what went wrong.
@@ -235,12 +241,24 @@ fn a_value_a_step_writes_is_said_at_its_block() -> Outcome {
     Ok(())
 }
 
+/// The remarks of `code` in `report`: the subject of each and its line.
+fn said_at(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<(&str, u32)> {
+    report
+        .remarks
+        .of(code)
+        .map(|remark| (report.remarks.subject(remark), remark.spot.line))
+        .collect()
+}
+
 #[test]
-fn a_block_too_new_is_kept_and_the_rest_is_read() -> Outcome {
+fn newer_block_opens_rest() -> Outcome {
     let newer = "[object.\"test.crate@3\"]\nlabel = \"from a newer engine\"\nvolume = 2.0";
-    let (records, report) = read(&one_object(&format!(
-        "\n{newer}\n\n[object.\"test.placement@1\"]\nposition = [1.0, 2.0, 3.0]\nrotation = [0.0, 0.0, 0.0, 1.0]\nscale = [1.0, 1.0, 1.0]\n"
-    )))?;
+    let text = format!(
+        "{}\n[object.\"test.placement@1\"]\nposition = [1.0, 2.0, 3.0]\nrotation = [0.0, 0.0, 0.0, 1.0]\nscale = [1.0, 1.0, 1.0]\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n\n[object.\"test.crate@2\"]\nlabel = \"current\"\nmass = 1.0\nkind = \"fixed\"\ntags = []\ncount = 1\n",
+        one_object(&format!("\n{newer}\n"))
+    );
+    let (records, report) = read(&text)?;
+    // The block is kept as it is, and named with the version it carries and its line.
     assert_eq!(
         records.kept,
         vec![(
@@ -249,8 +267,43 @@ fn a_block_too_new_is_kept_and_the_rest_is_read() -> Outcome {
             newer.to_owned()
         )]
     );
+    assert_eq!(records.kept_versions, vec![("test.crate".to_owned(), 3)]);
+    assert_eq!(
+        said_at(&report, codes::TYPE_VERSION_TOO_NEW),
+        vec![("test.crate", 6)]
+    );
+    // The rest opens: the other block of the object, and the other object.
     assert_eq!(records.all::<Placement>().len(), 1);
-    assert_eq!(report.remarks.of(codes::TYPE_VERSION_TOO_NEW).count(), 1);
+    let labels: Vec<String> = records
+        .all::<Crate>()
+        .into_iter()
+        .map(|value| value.label)
+        .collect();
+    assert_eq!(labels, vec!["current".to_owned()]);
+    // The document the editor opens says it too.
+    let types = types()?;
+    let (mut document, report) = open_document(&text, &types, &migrations()?)?;
+    assert_eq!(
+        said_at(&report, codes::TYPE_VERSION_TOO_NEW),
+        vec![("test.crate", 6)]
+    );
+    // The object that holds the block is edited: the block kept is written back as it is, and
+    // the file changes by the edit alone.
+    let holder = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .ok_or("the object of the block kept")?;
+    let moved = Placement {
+        position: [4.0, 5.0, 6.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+    };
+    document.set_component(holder, &types, &moved, &mut Replaced::default())?;
+    let mut written = String::new();
+    DocumentWriter::new().write_text(&document, &mut written)?;
+    assert_eq!(
+        written,
+        text.replace("position = [1.0, 2.0, 3.0]", "position = [4.0, 5.0, 6.0]")
+    );
     Ok(())
 }
 
@@ -400,17 +453,34 @@ fn a_block_a_step_adds_at_an_old_version_is_kept() -> Outcome {
 }
 
 #[test]
-fn a_format_too_new_is_refused_properly() {
-    let refused = read(
-        "format = \"t3dd.scene.v2\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n",
-    );
+fn format_too_new_is_refused_cleanly() -> Outcome {
+    let newer =
+        "format = \"t3dd.scene.v2\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n";
+    let refused = read(newer);
     let error = refused
         .err()
-        .and_then(|error| error.downcast::<SceneError>().ok());
-    assert_eq!(
-        error.as_deref(),
-        Some(&SceneError::FormatTooNew { read: 2, engine: 1 })
+        .and_then(|error| error.downcast::<SceneError>().ok())
+        .ok_or("a refusal of the reading")?;
+    assert_eq!(*error, SceneError::FormatTooNew { read: 2, engine: 1 });
+    // A message, with its code and both versions.
+    let message = error.to_string();
+    assert!(message.starts_with("scene.format_too_new: "), "{message}");
+    assert!(
+        message.contains("version 2") && message.contains("up to version 1"),
+        "{message}"
     );
+    // Nothing opened halfway: the document stays empty, with nothing to write back.
+    let mut document = Document::new();
+    let opened = read_document(
+        &mut document,
+        newer,
+        &types()?,
+        &migrations()?,
+        &mut ReadReport::new(),
+    );
+    assert_eq!(opened, Err(SceneError::FormatTooNew { read: 2, engine: 1 }));
+    assert!(document.is_empty());
+    Ok(())
 }
 
 #[test]
