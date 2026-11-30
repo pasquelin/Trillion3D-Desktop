@@ -2023,35 +2023,51 @@ impl Lines<'_> {
     }
 }
 
-/// The folders of the project the files show: its name and the names of its folders, read once
-/// at the opening from the disk.
+/// The folders of the project the files show: its name, the names of its folders and of the
+/// folders in each, read once at the opening from the disk.
 pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) folders: Vec<String>,
+    /// The folders in each folder, by the place of the folder.
+    pub(crate) inside: Vec<Vec<String>>,
+}
+
+/// The names of the folders in the folder at `path`, sorted by name; none if it cannot be read.
+fn folders_in(path: &std::path::Path) -> Vec<String> {
+    let mut folders: Vec<String> = std::fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    folders.sort();
+    folders
 }
 
 impl Project {
-    /// The project at `path`: its folders, sorted by name; none if it cannot be read.
+    /// The project at `path`: its folders and the folders in each.
     pub(crate) fn read(path: &std::path::Path) -> Self {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let mut folders: Vec<String> = std::fs::read_dir(path)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        folders.sort();
-        Self { name, folders }
+        let folders = folders_in(path);
+        let inside = folders
+            .iter()
+            .map(|folder| folders_in(&path.join(folder)))
+            .collect();
+        Self {
+            name,
+            folders,
+            inside,
+        }
     }
 }
 
 /// The icon and the tint of a folder, by its name: the sorts of files the style tints.
-fn folder_icon(name: &str) -> (Icon, Pixel) {
+pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
     match name {
         "Animations" => (Icon::Walk, theme::TINT_ANIMATION),
         "Audio" => (Icon::Audio, theme::TINT_AUDIO),
@@ -2059,6 +2075,15 @@ fn folder_icon(name: &str) -> (Icon, Pixel) {
         "Data" => (Icon::Code, theme::TINT_DATA),
         "Effects" => (Icon::Effects, theme::TINT_EFFECTS),
         "Scenes" | "Models" => (Icon::Scene, theme::TINT_SCENE),
+        // A folder of a kind of document wears the glyph and the tint of its kind.
+        "GUI" => (Icon::GridView, theme::TINT_INTERFACE),
+        "HLOD" => (Icon::Collections, theme::TINT_DISTANT),
+        "Images" => (Icon::File, theme::TINT_IMAGE),
+        "Materials" => (Icon::Hexagon, theme::TINT_MATERIAL),
+        "Sequences" => (Icon::Play, theme::TINT_SEQUENCE),
+        "Scripts" => (Icon::Code, theme::TINT_CODE),
+        "Skyboxes" => (Icon::Cloud, theme::TINT_SKY),
+        "Avatars" => (Icon::Person, theme::TINT_CONTROLS),
         _ => (Icon::Folder, theme::MUTED),
     }
 }

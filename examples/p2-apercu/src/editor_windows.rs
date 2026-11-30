@@ -22,7 +22,7 @@ use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
 use crate::sample_data::{
-    self, LICENCES, MODULE_COUNT, MODULES, NEW_KIND_COUNT, NEW_KINDS, NEW_PROJECT, NEW_TILES_MOST,
+    LICENCES, MODULE_COUNT, MODULES, NEW_KIND_COUNT, NEW_KINDS, NEW_PROJECT, NEW_TILES_MOST,
     NewKind,
 };
 use crate::session::WindowKind;
@@ -30,13 +30,106 @@ use crate::text::{Cut, Style, Text};
 use crate::theme;
 use crate::widgets::WindowHead;
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, Cells, Column, EmptyState, Event, FieldKind, Intent,
-    Key, Look, NavList, Order, Rect, ScrollBar, Table, TableIntent, TextField, TileIntent, TileLay,
-    TileSpec, Tiles, Toggle,
+    self, Button, ButtonKind, ButtonState, Cells, Column, EmptyState, Event, FieldKind,
+    FileNameField, FolderColumns, FolderTree, Intent, Key, Look, NavList, Order, Rect, ScrollBar,
+    Table, TableIntent, TextField, TileIntent, TileLay, TileSpec, Tiles, Toggle,
 };
 
 /// The room of the words of a search and of a name, in bytes.
 const FIELD_BYTES: usize = 64;
+
+/// The folders of the project a new document goes to, read when the window opens: the name of
+/// the project, its folders, the folders in each; the folder chosen in the first column and in
+/// the second, where the document goes.
+#[derive(Debug)]
+struct Places {
+    project: String,
+    folders: Vec<String>,
+    inside: Vec<Vec<String>>,
+    chosen: (Option<usize>, Option<usize>),
+}
+
+impl Places {
+    /// The folders of `project`, the folder named `home` chosen if it has one.
+    fn new(project: &crate::panels::Project, home: &str) -> Self {
+        let mut places = Self {
+            project: project.name.clone(),
+            folders: project.folders.clone(),
+            inside: project.inside.clone(),
+            chosen: (None, None),
+        };
+        places.go_home(home);
+        places
+    }
+
+    /// Chooses the folder named `home` of the first column, none in it.
+    fn go_home(&mut self, home: &str) {
+        self.chosen = (self.folders.iter().position(|name| name == home), None);
+    }
+
+    /// Chooses the folder at `index` of `column`: a folder of the first column opens its own,
+    /// none chosen in it.
+    fn choose(&mut self, column: usize, index: usize) {
+        match column {
+            0 => self.chosen = (Some(index), None),
+            1 => self.chosen.1 = Some(index),
+            _ => {}
+        }
+    }
+
+    /// The folders in the folder chosen in the first column.
+    fn second(&self) -> &[String] {
+        self.chosen
+            .0
+            .and_then(|top| self.inside.get(top))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Where a document goes: the project, then each folder chosen, a slash between two.
+    fn path(&self) -> String {
+        let mut path = self.project.clone();
+        let top = self.chosen.0.and_then(|top| self.folders.get(top));
+        let inner = self.chosen.1.and_then(|inner| self.second().get(inner));
+        for name in [top, inner].into_iter().flatten() {
+            path.push_str(" / ");
+            path.push_str(name);
+        }
+        path
+    }
+}
+
+impl FolderTree for Places {
+    fn columns(&self) -> usize {
+        1 + usize::from(self.chosen.0.is_some()) + usize::from(self.chosen.1.is_some())
+    }
+
+    fn count(&self, column: usize) -> usize {
+        match column {
+            0 => self.folders.len(),
+            1 => self.second().len(),
+            // The folders are read two deep.
+            _ => 0,
+        }
+    }
+
+    fn folder(&self, column: usize, index: usize) -> (Icon, Option<Pixel>, &str) {
+        let name = match column {
+            0 => self.folders.get(index),
+            _ => self.second().get(index),
+        }
+        .map_or("", String::as_str);
+        let (icon, tint) = crate::panels::folder_icon(name);
+        (icon, Some(tint), name)
+    }
+
+    fn chosen(&self, column: usize) -> Option<usize> {
+        match column {
+            0 => self.chosen.0,
+            1 => self.chosen.1,
+            _ => None,
+        }
+    }
+}
 
 /// A part of a window the self-test presses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +142,8 @@ pub(crate) enum Part {
     Cancel,
     /// The button that makes a project.
     Project,
+    /// The folder of this place of this column of the place of a new document.
+    Folder(usize, usize),
 }
 
 /// What a window asks of the editor.
@@ -128,8 +223,13 @@ enum Content {
         nav: NavList,
         /// The page shown: a kind by its place in [`NEW_KINDS`], or past them a project.
         kind: usize,
-        name: TextField,
+        name: FileNameField,
         templates: Tiles,
+        /// The folders of the project in columns, the folders chosen, and whether the keys go to
+        /// them (pressed last).
+        folders: FolderColumns,
+        places: Places,
+        walking: bool,
         /// The button that makes a project.
         project: ButtonState,
         /// The buttons of the foot: a new folder, cancel, create.
@@ -261,7 +361,7 @@ struct Layout {
     head: Rect,
     /// The room under the head, inside its padding.
     body: Rect,
-    /// The search (the modules), the field of the name (a new document).
+    /// The search (the modules), the name of the file with its caption (a new document).
     field: Rect,
     /// The list (the modules, the licences, the tiles of the templates).
     list: Rect,
@@ -269,9 +369,10 @@ struct Layout {
     nav: Rect,
     /// The button that makes a project, over the list of the kinds (a new document).
     project: Rect,
-    /// The tops of the captions of the name, of the templates and of the place, and of the path
-    /// (a new document).
-    captions: [i64; 4],
+    /// The tops of the captions of the templates and of the place (a new document).
+    captions: [i64; 2],
+    /// The path and the folders in columns under it (a new document).
+    folders: Rect,
     /// The buttons of the foot, by their places: a new folder, cancel, create (a new document).
     buttons: [Rect; 3],
 }
@@ -305,10 +406,12 @@ fn offered_name(kind: usize, language: Language) -> String {
 impl EditorWindow {
     /// Opens the window `kind` centred over `over`, in `language`, at the zoom `zoom`. Off the
     /// images: it makes a window and its surface, and writes its captions.
+    /// A new document goes to a folder of `project`.
     pub(crate) fn open(
         (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         (over, main): (&Window, MainThreadMarker),
         (kind, language, zoom): (WindowKind, Language, f64),
+        project: &crate::panels::Project,
     ) -> Result<Self, String> {
         let (size, least) = sizes(kind);
         let pane_kind = PaneKind::Window {
@@ -342,14 +445,16 @@ impl EditorWindow {
                     state.disabled = true;
                     state
                 };
-                let mut name =
-                    TextField::new(FieldKind::Text, &offered_name(kind, language), FIELD_BYTES);
-                name.start_selected();
+                let mut name = FileNameField::new(&offered_name(kind, language), FIELD_BYTES);
+                name.field.start_selected();
                 Content::NewDocument {
                     nav: NavList::default(),
                     kind,
                     name,
                     templates,
+                    folders: FolderColumns::default(),
+                    places: Places::new(project, page_of(kind).folder),
+                    walking: false,
                     project: ButtonState::default(),
                     buttons: [waiting(), ButtonState::default(), waiting()],
                 }
@@ -453,7 +558,7 @@ impl EditorWindow {
                 let caption = text.line_height(look.menu_style);
                 let name_top = page.y + text.line_height(Style::Title) + under_title;
                 layout.field =
-                    Rect::new(page.x, name_top + caption + to_field, page.w, look.control);
+                    Rect::new(page.x, name_top, page.w, FileNameField::height(text, look));
                 let templates_top = layout.field.bottom() + between;
                 // One line of cards, the name inside each.
                 let tiles = theme::px(theme::TEMPLATE_TILE, look.scale);
@@ -464,9 +569,15 @@ impl EditorWindow {
                     layout.list.bottom() + between
                 };
                 let path_top = place_top + caption + to_field;
-                layout.captions = [name_top, templates_top, place_top, path_top];
-                // Between the path and the foot: the room of the browser of folders.
+                layout.captions = [templates_top, place_top];
+                // Between the caption of the place and the foot: the path and the folders.
                 let foot = page.bottom() - look.control;
+                layout.folders = Rect::new(
+                    page.x,
+                    path_top,
+                    page.w,
+                    (foot - look.gap - path_top).max(0),
+                );
                 let width = |label: Label| Button::width(text, look, label.text(language));
                 let create = width(Label::NewDocumentCreate);
                 let create = Rect::new(page.right() - create, foot, create, look.control);
@@ -643,6 +754,9 @@ impl EditorWindow {
                 kind,
                 name,
                 templates,
+                folders,
+                places,
+                walking,
                 project,
                 buttons,
             } => {
@@ -654,14 +768,33 @@ impl EditorWindow {
                     shown = Some(index);
                 }
                 if let Some(index) = shown {
+                    // Another page opens on its own name, template and folder.
                     *kind = index;
                     let page = page_of(index);
                     templates.chosen = (!page.templates.is_empty()).then_some(page.first);
-                    name.set(&offered_name(index, language));
-                    name.start_selected();
+                    name.field.set(&offered_name(index, language));
+                    name.field.start_selected();
+                    places.go_home(page.folder);
+                    *folders = FolderColumns::default();
+                    *walking = false;
                     return None;
                 }
-                name.event(event, layout.field, look, text);
+                // The keys go to the folders once pressed there, to the name otherwise.
+                let has_place = *kind < NEW_KIND_COUNT;
+                if let Event::Down(point, _) = event {
+                    *walking = has_place && layout.folders.contains(point);
+                }
+                let typed = matches!(event, Event::Key(..) | Event::Text(_));
+                if !(*walking && typed) {
+                    name.event(event, (text, look), layout.field, page_of(*kind).extension);
+                }
+                if has_place
+                    && (*walking || !typed)
+                    && let Intent::ChosenIn(column, index) =
+                        folders.event(event, (text, look), layout.folders, &*places)
+                {
+                    places.choose(column, index);
+                }
                 let lay = TileLay::Cards(tile_side);
                 let count = tile_count;
                 if let TileIntent::Choose(index, _) | TileIntent::Open(index) =
@@ -775,6 +908,12 @@ impl EditorWindow {
             }
             (Part::Cancel, Content::NewDocument { .. }) => layout.buttons[CANCEL],
             (Part::Project, Content::NewDocument { .. }) => layout.project,
+            (
+                Part::Folder(column, index),
+                Content::NewDocument {
+                    folders, places, ..
+                },
+            ) => folders.folder_rect((text, look), layout.folders, (places, column, index)),
             _ => return None,
         };
         Some(((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32))
@@ -784,6 +923,15 @@ impl EditorWindow {
     pub(crate) fn kind_chosen(&self) -> Option<usize> {
         match &self.content {
             Content::NewDocument { kind, .. } => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// The folder chosen in the first column of the place, if the window is a new document's
+    /// and one is.
+    pub(crate) fn folder_chosen(&self) -> Option<usize> {
+        match &self.content {
+            Content::NewDocument { places, .. } => places.chosen.0,
             _ => None,
         }
     }
@@ -884,8 +1032,11 @@ impl EditorWindow {
                 kind,
                 name,
                 templates,
+                folders,
+                places,
                 project,
                 buttons,
+                ..
             } => {
                 Button::draw(
                     canvas,
@@ -907,7 +1058,7 @@ impl EditorWindow {
                     page_rect.w,
                     Cut::End,
                 );
-                let [name_top, templates_top, place_top, path_top] = layout.captions;
+                let [templates_top, place_top] = layout.captions;
                 let caption = |canvas: &mut Canvas, top: i64, words: Label| {
                     widgets::draw_help(
                         canvas,
@@ -918,27 +1069,11 @@ impl EditorWindow {
                         words.text(language),
                     );
                 };
-                caption(canvas, name_top, Label::FieldName);
-                // The end of the name of the file after the field, as the editor of the style
-                // writes it beside its field.
-                let end = text.width(look.menu_style, page.extension);
-                let field = Rect::new(
-                    layout.field.x,
-                    layout.field.y,
-                    (layout.field.w - end - look.gap).max(0),
-                    layout.field.h,
-                );
-                name.draw(canvas, text, look, field, page.name.text(language));
-                widgets::draw_help(
+                name.draw(
                     canvas,
-                    text,
-                    look,
-                    (
-                        field.right() + look.gap,
-                        field.y + (field.h - text.line_height(look.menu_style)) / 2,
-                    ),
-                    end,
-                    page.extension,
+                    (text, look),
+                    layout.field,
+                    (Label::FieldName.text(language), page.extension),
                 );
                 if !page.templates.is_empty() {
                     caption(canvas, templates_top, Label::DocTemplateField);
@@ -950,18 +1085,18 @@ impl EditorWindow {
                         None,
                     );
                 }
-                // A project has no place in a project; the browser of folders waits for its form.
+                // A project has no place in a project.
                 if *kind < NEW_KIND_COUNT {
                     caption(canvas, place_top, Label::DocFolderField);
-                    let path = format!("{} / {}", sample_data::PROJECT_NAME, page.folder);
-                    text.draw_within(
+                    folders.draw(
                         canvas,
-                        (page_rect.x, path_top),
-                        look.menu_style,
-                        look.text,
-                        &path,
-                        page_rect.w,
-                        Cut::End,
+                        (text, look),
+                        layout.folders,
+                        (
+                            &*places,
+                            &places.path(),
+                            Label::DocFolderEmpty.text(language),
+                        ),
                     );
                 }
                 let words = [
@@ -1068,7 +1203,34 @@ fn draw_module(
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, WindowKind, captions, named, snapshot_name};
+    use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
+
+    #[test]
+    fn a_new_document_opens_on_the_folder_of_its_kind_and_each_folder_chosen_opens_its_own() {
+        let project = crate::panels::Project {
+            name: "sample-project".to_owned(),
+            folders: vec!["Audio".to_owned(), "Materials".to_owned()],
+            inside: vec![vec![], vec!["Metals".to_owned(), "Woods".to_owned()]],
+        };
+        let mut places = Places::new(&project, "Materials");
+        assert_eq!(places.chosen(0), Some(1), "its kind's folder chosen");
+        assert_eq!(places.columns(), 2, "the folder chosen opens its column");
+        assert_eq!(places.count(1), 2);
+        assert_eq!(places.path(), "sample-project / Materials");
+        places.choose(1, 0);
+        assert_eq!(places.columns(), 3);
+        assert_eq!(places.path(), "sample-project / Materials / Metals");
+        // A folder of the first column chosen drops every column past it.
+        places.choose(0, 0);
+        assert_eq!((places.columns(), places.count(1)), (2, 0));
+        assert_eq!(places.path(), "sample-project / Audio");
+        // A kind whose folder the project does not hold opens on the project alone.
+        places.go_home("Scripts");
+        assert_eq!(
+            (places.columns(), places.path().as_str()),
+            (1, "sample-project")
+        );
+    }
 
     #[test]
     fn each_window_is_named_on_the_command_line_by_its_snapshot() {

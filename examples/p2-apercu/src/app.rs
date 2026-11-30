@@ -1771,6 +1771,7 @@ impl Running {
                             (event_loop, &mut self.gpu),
                             (&self.window, main),
                             (kind, self.language, self.zoom),
+                            &self.project,
                         )
                     });
                     match opened {
@@ -3295,6 +3296,7 @@ impl App {
                                 .unwrap_or_default()
                         }),
                         kind: running.windows.iter().find_map(EditorWindow::kind_chosen),
+                        folder: running.windows.iter().find_map(EditorWindow::folder_chosen),
                         language: running.language,
                         opening_language: running.opening_language,
                         typed: running

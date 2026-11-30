@@ -285,6 +285,8 @@ pub(crate) struct Seen {
     pub(crate) modules: [bool; crate::sample_data::MODULE_COUNT],
     /// The kind of document the window of a new document has chosen, if it is open.
     pub(crate) kind: Option<usize>,
+    /// The folder of the first column the window of a new document has chosen, if it has one.
+    pub(crate) folder: Option<usize>,
     /// The language of the window, and the one it opened in.
     pub(crate) language: Language,
     pub(crate) opening_language: Language,
@@ -359,6 +361,9 @@ enum Expect {
     Module(usize, bool),
     /// Images where the window of a new document has chosen this kind.
     Kind(usize),
+    /// Images where the window of a new document has chosen this folder of the first column of
+    /// its place.
+    Folder(usize),
     /// Images in this language; in the language of the opening.
     Language(Language),
     OpeningLanguage,
@@ -918,6 +923,11 @@ impl SelfTest {
                 Gesture::InWindow(WindowKind::NewDocument, Part::Kind(2)),
                 Expect::Kind(2),
             ),
+            // The place: the first folder of the project chosen in its first column.
+            step(
+                Gesture::InWindow(WindowKind::NewDocument, Part::Folder(0, 0)),
+                Expect::Folder(0),
+            ),
             // The button over the kinds shows the page of a new project, past the kinds.
             step(
                 Gesture::InWindow(WindowKind::NewDocument, Part::Project),
@@ -1474,6 +1484,7 @@ impl SelfTest {
             Expect::Window(kind, open) => seen.windows[kind.index()] == open,
             Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
             Expect::Kind(kind) => seen.kind == Some(kind),
+            Expect::Folder(folder) => seen.folder == Some(folder),
             Expect::Library(kind, template) => seen.library == (kind, template),
             Expect::Surface(owner) => seen.opened == owner,
             Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
@@ -1618,6 +1629,7 @@ mod tests {
             windows: [false; 3],
             modules: [true; crate::sample_data::MODULE_COUNT],
             kind: None,
+            folder: None,
             language: Language::French,
             opening_language: Language::French,
             typed: Vec::new(),

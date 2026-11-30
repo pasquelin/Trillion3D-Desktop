@@ -197,6 +197,19 @@ impl FolderColumns {
         })
     }
 
+    /// Where the folder at `index` of `column` of `folders` lies in the whole at `rect`.
+    pub(crate) fn folder_rect<F: FolderTree + ?Sized>(
+        &self,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (folders, column, index): (&F, usize, usize),
+    ) -> Rect {
+        let (_, frame) = Self::split(text, look, rect);
+        let inner = Self::inner(look, frame);
+        let place = Self::column(look, inner, (column, folders.columns()));
+        Self::line(look, place, index, self.offset(column))
+    }
+
     /// What the pointer looks like over `point`: the hand over a folder, the arrow elsewhere.
     pub(crate) fn cursor<F: FolderTree + ?Sized>(
         &self,
