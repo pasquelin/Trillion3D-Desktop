@@ -502,6 +502,17 @@ pub(crate) fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(
     Ok(())
 }
 
+/// The length and the options of a buffer of `desc`, its description checked (P9): what its
+/// making, its placement and its footprint give the device alike.
+fn buffer_shape(
+    desc: &BufferDesc,
+    limits: &MemoryLimits,
+) -> Result<(usize, MTLResourceOptions), BridgeError> {
+    check_buffer(desc, limits)?;
+    let length = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    Ok((length, desc.kind.options()))
+}
+
 /// Checks a texture description (P9): not empty, within the family's limits; a render target
 /// only on memory private to the GPU; a depth format only as a render target, which no shader
 /// writes.
@@ -537,16 +548,25 @@ pub(crate) fn texture_descriptor(desc: &TextureDesc) -> Retained<MTLTextureDescr
     native
 }
 
+/// The native description of a texture of `desc`, its description checked (P9) first: what its
+/// making, its placement and its footprint give the device alike.
+fn texture_shape(
+    desc: &TextureDesc,
+    limits: &MemoryLimits,
+) -> Result<Retained<MTLTextureDescriptor>, BridgeError> {
+    check_texture(desc, limits)?;
+    Ok(texture_descriptor(desc))
+}
+
 /// Makes a buffer of its own allocation, its description checked.
 pub(crate) fn new_buffer(
     device: &ProtocolObject<dyn MTLDevice>,
     desc: &BufferDesc,
     limits: &MemoryLimits,
 ) -> Result<BufferObject, BridgeError> {
-    check_buffer(desc, limits)?;
-    let bytes = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    let (length, options) = buffer_shape(desc, limits)?;
     let native = device
-        .newBufferWithLength_options(bytes, desc.kind.options())
+        .newBufferWithLength_options(length, options)
         .ok_or(BridgeError::NativeRefused)?;
     Ok(BufferObject {
         native: SharedBuffer(native),
@@ -563,9 +583,8 @@ pub(crate) fn new_texture(
     desc: &TextureDesc,
     limits: &MemoryLimits,
 ) -> Result<TextureObject, BridgeError> {
-    check_texture(desc, limits)?;
     let native = device
-        .newTextureWithDescriptor(&texture_descriptor(desc))
+        .newTextureWithDescriptor(&texture_shape(desc, limits)?)
         .ok_or(BridgeError::NativeRefused)?;
     Ok(texture_object(native, desc, false))
 }
@@ -794,16 +813,6 @@ pub struct Footprint {
     pub align: u64,
 }
 
-/// The length and the options of a buffer of `desc`, its description checked (P9).
-fn buffer_shape(
-    desc: &BufferDesc,
-    limits: &MemoryLimits,
-) -> Result<(usize, MTLResourceOptions), BridgeError> {
-    check_buffer(desc, limits)?;
-    let length = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
-    Ok((length, desc.kind.options()))
-}
-
 impl BridgeDevice {
     /// The room a resource of `desc` takes in a heap, before it is placed (F6; P9, P10): its
     /// description checked as its placement checks it (`gpu.invalid_description`), then the size
@@ -820,11 +829,9 @@ impl BridgeDevice {
                 self.native()
                     .heapBufferSizeAndAlignWithLength_options(length, options)
             }
-            ResourceDesc::Texture(texture) => {
-                check_texture(texture, limits)?;
-                self.native()
-                    .heapTextureSizeAndAlignWithDescriptor(&texture_descriptor(texture))
-            }
+            ResourceDesc::Texture(texture) => self
+                .native()
+                .heapTextureSizeAndAlignWithDescriptor(&texture_shape(texture, limits)?),
         };
         let bytes = u64::try_from(need.size).map_err(|_| BridgeError::NativeRefused)?;
         let align = u64::try_from(need.align).map_err(|_| BridgeError::NativeRefused)?;
@@ -897,11 +904,10 @@ pub(crate) fn place_texture(
     offset: u64,
     limits: &MemoryLimits,
 ) -> Result<TextureObject, BridgeError> {
-    check_texture(desc, limits)?;
     if desc.kind != creator.desc.kind {
         return Err(BridgeError::InvalidDescription);
     }
-    let native = texture_descriptor(desc);
+    let native = texture_shape(desc, limits)?;
     let need = device.heapTextureSizeAndAlignWithDescriptor(&native);
     let offset = check_placement(offset, need.size, need.align, creator.desc.bytes)?;
     // SAFETY: P10 — `offset` is a multiple of the alignment the device gives for this

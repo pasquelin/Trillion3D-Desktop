@@ -168,8 +168,23 @@ pub enum RegionOutcome {
 pub struct UploadSlice<'r> {
     bytes: &'r mut [MaybeUninit<u8>],
     offset: u64,
-    /// The word of its region, whose count it leaves at its end.
-    region: &'r AtomicU64,
+    /// Its place in the count of the live slices of its region, left at its end.
+    _live: LiveSlice<'r>,
+}
+
+/// One live slice counted in the word of its region, from its count to its end: the count goes
+/// down when this dies, whether the slice was taken or refused after its count.
+#[derive(Debug)]
+struct LiveSlice<'r>(&'r AtomicU64);
+
+impl Drop for LiveSlice<'_> {
+    /// Its region counts one live slice less. `Release`: the writes of its slice happen before
+    /// the reopening of the region, whose compare-and-swap reads the count with `Acquire`. One
+    /// atomic subtraction.
+    #[inline]
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl UploadSlice<'_> {
@@ -181,16 +196,6 @@ impl UploadSlice<'_> {
     /// Where it starts in the buffer of the ring, for the commands that read it.
     pub fn offset(&self) -> u64 {
         self.offset
-    }
-}
-
-impl Drop for UploadSlice<'_> {
-    /// Its region counts one live slice less. `Release`: its writes happen before the reopening
-    /// of the region, whose compare-and-swap reads the count with `Acquire`. One atomic
-    /// subtraction.
-    #[inline]
-    fn drop(&mut self) {
-        self.region.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -358,19 +363,14 @@ impl UploadRing {
                 RegionWord(word).one_more_live().map(|word| word.0)
             })
             .map_err(|_| full(0))?;
+        let live = LiveSlice(&region.word);
         let region_bytes = self.region_bytes;
-        let start =
-            match region
-                .position
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-                    (step <= region_bytes.saturating_sub(taken)).then_some(taken + step)
-                }) {
-                Ok(start) => start,
-                Err(taken) => {
-                    region.word.fetch_sub(1, Ordering::Release);
-                    return Err(full(region_bytes.saturating_sub(taken)));
-                }
-            };
+        let start = region
+            .position
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+                (step <= region_bytes.saturating_sub(taken)).then_some(taken + step)
+            })
+            .map_err(|taken| full(region_bytes.saturating_sub(taken)))?;
         // Inside the buffer: `index < regions`, `start + bytes <= region_bytes`, and the regions
         // fit in the buffer.
         let offset = index * region_bytes + start;
@@ -396,7 +396,7 @@ impl UploadRing {
         Ok(UploadSlice {
             bytes: slice,
             offset: offset as u64,
-            region: &region.word,
+            _live: live,
         })
     }
 }
@@ -409,7 +409,7 @@ mod tests {
     use crate::encode::{BufferToTexture, NativeBatch};
     use crate::epoch::BatchKind;
     use crate::memory::{BufferUsage, TextureDesc, TextureUsage};
-    use crate::test_support::Must;
+    use crate::test_support::{Must, RaiseOnDrop, wait_until};
     use objc2_metal::MTLSharedEvent;
 
     /// The regions of the rings of the tests.
@@ -445,15 +445,6 @@ mod tests {
         ring
     }
 
-    /// Waits until `fact` holds, yielding the core; the delay only bounds a fault.
-    fn until(what: &str, mut fact: impl FnMut() -> bool) {
-        let start = std::time::Instant::now();
-        while !fact() {
-            assert!(start.elapsed() < crate::common::FAULT_DELAY, "{what}");
-            std::thread::yield_now();
-        }
-    }
-
     /// A value submitted on the first queue of `device` and reached by the GPU: what a region waits
     /// for before it opens again.
     fn reached_value(device: &BridgeDevice) -> NativeWait {
@@ -463,7 +454,7 @@ mod tests {
         let mut spent = Vec::with_capacity(1);
         let value = device.submit(&mut batches, &[], &mut spent).must();
         // Under Metal 4, the feedback of the commit too: the parts are then free as they die.
-        until("the GPU never reached the value", || {
+        wait_until("the GPU never reached the value", || {
             device.completed(queue) >= value && device.timelines().feedback_up_to(queue, value)
         });
         NativeWait { queue, value }
@@ -545,10 +536,10 @@ mod tests {
                         tried.fetch_add(1, Ordering::AcqRel);
                     }
                 });
-                let _done = crate::test_support::RaiseOnDrop(&done);
+                let _done = RaiseOnDrop(&done);
                 let slice = || {
                     let mut taken = None;
-                    until("no slice of an open region", || {
+                    wait_until("no slice of an open region", || {
                         taken = ring.upload_slice(0, RACE_SLICE).ok();
                         taken.is_some()
                     });
@@ -556,12 +547,12 @@ mod tests {
                 };
                 for round in 0..RACE_ROUNDS {
                     let seen = opens.load(Ordering::Acquire);
-                    until("never opened again", || {
+                    wait_until("never opened again", || {
                         opens.load(Ordering::Acquire) > seen
                     });
                     let held = slice();
                     let before = tried.load(Ordering::Acquire);
-                    until("no reopening tried", || {
+                    wait_until("no reopening tried", || {
                         tried.load(Ordering::Acquire) >= before + 2
                     });
                     let second = slice();
@@ -759,11 +750,9 @@ mod tests {
                 "{api:?}: not reopened"
             );
             event.setSignaledValue(1);
-            let start = std::time::Instant::now();
-            while device.completed(queue) < value {
-                assert!(start.elapsed() < crate::common::FAULT_DELAY);
-                std::thread::yield_now();
-            }
+            wait_until("the GPU never reached the value", || {
+                device.completed(queue) >= value
+            });
             assert_eq!(
                 ring.begin_region(device, 0, after),
                 Ok(RegionOutcome::Opened)

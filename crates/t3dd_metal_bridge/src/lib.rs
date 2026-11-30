@@ -248,7 +248,7 @@ pub(crate) mod common;
 
 /// What the tests share: a result taken whole, or the test fails with what it held; a flag
 /// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
-/// too rather than spin.
+/// too rather than spin; a wait for a fact, bounded only by the delay of a fault.
 #[cfg(test)]
 pub(crate) mod test_support {
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -264,6 +264,15 @@ pub(crate) mod test_support {
             eprintln!("skipped: no adapter of this machine takes Metal 4");
         }
         found
+    }
+
+    /// Waits until `fact` holds, yielding the core; the delay only bounds a fault.
+    pub(crate) fn wait_until(what: &str, mut fact: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !fact() {
+            assert!(start.elapsed() < crate::common::FAULT_DELAY, "{what}");
+            std::thread::yield_now();
+        }
     }
 
     /// Raises its flag when it dies, at the end of its thread or during a failure.
