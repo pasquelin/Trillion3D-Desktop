@@ -41,6 +41,13 @@ fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_th
 }
 
 #[test]
+fn the_accent_is_the_web_editor_s() {
+    // `--pnl-accent`, #346ef2: the button « Créer », the line chosen, the rail of a zone focused.
+    assert_eq!(crate::theme::ACCENT, crate::canvas::rgb(52, 110, 242));
+    assert_eq!(Look::chart(1.0).accent, crate::theme::ACCENT);
+}
+
+#[test]
 fn a_button_at_the_end_of_a_line_is_as_large_as_a_control() {
     let look = Look::chart(1.0);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));

@@ -28,7 +28,7 @@ pub(crate) const TEXT: Pixel = rgb(0xdf, 0xe1, 0xe5);
 pub(crate) const MUTED: Pixel = rgb(0x91, 0x95, 0x9b);
 
 /// The accent: what is chosen in the view, a lit control; text on it.
-pub(crate) const ACCENT: Pixel = rgb(0x35, 0x74, 0xf0);
+pub(crate) const ACCENT: Pixel = rgb(0x34, 0x6e, 0xf2);
 pub(crate) const ACCENT_CONTENT: Pixel = rgb(0xff, 0xff, 0xff);
 /// The row chosen in a list: the accent at 55 % over a panel, never a second opaque blue.
 pub(crate) const ACCENT_SOFT: Pixel = rgb(0x28, 0x48, 0x92);

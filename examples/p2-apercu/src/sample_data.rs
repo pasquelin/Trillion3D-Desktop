@@ -201,7 +201,7 @@ const FLIES: &[Choice] = &[
 ];
 
 /// The accent of the chart, the default of the color of the accent.
-const ACCENT: Pixel = rgb(0x34, 0x6e, 0xf2);
+const ACCENT: Pixel = crate::theme::ACCENT;
 
 const fn row(
     page: PageId,
