@@ -294,13 +294,13 @@ struct BatchNative {
 // `Sync` itself); under Metal 4, the options of the commits of the parts and their block of
 // feedback, whose closure is `Send + Sync + 'static` and which Metal calls by its own reference
 // (P208, P209). They are owned by one batch, which one worker encodes, then moves whole to the
-// submission, or by one pool, which one worker owns; or, held a second time by parts let go before
-// they were free to reopen (a count more of each object, which the runtime takes and gives back
-// atomically), by the guard of their device, which sends them no message and only lets them go
-// once free, or keeps them. P174 — not verified (Apple's rule on an allocator used from several
-// threads is not read): the allocator of Metal 4 moves with them, and only their owner calls it,
-// at the opening of a batch. They move between threads; nothing shares them by reference, so no
-// `Sync`.
+// submission, or by one pool, which one worker owns; or, for parts let go before they were free to
+// reopen, held a second time (a count more of each object, which the runtime takes and gives back
+// atomically), as their first holder dies, by the guard of their device, which sends them no
+// message and only lets them go once free, or keeps them. P174 — not verified (Apple's rule on an
+// allocator used from several threads is not read): the allocator of Metal 4 moves with them, and
+// only their owner calls it, at the opening of a batch. They move between threads; nothing shares
+// them by reference, so no `Sync`.
 unsafe impl Send for BatchNative {}
 
 /// Fixed (structure): the sets of parts of a pool, and so the places of its box: one.
