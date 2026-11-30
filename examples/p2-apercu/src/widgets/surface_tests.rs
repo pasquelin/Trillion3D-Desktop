@@ -11,6 +11,7 @@ use super::{
     Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS, Select,
     SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
+use super::{ModelChoice, ModelIntent, Models, TileSpec};
 use crate::canvas::Canvas;
 
 /// The work area of the screen, in the pixels of the window that opens (the window is 400 by
@@ -823,4 +824,136 @@ fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
         form.surface((&text, &look), place, &FORM).is_none(),
         "a press away closes it"
     );
+}
+
+/// Three models to choose from, the last refused.
+struct Three;
+
+impl Models for Three {
+    fn count(&self) -> usize {
+        3
+    }
+
+    fn model(&self, index: usize) -> TileSpec<'_> {
+        TileSpec {
+            kind: (crate::icons::Icon::Sparkle, [180, 120, 240, 255]),
+            title: ["Aube", "Brise", "Cime"][index % 3],
+            sentence: "Nuage",
+        }
+    }
+
+    fn refusal(&self, index: usize) -> Option<&str> {
+        (index == 2).then_some("Hors de l'abonnement.")
+    }
+}
+
+#[test]
+fn the_list_of_models_opens_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut choice = ModelChoice::new(64);
+    let none = (0, 0);
+    for event in click(center(rect)) {
+        choice.event_field(event, (&text, &look), (rect, &Three), none);
+    }
+    let Some(surface) = choice.surface(&look, rect, &Three) else {
+        panic!("open");
+    };
+    let pad = look.menu_padding;
+    assert_eq!(
+        surface.size.1,
+        look.control + look.gap + 2 * pad + 3 * look.tile_row,
+        "its search and its three lines"
+    );
+    let placed = surface.place(WORK);
+    assert_eq!(
+        (placed.x, placed.y),
+        (rect.x, rect.bottom() + look.menu_gap)
+    );
+    let size = (placed.w, placed.h);
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    choice.draw_surface(&mut own, (&text, &look), &Three, "Chercher", size);
+    assert_eq!(own.pixel(0, 0), Some(look.border));
+    // The second line, in its own pixels: chosen.
+    let line = (
+        (pad + 20) as f32,
+        (pad + look.control + look.gap + look.tile_row + look.tile_row / 2) as f32,
+    );
+    choice.event_surface(Event::Move(line, NONE), (&text, &look), &Three, size);
+    assert_eq!(
+        choice.event_surface(Event::Down(line, NONE), (&text, &look), &Three, size),
+        ModelIntent::Chosen(1)
+    );
+    // Opened again: Down and Enter in its window choose the first; a press there closes it.
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &Three),
+        none,
+    );
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &Three),
+        size,
+    );
+    assert_eq!(
+        choice.event_field(
+            Event::Key(Key::Enter, NONE),
+            (&text, &look),
+            (rect, &Three),
+            size
+        ),
+        ModelIntent::Chosen(0)
+    );
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &Three),
+        none,
+    );
+    assert_eq!(
+        choice.event_field(
+            Event::Down((390.0, 390.0), NONE),
+            (&text, &look),
+            (rect, &Three),
+            size
+        ),
+        ModelIntent::Closed
+    );
+}
+
+#[test]
+fn a_list_of_models_opened_again_allocates_nothing() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let rect = Rect::new(20, 20, 200, look.control);
+    let mut own = canvas(400, 400);
+    let mut choice = ModelChoice::new(64);
+    let mut open_draw_close = |choice: &mut ModelChoice| {
+        let size = (240, 200);
+        choice.event_field(
+            Event::Key(Key::Down, NONE),
+            (&text, &look),
+            (rect, &Three),
+            size,
+        );
+        if choice.surface(&look, rect, &Three).is_some() {
+            choice.event_surface(
+                Event::Move((30.0, 90.0), NONE),
+                (&text, &look),
+                &Three,
+                size,
+            );
+            choice.draw_surface(&mut own, (&text, &look), &Three, "Chercher", size);
+        }
+        choice.event_field(
+            Event::Key(Key::Escape, NONE),
+            (&text, &look),
+            (rect, &Three),
+            size,
+        );
+    };
+    open_draw_close(&mut choice);
+    let counted = allocation_counter::measure(|| open_draw_close(&mut choice));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
 }
