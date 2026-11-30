@@ -963,6 +963,24 @@ fn claim(
     Some((place, generation))
 }
 
+/// Drops every job in steps still in the table: the stop of the scheduler, once its workers
+/// left. A job holds what may hold the scheduler — the registry of the commands, whose runner
+/// holds the shared state —, so it never falls with the table: it falls here, and what it
+/// guards gives its outcome as it drops. A step that still runs keeps its job, which it puts
+/// back; a token posted for a job taken out finds its place empty and ends it. At the stop
+/// only: one walk of the places of the jobs in steps.
+pub(crate) fn drop_left(shared: &Shared) {
+    let table = &shared.jobs;
+    let total = u32::try_from(table.places.len()).unwrap_or(u32::MAX);
+    for place in table.command_places..total {
+        if let Some(held) = table.place(place)
+            && let Some(work) = held.work.pop()
+        {
+            drop(work);
+        }
+    }
+}
+
 /// Puts `work` back in its place, empty while its step ran: never refused.
 fn put_work(held: &JobPlace, work: Work) {
     let kept = held.work.push(work).is_ok();

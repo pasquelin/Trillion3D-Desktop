@@ -1,0 +1,336 @@
+//! What a module's `prepare` is given (`docs/design/core.md` §3.7, §4): reads of the frozen
+//! registry of the commands, of the facts and of its own settings; the handle that opens its
+//! threads and timers, and the outbox of its facts; and, of the task it runs in, only its
+//! cancel, its yield, its progress and its scratch arena. Never the world.
+//!
+//! The preparation runs as a task of the background, which outlives any borrow of the caller:
+//! what it reads is moved into it once, when it is posted (`PrepareInputs`).
+//!
+//! The context of its task is not handed out: what a preparation opens goes through its
+//! opener, under the name of its module, never straight through the task
+//! (`prepare_context_gives_no_task_context`):
+//!
+//! ```compile_fail,E0599
+//! // A preparation that asks the context of the task it runs in.
+//! fn task<'a>(context: &'a t3dd_module::PrepareContext<'a>) -> &'a t3dd_tasks::TaskContext<'a> {
+//!     context.task()
+//! }
+//! ```
+
+use core::any::Any;
+use std::sync::Arc;
+
+use t3dd_alloc::TaskScratch;
+use t3dd_base::{EngineError, ErrorMessage, ModuleName, MonotonicClock};
+use t3dd_command::Registry;
+use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
+use t3dd_tasks::TaskContext;
+
+use crate::codes;
+use crate::facts::FactOutbox;
+use crate::offer::{OfferLease, OfferPlace};
+use crate::opener::ModuleOpener;
+
+/// What a preparation reads, moved into its task when it is posted: the frozen registry of
+/// the commands, the facts as they were, and the values of the module's settings as they were
+/// resolved (a copy of each of its sets).
+pub struct PrepareInputs {
+    commands: Arc<Registry>,
+    facts: FactSet,
+    settings: Vec<Box<dyn SettingSetValue>>,
+    /// The clock of the engine.
+    clock: MonotonicClock,
+    /// The offers the module makes, as it declared them: posed by the host.
+    offers: Vec<&'static str>,
+    /// The offers the module takes, each with the place of its value when the life of the
+    /// module that makes it offered it: posed by the host.
+    to_take: Vec<OfferToTake>,
+    /// What the blocked preparation of this life kept, posed by the host when it posts it
+    /// again; taken by the job into the context.
+    pub(crate) kept: Option<Box<dyn Any + Send>>,
+}
+
+/// What a preparation that says itself blocked hands the host.
+pub(crate) struct Blocked {
+    /// The capability it misses.
+    pub(crate) capability: &'static str,
+    /// Why.
+    pub(crate) reason: ErrorMessage,
+    /// What it keeps for its next preparation.
+    pub(crate) keep: Option<Box<dyn Any + Send>>,
+}
+
+/// An offer a preparation may take: the module that makes it, its name, and its place.
+pub(crate) struct OfferToTake {
+    pub(crate) from: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) place: Option<Arc<OfferPlace>>,
+}
+
+impl PrepareInputs {
+    /// The inputs of a preparation: the frozen registry of the commands, the facts, and the
+    /// clock of the engine — the one the facade starts and gives the scheduler, so that the
+    /// instants a module reads compare with those of the frame, of the journal, of the events.
+    pub fn new(commands: Arc<Registry>, facts: FactSet, clock: MonotonicClock) -> Self {
+        Self {
+            commands,
+            facts,
+            settings: Vec::new(),
+            clock,
+            offers: Vec::new(),
+            to_take: Vec::new(),
+            kept: None,
+        }
+    }
+
+    /// Poses what the module offers and the offers it may take, with their places.
+    pub(crate) fn with_offers(
+        mut self,
+        offers: Vec<&'static str>,
+        to_take: Vec<OfferToTake>,
+    ) -> Self {
+        self.offers = offers;
+        self.to_take = to_take;
+        self
+    }
+
+    /// Adds the copy of one of the module's sets of settings.
+    #[must_use]
+    pub fn with_settings(mut self, copy: Box<dyn SettingSetValue>) -> Self {
+        self.settings.push(copy);
+        self
+    }
+}
+
+impl core::fmt::Debug for PrepareInputs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PrepareInputs")
+            .field("facts", &self.facts)
+            .field("settings", &self.settings.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `prepare` receives: what it may read, what it opens and publishes through, and the
+/// little of its task it may use.
+pub struct PrepareContext<'a> {
+    module: ModuleName,
+    inputs: &'a PrepareInputs,
+    opener: &'a ModuleOpener,
+    facts_out: &'a FactOutbox,
+    task: &'a TaskContext<'a>,
+    /// The offers made, each in its place, which the host takes with the outcome.
+    pub(crate) made: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// What a blocked preparation of this life kept, until `take_kept`.
+    kept: Option<Box<dyn Any + Send>>,
+    /// Set by `blocked`: what the host keeps while the module waits.
+    pub(crate) blocked: Option<Blocked>,
+}
+
+impl<'a> PrepareContext<'a> {
+    /// The context of the preparation of `module`, from `inputs`, opening through `opener`,
+    /// publishing through `facts_out`, in the task `task`.
+    pub(crate) fn new(
+        module: ModuleName,
+        inputs: &'a PrepareInputs,
+        handles: (&'a ModuleOpener, &'a FactOutbox),
+        task: &'a TaskContext<'a>,
+        kept: Option<Box<dyn Any + Send>>,
+    ) -> Self {
+        let (opener, facts_out) = handles;
+        Self {
+            module,
+            inputs,
+            opener,
+            facts_out,
+            task,
+            made: Vec::new(),
+            kept,
+            blocked: None,
+        }
+    }
+
+    /// Says the module cannot run yet, missing `capability` (no device good enough, for one),
+    /// and why: the preparation returns the error given. The host keeps `keep` and the life
+    /// of the module — its opener, its outbox, its threads stay — and the module waits,
+    /// blocked. When one of its threads asks its service (`ModuleOpener::request_service`), the
+    /// host posts its preparation again, for the same life, with fresh copies of the facts and
+    /// the settings; it takes back what it kept by `take_kept`. Switched off meanwhile, the
+    /// life ends and `keep` drops. Nothing on a step; a module blocked costs what it keeps.
+    pub fn blocked(
+        &mut self,
+        capability: &'static str,
+        reason: ErrorMessage,
+        keep: Option<Box<dyn Any + Send>>,
+    ) -> EngineError {
+        let error = EngineError::new(codes::BLOCKED, reason.clone());
+        self.blocked = Some(Blocked {
+            capability,
+            reason,
+            keep,
+        });
+        error
+    }
+
+    /// What the blocked preparation of this life kept, once: `None` for a first preparation.
+    pub fn take_kept(&mut self) -> Option<Box<dyn Any + Send>> {
+        self.kept.take()
+    }
+
+    /// Offers `value` under `name` to the module that requires this one and takes it. The value
+    /// rests in a place the host holds from the outcome of this preparation; a lease lends it,
+    /// and gives it back as it drops. Off a step: a box and an `Arc`.
+    ///
+    /// # Errors
+    ///
+    /// `module.offer_undeclared` (not declared by `offers`), `module.offer_twice` (offered
+    /// already in this life).
+    pub fn offer(
+        &mut self,
+        name: &'static str,
+        value: Box<dyn Any + Send>,
+    ) -> Result<(), EngineError> {
+        if !self.inputs.offers.contains(&name) {
+            return Err(offer_error(
+                codes::OFFER_UNDECLARED,
+                self.module,
+                "offers",
+                name,
+            ));
+        }
+        if self.made.iter().any(|(made, _)| *made == name) {
+            return Err(offer_error(
+                codes::OFFER_TWICE,
+                self.module,
+                "offers again",
+                name,
+            ));
+        }
+        let place = OfferPlace::holding(value, self.opener.board());
+        self.made.push((name, place));
+        Ok(())
+    }
+
+    /// Takes the offer `name` of the module `from`, which this one requires: a lease on its
+    /// value, which the module converts once (`OfferLease::value_mut`) and keeps — in its
+    /// prepared value, its running state or one of its threads. Dropping the lease gives the
+    /// value back. One pop of a queue.
+    ///
+    /// # Errors
+    ///
+    /// `module.offer_undeclared` (not declared by `takes`), `module.offer_absent` (the life of
+    /// `from` made no such offer), `module.offer_held` (a lease still holds the value).
+    pub fn take_offer(
+        &mut self,
+        from: &'static str,
+        name: &'static str,
+    ) -> Result<OfferLease, EngineError> {
+        let Some(offer) = self
+            .inputs
+            .to_take
+            .iter()
+            .find(|offer| offer.from == from && offer.name == name)
+        else {
+            return Err(offer_error(
+                codes::OFFER_UNDECLARED,
+                self.module,
+                "takes",
+                name,
+            ));
+        };
+        let Some(place) = &offer.place else {
+            return Err(offer_error(
+                codes::OFFER_ABSENT,
+                self.module,
+                "takes the absent offer",
+                name,
+            ));
+        };
+        place.lease(name).ok_or_else(|| {
+            offer_error(codes::OFFER_HELD, self.module, "takes the held offer", name)
+        })
+    }
+
+    /// The clock of the engine: a copy the module keeps — in its prepared value, its running
+    /// state, one of its threads — and reads where it needs an instant that compares with
+    /// those of the frame. Nothing for a module that does not read it; a read of the clock of
+    /// the system per read.
+    pub fn clock(&self) -> MonotonicClock {
+        self.inputs.clock
+    }
+
+    /// The module prepared.
+    pub fn module(&self) -> ModuleName {
+        self.module
+    }
+
+    /// The frozen registry of the commands.
+    pub fn commands(&self) -> &Registry {
+        &self.inputs.commands
+    }
+
+    /// The facts, as they were when the preparation was posted.
+    pub fn facts(&self) -> &FactSet {
+        &self.inputs.facts
+    }
+
+    /// The values of the module's set `set`, as they were resolved when the preparation was
+    /// posted; `None` for a set it was not given.
+    pub fn settings(&self, set: &'static SettingSetDecl) -> Option<&dyn SettingSetValue> {
+        self.inputs
+            .settings
+            .iter()
+            .find(|copy| core::ptr::eq(copy.decl(), set))
+            .map(|copy| &**copy)
+    }
+
+    /// What opens the module's threads, timers and lanes, under its name: clone it to keep it.
+    pub fn opener(&self) -> &ModuleOpener {
+        self.opener
+    }
+
+    /// What publishes the facts the module gives: clone it to keep it.
+    pub fn facts_out(&self) -> &FactOutbox {
+        self.facts_out
+    }
+
+    /// Whether the preparation was cancelled: it returns soon after, with an error.
+    pub fn is_cancelled(&self) -> bool {
+        self.task.is_cancelled()
+    }
+
+    /// Whether the preparation should give its worker back soon: work of the frame waits.
+    pub fn should_yield(&self) -> bool {
+        self.task.should_yield()
+    }
+
+    /// Says how far the preparation went (`ratio`, from 0 to 1) and at which stage.
+    pub fn publish_progress(&self, ratio: f32, stage: &'static str) {
+        self.task.publish_progress(ratio, stage);
+    }
+
+    /// The arena of the worker, lent for the time the preparation runs: what is allocated
+    /// there cannot outlive it.
+    pub fn scratch(&self) -> &TaskScratch<'a> {
+        self.task.scratch()
+    }
+}
+
+/// The error `code` of the module `module`, which `what` the offer `name`.
+fn offer_error(
+    code: t3dd_base::ErrorCode,
+    module: ModuleName,
+    what: &str,
+    name: &str,
+) -> EngineError {
+    EngineError::new(
+        code,
+        t3dd_base::message!(
+            "the module {module} {what} {name}",
+            module = module.0,
+            what = what,
+            name = name;
+            hint = "declare offers with ModuleDeclarations::offers and takes; a module takes an offer of a module it requires, once"
+        ),
+    )
+}

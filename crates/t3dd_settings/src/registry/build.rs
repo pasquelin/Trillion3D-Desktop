@@ -675,6 +675,7 @@ impl SettingsRegistry {
             limits: Vec::new(),
             limits_spare: Vec::new(),
             facts: FactSet::new(),
+            facts_generation: 0,
             waiting_facts: Vec::new(),
             derived_facts: Vec::new(),
             fact_readers: Vec::new(),
