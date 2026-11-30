@@ -556,6 +556,8 @@ pub(crate) struct Look {
     /// How much of the raised surface a flat button of the title bar takes under the pointer, out
     /// of 255.
     pub(crate) ghost_hover: u8,
+    /// The band along the edges of a window with no frame of the system that resizes it.
+    pub(crate) window_grip: i64,
     /// The pixels a press on smaller or larger changes the side of a tile by.
     pub(crate) tile_step: i64,
     /// The width of the search in the title of a panel, and the least it shrinks to.
@@ -675,6 +677,8 @@ impl Look {
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
             ghost_hover: GHOST_HOVER,
+            // The chart does not say it: the gap, until the theme names it.
+            window_grip: px(theme::GAP),
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),

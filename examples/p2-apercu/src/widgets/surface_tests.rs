@@ -744,6 +744,19 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     }
     let not_resized = head.part_at(&look, (size, false), side);
     assert_eq!(not_resized, WindowPart::Content);
+    // The band that resizes is the look's.
+    let wide = Look {
+        window_grip: 3 * look.gap,
+        ..look
+    };
+    let inside = ((2 * look.gap) as f32, 300.0);
+    let at = head.part_at(&wide, (size, true), inside);
+    if SYSTEM_BUTTONS {
+        assert_eq!(at, WindowPart::Content, "the system resizes it");
+    } else {
+        assert_eq!(at, WindowPart::Edge(Grip::West));
+        assert_eq!(part(inside), WindowPart::Content);
+    }
 }
 
 const FILE: AssetSpec<'static> = AssetSpec {
