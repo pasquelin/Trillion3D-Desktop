@@ -83,6 +83,7 @@ pub static MODULE: InputModule = InputModule::new(&[]);
 
 /// The values of the settings of the module, as its preparation was given them: a set the host
 /// did not give reads its declared default.
+#[derive(Default)]
 struct Values {
     base: InputBaseSettings,
     devices: InputDevicesSettings,
@@ -172,8 +173,9 @@ fn copy_of<T: SettingSetValue + Clone + Default>(
         .unwrap_or_default()
 }
 
-/// The refusal of settings whose values give no size: the registry holds them within their
-/// bounds, so only a host that gives values outside them sees it.
+/// The refusal of settings whose values give no size: a zero, or slots past what a slot number
+/// holds. The registry holds each setting within its bounds, and the module checks no bound
+/// again: only a host that gives values the registry did not check sees it.
 fn out_of_bounds(settings: &'static str) -> EngineError {
     EngineError::new(
         t3dd_settings::codes::OUT_OF_RANGE,

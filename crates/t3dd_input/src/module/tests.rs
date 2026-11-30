@@ -3,6 +3,7 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -23,7 +24,6 @@ use t3dd_module::{
 };
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
 use crate::commands::INPUT_RESOURCES;
@@ -32,12 +32,10 @@ use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
 use crate::devices::{DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
-
-/// What a test gives back: a failure is said by its message.
-pub(super) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use crate::test_support::{LOOKS, Outcome, given_machine};
 
 /// The track of the tests.
-pub(super) const TRACK: TrackId = TrackId::from_raw(0);
+const TRACK: TrackId = TrackId::from_raw(0);
 
 /// The directory of the tests: no module beyond those present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -57,7 +55,7 @@ fn values() -> ModuleHostValues {
 }
 
 /// The entry of the generated list for `module`, named `name`, requiring `requires`.
-pub(super) const fn present(
+const fn present(
     name: &'static str,
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
@@ -84,17 +82,12 @@ pub(super) const fn present(
 }
 
 /// The module `input` of the game.
-pub(super) static P_INPUT: PresentModule = present("input", &[], &MODULE);
+static P_INPUT: PresentModule = present("input", &[], &MODULE);
 
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
-pub(super) fn scheduler() -> Outcome<Scheduler> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
+fn scheduler() -> Outcome<Scheduler> {
+    let topology = given_machine(4)?;
     let config = SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),
@@ -112,7 +105,7 @@ pub(super) fn scheduler() -> Outcome<Scheduler> {
 }
 
 /// A world of the main track, its types those of the tests.
-pub(super) fn new_world(types: TypeRegistry) -> Outcome<World> {
+fn new_world(types: TypeRegistry) -> Outcome<World> {
     let rules = EcsRules::with_rules(EcsFacts {
         l1d_bytes: Some(128 * 1024),
         page_bytes: 4 * 1024,
@@ -126,7 +119,7 @@ pub(super) fn new_world(types: TypeRegistry) -> Outcome<World> {
 }
 
 /// The host the registries of the commands of the tests serve: a tool, without a window.
-pub(super) fn host_facts() -> HostFacts {
+fn host_facts() -> HostFacts {
     HostFacts {
         kind: HostKind::Tool,
         profile: HostProfile::Headless,
@@ -148,7 +141,7 @@ fn empty_commands() -> Outcome<Arc<Registry>> {
 
 /// Prepares `host` on `scheduler`, each preparation reading `commands` and `settings`; the
 /// modules for which `on` says so start on.
-pub(super) fn prepare(
+fn prepare(
     host: &mut ModuleHost,
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
@@ -173,7 +166,7 @@ pub(super) fn prepare(
 }
 
 /// What a service point of the tests is lent: no settings service, no budget.
-pub(super) fn unbounded() -> ServeLent<'static> {
+fn unbounded() -> ServeLent<'static> {
     ServeLent {
         settings: None,
         budget: None,
@@ -187,7 +180,7 @@ const INSTALL_PASSES: usize = 8;
 /// The modules `host` prepared, installed in the world of `ctx` by its service points, as node
 /// S3 installs them once the graphs of their generation are in force: an installation that
 /// failed is the error.
-pub(super) fn install(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome {
+fn install(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome {
     let wanted = host.board().wanted_generation();
     host.graphs_in_force(wanted);
     for _ in 0..INSTALL_PASSES {
@@ -272,7 +265,7 @@ static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
 /// The types of the world of the tests, as the facade declares them at the launch: the
 /// resources each module of `host` declares, before the types are frozen.
-pub(super) fn types_of(host: &ModuleHost) -> TypeRegistry {
+fn types_of(host: &ModuleHost) -> TypeRegistry {
     let mut types = TypeRegistry::new();
     for (_, declared) in host.declarations() {
         for set in declared.resource_sets() {
@@ -366,7 +359,7 @@ fn play_limits() -> Outcome<PlayLimits> {
 
 /// The gate of the commands of the tests: a person who may call every class, the boundary of
 /// the main track, then node S2 on the world of the module, as a service lot runs them.
-pub(super) struct Gate {
+struct Gate {
     registry: Arc<Registry>,
     main: TrackCommands,
     boundary: BoundaryWorld,
@@ -378,7 +371,7 @@ pub(super) struct Gate {
 
 impl Gate {
     /// The gate of `registry`.
-    pub(super) fn new(registry: &Arc<Registry>) -> Outcome<Self> {
+    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
         let limits = play_limits()?;
         let main = registry.open_track(MAIN_TRACK, &limits)?;
         let boundary = BoundaryWorld {
@@ -401,7 +394,7 @@ impl Gate {
     }
 
     /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
-    pub(super) fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
+    fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
         let ticket = self
             .registry
             .call(&mut self.source, CallRequest::json(name, args));
@@ -439,7 +432,7 @@ impl Gate {
     }
 
     /// The result of `name` called with `args`, read as `T`.
-    pub(super) fn result<T: t3dd_reflect::Reflect + Clone>(
+    fn result<T: t3dd_reflect::Reflect + Clone>(
         &mut self,
         world: &mut World,
         name: &str,
@@ -456,7 +449,7 @@ impl Gate {
     }
 
     /// The code `name` called with `args` is refused with.
-    pub(super) fn refusal(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<String> {
+    fn refusal(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<String> {
         self.refused(world, name, args)
             .map(|error| error.code.as_str().to_owned())
     }
@@ -473,7 +466,7 @@ impl Gate {
 
 /// The host of `present` and the registry of its commands, the board of the host published
 /// with it, as the facade builds them, each preparation reading `settings`.
-pub(super) fn host_with_commands(
+fn host_with_commands(
     present: &'static PresentModule,
     scheduler: &Scheduler,
     settings: &[Box<dyn SettingSetValue>],
@@ -749,7 +742,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
         .shared
         .injections
         .accepted
-        .load(core::sync::atomic::Ordering::Relaxed);
+        .load(Ordering::Relaxed);
     assert_eq!(accepted, 3);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -758,14 +751,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
 
 #[test]
 fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
-    let defaults = Values {
-        base: InputBaseSettings::default(),
-        devices: InputDevicesSettings::default(),
-        touch: InputTouchSettings::default(),
-        timestamp: InputTimestampSettings::default(),
-        focus_loss: InputFocusLossSettings::default(),
-        inject: InputInjectSettings::default(),
-    };
+    let defaults = Values::default();
     let sizes = defaults.ring_sizes()?;
     let shared = Arc::new(InputShared::new(
         defaults.shape()?,
@@ -856,14 +842,14 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
 const OFF_SERVICE_POINTS: usize = 1_000;
 
 /// The producers the maker of the module switched off of the tests made.
-static OFF_MADE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static OFF_MADE: AtomicUsize = AtomicUsize::new(0);
 
 /// A maker that counts what it makes.
 struct CountingMaker;
 
 impl InputProducerMaker for CountingMaker {
     fn make(&self) -> Box<dyn crate::producer::InputProducer> {
-        OFF_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        OFF_MADE.fetch_add(1, Ordering::Relaxed);
         Box::new(KitProducer)
     }
 
@@ -905,7 +891,7 @@ fn input_off_costs_nothing() -> Outcome {
     // the world, no fact.
     assert_eq!(counted.count_total, 0);
     assert_eq!(host.state_of("input"), Some(ModuleState::Off));
-    assert_eq!(OFF_MADE.load(core::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<InputState>().is_err());
     let mut published = FactSet::new();
@@ -970,10 +956,6 @@ static TOO_MANY: [&dyn InputProducerMaker; PLATFORM_PRODUCERS_MOST + 1] =
     [&KIT_MAKER; PLATFORM_PRODUCERS_MOST + 1];
 static WITH_TOO_MANY: InputModule = InputModule::new(&TOO_MANY);
 static P_WITH_TOO_MANY: PresentModule = present("input", &[], &WITH_TOO_MANY);
-
-/// Fixed (structure): the looks a test gives a thread to end. Only a thread that never ends
-/// reaches it: a slow machine does not change the result.
-const LOOKS: u64 = 100_000_000;
 
 #[test]
 fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
