@@ -37,6 +37,11 @@ pas pour un doute (DEC-090) : il cherche dans les specs, à défaut il regarde c
 les autres applications 3D, il choisit et il consigne son choix dans `docs/plan/ETAT.md`
 et dans le rapport. Les portes restent au mainteneur, absent ou non.
 
+En cas de doute sur un comportement, que le mainteneur soit là ou non, l'agent cherche
+comment fait Unreal et prend la même logique (DEC-277) : ce que voit et obtient la
+personne, jamais le code, les noms ni la structure, et toujours au moins aussi bien. Une
+règle écrite par le mainteneur passe avant.
+
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
 | STOP-P0 | fin de P0 | accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
