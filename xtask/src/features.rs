@@ -92,6 +92,9 @@ impl AppleMobileCrate {
 /// What joins a crate and one of its options in the argument of Cargo that turns it on.
 const CRATE_OPTION_SEPARATOR: &str = "/";
 
+/// A crate, and the options of its own a pass turns on.
+type CrateOptions<'a> = (&'a str, &'a [&'a str]);
+
 /// The option of Cargo that compiles every target of a package: its library, its tests, its
 /// examples and its benchmarks.
 const EVERY_TARGET_OPTION: &str = "--all-targets";
@@ -228,19 +231,16 @@ impl Selection {
         }
     }
 
-    /// The options of `crates` its second pass turns on, each as `<crate>/<option>`; none for
-    /// a selection without such a pass.
-    fn options(self, crates: &[String]) -> Vec<String> {
+    /// The crates of `crates` its second pass compiles, each with the options it turns on; none
+    /// for a selection without such a pass.
+    fn options(self, crates: &[String]) -> Vec<CrateOptions<'static>> {
         match self {
             Self::AppleMobile => APPLE_MOBILE_CRATES
                 .iter()
-                .filter(|listed| crates.iter().any(|name| name == listed.name))
-                .flat_map(|listed| {
-                    listed
-                        .options
-                        .iter()
-                        .map(|option| format!("{}{CRATE_OPTION_SEPARATOR}{option}", listed.name))
+                .filter(|listed| {
+                    !listed.options.is_empty() && crates.iter().any(|name| name == listed.name)
                 })
+                .map(|listed| (listed.name, listed.options))
                 .collect(),
             Self::Foundation | Self::Web => Vec::new(),
         }
@@ -366,15 +366,16 @@ pub fn check_targets(
 }
 
 /// Compiles `crates`, the crates of `selection`, for each of its targets, then, for the web and
-/// for Apple's phones and tablets, analyses them. When `options` (`<crate>/<option>`) are given,
-/// a second pass compiles, then analyses, the crates they name with them on, once the first has
-/// passed. A selection that holds no crate passes, with nothing compiled. One compilation per
-/// target and pass: what a message refuses belongs to the target it was compiled for.
+/// for Apple's phones and tablets, analyses them. When `options` (crates, each with options of
+/// its own) are given, a second pass compiles, then analyses, those crates with them on, once the
+/// first has passed; a line on `echo` says where it starts. A selection that holds no crate
+/// passes, with nothing compiled. One compilation per target and pass: what a message refuses
+/// belongs to the target it was compiled for.
 fn target_check(
     root: &Path,
     selection: Selection,
     crates: Vec<String>,
-    options: &[String],
+    options: &[CrateOptions<'_>],
     echo: &mut dyn Write,
 ) -> Result<TargetReport> {
     let targets = selection.targets();
@@ -391,26 +392,38 @@ fn target_check(
     require_targets(root, targets)?;
     // The pass with the default options, then, when options are given, the pass of the crates
     // they name, with them on.
-    let mut passes = vec![(report.crates.clone(), Vec::new())];
+    // Each option as Cargo and the result write it: `<crate>/<option>`.
+    let turned_on: Vec<String> = options
+        .iter()
+        .flat_map(|(name, own)| {
+            own.iter()
+                .map(move |option| format!("{name}{CRATE_OPTION_SEPARATOR}{option}"))
+        })
+        .collect();
+    let mut passes: Vec<(Vec<&str>, Option<String>)> =
+        vec![(report.crates.iter().map(String::as_str).collect(), None)];
     if !options.is_empty() {
-        let mut optioned: Vec<String> = Vec::new();
-        for option in options {
-            let name = option
-                .split_once(CRATE_OPTION_SEPARATOR)
-                .map_or(option.as_str(), |(name, _)| name);
-            if !optioned.iter().any(|known| known == name) {
-                optioned.push(name.to_owned());
-            }
-        }
-        passes.push((optioned, vec![features_argument(options)]));
+        passes.push((
+            options.iter().map(|(name, _)| *name).collect(),
+            Some(features_argument(&turned_on)),
+        ));
     }
     for target in targets {
         let mut outcome = TargetOutcome::new(target);
-        for (pass, (names, turned_on)) in passes.iter().enumerate() {
+        for (pass, (names, features)) in passes.iter().enumerate() {
+            if features.is_some() {
+                // An error stream that cannot be written loses the line, not the pass.
+                let _said = writeln!(
+                    echo,
+                    "dev.target.check: second pass for {target}, options on: {}",
+                    turned_on.join(", ")
+                )
+                .is_ok();
+            }
             let mut chosen: Vec<&str> = names
                 .iter()
-                .flat_map(|name| ["--package", name.as_str()])
-                .chain(turned_on.iter().map(String::as_str))
+                .flat_map(|name| ["--package", *name])
+                .chain(features.as_deref())
                 .collect();
             if selection.every_target() {
                 chosen.push(EVERY_TARGET_OPTION);
@@ -425,7 +438,7 @@ fn target_check(
             }
             if outcome.failed_step.is_some() {
                 if pass > 0 {
-                    outcome.failed_options = options.to_vec();
+                    outcome.failed_options.clone_from(&turned_on);
                 }
                 break;
             }
@@ -767,11 +780,13 @@ mod tests {
         let (workspace, members) = manifest::read_workspace(directory.path())?;
         // The list of `apple_mobile` names crates of the engine: the witness stands for them,
         // with `options` for theirs.
-        let (crates, options) = if selection == Selection::AppleMobile {
-            (
-                vec![WITNESS.to_owned()],
-                options.iter().map(|option| (*option).to_owned()).collect(),
-            )
+        let (crates, options): (_, Vec<CrateOptions<'_>>) = if selection == Selection::AppleMobile {
+            let own = if options.is_empty() {
+                Vec::new()
+            } else {
+                vec![(WITNESS, options)]
+            };
+            (vec![WITNESS.to_owned()], own)
         } else {
             (selection.crates(&members), Vec::new())
         };
@@ -995,26 +1010,25 @@ mod tests {
         let behind = format!(
             "{clean}#[cfg(feature = \"phone\")]\npub use std::os::macos::fs::MetadataExt;\n"
         );
-        let option = format!("{WITNESS}{CRATE_OPTION_SEPARATOR}phone");
         let report = target_check_with_options_of(
             "apple-option",
             Selection::AppleMobile,
             optioned,
             &behind,
-            &[option.as_str()],
+            &["phone"],
         )?;
         let [refused] = report.targets.as_slice() else {
             panic!("one target, not {report:?}");
         };
         assert_eq!(refused.failed_step, Some(TargetStep::Check), "{refused:?}");
-        assert_eq!(refused.failed_options, [option.as_str()], "{refused:?}");
+        assert_eq!(refused.failed_options, ["witness/phone"], "{refused:?}");
         assert_eq!(refused.refused_crates, [WITNESS], "{refused:?}");
         let passed = target_check_with_options_of(
             "apple-option-clean",
             Selection::AppleMobile,
             optioned,
             clean,
-            &[option.as_str()],
+            &["phone"],
         )?;
         assert!(!passed.failed(), "{passed:?}");
         Ok(())
@@ -1040,9 +1054,10 @@ mod tests {
             crates.iter().any(|name| name == "t3dd_metal_bridge"),
             "{crates:?}"
         );
+        let instrumentation: &[&str] = &["instrumentation"];
         assert_eq!(
             Selection::AppleMobile.options(&crates),
-            ["t3dd_profiling/instrumentation"]
+            [("t3dd_profiling", instrumentation)]
         );
         assert!(Selection::Foundation.options(&crates).is_empty());
         assert_eq!(Selection::AppleMobile.targets(), ["aarch64-apple-ios"]);
