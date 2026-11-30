@@ -110,10 +110,6 @@ pub(crate) struct Fold {
 pub(crate) enum Hit {
     /// Calls a command.
     Act(Action),
-    /// Opens the menu of this place in the bar of menus.
-    Menu(usize),
-    /// Plays the row of this place in the menu open.
-    MenuRow(usize),
     /// Folds or unfolds a section.
     Fold(Fold),
     /// Chooses an entity of the tree, or unfolds the root of the tree.
@@ -506,7 +502,7 @@ impl Paint<'_> {
             let rect = Rect::new(buttons_left - button, close.y, button, button);
             self.tool(
                 rect,
-                Hit::Menu(usize::MAX),
+                Hit::Inert(0),
                 icon,
                 theme::ICON_SMALL,
                 Tool {

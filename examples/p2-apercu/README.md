@@ -9,7 +9,7 @@ exists.
 
 ```sh
 cargo run --release -p p2-apercu
-cargo run --release -p p2-apercu -- --language fr --menus window --seconds 5 --snapshot /path/to/image.bmp
+cargo run --release -p p2-apercu -- --language fr --seconds 5 --snapshot /path/to/image.bmp
 cargo run --release -p p2-apercu -- --self-test
 ```
 
@@ -17,16 +17,14 @@ cargo run --release -p p2-apercu -- --self-test
 
 ## What it shows
 
-- **The header** (`src/shell.rs`): the mark, the menus (Fichier, Édition, Acteur, Fenêtre, Outils,
-  Construire, Aide) when they are in the window, and at its end the readout of the engine (images
-  a second and time of an image while images follow one another, « au repos » at rest), the
-  project, the scene and the settings. What the window of the system offers (full screen,
-  minimize, close, quit, the bar of menus on macOS) is not drawn again: the full screen is a
-  command of the menu Fenêtre, with the shortcut of the system. On macOS the header is the bar of the title
-  of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`) and the
-  menus are in the bar of menus of the system (`muda`, `src/sysmenu.rs`); `--menus window` draws
-  them in the header, as on Windows and Linux. Both forms come from one table (`shell::MENUS`) and
-  play the same commands.
+- **The header** (`src/shell.rs`): the mark, and at its end the readout of the engine (images a
+  second and time of an image while images follow one another, « au repos » at rest), the project,
+  the scene and the settings. The menus are never drawn in the window: they are the menus of the
+  system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
+  built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
+  system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
+  a command of the menu Fenêtre, with the shortcut of the system. On macOS the header is the bar of
+  the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
 - **The two rails of icons**: on the left the « + » that makes a box, the palette, and at the
   bottom the files; on the right the tree, the properties, and at the bottom the log. A button is
   raised while its panel is open; a click opens or closes it.

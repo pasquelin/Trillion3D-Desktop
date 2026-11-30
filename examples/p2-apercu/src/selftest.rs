@@ -33,6 +33,7 @@ use winit::keyboard::KeyCode;
 
 use crate::command::Action;
 use crate::session::PanelId;
+use crate::shell::Row;
 use crate::ui::Look;
 
 /// The rounds of sizes.
@@ -70,7 +71,7 @@ const WHEEL_LINES: f32 = 2.0;
 const TREE_ROW: usize = 1;
 
 /// The row of the menu of the right button that hides its actor.
-const CONTEXT_HIDE: usize = 1;
+const CONTEXT_HIDE: usize = 0;
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
@@ -123,6 +124,8 @@ pub(crate) enum Gesture {
     Context(usize),
     /// Clicks the row of this place in the menu open.
     MenuRow(usize),
+    /// Clicks this row of the menus of the system: the event the system gives for it.
+    SystemMenu(Row),
 }
 
 /// A place the mouse is moved to.
@@ -376,6 +379,14 @@ impl SelfTest {
                 Expect::Settings(true),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
+            // The menus of the system: their rows play their commands.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Settings(true))),
+                Expect::Settings(true),
+            ),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
+            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(true)),
+            step(Gesture::SystemMenu(Row::Pause), Expect::Paused(false)),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {

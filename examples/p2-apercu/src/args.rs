@@ -47,8 +47,6 @@ Options:
                      change them by ten times)
   --language <code>  the language of the window: fr, en, de, es, hi, id, it, ja, ko, pt, ru, tr,
                      vi, zh, ar, or system (default: the language of the system)
-  --menus <where>    system (the bar of menus of the system; the default on macOS) or window
-                     (the menus in the header of the window; the default elsewhere)
   --zoom <factor>    the zoom of the interface (default 1)
   --project <path>   the folder of the project the files show (default: the sample beside the
                      preview)
@@ -95,8 +93,6 @@ pub(crate) struct Options {
     pub(crate) font: PathBuf,
     /// The language asked, if not the system's.
     pub(crate) language: Option<Language>,
-    /// Whether the menus are in the window (else in the bar of the system).
-    pub(crate) menus_in_window: bool,
     /// The zoom of the interface.
     pub(crate) zoom: f64,
     /// The folder of the project.
@@ -135,7 +131,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         swarm: DEFAULT_SWARM,
         font: PathBuf::from(DEFAULT_FONT),
         language: None,
-        menus_in_window: !cfg!(target_os = "macos"),
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
@@ -187,16 +182,6 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                         Language::from_code(other)
                             .ok_or_else(|| format!("{name}: no language {other}"))?,
                     ),
-                };
-            }
-            "--menus" => {
-                let place = arguments
-                    .next()
-                    .ok_or_else(|| format!("{name} needs system or window"))?;
-                options.menus_in_window = match place.to_string_lossy().as_ref() {
-                    "window" => true,
-                    "system" => false,
-                    other => return Err(format!("{name}: system or window, not {other}")),
                 };
             }
             "--project" => {
@@ -267,14 +252,13 @@ mod tests {
         };
         assert!(options.self_test);
         assert_eq!(options.swarm, DEFAULT_SWARM);
-        let Ok(Parsed::Run(options)) = parse(words(
-            "--swarm 40000 --language fr --menus window --zoom 0.8",
-        )) else {
+        let Ok(Parsed::Run(options)) = parse(words("--swarm 40000 --language fr --zoom 0.8"))
+        else {
             panic!("the values are read");
         };
         assert_eq!(options.swarm, 40_000);
         assert_eq!(options.language, Some(Language::French));
-        assert!(options.menus_in_window);
+        assert!(parse(words("--menus window")).is_err());
         assert_eq!(options.zoom, 0.8);
         assert!(parse(words("--swarm 1.5")).is_err());
         assert!(parse(words("--language xx")).is_err());

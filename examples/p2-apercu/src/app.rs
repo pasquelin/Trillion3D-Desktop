@@ -75,7 +75,7 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
 /// The rows of the menu of a click of the right button on an actor.
-const CONTEXT_ROWS: usize = 5;
+const CONTEXT_ROWS: usize = 4;
 
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
@@ -279,8 +279,8 @@ struct Running {
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
-    /// The menu of a click of the right button, if one is open: where, and its rows.
-    context: Option<((i64, i64), [shell::Row; CONTEXT_ROWS])>,
+    /// The menu of a click of the right button, if one is open: its list and its rows.
+    context: Option<(widgets::Menu, [shell::Row; CONTEXT_ROWS])>,
     /// The version of the log the layer shows.
     log_painted: u64,
     /// The time of each part of an image while images follow one another (the boundary and the
@@ -300,17 +300,15 @@ struct Running {
     origin: Instant,
     hovered_since: Option<Instant>,
     folds: Folds,
-    open_menu: Option<usize>,
     tree_rows: TreeRows,
     details: DetailTexts,
     texts: Texts,
     project: Project,
     log: Log,
     language: Language,
-    menus_in_window: bool,
     title_bar: bool,
     zoom: f64,
-    system_menu: Option<SystemMenu>,
+    system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
     /// Images composed since the opening.
@@ -415,9 +413,8 @@ impl Running {
             self.make_world(asked);
         }
         self.follow_settings();
-        if let Some(menu) = &self.system_menu {
-            menu.follow(&self.session.editor, self.session.swarm.paused());
-        }
+        self.system_menu
+            .follow(&self.session.editor, self.session.swarm.paused());
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
@@ -446,6 +443,48 @@ impl Running {
     fn bounds(&self) -> widgets::Rect {
         let size = self.window.inner_size();
         widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+    }
+
+    /// A row of a menu of the system was clicked: its command plays.
+    fn menu_event(&mut self, event: &muda::MenuEvent) {
+        let action = sysmenu::place_of(event)
+            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
+            .and_then(|row| row.action(&self.session.editor));
+        if let Some(action) = action {
+            self.call(action, Source::Menu);
+        }
+    }
+
+    /// Gives `event` to the menu of a click of the right button, if one is open, and plays the
+    /// row chosen by its command; whether it took it (an open menu takes every event).
+    fn give_context(&mut self, event: widgets::Event<'_>) -> bool {
+        let bounds = self.bounds();
+        let Some((menu, rows)) = self.context.as_mut() else {
+            return false;
+        };
+        let entries = context_entries(rows, &self.session.editor, self.language);
+        let intent = menu.event(
+            event,
+            &self.text,
+            &self.inputs.look,
+            entries.as_slice(),
+            bounds,
+        );
+        self.woken = true;
+        match intent {
+            widgets::Intent::Chosen(index) => {
+                let action = rows
+                    .get(index)
+                    .and_then(|row| row.action(&self.session.editor));
+                self.context = None;
+                if let Some(action) = action {
+                    self.call(action, Source::Menu);
+                }
+            }
+            widgets::Intent::Closed => self.context = None,
+            _ => {}
+        }
+        true
     }
 
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
@@ -808,18 +847,6 @@ impl Running {
     /// changed.
     fn hover(&mut self) {
         let under = self.cursor.and_then(|at| self.ui.at(at));
-        let under = match under {
-            // An open menu stays open while the mouse goes over the other titles: they open in
-            // turn.
-            Some(Hit::Menu(index)) if self.open_menu.is_some() && index < MENUS.len() => {
-                if self.open_menu != Some(index) {
-                    self.open_menu = Some(index);
-                    self.layer_stale = true;
-                }
-                under
-            }
-            other => other,
-        };
         if under != self.ui.hovered {
             self.ui.hovered = under;
             self.layer_stale = true;
@@ -961,14 +988,11 @@ impl Running {
         );
         let state = FrameState {
             editor: &self.session.editor,
-            paused: self.session.swarm.paused(),
             readout: &texts.readout,
             project: &self.project.name,
             scene: panels::SCENE_NAME,
             counts: &texts.counts,
-            menus_in_window: self.menus_in_window,
             title_bar: self.title_bar,
-            open_menu: self.open_menu,
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -1152,11 +1176,7 @@ impl App {
             rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
             self.options.history,
         )?;
-        let system_menu = if self.options.menus_in_window {
-            None
-        } else {
-            Some(SystemMenu::install(language, &session.editor, false)?)
-        };
+        let system_menu = SystemMenu::install(language, &session.editor, false)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         Ok(Running {
             presenter,
@@ -1186,7 +1206,6 @@ impl App {
             origin: Instant::now(),
             hovered_since: None,
             folds: Folds::OPENING,
-            open_menu: None,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
             texts: Texts {
@@ -1199,7 +1218,6 @@ impl App {
             project: Project::read(&self.options.project),
             log: Log::new(),
             language,
-            menus_in_window: self.options.menus_in_window,
             title_bar,
             zoom: self.options.zoom,
             system_menu,
@@ -1301,33 +1319,16 @@ impl App {
                 values: [speed, field, grid, angle, size],
             },
         );
-        if let Some(menu) = running.open_menu {
-            let state = FrameState {
-                editor: &running.session.editor,
-                paused: running.session.swarm.paused(),
-                readout: "",
-                project: "",
-                scene: "",
-                counts: "",
-                menus_in_window: running.menus_in_window,
-                title_bar: running.title_bar,
-                open_menu: running.open_menu,
-            };
-            shell::menu(&mut paint, menu, &state);
-        }
-        if let Some((at, rows)) = running.context {
-            let state = FrameState {
-                editor: &running.session.editor,
-                paused: running.session.swarm.paused(),
-                readout: "",
-                project: "",
-                scene: "",
-                counts: "",
-                menus_in_window: running.menus_in_window,
-                title_bar: running.title_bar,
-                open_menu: None,
-            };
-            shell::rows_at(&mut paint, at, (&rows, Hit::Menu(usize::MAX - 1)), &state);
+        if let Some((menu, rows)) = &running.context {
+            let entries = context_entries(rows, &running.session.editor, running.language);
+            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
+            menu.draw(
+                paint.canvas,
+                paint.text,
+                &paint.inputs.look,
+                entries.as_slice(),
+                bounds.control(),
+            );
         }
         let now_ms = running.millis(Instant::now());
         running
@@ -1463,6 +1464,13 @@ impl App {
             }
             return;
         }
+        if running.context.is_some() {
+            let mods = mods_of(running.modifiers);
+            if let Some(key) = control_key(logical, mods) {
+                running.give_context(widgets::Event::Key(key, mods));
+            }
+            return;
+        }
         if running.focus.is_some() {
             let mods = mods_of(running.modifiers);
             let taken = match control_key(logical, mods) {
@@ -1488,13 +1496,6 @@ impl App {
                 return;
             }
         }
-        if running.open_menu.is_some() && *logical == Key::Named(winit::keyboard::NamedKey::Escape)
-        {
-            running.open_menu = None;
-            running.layer_stale = true;
-            running.woken = true;
-            return;
-        }
         if let Some(action) = command::key_action(logical, physical, running.modifiers) {
             running.call(action, Source::Key);
         }
@@ -1511,6 +1512,13 @@ impl App {
             if let Some(at) = cursor {
                 let mods = mods_of(running.modifiers);
                 running.give_settings(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+            }
+            return;
+        }
+        if running.context.is_some() {
+            if let Some(at) = cursor {
+                let mods = mods_of(running.modifiers);
+                running.give_context(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
             }
             return;
         }
@@ -1570,6 +1578,13 @@ impl App {
         let Some(cursor) = running.cursor else {
             return;
         };
+        if running.context.is_some() {
+            running.give_context(widgets::Event::Wheel(
+                (cursor.0 as f32, cursor.1 as f32),
+                0.0,
+            ));
+            return;
+        }
         if running.config.is_some() {
             let down = match delta {
                 MouseScrollDelta::LineDelta(_, lines) => {
@@ -1620,6 +1635,17 @@ impl App {
             }
             return;
         }
+        if running.context.is_some() {
+            if let Some(at) = running.cursor {
+                let point = (at.0 as f32, at.1 as f32);
+                let mods = mods_of(running.modifiers);
+                running.give_context(match state {
+                    ElementState::Pressed => widgets::Event::Down(point, mods),
+                    ElementState::Released => widgets::Event::Up(point, mods),
+                });
+            }
+            return;
+        }
         match state {
             ElementState::Pressed => {
                 let Some(at) = running.cursor else {
@@ -1647,10 +1673,6 @@ impl App {
                 }
                 if under.is_some() {
                     running.ui.pressed = under;
-                    running.layer_stale = true;
-                    return;
-                }
-                if running.open_menu.take().is_some() || running.context.take().is_some() {
                     running.layer_stale = true;
                     return;
                 }
@@ -1716,7 +1738,6 @@ impl App {
         }
         running.woken = true;
         running.layer_stale = true;
-        running.open_menu = None;
         let Some(at) = running.cursor else {
             return;
         };
@@ -1735,10 +1756,11 @@ impl App {
             .read(entity)
             .is_none_or(|values| values.visibility.shown);
         running.call(Action::Choose(entity), Source::Mouse);
+        let mut menu = widgets::Menu::default();
+        menu.open((at.0 as i64, at.1 as i64));
         running.context = Some((
-            (at.0 as i64, at.1 as i64),
+            menu,
             [
-                shell::Row::Act(Action::NextColour),
                 shell::Row::Act(Action::Show(entity, !shown)),
                 shell::Row::Separator,
                 shell::Row::Act(Action::CreateBox),
@@ -1859,17 +1881,24 @@ impl App {
                 }
                 Ok(())
             }
+            Gesture::SystemMenu(row) => {
+                // The event the system gives for a click on that row of its menus.
+                let event = sysmenu::event_of(row).ok_or("no such row in the menus")?;
+                let running = self.running.as_mut().ok_or("no window")?;
+                running.menu_event(&event);
+                Ok(())
+            }
             Gesture::MenuRow(row) => {
-                // The menu is drawn over the view at the next image: its rows are known then.
-                let point = self
-                    .running
-                    .as_ref()
-                    .and_then(|running| running.ui.rect_of(Hit::MenuRow(row)))
-                    .map(|rect| rect.middle())
-                    .ok_or_else(|| format!("no row {row} in a menu open"))?;
-                self.cursor_moved(Some(point));
-                self.left_button(ElementState::Pressed);
-                self.left_button(ElementState::Released);
+                // The keys of the list: down to the row, then Enter, as a person at the keys.
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.context.is_none() {
+                    return Err(format!("no menu open for its row {row}"));
+                }
+                let mods = widgets::Mods::default();
+                for _ in 0..=row {
+                    running.give_context(widgets::Event::Key(widgets::Key::Down, mods));
+                }
+                running.give_context(widgets::Event::Key(widgets::Key::Enter, mods));
                 Ok(())
             }
             Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
@@ -2113,36 +2142,29 @@ impl App {
     }
 }
 
+/// The lines of the menu of a click of the right button: `rows` in `language`, each with its
+/// shortcut and its tick, as the editor stands.
+fn context_entries(
+    rows: &[shell::Row; CONTEXT_ROWS],
+    editor: &crate::session::Editor,
+    language: Language,
+) -> [widgets::MenuEntry<'static>; CONTEXT_ROWS] {
+    rows.map(|row| match row {
+        shell::Row::Separator => widgets::MenuEntry::Separator,
+        _ => widgets::MenuEntry::Item(widgets::MenuItem {
+            shortcut: row.shortcut().unwrap_or_default(),
+            tick: row.ticked(editor, false),
+            disabled: matches!(row, shell::Row::Inert(_)),
+            ..widgets::MenuItem::new(row.label().text(language))
+        }),
+    })
+}
+
 /// Plays the piece `hit` the mouse released over.
 fn play(running: &mut Running, hit: Hit) {
     match hit {
-        Hit::Act(action) => {
-            running.open_menu = None;
-            running.call(action, Source::Button);
-        }
-        Hit::Menu(index) if index < MENUS.len() => {
-            running.open_menu = if running.open_menu == Some(index) {
-                None
-            } else {
-                Some(index)
-            };
-        }
-        Hit::Menu(_) | Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Inert(_) => {}
-        Hit::MenuRow(row) => {
-            let action = match running.context.take() {
-                Some((_, rows)) => rows.get(row).copied(),
-                None => running
-                    .open_menu
-                    .and_then(|menu| MENUS.get(menu))
-                    .and_then(|(_, rows)| rows.get(row))
-                    .copied(),
-            }
-            .and_then(|row| row.action(&running.session.editor));
-            running.open_menu = None;
-            if let Some(action) = action {
-                running.call(action, Source::Menu);
-            }
-        }
+        Hit::Act(action) => running.call(action, Source::Button),
+        Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
             running.layer_stale = true;
@@ -2181,12 +2203,7 @@ impl ApplicationHandler<Wake> for App {
         };
         running.woken = true;
         if let Wake::Menu(event) = wake {
-            let action = sysmenu::place_of(&event)
-                .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
-                .and_then(|row| row.action(&running.session.editor));
-            if let Some(action) = action {
-                running.call(action, Source::Menu);
-            }
+            running.menu_event(&event);
         }
     }
 

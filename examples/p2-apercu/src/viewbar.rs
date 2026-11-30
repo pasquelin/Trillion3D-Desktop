@@ -141,7 +141,7 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
                     active: armed,
                     inert: action.is_none(),
                 };
-                let hit = action.map_or(Hit::Menu(usize::MAX), Hit::Act);
+                let hit = action.map_or(Hit::Inert(0), Hit::Act);
                 paint.tool(rect, hit, icon, theme::ICON_BAR, tool);
                 y += button;
             }

@@ -182,7 +182,7 @@ fn bar(
         let rect = Rect::new(x, y, control, control);
         paint.tool(
             rect,
-            Hit::Menu(usize::MAX),
+            Hit::Inert(0),
             icon,
             theme::ICON_SMALL,
             Tool {
@@ -982,7 +982,7 @@ pub(crate) fn files(
     for icon in [Icon::Plus, Icon::Trash] {
         paint.tool(
             Rect::new(x, y, control, control),
-            Hit::Menu(usize::MAX),
+            Hit::Inert(0),
             icon,
             theme::ICON_SMALL,
             inert,
@@ -998,7 +998,7 @@ pub(crate) fn files(
     ] {
         paint.tool(
             Rect::new(x, y, control, control),
-            Hit::Menu(usize::MAX),
+            Hit::Inert(0),
             icon,
             theme::ICON_SMALL,
             inert,
@@ -1021,7 +1021,7 @@ pub(crate) fn files(
     right -= control;
     paint.tool(
         Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
+        Hit::Inert(0),
         Icon::Collapse,
         theme::ICON_SMALL,
         inert,
@@ -1029,7 +1029,7 @@ pub(crate) fn files(
     right -= control + inset;
     paint.tool(
         Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
+        Hit::Inert(0),
         Icon::ListView,
         theme::ICON_SMALL,
         Tool {
@@ -1041,7 +1041,7 @@ pub(crate) fn files(
     right -= control;
     paint.tool(
         Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
+        Hit::Inert(0),
         Icon::GridView,
         theme::ICON_SMALL,
         inert,
@@ -1061,7 +1061,7 @@ pub(crate) fn files(
     right -= control + inset;
     paint.tool(
         Rect::new(right, y, control, control),
-        Hit::Menu(usize::MAX),
+        Hit::Inert(0),
         Icon::EyeOff,
         theme::ICON_SMALL,
         inert,
