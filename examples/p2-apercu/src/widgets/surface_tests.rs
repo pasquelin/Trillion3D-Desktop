@@ -8,7 +8,7 @@ use super::{
     BarIntent, BarLay, BarView, BarWords, BrowserBar, ColorField, ColorIntent, Combo, ComboIntent,
     Dialog, DialogIntent, DialogKind, DialogWords, Event, FieldKind, Grip, Intent, Key, Level,
     Look, MenuButton, MenuEntry, MenuItem, Placement, Rect, SYSTEM_BUTTONS, Select, SurfaceKeys,
-    Tip, Tooltip, WindowButton, WindowHead, WindowZone,
+    Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
 use crate::canvas::Canvas;
 
@@ -607,32 +607,32 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     let mut head = WindowHead::WINDOW;
     head.tools = 120;
     let size = (800, 600);
-    let zone = |point: (f32, f32)| head.zone(&look, (size, true), point);
+    let part = |point: (f32, f32)| head.part_at(&look, (size, true), point);
     let tools = head.tools_rect(&look, size.0);
     assert_eq!(tools.w, 120);
     assert_eq!(
-        zone(center(tools)),
-        WindowZone::Content,
+        part(center(tools)),
+        WindowPart::Content,
         "the commands of the caller"
     );
-    assert_eq!(zone((400.0, 300.0)), WindowZone::Content);
+    assert_eq!(part((400.0, 300.0)), WindowPart::Content);
     let title = (
         (look.window_start.0 + 20) as f32,
         (look.title_bar / 2) as f32,
     );
-    assert_eq!(zone(title), WindowZone::Drag);
+    assert_eq!(part(title), WindowPart::Drag);
     let side = (2.0, 300.0);
     let close = ((size.0 - look.gap / 2 - look.control / 2) as f32, title.1);
     if SYSTEM_BUTTONS {
-        assert_eq!(zone(side), WindowZone::Content, "the system resizes it");
+        assert_eq!(part(side), WindowPart::Content, "the system resizes it");
     } else {
-        assert_eq!(zone(side), WindowZone::Edge(Grip::West));
-        assert_eq!(zone(close), WindowZone::Button(WindowButton::Close));
+        assert_eq!(part(side), WindowPart::Edge(Grip::West));
+        assert_eq!(part(close), WindowPart::Button(WindowButton::Close));
         assert!(
             tools.right() <= close.0 as i64,
             "the commands before the buttons"
         );
     }
-    let not_resized = head.zone(&look, (size, false), side);
-    assert_eq!(not_resized, WindowZone::Content);
+    let not_resized = head.part_at(&look, (size, false), side);
+    assert_eq!(not_resized, WindowPart::Content);
 }

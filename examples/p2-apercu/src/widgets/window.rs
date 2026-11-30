@@ -259,7 +259,7 @@ pub(crate) enum Grip {
 /// What lies under a point of a window of the editor: the host gives it to the system, which
 /// moves and resizes the window itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WindowZone {
+pub(crate) enum WindowPart {
     /// What the window holds, and the commands of the caller in its head.
     Content,
     /// The head away from its buttons and commands: pulling it moves the window.
@@ -341,12 +341,12 @@ impl WindowHead {
     }
 
     /// What lies under `point` of a window `size` large, resizable or not.
-    pub(crate) fn zone(
+    pub(crate) fn part_at(
         &self,
         look: &Look,
         (size, resizable): ((i64, i64), bool),
         point: (f32, f32),
-    ) -> WindowZone {
+    ) -> WindowPart {
         let (x, y) = (point.0 as i64, point.1 as i64);
         if resizable && !SYSTEM_BUTTONS {
             let grab = look.gap;
@@ -364,23 +364,23 @@ impl WindowHead {
                 _ => None,
             };
             if let Some(grip) = grip {
-                return WindowZone::Edge(grip);
+                return WindowPart::Edge(grip);
             }
         }
         if y >= look.title_bar {
-            return WindowZone::Content;
+            return WindowPart::Content;
         }
         let button = (0..BUTTONS.len()).find(|index| {
             self.button_rect(look, size.0, *index)
                 .is_some_and(|rect| rect.contains(point))
         });
         if let Some(index) = button {
-            return WindowZone::Button(BUTTONS[index].0);
+            return WindowPart::Button(BUTTONS[index].0);
         }
         if self.tools_rect(look, size.0).contains(point) {
-            return WindowZone::Content;
+            return WindowPart::Content;
         }
-        WindowZone::Drag
+        WindowPart::Drag
     }
 
     /// Takes `event` for a head `width` wide: the button of the window it draws that is pressed.

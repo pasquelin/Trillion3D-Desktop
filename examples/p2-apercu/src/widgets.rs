@@ -64,7 +64,7 @@
 //! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`, `due`; `surface`, `draw_surface` |
-//! | `WindowHead` | the head of every window of the editor | `draw`; `zone` (content, pulled, button, edge); `tools_rect`; `event` → a button |
+//! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
 //! | `FloatingWindow` | a window drawn over the editor: to retire | `event` → `WindowIntent` |
 //! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
@@ -174,7 +174,7 @@ pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, Tr
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use waiting::Waiting;
 pub(crate) use window::{
-    FloatingWindow, Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowIntent, WindowZone,
+    FloatingWindow, Grip, SYSTEM_BUTTONS, WindowButton, WindowHead, WindowIntent, WindowPart,
 };
 
 use crate::canvas::{Pixel, rgb};
