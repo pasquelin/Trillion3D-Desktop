@@ -7,7 +7,7 @@
 
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, TextField, paint};
-use crate::canvas::{Canvas, Pixel, mix};
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
@@ -33,8 +33,8 @@ pub(crate) enum TileIntent {
     Open(usize),
 }
 
-/// Draws the tile of `kind` at `rect`: its glyph `side` square on a ground of its color, faint;
-/// faded when it cannot be played.
+/// Draws the tile of `kind` at `rect`: its glyph `side` square on a ground of its color, faint
+/// and seen through (over the ground of a line chosen too); faded when it cannot be played.
 fn draw_tile(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
@@ -43,7 +43,8 @@ fn draw_tile(
     disabled: bool,
 ) {
     let color = look.faded(color, disabled);
-    let ground = look.faded(mix(look.surface, color, look.tile_tint), disabled);
+    let [first, second, third, _] = color;
+    let ground = [first, second, third, look.tile_tint];
     paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
     text.icon(
         canvas,

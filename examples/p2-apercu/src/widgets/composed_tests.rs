@@ -1100,6 +1100,13 @@ fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
         ground(inset + tile, look.tile_row / 2),
         Some(look.accent_soft)
     );
+    // The tile is seen through: on the line chosen it is not what it is on a line at rest.
+    let tile_at = |line: Rect| canvas.pixel(line.x + inset + 1, line.y + look.tile_row / 2);
+    assert_ne!(
+        tile_at(first),
+        tile_at(second),
+        "the ground of the line chosen shows through the tile"
+    );
     let words = look.row_padding + (look.tile_row - 2 * look.row_padding) + look.gap;
     // Ink of the title, even where a letter only grazes a pixel: lighter than the ground.
     let written = |columns: std::ops::Range<i64>| {
