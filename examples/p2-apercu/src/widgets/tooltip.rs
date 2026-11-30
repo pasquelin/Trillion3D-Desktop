@@ -1,10 +1,11 @@
 //! The tooltip: one for the whole window. It opens after a delay over the same control, closes at
 //! once when the pointer leaves it or reaches another, and at Escape or a scroll. It sits at a
-//! side of the control, at an offset, without an arrow, on the surface with its edge and the
-//! shadow of what floats, never translucent: the name of the control, its shortcut at the end of
+//! side of the control, at an offset, without an arrow, in a surface of its own that the pointer
+//! goes through, never translucent: the name of the control, its shortcut at the end of
 //! that line, and under it the words that explain, wrapped at a width of 42 characters.
 
 use super::empty::{Align, draw_lines, lines_of};
+use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::text::{Cut, Text};
@@ -54,19 +55,32 @@ impl Tooltip {
         }
     }
 
-    /// Takes `event`: time that passes opens it after the delay; Escape and a scroll close it.
+    /// Takes `event`: time that passes (`Tick`, the clock of the caller) opens it after the delay;
+    /// Escape, a scroll, a press or the loss of the focus close it, and it stays closed over the
+    /// same control until the pointer reaches another.
     pub(crate) fn event(&mut self, event: Event<'_>, look: &Look) {
         match event {
             Event::Tick(now) => {
                 if let Some((_, since)) = self.over {
-                    self.shown |= now.saturating_sub(since) >= look.tooltip_delay;
+                    // A clock behind the start waits.
+                    self.shown |= now
+                        .checked_sub(since)
+                        .is_some_and(|waited| waited >= look.tooltip_delay);
                 }
             }
             Event::Key(Key::Escape, _) | Event::Wheel(..) | Event::Down(..) | Event::FocusLost => {
                 self.shown = false;
+                // No time reaches the end of the clock: closed over this control.
+                self.over = self.over.map(|(target, _)| (target, u64::MAX));
             }
             _ => {}
         }
+    }
+
+    /// When it opens, on the clock of the caller, if it waits to open: the caller wakes then.
+    pub(crate) fn due(&self, look: &Look) -> Option<u64> {
+        let (_, since) = self.over.filter(|_| !self.shown)?;
+        since.checked_add(look.tooltip_delay)
     }
 
     /// Whether it is shown, and over which control.
@@ -95,47 +109,34 @@ impl Tooltip {
         (width + 2 * across, height, widest)
     }
 
-    /// The rectangle of the tooltip of `size` at `placement` of the control at `anchor`, turned to
-    /// the other side when it would leave `bounds`, and kept inside them.
-    fn place(
-        look: &Look,
-        anchor: Rect,
-        (width, height): (i64, i64),
-        placement: Placement,
-        bounds: Rect,
-    ) -> Rect {
-        let offset = look.tooltip_offset;
-        let centered_x = anchor.x + (anchor.w - width) / 2;
-        let centered_y = anchor.y + (anchor.h - height) / 2;
-        let at = |placement: Placement| match placement {
-            Placement::Top => Rect::new(centered_x, anchor.y - offset - height, width, height),
-            Placement::Bottom => Rect::new(centered_x, anchor.bottom() + offset, width, height),
-            Placement::Left => Rect::new(anchor.x - offset - width, centered_y, width, height),
-            Placement::Right => Rect::new(anchor.right() + offset, centered_y, width, height),
+    /// What the tooltip saying `tip` at `placement` of the control at `anchor` (in the pixels of
+    /// the window) opens over the content, when it is shown: a surface the pointer goes through,
+    /// that takes no key, at the middle of its side.
+    pub(crate) fn surface(
+        &self,
+        (text, look): (&Text, &Look),
+        (anchor, placement): (Rect, Placement),
+        tip: &Tip<'_>,
+    ) -> Option<Surface> {
+        self.shown()?;
+        let (width, height, _) = Self::size(text, look, tip);
+        let side = match placement {
+            Placement::Top => Side::Above,
+            Placement::Bottom => Side::Below,
+            Placement::Left => Side::Left,
+            Placement::Right => Side::Right,
         };
-        let fits = |rect: Rect| {
-            rect.x >= bounds.x
-                && rect.y >= bounds.y
-                && rect.right() <= bounds.right()
-                && rect.bottom() <= bounds.bottom()
-        };
-        let opposite = match placement {
-            Placement::Top => Placement::Bottom,
-            Placement::Bottom => Placement::Top,
-            Placement::Left => Placement::Right,
-            Placement::Right => Placement::Left,
-        };
-        let mut rect = at(placement);
-        if !fits(rect) && fits(at(opposite)) {
-            rect = at(opposite);
-        }
-        rect.x = rect
-            .x
-            .clamp(bounds.x, (bounds.right() - rect.w).max(bounds.x));
-        rect.y = rect
-            .y
-            .clamp(bounds.y, (bounds.bottom() - rect.h).max(bounds.y));
-        rect
+        Some(Surface {
+            anchor,
+            side,
+            align: Align::Middle,
+            gap: look.tooltip_offset,
+            size: (width, height),
+            least: (width, height),
+            keys: SurfaceKeys::Leaves,
+            pointer_through: true,
+            closes: Closes::ALL,
+        })
     }
 
     /// Draws the tooltip saying `tip` at `placement` of the control at `anchor`, within `bounds`
@@ -149,12 +150,34 @@ impl Tooltip {
         tip: &Tip<'_>,
         bounds: Rect,
     ) {
+        let Some(surface) = self.surface((text, look), (anchor, placement), tip) else {
+            return;
+        };
+        let rect = surface.place(bounds);
+        paint::floating(canvas, look, rect, look.radius_middle);
+        Self::draw_words(canvas, (text, look), tip, rect);
+    }
+
+    /// Draws the tooltip saying `tip` at (0, 0) of the canvas of its surface, `size` large, when
+    /// it is shown.
+    pub(crate) fn draw_surface(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        tip: &Tip<'_>,
+        size: (i64, i64),
+    ) {
         if self.shown().is_none() {
             return;
         }
-        let (width, height, widest) = Self::size(text, look, tip);
-        let rect = Self::place(look, anchor, (width, height), placement, bounds);
-        paint::floating(canvas, look, rect, look.radius_middle);
+        let rect = Rect::new(0, 0, size.0, size.1);
+        paint::surface_frame(canvas, look, rect);
+        Self::draw_words(canvas, (text, look), tip, rect);
+    }
+
+    /// Draws what `tip` says in the tooltip at `rect`.
+    fn draw_words(canvas: &mut Canvas, (text, look): (&Text, &Look), tip: &Tip<'_>, rect: Rect) {
+        let (_, _, widest) = Self::size(text, look, tip);
         let style = look.menu_style;
         let (across, down) = look.tooltip_padding;
         let left = rect.x + across;

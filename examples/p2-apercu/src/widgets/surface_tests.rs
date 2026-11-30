@@ -4,7 +4,10 @@
 //! opening.
 
 use super::test_kit::{NONE, canvas, center, click, text};
-use super::{Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Rect, Select};
+use super::{
+    Event, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Placement, Rect, Select,
+    SurfaceKeys, Tip, Tooltip,
+};
 use crate::canvas::Canvas;
 
 /// The work area of the screen, in the pixels of the window that opens (the window is 400 by
@@ -252,4 +255,71 @@ fn a_list_opened_again_allocates_nothing() {
     open_draw_close(&mut select, &mut own);
     let counted = allocation_counter::measure(|| open_draw_close(&mut select, &mut own));
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+const TIP: Tip<'static> = Tip {
+    name: "Déplacer",
+    shortcut: "W",
+    explains: "Déplace ce qui est choisi le long de ses axes.",
+};
+
+#[test]
+fn a_tooltip_opens_in_a_surface_the_pointer_goes_through_past_the_edge_of_its_window() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let control = Rect::new(300, 380, 24, 20);
+    let mut tip = Tooltip::default();
+    tip.hover(Some(7), 1000);
+    let at = (control, Placement::Bottom);
+    assert!(tip.surface((&text, &look), at, &TIP).is_none(), "not yet");
+    tip.event(Event::Tick(1000 + look.tooltip_delay), &look);
+    let Some(surface) = tip.surface((&text, &look), at, &TIP) else {
+        panic!("shown after its delay");
+    };
+    assert_eq!(surface.keys, SurfaceKeys::Leaves);
+    assert!(surface.pointer_through);
+    let placed = surface.place(WORK);
+    assert_eq!(placed.y, control.bottom() + look.tooltip_offset);
+    assert_eq!(
+        placed.x,
+        control.x + (control.w - placed.w) / 2,
+        "in the middle"
+    );
+    assert!(placed.bottom() > 400, "past the edge of its window");
+    let mut own = canvas(placed.w as u32, placed.h as u32);
+    tip.draw_surface(&mut own, (&text, &look), &TIP, (placed.w, placed.h));
+    assert_eq!(own.pixel(0, 0), Some(look.border), "its frame from (0, 0)");
+    let inside = (look.tooltip_padding.1..placed.h - look.tooltip_padding.1)
+        .any(|y| (look.tooltip_padding.0..placed.w).any(|x| own.pixel(x, y) != Some(look.surface)));
+    assert!(inside, "its words drawn");
+}
+
+#[test]
+fn a_tooltip_closed_stays_closed_over_the_same_control_and_says_when_it_opens() {
+    let look = Look::chart(1.0);
+    let delay = look.tooltip_delay;
+    let mut tip = Tooltip::default();
+    tip.hover(Some(7), 1000);
+    assert_eq!(tip.due(&look), Some(1000 + delay));
+    tip.event(Event::Tick(1000 + delay), &look);
+    assert_eq!(tip.shown(), Some(7));
+    assert_eq!(tip.due(&look), None, "open");
+    for closing in [
+        Event::Key(Key::Escape, NONE),
+        Event::Wheel((0.0, 0.0), 10.0),
+        Event::Down((0.0, 0.0), NONE),
+        Event::FocusLost,
+    ] {
+        tip.hover(Some(8), 10_000);
+        tip.event(Event::Tick(10_000 + delay), &look);
+        assert_eq!(tip.shown(), Some(8));
+        tip.event(closing, &look);
+        tip.hover(Some(8), 20_000);
+        tip.event(Event::Tick(20_000 + 10 * delay), &look);
+        assert_eq!(tip.shown(), None, "{closing:?} keeps it closed");
+        assert_eq!(tip.due(&look), None);
+        tip.hover(None, 30_000);
+    }
+    tip.hover(Some(9), 40_000);
+    tip.event(Event::Tick(40_000 + delay), &look);
+    assert_eq!(tip.shown(), Some(9), "another control opens it again");
 }
