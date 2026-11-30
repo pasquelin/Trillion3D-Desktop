@@ -213,10 +213,10 @@ impl Drop for MadeFiles {
 }
 
 /// A folder of the temporary folder of the system, its own to one test, removed when it goes.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Scratch {
     /// A new folder named after the process and `name`.
     pub(crate) fn new(name: &str) -> io::Result<Self> {
@@ -228,7 +228,7 @@ impl Scratch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _removed = fs::remove_dir_all(&self.0);

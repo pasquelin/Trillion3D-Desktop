@@ -125,6 +125,7 @@ nix = { version = "0.32.0", default-features = false, features = ["socket", "use
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 # Windows only: inherited under `[target.'cfg(windows)'.dependencies]`.
 uds_windows = "1.2.1"
+socket2 = "0.6.5"
 # Pinned exactly: its `unstable-dynamic` option is unstable; a newer version comes through
 # an amendment of the design.
 clap_complete = { version = "=4.6.12", default-features = false, features = ["unstable-dynamic"] }

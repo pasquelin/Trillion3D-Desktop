@@ -416,7 +416,7 @@ pub fn write_refused(out: &mut Vec<u8>, id: Option<u64>, code: &str, message: &s
 }
 
 /// Writes the prefix of a length into `out`, for the tests that build a message by hand.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn prefix(out: &mut Vec<u8>, length: u32) {
     out.extend_from_slice(&length.to_be_bytes());
 }

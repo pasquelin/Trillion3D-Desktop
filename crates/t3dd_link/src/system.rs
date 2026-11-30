@@ -1,6 +1,7 @@
 //! What the endpoint asks of the system for a connection (docs/design/commandes.md §3.1.1,
 //! §3.9.1): who the peer of a socket of the Unix domain is, and the size of the buffers of a
-//! socket. Every call goes through `nix`, a safe interface; nothing here is `unsafe`.
+//! socket. Every call goes through a safe interface — `nix` on the systems of Unix, `socket2`
+//! on Windows —; nothing here is `unsafe`.
 
 /// The user of the peer of a socket of the Unix domain, as the system says it; `None` when the
 /// system cannot say, which refuses the peer.
@@ -113,6 +114,28 @@ fn bounded(wanted: u64, ceiling: Option<u64>) -> u64 {
     ceiling.map_or(wanted, |ceiling| wanted.min(ceiling))
 }
 
+/// Asks the buffers `wanted`, bounded by `ceilings`, through `ask` (the size for sending, the
+/// size for receiving; whether the system took both); 0 asks nothing and keeps those of the
+/// system. `Refused` is said only when the system was asked and refused.
+fn ask_buffers(
+    wanted: u64,
+    ceilings: BufferCeilings,
+    ask: impl FnOnce(usize, usize) -> bool,
+) -> BuffersSet {
+    if wanted == 0 {
+        return BuffersSet::Kept;
+    }
+    let send = bounded(wanted, ceilings.send);
+    let receive = bounded(wanted, ceilings.receive);
+    // A size past what this system can say is asked as the most it can say: the system judges.
+    let bytes = |size: u64| usize::try_from(size).unwrap_or(usize::MAX);
+    if ask(bytes(send), bytes(receive)) {
+        BuffersSet::Asked { send, receive }
+    } else {
+        BuffersSet::Refused
+    }
+}
+
 /// Asks the buffers `wanted` of the socket, bounded by `ceilings`; 0 keeps those of the
 /// system. A refusal is the caller's to write in the journal; the socket stays usable.
 #[cfg(unix)]
@@ -123,33 +146,29 @@ pub(crate) fn set_buffers(
 ) -> BuffersSet {
     use nix::sys::socket::{setsockopt, sockopt};
 
-    if wanted == 0 {
-        return BuffersSet::Kept;
-    }
-    let send = bounded(wanted, ceilings.send);
-    let receive = bounded(wanted, ceilings.receive);
-    let (Ok(send_bytes), Ok(receive_bytes)) = (usize::try_from(send), usize::try_from(receive))
-    else {
-        return BuffersSet::Refused;
-    };
-    match (
-        setsockopt(socket, sockopt::SndBuf, &send_bytes),
-        setsockopt(socket, sockopt::RcvBuf, &receive_bytes),
-    ) {
-        (Ok(()), Ok(())) => BuffersSet::Asked { send, receive },
-        _ => BuffersSet::Refused,
-    }
+    ask_buffers(wanted, ceilings, |send, receive| {
+        // Both asked, whatever the system said of the first.
+        let sent = setsockopt(socket, sockopt::SndBuf, &send).is_ok();
+        let received = setsockopt(socket, sockopt::RcvBuf, &receive).is_ok();
+        sent && received
+    })
 }
 
-/// The buffers of a socket outside the systems of Unix: the interfaces this crate takes there
-/// do not set them; those of the system are kept, and the caller says so in the journal.
-#[cfg(not(unix))]
-pub(crate) fn set_buffers<S>(_socket: &S, wanted: u64, _ceilings: BufferCeilings) -> BuffersSet {
-    if wanted == 0 {
-        BuffersSet::Kept
-    } else {
-        BuffersSet::Refused
-    }
+/// Asks the buffers `wanted` of the socket, bounded by `ceilings`; 0 keeps those of the
+/// system. A refusal is the caller's to write in the journal; the socket stays usable.
+#[cfg(windows)]
+pub(crate) fn set_buffers(
+    socket: &impl std::os::windows::io::AsSocket,
+    wanted: u64,
+    ceilings: BufferCeilings,
+) -> BuffersSet {
+    let socket = socket2::SockRef::from(socket);
+    ask_buffers(wanted, ceilings, |send, receive| {
+        // Both asked, whatever the system said of the first.
+        let sent = socket.set_send_buffer_size(send).is_ok();
+        let received = socket.set_recv_buffer_size(receive).is_ok();
+        sent && received
+    })
 }
 
 #[cfg(all(test, unix))]

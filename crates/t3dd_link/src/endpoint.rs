@@ -492,7 +492,7 @@ impl Endpoint {
     }
 
     /// The user a peer must be, for the tests that stand for another user.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn expect_peer(&mut self, user: Option<u32>) {
         self.expected_user = user;
     }
