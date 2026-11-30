@@ -70,6 +70,9 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   `docs/plan/P2-lots.md`) passent avant tout autre pour les places, les relecteurs et le
   contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des huit places ;
   le reste de P1 continue derrière.
+- Les specs se respectent, aperçu compris (DEC-260) : chaque consigne d'un agent qui code nomme la
+  spec, l'étude et le design de son sujet ; avant de montrer une fenêtre au mainteneur ou de
+  fusionner, tu compares toi-même le résultat à la spec et tu essaies ce que fait chaque commande.
 - Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
   (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
   passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot
