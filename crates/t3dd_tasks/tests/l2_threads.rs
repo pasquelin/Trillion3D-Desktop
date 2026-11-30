@@ -1615,6 +1615,41 @@ fn wait_on_worker_refused() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+fn panic_here(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    panic!("a task of the test panics on purpose");
+}
+
+static PANIC_HERE: TaskKind = TaskKind {
+    name: "test.panic_here",
+    run: panic_here,
+};
+
+/// A task that panics out of the pump of an attached thread, the panic caught by the caller,
+/// leaves no mark of a task running: a later wait of another attachment of the same thread is
+/// a wait as ever, never refused as one from inside a task.
+#[test]
+fn a_caught_panic_leaves_no_task_running() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let mut second = scheduler
+            .attach_current_thread(AttachedRole::Participant("second"), CoreOccupancy::Sleeping)?;
+        let Some(id) = me.id() else {
+            panic!("the test thread runs tasks");
+        };
+        scheduler.spawn_fixed_to(id, &PANIC_HERE, TaskPayload::default(), Band::Frame)?;
+        let pumped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            me.pump(NanoDuration(u64::MAX))
+        }));
+        assert!(pumped.is_err(), "the task did not panic");
+        let after = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))?;
+        assert_eq!(second.wait_task(after), Ok(WaitReport::Done));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// The threads of `scheduler`, as `task.status` and `task.thread.list` give them: the workers
 /// alive, the workers listed, every thread listed.
 fn threads_of(scheduler: &Scheduler) -> (u32, usize, usize) {

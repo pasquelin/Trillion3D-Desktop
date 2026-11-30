@@ -132,8 +132,29 @@ pub(crate) fn run_inline(
         u8::try_from(band.index() + 1).unwrap_or(0),
         Ordering::AcqRel,
     );
+    let running = RunningMark {
+        running: &state.running,
+        after: before,
+    };
     run_pooled(shared, place, band, scratch, slot, None);
-    state.running.store(before, Ordering::Release);
+    drop(running);
+}
+
+/// The mark `running` of a participant, put back by its drop: when the task it frames ends,
+/// and when the task panics out to a caller that catches the panic — a wait the thread asks
+/// later is then not taken for one from inside a task. The one store it makes is the one the
+/// task's end makes anyway.
+struct RunningMark<'a> {
+    /// The mark.
+    running: &'a core::sync::atomic::AtomicU8,
+    /// What it holds once the task ended: 0, or the band of the task it ran inside.
+    after: u8,
+}
+
+impl Drop for RunningMark<'_> {
+    fn drop(&mut self) {
+        self.running.store(self.after, Ordering::Release);
+    }
 }
 
 /// The participant of place `place` leaves: what its queues hold goes to the global queues
@@ -202,6 +223,10 @@ pub(crate) fn run_found(
         u8::try_from(found.band.index() + 1).unwrap_or(0),
         Ordering::Release,
     );
+    let running = RunningMark {
+        running: &slot.state.running,
+        after: 0,
+    };
     if let Some(pooled) = found.task.pool_slot() {
         let scratch = arena.lend();
         run_pooled(shared, place, found.band, &scratch, pooled, None);
@@ -226,7 +251,7 @@ pub(crate) fn run_found(
             Token::Retire => crate::graph::run_retirement(shared),
         }
     }
-    slot.state.running.store(0, Ordering::Release);
+    drop(running);
     if found.blocking {
         shared.running_blocking.fetch_sub(1, Ordering::AcqRel);
     }
