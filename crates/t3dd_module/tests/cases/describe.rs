@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, closed, prepare_every, present,
+    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, closed, prepare_and_attach, present,
     result, scheduler, serve, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
@@ -31,8 +31,7 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     };
     let mut host = ModuleHost::declare(&[&P_FORGOTTEN, &P_KEPT], DIRECTORY, one_change, clock)?;
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
-    prepare_every(&mut host, &scheduler, &commands, clock)?;
-    host.attach_commands(Arc::clone(&commands));
+    prepare_and_attach(&mut host, true, &scheduler, &commands, clock)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,

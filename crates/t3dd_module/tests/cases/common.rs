@@ -45,12 +45,12 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 /// What a test gives back: a failure is said by its message.
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches it: a slow machine
-/// does not change the result.
+/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
+/// it: a slow machine does not change the result.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-/// Fixed (structure): the pause between two looks of a wait: short against any wait, long enough that a test
-/// waiting leaves its cores to the threads it waits for.
+/// Fixed (structure): the pause between two looks of a wait: short against any wait, long
+/// enough that a test waiting leaves its cores to the threads it waits for.
 const LOOK_PAUSE: Duration = Duration::from_micros(100);
 
 /// Waits until `done`, at most `WAIT_LIMIT`, pausing between two looks: whether it came.
@@ -675,7 +675,7 @@ fn host_of(
 
 /// Prepares every module of `host` on `scheduler`, each asked on under `all_on`, its inputs
 /// reading the clock of the engine `clock`; then attaches `commands`.
-fn prepare_and_attach(
+pub fn prepare_and_attach(
     host: &mut ModuleHost,
     all_on: bool,
     scheduler: &Scheduler,

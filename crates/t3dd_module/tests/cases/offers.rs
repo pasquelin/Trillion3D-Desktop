@@ -715,7 +715,8 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_PAST_OFFERER, &P_PAST_TAKER], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
-    let mut service = grace_service(short_grace_ms()?, &[])?;
+    let grace_ms = short_grace_ms()?;
+    let mut service = grace_service(grace_ms, &[])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -735,7 +736,7 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     serve_with(&mut host, &mut ctx, &mut service);
     let waited = Instant::now();
     assert_eq!(host.board().state_of(window), Some(ModuleState::Starting));
-    assert!(past(waited, short_grace_ms()?));
+    assert!(past(waited, grace_ms));
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(host.board().state_of(window), Some(ModuleState::Off));

@@ -248,7 +248,8 @@ fn stop_wait_extends_the_grace() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_EXTENDED], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
-    let mut service = service(short_grace_ms()?)?;
+    let grace_ms = short_grace_ms()?;
+    let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -264,7 +265,7 @@ fn stop_wait_extends_the_grace() -> Outcome {
     ask(&host, "linger", false, 3)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     let stopped = Instant::now();
-    assert!(past(stopped, short_grace_ms()?));
+    assert!(past(stopped, grace_ms));
     for _ in 0..SERVICE_POINTS_PAST {
         serve_with(&mut host, &mut ctx, &mut service);
     }
@@ -294,7 +295,8 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_OUTLIVING], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
-    let mut service = service(short_grace_ms()?)?;
+    let grace_ms = short_grace_ms()?;
+    let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -310,7 +312,7 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     ask(&host, "outliving", false, 4)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     let stopped = Instant::now();
-    assert!(past(stopped, short_grace_ms()?));
+    assert!(past(stopped, grace_ms));
     for _ in 0..SERVICE_POINTS_PAST {
         serve_with(&mut host, &mut ctx, &mut service);
     }
@@ -350,7 +352,8 @@ fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_PANICKED], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
-    let mut service = service(short_grace_ms()?)?;
+    let grace_ms = short_grace_ms()?;
+    let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -367,7 +370,7 @@ fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
     host.trim(TrimScope::All, &mut trimmed, None);
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
     let stopped = Instant::now();
-    assert!(past(stopped, short_grace_ms()?));
+    assert!(past(stopped, grace_ms));
     for _ in 0..SERVICE_POINTS_PAST {
         serve_with(&mut host, &mut ctx, &mut service);
     }
@@ -465,7 +468,8 @@ fn a_restart_past_its_delay_fails() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_LATE], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
-    let mut service = service(short_grace_ms()?)?;
+    let grace_ms = short_grace_ms()?;
+    let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -481,7 +485,7 @@ fn a_restart_past_its_delay_fails() -> Outcome {
     ask(&host, "late_restart", false, LATE_INVOCATION - 1)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     let stopped = Instant::now();
-    assert!(past(stopped, short_grace_ms()?));
+    assert!(past(stopped, grace_ms));
     ask(&host, "late_restart", true, LATE_INVOCATION)?;
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(report.failed, 1, "{report:?}");
