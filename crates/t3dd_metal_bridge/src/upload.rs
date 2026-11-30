@@ -144,7 +144,7 @@ impl UploadFull {
 /// What [`UploadRing::begin_region`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionOutcome {
-    /// The region is open, empty, for a new turn.
+    /// The region is open: empty, for a new turn; or, given no value, open already, as it was.
     Opened,
     /// The value it waits for is not reached yet, or a slice of the region lives: nothing changed,
     /// and nothing waited.
@@ -266,6 +266,10 @@ impl UploadRing {
     /// the ring's (`gpu.wrong_device`), a region past the ring's (`gpu.out_of_bounds`), or a wait
     /// on a value not submitted (`gpu.wait_not_submitted`).
     ///
+    /// No value (`after` is `None`) says the region was never sent: a region already open stays
+    /// as it is, its position and its slices kept, and the call gives [`RegionOutcome::Opened`];
+    /// a region never opened opens.
+    ///
     /// The word of the region passes, by one compare-and-swap, from closed or open with no live
     /// slice to being opened again, of the next generation; the position goes back to zero; then
     /// the word is published open (`Release`). A slice counts itself live only on an open region,
@@ -292,6 +296,10 @@ impl UploadRing {
         }
         // `Relaxed`: only the guess of the compare-and-swap, which reads it again.
         let word = RegionWord(region.word.load(Ordering::Relaxed));
+        // No value: the region was never sent; open already, it stays as it is.
+        if after.is_none() && word.state() == RegionState::Open {
+            return Ok(RegionOutcome::Opened);
+        }
         if word.state() == RegionState::Reopening || word.live() != 0 {
             return Ok(RegionOutcome::NotYet);
         }
@@ -693,9 +701,10 @@ mod tests {
         }
     }
 
-    /// `upload_region_opens_only_after_its_value` (P32): a region whose previous turn a batch in
-    /// flight reads does not open, and nothing waits; once the GPU reached the value, it opens,
-    /// and its first slice is at its start again. On each path.
+    /// `upload_region_opens_only_after_its_value` (P32): a region open, given no value (never
+    /// sent), stays as it is, its position kept; a region whose previous turn a batch in flight
+    /// reads does not open, and nothing waits; once the GPU reached the value, it opens, and its
+    /// first slice is at its start again. On each path.
     #[test]
     fn upload_region_opens_only_after_its_value() {
         for (adapter, api) in paths() {
@@ -703,7 +712,15 @@ mod tests {
             let device = &opened.device;
             let ring = open_ring(device);
             let first = ring.upload_slice(0, 8).must().offset();
-            assert!(ring.upload_slice(0, 8).must().offset() > first);
+            assert_eq!(
+                ring.begin_region(device, 0, None),
+                Ok(RegionOutcome::Opened),
+                "{api:?}"
+            );
+            assert!(
+                ring.upload_slice(0, 8).must().offset() > first,
+                "{api:?}: an open region given no value moved"
+            );
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
             let batch: NativeBatch = device.open_batch(&mut pool, BatchKind::Frame).must();
