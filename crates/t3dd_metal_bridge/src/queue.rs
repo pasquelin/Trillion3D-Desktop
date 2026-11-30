@@ -493,8 +493,8 @@ impl QueueTimelines {
     /// past this device's queues (`gpu.unknown_queue`). One compare-and-swap per place tried,
     /// bounded by the places; a creation may be refused while a place frees itself during its
     /// walk (another creation held it a moment, or its feedback came just after it was read):
-    /// the caller may try again (the growth of a reservoir does, at the next service point). The
-    /// token is never touched. Off the image.
+    /// the caller may try again (a reservoir grows again at a later service point, once a
+    /// reservation is refused again). The token is never touched. Off the image.
     pub(crate) fn take_pool_place(&self, queue: NativeQueue) -> Result<PoolPlace, BridgeError> {
         let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
         for (index, mark) in timeline.marks.iter().enumerate() {
