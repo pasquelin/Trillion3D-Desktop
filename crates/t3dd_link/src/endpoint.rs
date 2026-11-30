@@ -33,7 +33,7 @@ use mio::{Events, Interest, Poll, Token, Waker};
 use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, MAIN_TRACK, NearestWait, OutboundWaker, PlayKind, Registry,
+    InvocationId, JsonMeasure, MAIN_TRACK, NearestWait, OutboundWaker, PlayKind, Registry,
     codes as command_codes, source_ended,
 };
 
@@ -358,9 +358,9 @@ struct Awaited {
 
 /// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
 #[derive(Clone, Copy)]
-struct AnswerBounds {
-    message: u64,
-    keys: u64,
+pub(crate) struct AnswerBounds {
+    pub(crate) message: u64,
+    pub(crate) keys: u64,
 }
 
 impl Connection {
@@ -443,61 +443,50 @@ impl Connection {
     }
 
     /// The answer to the call `id`, kept under its key of request with the length of its
-    /// message: `envelope` as JSON; or, past the bound of a message, a refusal that says the
-    /// call was applied, kept in its place, so that a key never holds an answer longer than what
-    /// the connection writes; an answer past what a key keeps is written, and kept as that
-    /// refusal. An envelope that cannot be written is refused, and kept all the same: its call
-    /// ran, and a call again under its key must find an answer, never wait for one.
+    /// message: `envelope` as JSON, kept whole when it holds in the bound of a message and in
+    /// what a key keeps; otherwise a short refusal is kept in its place, at its own measure, which
+    /// says the call ran: past the bound of a message, the refusal is what is written; past what a
+    /// key keeps, the answer is written whole; an envelope that cannot be written is refused. A
+    /// refusal kept in place of an answer is said again as it was said, never applied again.
     fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
-        if envelope.error_code() == Some(crate::codes::ANSWER_TOO_LARGE) {
-            // The refusal kept for a key: said again, never applied again.
-            let why = envelope
-                .error
-                .as_ref()
-                .map_or(TooLargeFor::Message.text(), |error| {
-                    error.0.message.template().text
-                });
-            self.refuse(Some(id), crate::codes::ANSWER_TOO_LARGE, why, false);
+        if let Some(kept) = InPlace::kept_in(envelope) {
+            self.refuse(Some(id), kept.code(), kept.text(), false);
             return;
         }
         let mut message = wire::start_answer(&mut self.outbox, id);
         let written = envelope.write_json(registry, message.body());
         let head = message.head_bytes();
         let length = u64::try_from(message.length()).unwrap_or(u64::MAX);
-        let refusal;
-        let kept = if written.is_err() {
+        let in_place = if written.is_err() {
             message.abandon();
-            self.refuse(
-                Some(id),
-                command_codes::IO_FAILED,
-                "the envelope could not be written",
-                false,
-            );
-            (envelope, length)
+            Some(InPlace::Unwritable)
         } else if message.end(bounds.message) {
-            if length > bounds.keys {
-                refusal = too_large_in_place_of(envelope, TooLargeFor::Keys);
-                (&refusal, TooLargeFor::Keys.bytes())
-            } else {
-                (envelope, length)
-            }
+            (length > bounds.keys).then_some(InPlace::PastTheKeys)
         } else {
             // The answer taken back, the room it took is given back down to what the longest
             // answer admitted needs: one cost, on this rare path.
             let room = usize::try_from(bounds.message)
                 .map_or(usize::MAX, |most| most.saturating_add(head));
             self.outbox.shrink_to(room);
-            self.refuse(
-                Some(id),
-                crate::codes::ANSWER_TOO_LARGE,
-                TooLargeFor::Message.text(),
-                false,
-            );
-            refusal = too_large_in_place_of(envelope, TooLargeFor::Message);
-            (&refusal, TooLargeFor::Message.bytes())
+            Some(InPlace::PastTheMessage)
         };
-        if let Some(source) = self.source.as_mut() {
-            source.remember(kept.0, kept.1);
+        if let Some(said) = in_place.filter(|said| *said != InPlace::PastTheKeys) {
+            self.refuse(Some(id), said.code(), said.text(), false);
+        }
+        // Nothing is kept of an answer without a key: no refusal is made for it.
+        let Some(source) = self
+            .source
+            .as_mut()
+            .filter(|_| envelope.request_key.is_some())
+        else {
+            return;
+        };
+        match in_place {
+            None => source.remember(envelope, length),
+            Some(in_place) => {
+                let refusal = in_place.in_place_of(envelope);
+                source.remember(&refusal, measure_of(registry, &refusal));
+            }
         }
     }
 }
@@ -524,9 +513,6 @@ pub struct Endpoint {
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
     retired: VecDeque<Retired>,
-    /// Where an answer no call waits for on its connection is measured before it is kept
-    /// under its key: after a cut alone; given back down to the room of a connection.
-    measure: Vec<u8>,
     /// The acceptances a test has the system refuse, the connections left in its queue.
     #[cfg(all(test, unix))]
     accepts_to_refuse: u32,
@@ -624,7 +610,6 @@ impl Endpoint {
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
-            measure: Vec::new(),
             #[cfg(all(test, unix))]
             accepts_to_refuse: 0,
             _files: made,
@@ -1517,12 +1502,8 @@ impl Endpoint {
         };
         match source {
             Some(source) if envelope.request_key.is_some() => {
-                let (refusal, bytes) = measured(&mut self.measure, registry, envelope, bounds);
+                let (refusal, bytes) = measured(registry, envelope, bounds);
                 source.remember(refusal.as_ref().unwrap_or(envelope), bytes);
-                let room = room_of(self.settings.socket_buffer_bytes(), None);
-                if self.measure.capacity() > room {
-                    self.measure.shrink_to(room);
-                }
             }
             _ => {
                 unclaimed.fetch_add(1, Ordering::Relaxed);
@@ -1657,14 +1638,25 @@ struct Retired {
     tracks: Vec<TrackId>,
 }
 
-/// The bound an answer passed.
-#[derive(Clone, Copy)]
-enum TooLargeFor {
-    /// `link.max_message_bytes`: it is not written.
-    Message,
-    /// `link.request_keys_bytes`: it is written, never kept.
-    Keys,
+/// Why the answer of a call that ran is not kept whole under its key: a short refusal, which
+/// says so, is kept in its place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InPlace {
+    /// Past `link.max_message_bytes`: it is not written.
+    PastTheMessage,
+    /// Past `link.request_keys_bytes`: it is written, never kept.
+    PastTheKeys,
+    /// It has no JSON: it is not written.
+    Unwritable,
 }
+
+/// The refusal of an answer that cannot be written.
+static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
+    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
+    &[],
+    None,
+    None,
+);
 
 /// The refusal of an answer past `link.max_message_bytes`.
 static PAST_THE_MESSAGE: MessageTemplate = MessageTemplate::checked(
@@ -1682,12 +1674,24 @@ static PAST_THE_KEYS: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-impl TooLargeFor {
+impl InPlace {
+    /// Every one, for a refusal kept to be told apart from any other.
+    const ALL: [Self; 3] = [Self::PastTheMessage, Self::PastTheKeys, Self::Unwritable];
+
+    /// The code of its refusal.
+    fn code(self) -> t3dd_base::ErrorCode {
+        match self {
+            Self::PastTheMessage | Self::PastTheKeys => crate::codes::ANSWER_TOO_LARGE,
+            Self::Unwritable => command_codes::IO_FAILED,
+        }
+    }
+
     /// The template of its refusal.
     fn template(self) -> &'static MessageTemplate {
         match self {
-            Self::Message => &PAST_THE_MESSAGE,
-            Self::Keys => &PAST_THE_KEYS,
+            Self::PastTheMessage => &PAST_THE_MESSAGE,
+            Self::PastTheKeys => &PAST_THE_KEYS,
+            Self::Unwritable => &UNWRITABLE,
         }
     }
 
@@ -1696,51 +1700,66 @@ impl TooLargeFor {
         self.template().text
     }
 
-    /// What its refusal takes, kept under a key: the length of its text.
-    fn bytes(self) -> u64 {
-        u64::try_from(self.text().len()).unwrap_or(u64::MAX)
+    /// The refusal kept in the place of an answer that `envelope` is, if it is one: its code
+    /// and its very template, never an error of a command that has the same code.
+    fn kept_in(envelope: &Envelope) -> Option<Self> {
+        let error = envelope.error.as_ref()?;
+        Self::ALL.into_iter().find(|kept| {
+            error.code() == kept.code()
+                && core::ptr::eq(error.0.message.template(), kept.template())
+        })
+    }
+
+    /// What a key of request keeps of the call `envelope` answers: its refusal, which says the
+    /// call ran, in the place of its envelope. Not worth retrying: calling it again would apply
+    /// it again.
+    fn in_place_of(self, envelope: &Envelope) -> Envelope {
+        let mut kept = Envelope::link_interrupted(envelope.invocation);
+        kept.track = envelope.track;
+        kept.request_key.clone_from(&envelope.request_key);
+        kept.error = Some(CommandError::new(
+            self.code(),
+            ErrorMessage::Encoded {
+                template: self.template(),
+                args: MessageArgs::EMPTY,
+            },
+        ));
+        kept
     }
 }
 
-/// What a key of request keeps of a call whose answer is past `past`: its refusal, which says
-/// it was applied, in the place of its envelope.
-fn too_large_in_place_of(envelope: &Envelope, past: TooLargeFor) -> Envelope {
-    let mut kept = Envelope::link_interrupted(envelope.invocation);
-    kept.track = envelope.track;
-    kept.request_key.clone_from(&envelope.request_key);
-    kept.error = Some(CommandError::new(
-        crate::codes::ANSWER_TOO_LARGE,
-        ErrorMessage::Encoded {
-            template: past.template(),
-            args: MessageArgs::EMPTY,
-        },
-    ));
-    kept
+/// The bytes a key counts for `envelope`: the measure of the message that answers it, with the
+/// widest head of an answer. For a short refusal kept in place of an answer, always written.
+pub(crate) fn measure_of(registry: &Registry, envelope: &Envelope) -> u64 {
+    let head = wire::widest_answer_head();
+    match envelope.measure_json(registry, u64::MAX) {
+        JsonMeasure::Fits(body) => body.saturating_add(head),
+        JsonMeasure::Past | JsonMeasure::Unwritable => head,
+    }
 }
 
-/// What a key of request keeps of `envelope`, measured in `measure` as the message that would
-/// answer it: the envelope itself and that length (`None`), or the refusal that takes its place
-/// past a bound and its length. An envelope that cannot be written is kept all the same: its
-/// call ran.
-fn measured(
-    measure: &mut Vec<u8>,
+/// What a key of request keeps of `envelope`, which no call waits for on a connection, and the
+/// bytes it counts: the envelope itself (`None`) when the message that would answer it, its head
+/// the widest, holds in both bounds; otherwise the short refusal kept in its place, at its own
+/// measure. Measured without being written, and no further than the lower bound.
+pub(crate) fn measured(
     registry: &Registry,
     envelope: &Envelope,
     bounds: AnswerBounds,
 ) -> (Option<Envelope>, u64) {
-    measure.clear();
-    let mut message = wire::start_answer(measure, 0);
-    let _written = envelope.write_json(registry, message.body());
-    let length = u64::try_from(message.length()).unwrap_or(u64::MAX);
-    message.abandon();
-    let past = if length > bounds.message {
-        TooLargeFor::Message
-    } else if length > bounds.keys {
-        TooLargeFor::Keys
-    } else {
-        return (None, length);
+    let head = wire::widest_answer_head();
+    let most = bounds.message.min(bounds.keys);
+    let in_place = match envelope.measure_json(registry, most.saturating_sub(head)) {
+        JsonMeasure::Fits(body) => return (None, body.saturating_add(head)),
+        // Past the lower bound: past what a key keeps when it is the lower, else past the bound
+        // of a message; each says the call ran.
+        JsonMeasure::Past if bounds.keys < bounds.message => InPlace::PastTheKeys,
+        JsonMeasure::Past => InPlace::PastTheMessage,
+        JsonMeasure::Unwritable => InPlace::Unwritable,
     };
-    (Some(too_large_in_place_of(envelope, past)), past.bytes())
+    let refusal = in_place.in_place_of(envelope);
+    let bytes = measure_of(registry, &refusal);
+    (Some(refusal), bytes)
 }
 
 /// Whether a call of `name` is a game action, of the scope of a track always: its source holds

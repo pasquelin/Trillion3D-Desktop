@@ -402,6 +402,97 @@ fn an_answer_that_cannot_be_written_frees_no_key() -> Outcome {
     Ok(())
 }
 
+/// The settings whose bytes a key keeps are the least: an answer past them is kept as a
+/// refusal.
+fn least_kept_bytes() -> LinkSettings {
+    LinkSettings {
+        request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
+        ..LinkSettings::default()
+    }
+}
+
+/// Writes after `out` the call `id` of `probe.number.run` under the key of these tests, its
+/// text past what a key keeps: an answer that cannot be written, whose writing passes the bytes
+/// a key keeps before it fails.
+fn push_unwritable(out: &mut Vec<u8>, id: u64) {
+    push_keyed_call(
+        out,
+        id,
+        "probe.number.run",
+        &format!(r#"{{"bytes":{PAST_THE_LEAST}}}"#),
+    );
+}
+
+/// Writes after `out` the quick call `id` under the key `key`.
+fn push_quick(out: &mut Vec<u8>, id: u64, key: &'static str) {
+    push_call_with(out, id, "probe.text.get", r#"{"bytes":1}"#, |call| {
+        call.request_key = Some(key);
+    });
+}
+
+#[test]
+fn an_answer_that_cannot_be_written_is_kept_as_a_short_refusal() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), least_kept_bytes())?;
+    let start = Instant::now();
+    let mut raw = stepped.raw()?;
+    // A quick call kept under its key, then a call whose answer cannot be written.
+    let mut sent = hello(&stepped.token);
+    push_quick(&mut sent, 1, "other");
+    push_unwritable(&mut sent, 2);
+    send_raw(&mut raw, &sent)?;
+    stepped.turn_until(start, |_| jobs.given() == 1)?;
+    welcomed(&mut raw)?;
+    let quick = read_raw(&mut raw)?;
+    finish_then_read(&mut stepped, &registry, &jobs, start, &raw)?;
+    let (id, refused) = answered(&mut raw)?;
+    assert_eq!(id, Some(2));
+    assert!(refused.starts_with("command.io_failed"), "{refused}");
+    // Called again: the short refusal kept, nothing run again; the other key kept too.
+    let mut again = Vec::new();
+    push_unwritable(&mut again, 3);
+    push_quick(&mut again, 4, "other");
+    send_raw(&mut raw, &again)?;
+    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
+    let (id, refused) = answered(&mut raw)?;
+    assert_eq!(id, Some(3));
+    assert!(
+        refused.starts_with("command.io_failed") && refused.contains("do not call it again"),
+        "{refused}"
+    );
+    assert_eq!(jobs.given(), 1);
+    stepped.turn_until(start, |_| readable(&raw))?;
+    let (id, kept) = answered(&mut raw)?;
+    assert_eq!(id, Some(4));
+    assert_eq!(Some(kept), answer_of(&quick)?.1.into());
+    Ok(())
+}
+
+#[test]
+fn an_answer_that_cannot_be_written_after_a_cut_is_kept_as_a_short_refusal() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), least_kept_bytes())?;
+    let start = Instant::now();
+    // Its text within the bounds: its measure, which stops at the lower bound, reaches the
+    // number that cannot be written.
+    let mut sent = hello(&stepped.token);
+    push_keyed_call(&mut sent, 1, "probe.number.run", r#"{"bytes":1}"#);
+    let (_first, source) = left_while_waiting(&mut stepped, start, &sent)?;
+    let mut back = taken_back(&mut stepped, start, source, &[])?;
+    // Its answer comes after the cut, no call waiting for it: kept as its short refusal.
+    jobs.finish(&registry);
+    stepped.turn_now(start)?;
+    let mut again = Vec::new();
+    push_keyed_call(&mut again, 2, "probe.number.run", r#"{"bytes":1}"#);
+    send_raw(&mut back, &again)?;
+    stepped.turn_until(start, |_| readable(&back) || jobs.given() > 1)?;
+    let (id, refused) = answered(&mut back)?;
+    assert_eq!(id, Some(2));
+    assert!(refused.starts_with("command.io_failed"), "{refused}");
+    assert_eq!(jobs.given(), 1);
+    Ok(())
+}
+
 #[test]
 fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
     let (registry, _jobs) = probe::registry()?;

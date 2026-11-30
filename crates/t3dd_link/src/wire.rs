@@ -511,6 +511,17 @@ pub fn start_answer(out: &mut Vec<u8>, id: u64) -> MessageWriter<'_> {
     })
 }
 
+/// The bytes of the head of an answer past its prefix, for the widest number of a call: what
+/// a measure of an answer adds to the length of its envelope, never short of the message
+/// written.
+pub fn widest_answer_head() -> u64 {
+    let digits = u64::from(u64::MAX.ilog10()) + 1;
+    let marks = [OBJECT_CLOSE, HEADER_END];
+    u64::try_from(ANSWER_HEADER_OPEN.len() + marks.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(digits)
+}
+
 /// Writes a refusal at the end of `out`, of the call `id` when it names one.
 pub fn write_refused(out: &mut Vec<u8>, id: Option<u64>, code: &str, message: &str) {
     let mut header = Map::new();
@@ -533,6 +544,18 @@ pub fn prefix(out: &mut Vec<u8>, length: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_widest_head_of_an_answer_is_the_head_of_the_widest_number() {
+        for id in [0, 7, u64::MAX] {
+            let mut out = Vec::new();
+            let mut answer = start_answer(&mut out, id);
+            answer.body();
+            let head = u64::try_from(answer.length()).unwrap_or(u64::MAX);
+            assert!(head <= widest_answer_head(), "{id}");
+            assert_eq!(head == widest_answer_head(), id == u64::MAX, "{id}");
+        }
+    }
 
     #[test]
     fn a_call_reads_back_as_written() -> Result<(), WireFault> {

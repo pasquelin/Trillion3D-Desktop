@@ -37,6 +37,8 @@ pub struct ProbeText {
 #[reflect(name = "probe.number", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProbeNumber {
+    /// A text of the length asked, written before the number.
+    pub text: String,
     /// A number that is not finite: it has no text in JSON.
     pub value: f64,
 }
@@ -71,14 +73,16 @@ pub mod commands {
         Ok(JobStep::Done)
     }
 
-    /// Give back a number that is not finite, from a job the test steps.
+    /// Give back a text of the length asked, then a number that is not finite, from a job the
+    /// test steps.
     #[command(name = "probe.number.run", effect = observe, phase = background,
               example(args = r#"{"bytes": 1}"#))]
     fn not_finite(
-        _args: &ProbeArgs,
+        args: &ProbeArgs,
         result: &mut ProbeNumber,
         _ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
+        result.text = text_of(args.bytes);
         result.value = f64::NAN;
         Ok(JobStep::Done)
     }

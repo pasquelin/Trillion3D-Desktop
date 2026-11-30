@@ -491,6 +491,22 @@ impl Envelope {
         .map_err(io::Error::other)
     }
 
+    /// The length of the JSON [`Envelope::write_json`] writes, counted without writing it, and
+    /// no further than `most` bytes: the same serialization, into a counter. Off the frame.
+    pub fn measure_json(&self, registry: &Registry, most: u64) -> JsonMeasure {
+        let mut counter = ByteCounter { bytes: 0, most };
+        let written = EnvelopeJson {
+            envelope: self,
+            registry,
+        }
+        .serialize(&mut serde_json::Serializer::new(&mut counter));
+        match written {
+            Ok(()) => JsonMeasure::Fits(counter.bytes),
+            Err(_) if counter.bytes > most => JsonMeasure::Past,
+            Err(_) => JsonMeasure::Unwritable,
+        }
+    }
+
     /// The envelope as a JSON text. Off the frame.
     pub fn to_json(&self, registry: &Registry) -> String {
         let mut out = Vec::new();
@@ -498,6 +514,39 @@ impl Envelope {
             out.clear();
         }
         String::from_utf8(out).unwrap_or_default()
+    }
+}
+
+/// What [`Envelope::measure_json`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonMeasure {
+    /// The JSON takes these bytes, within the bound.
+    Fits(u64),
+    /// The JSON is longer than the bound: counted no further.
+    Past,
+    /// The envelope has no JSON (a number that is not finite, for one).
+    Unwritable,
+}
+
+/// A writer that keeps nothing: it counts the bytes, and refuses once they pass `most`.
+struct ByteCounter {
+    bytes: u64,
+    most: u64,
+}
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        if self.bytes > self.most {
+            return Err(io::Error::other("past the bound of the measure"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -780,5 +829,87 @@ mod tests {
         }
         assert_eq!(warnings.codes().len(), WARNINGS_MAX);
         assert_eq!(warnings.dropped(), 2);
+    }
+
+    /// A result of the tests of the measure: a text, and a number that may not be finite.
+    #[crate::command_result]
+    #[reflect(name = "test.measured", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Measured {
+        /// A text of any length.
+        #[reflect(untrusted)]
+        text: String,
+        /// A number.
+        value: f64,
+    }
+
+    /// An envelope done, its result `text` and `value`.
+    fn measured(text: &str, value: f64) -> Envelope {
+        let mut envelope = Envelope::new(
+            InvocationId::NONE,
+            crate::gate::MAIN_TRACK,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        envelope.status = Status::Done;
+        envelope.request_key = Some("measured".to_owned());
+        envelope.result = Some(Box::new(Measured {
+            text: text.to_owned(),
+            value,
+        }));
+        envelope
+    }
+
+    /// The length `write_json` writes of `envelope`.
+    fn written(
+        envelope: &Envelope,
+        registry: &Registry,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        let mut out = Vec::new();
+        envelope.write_json(registry, &mut out)?;
+        Ok(u64::try_from(out.len())?)
+    }
+
+    #[test]
+    fn measuring_an_envelope_matches_its_written_length() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let registry = crate::tests::registry()?;
+        let mut refused = measured("", 0.0);
+        refused.fail(crate::gate::internal());
+        for envelope in [measured("", 1.5), measured(&"é".repeat(300), -2.0), refused] {
+            assert_eq!(
+                envelope.measure_json(&registry, u64::MAX),
+                JsonMeasure::Fits(written(&envelope, &registry)?)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn measuring_stops_past_its_bound() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let envelope = measured(&"a".repeat(4096), 1.0);
+        let length = written(&envelope, &registry)?;
+        assert_eq!(
+            envelope.measure_json(&registry, length),
+            JsonMeasure::Fits(length)
+        );
+        assert_eq!(
+            envelope.measure_json(&registry, length - 1),
+            JsonMeasure::Past
+        );
+        assert_eq!(envelope.measure_json(&registry, 0), JsonMeasure::Past);
+        Ok(())
+    }
+
+    #[test]
+    fn measuring_an_unwritable_envelope_says_so() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let envelope = measured("a", f64::NAN);
+        assert_eq!(
+            envelope.measure_json(&registry, u64::MAX),
+            JsonMeasure::Unwritable
+        );
+        Ok(())
     }
 }

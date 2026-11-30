@@ -128,8 +128,8 @@ pub use decl::{
 };
 pub use endpoint::{CallSource, Grants};
 pub use envelope::{
-    Envelope, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, MAX_WARNINGS_SETTING,
-    RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
+    Envelope, JsonMeasure, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST,
+    MAX_WARNINGS_SETTING, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
 };
 pub use error::{CommandError, RegistrationError};
 pub use events::{

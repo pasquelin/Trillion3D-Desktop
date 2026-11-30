@@ -97,7 +97,8 @@ pub enum LinkError {
     /// A message longer than `link.max_message_bytes`, refused before it was sent: nothing was
     /// done.
     TooLarge {
-        /// Its length.
+        /// Its length: the length of its arguments alone when they pass the bound by themselves,
+        /// the message then never written; the arguments are to be made smaller either way.
         bytes: u64,
         /// The longest admitted.
         most: u64,

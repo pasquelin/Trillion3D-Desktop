@@ -21,6 +21,74 @@ fn small() -> LinkSettings {
     }
 }
 
+/// An answer done under a key, its result a text of `bytes` letters, as it comes after a cut.
+fn late_answer(bytes: usize) -> t3dd_command::Envelope {
+    let mut envelope = t3dd_command::Envelope::link_interrupted(t3dd_command::InvocationId::NONE);
+    envelope.error = None;
+    envelope.status = t3dd_command::Status::Done;
+    envelope.request_key = Some("late".to_owned());
+    envelope.result = Some(Box::new(probe::ProbeText {
+        text: "a".repeat(bytes),
+    }));
+    envelope
+}
+
+/// The length of the body of `envelope`, measured whole.
+fn body_of(registry: &Registry, envelope: &t3dd_command::Envelope) -> Result<u64, Box<dyn Error>> {
+    match envelope.measure_json(registry, u64::MAX) {
+        t3dd_command::JsonMeasure::Fits(body) => Ok(body),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+#[test]
+fn a_late_answer_near_the_bound_is_measured_with_the_widest_head() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let envelope = late_answer(1000);
+    let body = body_of(&registry, &envelope)?;
+    // The head of the number 0, the narrowest: a measure with it would be short.
+    let mut scratch = Vec::new();
+    let mut narrow = wire::start_answer(&mut scratch, 0);
+    narrow.body();
+    let narrow = u64::try_from(narrow.length())?;
+    let bounds = |keys| crate::endpoint::AnswerBounds {
+        message: u64::MAX,
+        keys,
+    };
+    let (refusal, _) = crate::endpoint::measured(&registry, &envelope, bounds(body + narrow));
+    assert!(refusal.is_some(), "kept whole past its bound");
+    let widest = body + wire::widest_answer_head();
+    let (refusal, bytes) = crate::endpoint::measured(&registry, &envelope, bounds(widest));
+    assert!(refusal.is_none());
+    assert_eq!(bytes, widest);
+    Ok(())
+}
+
+#[test]
+fn a_kept_answer_counts_its_measure_and_holds_its_key_once() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let envelope = late_answer(1000);
+    let bounds = crate::endpoint::AnswerBounds {
+        message: u64::MAX,
+        keys: body_of(&registry, &envelope)?,
+    };
+    let (refusal, bytes) = crate::endpoint::measured(&registry, &envelope, bounds);
+    let refusal = refusal.ok_or("kept as its refusal")?;
+    // The refusal counts its own measure, its key in it once; more than its text alone.
+    assert_eq!(refusal.request_key, envelope.request_key);
+    assert_eq!(
+        bytes,
+        body_of(&registry, &refusal)? + wire::widest_answer_head()
+    );
+    let text = refusal
+        .error
+        .as_ref()
+        .map(|error| error.0.message.template().text.len())
+        .ok_or("a refusal")?;
+    assert!(bytes > u64::try_from(text)?, "{bytes}");
+    Ok(())
+}
+
 #[test]
 fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
     let (registry, jobs) = probe::registry()?;
