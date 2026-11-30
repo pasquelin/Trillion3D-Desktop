@@ -744,8 +744,15 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
     let mut world = world_of(TypeRegistry::new())?;
+    let before = t3dd_journal::newest_sequence();
     let installation = installed(&mut host, &mut world);
     assert!(installation.is_err());
+    // Refused for that cause: the world does not know the type of the state.
+    let said = format!(
+        "the installation of the module gpu failed ({})",
+        t3dd_ecs::codes::UNKNOWN_TYPE.as_str()
+    );
+    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
     assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
     assert!(world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
