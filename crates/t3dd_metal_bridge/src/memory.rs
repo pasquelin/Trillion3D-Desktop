@@ -533,7 +533,7 @@ pub(crate) fn check_texture(desc: &TextureDesc, limits: &MemoryLimits) -> Result
 }
 
 /// The native description of a texture, its every field checked (P9) by [`check_texture`].
-pub(crate) fn texture_descriptor(desc: &TextureDesc) -> Retained<MTLTextureDescriptor> {
+fn texture_descriptor(desc: &TextureDesc) -> Retained<MTLTextureDescriptor> {
     let native = MTLTextureDescriptor::new();
     native.setTextureType(MTLTextureType::Type2D);
     native.setPixelFormat(desc.format.native());
