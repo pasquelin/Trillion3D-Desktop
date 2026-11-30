@@ -15,4 +15,11 @@
 # demande. Exemple de forme :
 #   t3dd_exemple    bibliotheque-enveloppee    docs/design/exemple.md
 #
-# Aucune crate n'est autorisée pour l'instant.
+# Inscrite le 2026-11-27 par l'agent qui conduit le chantier : design validé par le
+# mainteneur (DEC-241), dossier fait (docs/design/gpu.md, §10 et son annexe : la recherche
+# sur le web, la raison qui écarte chaque piste, chaque appel natif et ce qui le tient).
+# Complétée le 2026-11-28 par l'agent qui conduit le chantier (DEC-249) : l'amendement 5 du
+# design fait envelopper aussi la vue d'AppKit, les espaces de couleur de Core Graphics et la
+# file du fil principal ; le dossier est au même endroit (docs/design/gpu.md, §10, son annexe,
+# amendement 5 : la recherche, ce qui écarte chaque piste, chaque appel natif et ce qui le tient).
+t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue), Core Graphics (les espaces de couleur) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, dispatch2)    docs/design/gpu.md
