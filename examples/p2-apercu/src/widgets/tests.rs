@@ -79,14 +79,12 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
         ) = (disabled, disabled, disabled, disabled);
         let wanted = Cursor::hand(disabled);
         assert_eq!(
-            [
-                slider.cursor(),
-                toggle.cursor(),
-                select.cursor(),
-                color.cursor()
-            ],
-            [wanted; 4]
+            [slider.cursor(), toggle.cursor(), color.cursor()],
+            [wanted; 3]
         );
+        // A list to choose from keeps the arrow, as the lists of the system do and the web
+        // editor's do, played or not.
+        assert_eq!(select.cursor(), Cursor::Default);
     }
     assert_eq!(Cursor::hand(true), Cursor::NotAllowed);
     assert_eq!(Cursor::hand(false), Cursor::Pointer);
