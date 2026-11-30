@@ -100,22 +100,65 @@ impl Canvas {
         }
     }
 
-    /// Draws a frame of `thickness` pixels inside the rectangle of corner `x`, `y` and of size
-    /// `width` by `height`.
-    pub(crate) fn frame(
+    /// Lays `color` over the pixel at `x`, `y`, if inside, as much as `coverage` says (255: all).
+    #[inline]
+    pub(crate) fn blend(&mut self, x: i64, y: i64, color: Pixel, coverage: u8) {
+        if let Some(index) = self.index(x, y) {
+            self.pixels[index] = mix(self.pixels[index], color, coverage);
+        }
+    }
+
+    /// Fills the rectangle of corner `x`, `y` and of size `width` by `height` with its corners
+    /// rounded by `radius` pixels, their edge smoothed.
+    pub(crate) fn fill_rounded(
         &mut self,
-        x: i64,
-        y: i64,
-        width: i64,
-        height: i64,
-        thickness: i64,
+        (x, y, width, height): (i64, i64, i64, i64),
+        radius: i64,
         color: Pixel,
     ) {
-        self.fill(x, y, width, thickness, color);
-        self.fill(x, y + height - thickness, width, thickness, color);
-        self.fill(x, y, thickness, height, color);
-        self.fill(x + width - thickness, y, thickness, height, color);
+        let radius = radius.min(width / 2).min(height / 2).max(0);
+        self.fill(x, y + radius, width, height - 2 * radius, color);
+        self.fill(x + radius, y, width - 2 * radius, radius, color);
+        self.fill(
+            x + radius,
+            y + height - radius,
+            width - 2 * radius,
+            radius,
+            color,
+        );
+        let r = radius as f32;
+        for row in 0..radius {
+            for column in 0..radius {
+                // The distance of the middle of the pixel from the centre of the corner's circle.
+                let (dx, dy) = (r - column as f32 - HALF, r - row as f32 - HALF);
+                let inside = (r - (dx * dx + dy * dy).sqrt() + HALF).clamp(0.0, 1.0);
+                let coverage = (inside * f32::from(u8::MAX)).round() as u8;
+                for (corner_x, corner_y) in [
+                    (x + column, y + row),
+                    (x + width - 1 - column, y + row),
+                    (x + column, y + height - 1 - row),
+                    (x + width - 1 - column, y + height - 1 - row),
+                ] {
+                    self.blend(corner_x, corner_y, color, coverage);
+                }
+            }
+        }
     }
+}
+
+/// Fixed (geometry): half a pixel.
+const HALF: f32 = 0.5;
+
+/// `over` laid on `under` as much as `coverage` says (255: all of it), opaque.
+pub(crate) fn mix(under: Pixel, over: Pixel, coverage: u8) -> Pixel {
+    let (coverage, rest) = (u16::from(coverage), u16::from(u8::MAX - coverage));
+    let channel = |index: usize| {
+        ((u16::from(over[index]) * coverage
+            + u16::from(under[index]) * rest
+            + u16::from(u8::MAX) / 2)
+            / u16::from(u8::MAX)) as u8
+    };
+    [channel(0), channel(1), channel(2), OPAQUE]
 }
 
 /// The pixels of an image of `width` by `height`.

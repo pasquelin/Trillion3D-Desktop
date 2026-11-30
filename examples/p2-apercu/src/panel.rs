@@ -14,41 +14,18 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use crate::canvas::{Canvas, Pixel, rgb};
+use crate::canvas::{Canvas, Pixel};
 use crate::command::{Action, BUTTONS, COMMANDS};
-use crate::editor::palette;
-use crate::font;
 use crate::press::{Clicks, Look};
 use crate::status::Figures;
+use crate::text::{Style, Text};
+use crate::theme::{self, px};
 
-/// The side of a dot of the font, in points: the size of the status bar's.
-const DOT_POINTS: f64 = 1.5;
-/// The space between the edges of the panel and what it holds, in points.
-const PADDING_POINTS: f64 = 10.0;
-
-/// The space under a line of state, in dots.
-const ROW_GAP_DOTS: i64 = 3;
-
-/// The space under the title of a section, in dots.
-const TITLE_GAP_DOTS: i64 = 4;
-
-/// The space between the two sections, in points.
-const SECTION_GAP_POINTS: f64 = 10.0;
-
-/// The height of a button, in points.
-const BUTTON_POINTS: f64 = 24.0;
+/// The height of the line of a value of the state, in points.
+const ROW_POINTS: f64 = 22.0;
 
 /// The space between two buttons, in points.
-const BUTTON_GAP_POINTS: f64 = 5.0;
-
-/// The space between the edge of a button and its text, in points.
-const BUTTON_INSET_POINTS: f64 = 6.0;
-
-/// The space between the label of a button and its key, at least, in dots: two signs.
-const KEY_GAP_DOTS: i64 = 2 * font::ADVANCE;
-
-/// The thickness of the edge of a button, in pixels.
-const EDGE_PIXELS: i64 = 1;
+const BUTTON_GAP_POINTS: f64 = 4.0;
 
 /// The room reserved for a value of the state, in bytes.
 const VALUE_BYTES: usize = 64;
@@ -56,38 +33,28 @@ const VALUE_BYTES: usize = 64;
 /// Fixed (unit): milliseconds in a second.
 const MILLIS_PER_SECOND: f64 = 1000.0;
 
-/// The background of the panel, the title of a section, the name of a line of state, the value
-/// of a line and the label of a button: the colors of the window.
-const BACKGROUND: Pixel = palette::COLUMN;
-const TITLE: Pixel = palette::TITLE;
-const NAME: Pixel = palette::NAME;
-const INK: Pixel = palette::INK;
+/// The surface of the panel, a value, and a name or a key: the colours of the window.
+const BACKGROUND: Pixel = theme::PANEL;
+const INK: Pixel = theme::TEXT;
+const NAME: Pixel = theme::MUTED;
 
-/// The key written on a button.
-const KEY_INK: Pixel = rgb(120, 205, 230);
-
-/// The edge of a button.
-const BUTTON_EDGE: Pixel = rgb(90, 95, 115);
-
-/// The title of the section of state.
+/// The titles of the two sections.
 const STATE_TITLE: &str = "STATE";
-
-/// The title of the section of buttons, one per command.
 const COMMANDS_TITLE: &str = "COMMANDS";
 
 /// The names of the lines of state, top first; [`Panel::update`] writes their values in this
 /// order.
 const ROWS: [&str; 10] = [
-    "ADAPTER",
-    "GENERATION",
-    "SIZE",
-    "RATE",
-    "MEAN",
-    "WORST",
-    "ENTITIES",
-    "WORLD",
-    "DRAWING",
-    "PANEL",
+    "Adapter",
+    "Generation",
+    "Size",
+    "Rate",
+    "Mean",
+    "Worst",
+    "Entities",
+    "World",
+    "Drawing",
+    "Panel",
 ];
 
 /// A rectangle of the image, in pixels: its top left corner and its size.
@@ -147,10 +114,8 @@ impl Rect {
 /// Where the panel and its parts go in an image, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
-    /// The panel, from the top of the free band of the image to its bottom.
+    /// The panel, the part of its column given it.
     pub(crate) panel: Rect,
-    /// The side of a dot of the font.
-    dot: i64,
     /// The left of the text, and its width.
     text_left: i64,
     text_width: i64,
@@ -158,60 +123,63 @@ pub(crate) struct Layout {
     state_title: i64,
     first_row: i64,
     row_height: i64,
-    /// The top of the title of the buttons.
+    /// The top of the title of the buttons, and the height of a title.
     buttons_title: i64,
+    title_height: i64,
     /// The buttons, in the order of [`COMMANDS`].
     pub(crate) buttons: [Rect; BUTTONS],
-    /// The space between the edge of a button and its text.
-    inset: i64,
+    /// The space between the edge of a button and its text, and the rounding of a button.
+    padding: i64,
+    radius: i64,
 }
 
-/// Where the panel goes in the `column` of the image given it, at `scale` pixels to the point:
-/// across the whole column, from its top. `None` when the column is too short or too narrow for
-/// its buttons: then it hides rather than spill over.
-pub(crate) fn layout(column: Rect, scale: f64) -> Option<Layout> {
-    let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
-    let dot = pixels(DOT_POINTS);
-    let padding = pixels(PADDING_POINTS);
-    let text = font::GLYPH_HEIGHT * dot;
-    let text_left = column.x + padding;
-    let text_width = column.width - 2 * padding;
-    let state_title = column.y + padding;
-    let first_row = state_title + text + TITLE_GAP_DOTS * dot;
-    let row_height = text + ROW_GAP_DOTS * dot;
-    let buttons_title = first_row + ROWS.len() as i64 * row_height + pixels(SECTION_GAP_POINTS);
-    let button_height = pixels(BUTTON_POINTS);
-    let button_step = button_height + pixels(BUTTON_GAP_POINTS);
-    let first_button = buttons_title + text + TITLE_GAP_DOTS * dot;
+/// Where the panel goes in the `column` of the image given it, at `scale` pixels to the point,
+/// measured by `text`: across the whole column, from its top. `None` when the column is too short
+/// or too narrow for its buttons: then it hides rather than spill over.
+pub(crate) fn layout(column: Rect, scale: f64, text: &Text) -> Option<Layout> {
+    let inset = px(theme::INSET, scale);
+    let control = px(theme::CONTROL, scale);
+    let text_left = column.x + inset;
+    let text_width = column.width - 2 * inset;
+    let state_title = column.y;
+    let first_row = state_title + control;
+    let row_height = px(ROW_POINTS, scale);
+    let buttons_title = first_row + ROWS.len() as i64 * row_height + px(theme::GAP, scale);
+    let button_step = control + px(BUTTON_GAP_POINTS, scale);
+    let first_button = buttons_title + control;
     let buttons = std::array::from_fn(|index| Rect {
         x: text_left,
         y: first_button + index as i64 * button_step,
         width: text_width,
-        height: button_height,
+        height: control,
     });
-    let inset = pixels(BUTTON_INSET_POINTS);
+    let padding = px(theme::BUTTON_PADDING, scale);
     // Every button says all it has to say: its longest label, and its key.
-    let room_dots = (text_width - 2 * inset) / dot;
+    let room = text_width - 2 * padding;
     let texts_fit = COMMANDS[..BUTTONS].iter().all(|button| {
-        let label =
-            font::width_in_dots(button.label).max(button.label_on.map_or(0, font::width_in_dots));
-        label + KEY_GAP_DOTS + font::width_in_dots(button.key_label) <= room_dots
+        let label = text.width(Style::Button, button.label).max(
+            button
+                .label_on
+                .map_or(0, |label| text.width(Style::Button, label)),
+        );
+        label + px(theme::GAP, scale) + text.width(Style::Label, button.key_label) <= room
     });
     let last = buttons[BUTTONS - 1];
-    if !texts_fit || last.bottom() + padding > column.bottom() {
+    if !texts_fit || last.bottom() + inset > column.bottom() {
         return None;
     }
     Some(Layout {
         panel: column,
-        dot,
         text_left,
         text_width,
         state_title,
         first_row,
         row_height,
         buttons_title,
+        title_height: control,
         buttons,
-        inset,
+        padding,
+        radius: px(theme::RADIUS_MIDDLE, scale),
     })
 }
 
@@ -286,8 +254,8 @@ impl Panel {
 
     /// Places the panel in `column`, at `scale` pixels to the point, or hides it (`None`); the
     /// button under the mouse follows.
-    pub(crate) fn place(&mut self, column: Option<Rect>, scale: f64) {
-        self.layout = column.and_then(|column| layout(column, scale));
+    pub(crate) fn place(&mut self, column: Option<Rect>, scale: f64, text: &Text) {
+        self.layout = column.and_then(|column| layout(column, scale, text));
         self.follow_pointer();
     }
 
@@ -357,8 +325,7 @@ impl Panel {
             .iter()
             .position(|button| button.action == action)?;
         let button = layout.buttons[index];
-        let inside = EDGE_PIXELS + 1;
-        Look::of(canvas.pixel(button.x + inside, button.y + inside)?)
+        Look::of(canvas.pixel(button.x + layout.padding / 2, button.y + button.height / 2)?)
     }
 
     /// Writes the values of the state from `figures`, the same the status bar says. In their reserved
@@ -383,21 +350,21 @@ impl Panel {
         adapter.push_str(figures.adapter);
         generation.push_str(figures.api);
         let _ = write!(size, "{}×{}", figures.width, figures.height);
-        let _ = write!(rate, "{:.1} IMG/S", figures.per_second);
-        let _ = write!(mean, "{:.2} MS", figures.mean_ms);
-        let _ = write!(worst, "{:.2} MS", figures.worst_ms);
+        let _ = write!(rate, "{:.1} images/s", figures.per_second);
+        let _ = write!(mean, "{:.2} ms", figures.mean_ms);
+        let _ = write!(worst, "{:.2} ms", figures.worst_ms);
         let _ = write!(entities, "{}", figures.entities);
         match figures.making {
             Some(making) => {
-                let _ = write!(world, "MAKING {making}");
+                let _ = write!(world, "Making {making}");
             }
-            None if figures.paused => world.push_str("PAUSED"),
+            None if figures.paused => world.push_str("Paused"),
             None => {
-                let _ = write!(world, "{:.2} MS", figures.world_ms);
+                let _ = write!(world, "{:.2} ms", figures.world_ms);
             }
         }
-        let _ = write!(drawing, "{:.2} MS", figures.drawing_ms);
-        let _ = write!(panel, "{:.2} MS", figures.panel_ms);
+        let _ = write!(drawing, "{:.2} ms", figures.drawing_ms);
+        let _ = write!(panel, "{:.2} ms", figures.panel_ms);
     }
 
     /// The layer was drawn again: the panel is no longer in it.
@@ -408,12 +375,12 @@ impl Panel {
     /// Paints the panel into `layer`, the image each image is copied from, if drawn and if
     /// something changed since it was painted; `paused` says what the button of the pause says.
     /// Called at every image, whose time it counts. No allocation.
-    pub(crate) fn paint(&mut self, layer: &mut Canvas, paused: bool) {
+    pub(crate) fn paint(&mut self, layer: &mut Canvas, text: &Text, paused: bool) {
         let began = Instant::now();
         let target = self.layout;
         let unchanged = !self.stale && self.painted == target && self.painted_paused == paused;
         if let (Some(layout), false) = (target, unchanged) {
-            self.draw(layer, layout, paused);
+            self.draw(layer, text, layout, paused);
         }
         self.painted = target;
         self.painted_paused = paused;
@@ -425,58 +392,83 @@ impl Panel {
         self.all_timed += 1;
     }
 
-    /// Draws the panel at `layout` on `canvas`.
-    fn draw(&self, canvas: &mut Canvas, layout: Layout, paused: bool) {
-        let dot = layout.dot;
+    /// Draws the panel at `layout` on `canvas`: two sections, their titles in capitals, the
+    /// lines of state (a name on the left, its value on the right), the buttons (no edge, the
+    /// surface of a control, their key in the muted colour at their end).
+    fn draw(&self, canvas: &mut Canvas, text: &Text, layout: Layout, paused: bool) {
         let panel = layout.panel;
         canvas.fill(panel.x, panel.y, panel.width, panel.height, BACKGROUND);
-        let text_dots = layout.text_width / dot;
-
-        font::draw(
+        canvas.fill(
+            panel.x,
+            panel.y,
+            panel.width,
+            theme::EDGE_PIXELS,
+            theme::BORDER,
+        );
+        let right = layout.text_left + layout.text_width;
+        let title_y = text.centred(Style::Section, layout.state_title, layout.title_height);
+        text.draw(
             canvas,
-            layout.text_left,
-            layout.state_title,
-            dot,
-            TITLE,
+            (layout.text_left, title_y),
+            Style::Section,
+            NAME,
             STATE_TITLE,
         );
         for (index, (name, value)) in (0..).zip(ROWS.iter().zip(&self.values)) {
-            let y = layout.first_row + index * layout.row_height;
-            font::draw(canvas, layout.text_left, y, dot, NAME, name);
-            let room = text_dots - font::width_in_dots(name) - font::ADVANCE;
-            let value = font::prefix_within(value, room);
-            let x = layout.text_left + layout.text_width - font::width_in_dots(value) * dot;
-            font::draw(canvas, x, y, dot, INK, value);
+            let y = text.centred(
+                Style::Label,
+                layout.first_row + index * layout.row_height,
+                layout.row_height,
+            );
+            text.draw(canvas, (layout.text_left, y), Style::Label, NAME, name);
+            let room = layout.text_width - text.width(Style::Label, name) - layout.padding;
+            let value = text.fit(Style::Row, value, room);
+            let y = text.centred(
+                Style::Row,
+                layout.first_row + index * layout.row_height,
+                layout.row_height,
+            );
+            text.draw_right(canvas, (right, y), Style::Row, INK, value);
         }
-
-        font::draw(
+        let title_y = text.centred(Style::Section, layout.buttons_title, layout.title_height);
+        text.draw(
             canvas,
-            layout.text_left,
-            layout.buttons_title,
-            dot,
-            TITLE,
+            (layout.text_left, title_y),
+            Style::Section,
+            NAME,
             COMMANDS_TITLE,
         );
-        let text_top = (layout.buttons[0].height - font::GLYPH_HEIGHT * dot) / 2;
         for (index, (button, rect)) in COMMANDS[..BUTTONS].iter().zip(&layout.buttons).enumerate() {
             let look = self.clicks.look(index);
-            canvas.fill(rect.x, rect.y, rect.width, rect.height, look.color());
-            canvas.frame(
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                EDGE_PIXELS,
-                BUTTON_EDGE,
+            canvas.fill_rounded(
+                (rect.x, rect.y, rect.width, rect.height),
+                layout.radius,
+                look.color(),
             );
             let label = match button.label_on {
                 Some(label_on) if paused && button.action == Action::TogglePause => label_on,
                 _ => button.label,
             };
-            let y = rect.y + text_top;
-            font::draw(canvas, rect.x + layout.inset, y, dot, INK, label);
-            let key_x = rect.right() - layout.inset - font::width_in_dots(button.key_label) * dot;
-            font::draw(canvas, key_x, y, dot, KEY_INK, button.key_label);
+            let (ink, key_ink) = match look {
+                Look::Pressed => (theme::ACCENT_CONTENT, theme::ACCENT_CONTENT),
+                _ => (INK, NAME),
+            };
+            let y = text.centred(Style::Button, rect.y, rect.height);
+            text.draw(
+                canvas,
+                (rect.x + layout.padding, y),
+                Style::Button,
+                ink,
+                label,
+            );
+            let y = text.centred(Style::Label, rect.y, rect.height);
+            text.draw_right(
+                canvas,
+                (rect.right() - layout.padding, y),
+                Style::Label,
+                key_ink,
+                button.key_label,
+            );
         }
     }
 
@@ -498,6 +490,12 @@ impl Panel {
 mod tests {
     use super::*;
 
+    fn text() -> Text {
+        let mut text = Text::load(std::path::Path::new("/System/Library/Fonts/SFNS.ttf"));
+        text.prepare(2.0);
+        text
+    }
+
     /// A column of the right side of an image `height` pixels high, at `scale`.
     fn column(height: i64, scale: f64) -> Rect {
         let width = (300.0 * scale) as i64;
@@ -512,12 +510,12 @@ mod tests {
     #[test]
     fn nothing_spills_over_nor_overlaps_and_a_short_column_hides_it() {
         for scale in [1.0, 2.0, 3.0] {
-            let Some(found) = layout(column((800.0 * scale) as i64, scale), scale) else {
+            let Some(found) = layout(column((800.0 * scale) as i64, scale), scale, &text()) else {
                 panic!("room at {scale}");
             };
             assert_eq!(found.check(), Ok(()), "at {scale}");
             assert_eq!(
-                layout(column((150.0 * scale) as i64, scale), scale),
+                layout(column((150.0 * scale) as i64, scale), scale, &text()),
                 None,
                 "too short"
             );
@@ -526,12 +524,16 @@ mod tests {
             width: 200,
             ..column(1600, 2.0)
         };
-        assert_eq!(layout(narrow, 2.0), None, "too narrow for its labels");
+        assert_eq!(
+            layout(narrow, 2.0, &text()),
+            None,
+            "too narrow for its labels"
+        );
     }
 
     #[test]
     fn the_button_under_a_point_is_found() {
-        let Some(found) = layout(column(1600, 2.0), 2.0) else {
+        let Some(found) = layout(column(1600, 2.0), 2.0, &text()) else {
             panic!("room for the panel");
         };
         for (index, button) in found.buttons.iter().enumerate() {
@@ -551,7 +553,7 @@ mod tests {
     #[test]
     fn a_click_plays_on_release_over_the_same_button() {
         let mut panel = Panel::new();
-        panel.place(Some(column(1600, 2.0)), 2.0);
+        panel.place(Some(column(1600, 2.0)), 2.0, &text());
         let (Some(more), Some(fewer)) = (
             panel.middle_of(Action::MoreEntities),
             panel.middle_of(Action::FewerEntities),
@@ -567,7 +569,7 @@ mod tests {
         panel.pointer_moved(Some(fewer));
         assert_eq!(panel.release(), None, "released over another");
         // Hidden, the panel takes nothing.
-        panel.place(None, 2.0);
+        panel.place(None, 2.0, &text());
         assert!(!panel.drawn());
         assert_eq!(panel.hovered(), None);
     }
@@ -575,39 +577,39 @@ mod tests {
     #[test]
     fn the_looks_are_drawn_read_back_and_painted_again_only_on_a_change() {
         let mut panel = Panel::new();
-        panel.place(Some(column(1600, 2.0)), 2.0);
+        panel.place(Some(column(1600, 2.0)), 2.0, &text());
         let Some(pause) = panel.middle_of(Action::TogglePause) else {
             panic!("drawn");
         };
         let mut canvas = Canvas::with_capacity(2600 * 1600);
         canvas.resize(2600, 1600);
-        panel.paint(&mut canvas, false);
+        panel.paint(&mut canvas, &text(), false);
         assert_eq!(
             panel.look_in(&canvas, Action::TogglePause),
             Some(Look::Resting)
         );
         panel.pointer_moved(Some(pause));
-        panel.paint(&mut canvas, false);
+        panel.paint(&mut canvas, &text(), false);
         assert_eq!(
             panel.look_in(&canvas, Action::TogglePause),
             Some(Look::Hovered)
         );
         panel.press();
-        panel.paint(&mut canvas, true);
+        panel.paint(&mut canvas, &text(), true);
         assert_eq!(
             panel.look_in(&canvas, Action::TogglePause),
             Some(Look::Pressed)
         );
         let corner = (2002, 2);
         canvas.fill(corner.0, corner.1, 1, 1, INK);
-        panel.paint(&mut canvas, true);
+        panel.paint(&mut canvas, &text(), true);
         assert_eq!(
             canvas.pixel(corner.0, corner.1),
             Some(INK),
             "nothing changed"
         );
         panel.layer_redrawn();
-        panel.paint(&mut canvas, true);
+        panel.paint(&mut canvas, &text(), true);
         assert_eq!(
             canvas.pixel(corner.0, corner.1),
             Some(BACKGROUND),
@@ -627,12 +629,12 @@ mod tests {
         };
         panel.update(&figures);
         assert_eq!(panel.values[2], "2560×1600");
-        assert_eq!(panel.values[7], "MAKING 40000");
+        assert_eq!(panel.values[7], "Making 40000");
         assert_eq!(panel.values.each_ref().map(String::capacity), rooms);
-        panel.place(Some(column(800, 1.0)), 1.0);
+        panel.place(Some(column(800, 1.0)), 1.0, &text());
         let mut canvas = Canvas::with_capacity(2400 * 800);
         canvas.resize(2400, 800);
-        panel.paint(&mut canvas, false);
+        panel.paint(&mut canvas, &text(), false);
         for y in 0..800 {
             assert_ne!(
                 canvas.pixel(1999, y),

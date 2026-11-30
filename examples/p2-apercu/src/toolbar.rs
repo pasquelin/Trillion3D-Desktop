@@ -8,35 +8,22 @@
 //! Its layout is a pure function of the bar and the density; it is painted into the layer the
 //! images are copied from, again only when something in it changes.
 
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::Canvas;
 use crate::command::Action;
-use crate::editor::palette;
-use crate::font;
 use crate::panel::Rect;
 use crate::press::{Clicks, Look};
+use crate::text::{Style, Text};
+use crate::theme::{self, px};
 
-/// The name at the left of the bar.
-const NAME: &str = "TRILLION3D DESKTOP";
-
-/// The word after the name: what this window is.
-const NOTE: &str = "PREVIEW";
-
-/// The side of a dot of the font, in points.
-const DOT_POINTS: f64 = 1.5;
-
-/// The space between the edge of the bar and what it holds, and between two buttons, in points.
-const MARGIN_POINTS: f64 = 4.0;
-const GAP_POINTS: f64 = 4.0;
-
-/// The space between the edge of a button and its label, in points.
-const INSET_POINTS: f64 = 8.0;
+/// The name at the left of the bar, and the word after it: what this window is.
+const NAME: &str = "Trillion3D Desktop";
+const NOTE: &str = "preview";
 
 /// The space after the name, before the first button, in points.
-const AFTER_NAME_POINTS: f64 = 20.0;
+const AFTER_NAME_POINTS: f64 = 24.0;
 
-/// The edge of a button, and its thickness in pixels.
-const EDGE: Pixel = palette::RULE;
-const EDGE_PIXELS: i64 = 1;
+/// The space between two buttons, in points.
+const BUTTON_GAP_POINTS: f64 = 2.0;
 
 /// A button of the bar: its command, its label, and its label while its state holds (the world
 /// paused, a column shown).
@@ -50,57 +37,57 @@ struct Tool {
 const TOOLS: [Tool; 11] = [
     Tool {
         action: Action::TogglePause,
-        label: "PAUSE",
-        label_on: Some("PLAY"),
+        label: "Pause",
+        label_on: Some("Play"),
     },
     Tool {
         action: Action::ChooseTool,
-        label: "CHOOSE",
+        label: "Choose",
         label_on: None,
     },
     Tool {
         action: Action::MoveTool,
-        label: "MOVE",
+        label: "Move",
         label_on: None,
     },
     Tool {
         action: Action::CreateEntity,
-        label: "NEW ENTITY",
+        label: "New entity",
         label_on: None,
     },
     Tool {
         action: Action::RemoveEntity,
-        label: "DELETE",
+        label: "Delete",
         label_on: None,
     },
     Tool {
         action: Action::RecolourEntity,
-        label: "COLOUR",
+        label: "Colour",
         label_on: None,
     },
     Tool {
         action: Action::Undo,
-        label: "UNDO",
+        label: "Undo",
         label_on: None,
     },
     Tool {
         action: Action::Redo,
-        label: "REDO",
+        label: "Redo",
         label_on: None,
     },
     Tool {
         action: Action::ResetCamera,
-        label: "CAMERA BACK",
+        label: "Camera back",
         label_on: None,
     },
     Tool {
         action: Action::ToggleList,
-        label: "LIST",
+        label: "Entities",
         label_on: None,
     },
     Tool {
         action: Action::TogglePanel,
-        label: "ENTITY",
+        label: "Properties",
         label_on: None,
     },
 ];
@@ -145,29 +132,30 @@ impl ToolState {
     }
 }
 
-/// Where the buttons go in the bar `top`, at `scale` pixels to the point: after the name, each as
-/// wide as its longest label; a button past the end of the bar is not placed.
-pub(crate) fn layout(top: Rect, scale: f64) -> [Option<Rect>; TOOLS.len()] {
-    let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
-    let dot = pixels(DOT_POINTS);
-    let margin = pixels(MARGIN_POINTS);
-    let inset = pixels(INSET_POINTS);
-    let name = (font::width_in_dots(NAME) + font::ADVANCE + font::width_in_dots(NOTE)) * dot;
-    let mut x = top.x + margin + name + pixels(AFTER_NAME_POINTS);
-    let height = top.height - 2 * margin;
+/// Where the buttons go in the bar `top`, at `scale` pixels to the point, measured by `text`:
+/// after the name, each as wide as its longest label; a button past the end of the bar is not
+/// placed.
+pub(crate) fn layout(top: Rect, scale: f64, text: &Text) -> [Option<Rect>; TOOLS.len()] {
+    let margin = px(theme::INSET, scale);
+    let padding = px(theme::BUTTON_PADDING, scale);
+    let height = px(theme::CONTROL, scale);
+    let name =
+        text.width(Style::Title, NAME) + px(theme::GAP, scale) + text.width(Style::Body, NOTE);
+    let mut x = top.x + margin + name + px(AFTER_NAME_POINTS, scale);
     std::array::from_fn(|index| {
         let tool = &TOOLS[index];
-        let label =
-            font::width_in_dots(tool.label).max(tool.label_on.map_or(0, font::width_in_dots));
-        let width = label * dot + 2 * inset;
+        let label = text.width(Style::Button, tool.label).max(
+            tool.label_on
+                .map_or(0, |label| text.width(Style::Button, label)),
+        );
         let rect = Rect {
             x,
-            y: top.y + margin,
-            width,
+            y: top.y + (top.height - height) / 2,
+            width: label + 2 * padding,
             height,
         };
-        x += width + pixels(GAP_POINTS);
-        (height > font::GLYPH_HEIGHT * dot && rect.right() <= top.right() - margin).then_some(rect)
+        x = rect.right() + px(BUTTON_GAP_POINTS, scale);
+        (height <= top.height && rect.right() <= top.right() - margin).then_some(rect)
     })
 }
 
@@ -194,9 +182,9 @@ impl Toolbar {
         }
     }
 
-    /// Places the bar at `top`, `scale` pixels to the point.
-    pub(crate) fn place(&mut self, top: Rect, scale: f64) {
-        self.buttons = layout(top, scale);
+    /// Places the bar at `top`, `scale` pixels to the point, measured by `text`.
+    pub(crate) fn place(&mut self, top: Rect, scale: f64, text: &Text) {
+        self.buttons = layout(top, scale, text);
         self.follow_pointer();
     }
 
@@ -249,50 +237,57 @@ impl Toolbar {
     }
 
     /// Paints the bar at `top` of `layer`, `scale` pixels to the point, showing `state`, if
-    /// something changed since. No allocation.
-    pub(crate) fn paint(&mut self, layer: &mut Canvas, top: Rect, scale: f64, state: ToolState) {
+    /// something changed since: buttons with no edge, their text muted at rest; under the mouse
+    /// or on, a raised background and the text lit; held, the accent. No allocation.
+    pub(crate) fn paint(
+        &mut self,
+        layer: &mut Canvas,
+        (top, scale): (Rect, f64),
+        text: &Text,
+        state: ToolState,
+    ) {
         if !self.stale && self.painted == Some((top, state)) {
             return;
         }
         self.stale = false;
         self.painted = Some((top, state));
-        let dot = (DOT_POINTS * scale).round().max(1.0) as i64;
-        let margin = (MARGIN_POINTS * scale).round().max(1.0) as i64;
-        layer.fill(top.x, top.y, top.width, top.height, palette::BAR);
-        let text_y = top.y + (top.height - font::GLYPH_HEIGHT * dot) / 2;
-        let x = top.x + margin;
-        font::draw(layer, x, text_y, dot, palette::TITLE, NAME);
-        let after = (font::width_in_dots(NAME) + font::ADVANCE) * dot;
-        font::draw(layer, x + after, text_y, dot, palette::NAME, NOTE);
+        layer.fill(top.x, top.y, top.width, top.height, theme::CHASSIS);
+        let x = top.x + px(theme::INSET, scale);
+        let y = text.centred(Style::Title, top.y, top.height);
+        let after = text.draw(layer, (x, y), Style::Title, theme::TEXT, NAME);
+        let y = text.centred(Style::Body, top.y, top.height);
+        text.draw(
+            layer,
+            (after + px(theme::GAP, scale), y),
+            Style::Body,
+            theme::MUTED,
+            NOTE,
+        );
+        let radius = px(theme::RADIUS_MIDDLE, scale);
         for (index, (tool, button)) in TOOLS.iter().zip(self.buttons).enumerate() {
             let Some(button) = button else {
                 continue;
             };
             let on = state.on(tool.action);
-            let background = match self.clicks.look(index) {
-                Look::Resting if on => palette::CHOSEN,
-                look => look.color(),
+            let can = state.can(tool.action);
+            let (background, ink) = match self.clicks.look(index) {
+                Look::Pressed if can => (Some(theme::ACCENT), theme::ACCENT_CONTENT),
+                Look::Hovered | Look::Pressed if can => (Some(theme::ELEVATED), theme::TEXT),
+                _ if !can => (None, theme::DISABLED),
+                _ if on => (Some(theme::ELEVATED), theme::TEXT),
+                _ => (None, theme::MUTED),
             };
-            layer.fill(button.x, button.y, button.width, button.height, background);
-            layer.frame(
-                button.x,
-                button.y,
-                button.width,
-                button.height,
-                EDGE_PIXELS,
-                EDGE,
-            );
+            if let Some(background) = background {
+                let area = (button.x, button.y, button.width, button.height);
+                layer.fill_rounded(area, radius, background);
+            }
             let label = match tool.label_on {
                 Some(label_on) if on => label_on,
                 _ => tool.label,
             };
-            let ink = if state.can(tool.action) {
-                palette::INK
-            } else {
-                palette::DIM
-            };
-            let label_x = button.x + (button.width - font::width_in_dots(label) * dot) / 2;
-            font::draw(layer, label_x, text_y, dot, ink, label);
+            let label_x = button.x + (button.width - text.width(Style::Button, label)) / 2;
+            let label_y = text.centred(Style::Button, button.y, button.height);
+            text.draw(layer, (label_x, label_y), Style::Button, ink, label);
         }
     }
 }
@@ -300,17 +295,25 @@ impl Toolbar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Pixel;
 
     const TOP: Rect = Rect {
         x: 0,
         y: 0,
         width: 3200,
-        height: 60,
+        height: 80,
     };
+
+    fn text() -> Text {
+        let mut text = Text::load(std::path::Path::new("/System/Library/Fonts/SFNS.ttf"));
+        text.prepare(2.0);
+        text
+    }
 
     #[test]
     fn every_button_fits_a_wide_bar_and_none_spills_over_a_narrow_one() {
-        let placed = layout(TOP, 2.0);
+        let text = text();
+        let placed = layout(TOP, 2.0, &text);
         assert!(
             placed.iter().all(Option::is_some),
             "all placed at 1600 points"
@@ -325,16 +328,17 @@ mod tests {
                     .all(|other| !other.overlaps(button))
             );
         }
-        let narrow = Rect { width: 900, ..TOP };
-        let placed = layout(narrow, 2.0);
+        let narrow = Rect { width: 1200, ..TOP };
+        let placed = layout(narrow, 2.0, &text);
         assert!(placed.iter().flatten().all(|button| button.within(&narrow)));
         assert!(placed.iter().any(Option::is_none), "the last ones left out");
     }
 
     #[test]
-    fn a_click_on_a_button_plays_its_command_and_a_dim_one_is_painted_dim() {
+    fn a_click_on_a_button_plays_its_command_and_one_that_cannot_play_is_dim() {
+        let text = text();
         let mut bar = Toolbar::new();
-        bar.place(TOP, 2.0);
+        bar.place(TOP, 2.0, &text);
         let Some(undo) = bar.middle_of(Action::Undo) else {
             panic!("placed");
         };
@@ -342,16 +346,17 @@ mod tests {
         assert_eq!(bar.hovered(), Some(Action::Undo));
         bar.press();
         assert_eq!(bar.release(), Some(Action::Undo));
-        let mut layer = Canvas::with_capacity(3200 * 60);
-        layer.resize(3200, 60);
-        bar.paint(&mut layer, TOP, 2.0, ToolState::default());
-        let Some(button) = layout(TOP, 2.0)[6] else {
+        bar.pointer_moved(None);
+        let mut layer = Canvas::with_capacity(3200 * 80);
+        layer.resize(3200, 80);
+        bar.paint(&mut layer, (TOP, 2.0), &text, ToolState::default());
+        let Some(button) = layout(TOP, 2.0, &text)[6] else {
             panic!("placed");
         };
         let row = (button.y..button.bottom())
             .flat_map(|y| (button.x..button.right()).map(move |x| (x, y)));
         let pixels: Vec<Pixel> = row.filter_map(|(x, y)| layer.pixel(x, y)).collect();
-        assert!(pixels.contains(&palette::DIM), "nothing to undo: dim");
-        assert!(!pixels.contains(&palette::INK));
+        assert!(pixels.contains(&theme::DISABLED), "nothing to undo: dim");
+        assert!(!pixels.contains(&theme::TEXT));
     }
 }

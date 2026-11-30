@@ -3,12 +3,13 @@
 //! action goes when the button of the mouse is released over it; released elsewhere, nothing.
 //! Functions of places in a row of buttons, which the tests call without a window.
 
-use crate::canvas::{Pixel, rgb};
+use crate::canvas::Pixel;
+use crate::theme;
 
 /// A button at rest, under the mouse, held down under the mouse.
-const RESTING: Pixel = rgb(38, 40, 50);
-const HOVERED: Pixel = rgb(64, 68, 88);
-const PRESSED: Pixel = rgb(0, 130, 160);
+const RESTING: Pixel = theme::SURFACE;
+const HOVERED: Pixel = theme::ELEVATED;
+const PRESSED: Pixel = theme::ACCENT;
 
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

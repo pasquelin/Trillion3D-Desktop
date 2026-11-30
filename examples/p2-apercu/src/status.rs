@@ -7,18 +7,12 @@
 use std::fmt::Write as _;
 
 use crate::canvas::Canvas;
-use crate::editor::palette;
-use crate::font;
 use crate::panel::Rect;
+use crate::text::{Style, Text};
+use crate::theme::{self, px};
 
 /// The room reserved for the line, in bytes.
 const LINE_BYTES: usize = 320;
-
-/// The side of a dot of the font, in points.
-const DOT_POINTS: f64 = 1.5;
-
-/// The space around the text, in dots.
-const PADDING_DOTS: i64 = 3;
 
 /// What the status bar and the panel say.
 #[derive(Debug, Clone, Copy)]
@@ -74,7 +68,7 @@ impl Figures<'static> {
         panel_ms: 0.05,
         paused: false,
         chosen: None,
-        tool: "PICK",
+        tool: "choose",
     };
 }
 
@@ -101,27 +95,27 @@ impl Status {
         line.clear();
         let _ = write!(
             line,
-            "{:.1} IMG/S | IMAGE {:.2} MS, WORST {:.2} | {} ENTITIES",
+            "{:.1} images/s · {:.2} ms, worst {:.2} · {} entities",
             figures.per_second, figures.mean_ms, figures.worst_ms, figures.entities,
         );
         if let Some(making) = figures.making {
-            let _ = write!(line, " (MAKING {making})");
+            let _ = write!(line, " (making {making})");
         }
         if figures.paused {
-            line.push_str(", PAUSED");
+            line.push_str(", paused");
         }
         let _ = write!(
             line,
-            " | WORLD {:.2} MS | DRAWING {:.2} MS | CHOSEN ",
+            " · world {:.2} ms · drawing {:.2} ms · chosen ",
             figures.world_ms, figures.drawing_ms,
         );
         let _ = match figures.chosen {
             Some(number) => write!(line, "{number}"),
-            None => write!(line, "NONE"),
+            None => write!(line, "none"),
         };
         let _ = write!(
             line,
-            " | TOOL {} | {} | {} | {}×{}",
+            " · tool {} · {} · {} · {}×{}",
             figures.tool, figures.adapter, figures.api, figures.width, figures.height,
         );
         self.stale = true;
@@ -132,29 +126,25 @@ impl Status {
         self.stale = true;
     }
 
-    /// Paints the line in `rect` of `layer`, `scale` pixels to the point, if it changed since.
-    pub(crate) fn paint(&mut self, layer: &mut Canvas, rect: Rect, scale: f64) {
+    /// Paints the line at the end of `rect` of `layer`, `scale` pixels to the point, if it
+    /// changed since: muted text on the chassis.
+    pub(crate) fn paint(&mut self, layer: &mut Canvas, text: &Text, rect: Rect, scale: f64) {
         if !self.stale {
             return;
         }
         self.stale = false;
-        let dot = dot_px(scale);
-        layer.fill(rect.x, rect.y, rect.width, rect.height, palette::BAR);
-        let room = rect.width / dot - 2 * PADDING_DOTS;
-        let text = font::prefix_within(&self.line, room);
-        let (x, y) = (rect.x + PADDING_DOTS * dot, rect.y + PADDING_DOTS * dot);
-        font::draw(layer, x, y, dot, palette::NAME, text);
+        layer.fill(rect.x, rect.y, rect.width, rect.height, theme::CHASSIS);
+        let margin = px(theme::INSET, scale);
+        let line = text.fit(Style::Label, &self.line, rect.width - 2 * margin);
+        let y = text.centred(Style::Label, rect.y, rect.height);
+        text.draw_right(
+            layer,
+            (rect.right() - margin, y),
+            Style::Label,
+            theme::MUTED,
+            line,
+        );
     }
-}
-
-/// The side of a dot of the status bar, in pixels, at `scale` pixels to the point.
-fn dot_px(scale: f64) -> i64 {
-    (DOT_POINTS * scale).round().max(1.0) as i64
-}
-
-/// The height of the status bar, in pixels, at `scale` pixels to the point.
-pub(crate) fn height_px(scale: f64) -> i64 {
-    (font::GLYPH_HEIGHT + 2 * PADDING_DOTS) * dot_px(scale)
 }
 
 #[cfg(test)]
@@ -173,9 +163,9 @@ mod tests {
         });
         assert_eq!(
             status.line,
-            "119.9 IMG/S | IMAGE 8.34 MS, WORST 12.50 | 4000 ENTITIES (MAKING 40000), PAUSED \
-             | WORLD 0.13 MS | DRAWING 1.50 MS | CHOSEN 12 | TOOL PICK | Apple M2 Max | Metal 3 \
-             | 2560×1600"
+            "119.9 images/s · 8.34 ms, worst 12.50 · 4000 entities (making 40000), paused \
+             · world 0.13 ms · drawing 1.50 ms · chosen 12 · tool choose · Apple M2 Max \
+             · Metal 3 · 2560×1600"
         );
         assert_eq!(status.line.capacity(), room, "written in its room");
         let mut canvas = Canvas::with_capacity(640 * 64);
@@ -184,10 +174,11 @@ mod tests {
             x: 0,
             y: 40,
             width: 640,
-            height: height_px(1.0),
+            height: 24,
         };
-        status.paint(&mut canvas, rect, 1.0);
-        assert_eq!(canvas.pixel(0, 40), Some(palette::BAR));
+        let text = Text::load(std::path::Path::new("/no/such/font.ttf"));
+        status.paint(&mut canvas, &text, rect, 1.0);
+        assert_eq!(canvas.pixel(0, 40), Some(theme::CHASSIS));
         assert_eq!(canvas.pixel(0, 0), Some(crate::canvas::Pixel::default()));
     }
 }

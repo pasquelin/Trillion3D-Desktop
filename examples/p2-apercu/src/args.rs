@@ -11,6 +11,10 @@ const DEFAULT_WIDTH_POINTS: f64 = 1440.0;
 /// Default: the height of the window at its opening, in points (logical pixels).
 const DEFAULT_HEIGHT_POINTS: f64 = 900.0;
 
+/// Default: the font of the text of the window, the system's on macOS; one that cannot be read
+/// leaves the small font of dots of the preview.
+const DEFAULT_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
+
 /// Default: the entities of the world at the opening.
 const DEFAULT_ENTITIES: u64 = 400;
 
@@ -29,6 +33,8 @@ Options:
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (default 1440)
   --height <points>  height of the window at its opening, in points (default 900)
+  --font <path>      the TrueType font of the text (default /System/Library/Fonts/SFNS.ttf;
+                     a font that cannot be read leaves a small font of dots)
   --entities <n>     the entities of the world at the opening (default 400; keys + and - change
                      them by ten times)
   --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
@@ -65,6 +71,8 @@ pub(crate) struct Options {
     pub(crate) self_test: bool,
     /// The entities of the world at the opening.
     pub(crate) entities: u64,
+    /// The font of the text.
+    pub(crate) font: PathBuf,
 }
 
 /// What the command line asks.
@@ -90,6 +98,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         height_points: DEFAULT_HEIGHT_POINTS,
         self_test: false,
         entities: DEFAULT_ENTITIES,
+        font: PathBuf::from(DEFAULT_FONT),
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -109,6 +118,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => options.width_points = positive(&name, arguments.next())?,
             "--height" => options.height_points = positive(&name, arguments.next())?,
+            "--font" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a path"))?;
+                options.font = PathBuf::from(path);
+            }
             "--snapshot" => {
                 let path = arguments
                     .next()

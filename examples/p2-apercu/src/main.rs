@@ -11,8 +11,6 @@ mod app;
 #[cfg(target_os = "macos")]
 mod args;
 #[cfg(target_os = "macos")]
-mod backdrop;
-#[cfg(target_os = "macos")]
 mod browser;
 #[cfg(target_os = "macos")]
 mod canvas;
@@ -42,6 +40,10 @@ mod space;
 mod status;
 #[cfg(target_os = "macos")]
 mod swarm;
+#[cfg(target_os = "macos")]
+mod text;
+#[cfg(target_os = "macos")]
+mod theme;
 #[cfg(target_os = "macos")]
 mod toolbar;
 

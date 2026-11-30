@@ -23,7 +23,6 @@ use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
-use crate::backdrop;
 use crate::browser::{self, EntityList, Inspector, Value};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Answer, Band, Refusal, Source};
@@ -37,6 +36,7 @@ use crate::snapshot;
 use crate::space::{self, Camera, Space};
 use crate::status::{Figures, Status};
 use crate::swarm::{self, BASE_ENTITIES, EntityValues, Swarm};
+use crate::text::Text;
 use crate::toolbar::{ToolState, Toolbar};
 
 /// The title of the window, before the figures.
@@ -51,8 +51,8 @@ const OPENING_COLUMNS: Columns = Columns {
 /// The tools of the mouse in the view, as the status bar names them: the one that chooses (a click
 /// chooses the entity under it, a drag turns the camera), and the one that moves (a drag along an
 /// axis of the entity chosen moves it along that axis; elsewhere, as the one that chooses).
-const CHOOSE_TOOL_NAME: &str = "CHOOSE";
-const MOVE_TOOL_NAME: &str = "MOVE";
+const CHOOSE_TOOL_NAME: &str = "choose";
+const MOVE_TOOL_NAME: &str = "move";
 
 /// The step of a coordinate changed by a key, in metres.
 const POSITION_STEP: f32 = 0.5;
@@ -228,6 +228,8 @@ struct Running {
     layer_drawn: bool,
     /// The image composed at each image: the layer, then the view drawn over it.
     frame: Canvas,
+    /// The text of the window: the font, and its glyphs at the density of the screen.
+    text: Text,
     /// The world of the swarm, one step per image.
     swarm: Swarm,
     /// The view in space: its camera, the drag of the mouse that turns it, its buffer of depth.
@@ -511,15 +513,17 @@ impl Running {
     }
 
     /// Places every zone for an image of `width` by `height` pixels at `scale`: the bar of tools,
-    /// the list, the fiche and the panel under it; the mouse follows.
+    /// the list, the fiche and the panel under it; the glyphs of the text are made for the
+    /// density if it changed; the mouse follows.
     fn place(&mut self, width: u32, height: u32, scale: f64) {
+        self.text.prepare(scale);
         let zones = editor::arrange(width, height, scale, self.columns);
         self.zones = zones;
-        self.toolbar.place(zones.top, scale);
+        self.toolbar.place(zones.top, scale, &self.text);
         self.list
-            .place(zones.list.map(|list| zones.below_title(list)), scale);
+            .place(zones.list.map(|list| body(&zones, list)), scale);
         let below_fiche = self.inspector_area(scale).and_then(|fiche| {
-            let right = zones.below_title(zones.right?);
+            let right = body(&zones, zones.right?);
             let top = fiche.bottom();
             (right.bottom() > top).then_some(Rect {
                 y: top,
@@ -527,27 +531,26 @@ impl Running {
                 ..right
             })
         });
-        self.panel.place(below_fiche, scale);
+        self.panel.place(below_fiche, scale, &self.text);
         self.follow_cursor();
     }
 
-    /// Where the fiche goes: the top of the right column, under its title, if shown.
+    /// Where the fiche goes: the top of the right panel, under its title, if shown.
     fn inspector_area(&self, scale: f64) -> Option<Rect> {
-        let right = self.zones.below_title(self.zones.right?);
+        let right = body(&self.zones, self.zones.right?);
         Some(Rect {
             height: browser::inspector_height(scale).min(right.height),
             ..right
         })
     }
 
-    /// Paints into the layer the zones that changed: all of them over the background drawn again
+    /// Paints into the layer the zones that changed: all of them over the frame painted again
     /// when the layout changed.
     fn paint_layer(&mut self, scale: f64) -> Result<(), String> {
         let zones = self.zones;
         if !self.layer_drawn || self.painted_zones != Some(zones) {
             self.layer.resize(self.frame_width(), self.frame_height());
-            backdrop::draw(&mut self.layer);
-            editor::paint_frame(&mut self.layer, &zones);
+            editor::paint_frame(&mut self.layer, &zones, &self.text, scale);
             self.panel.layer_redrawn();
             self.band.layer_redrawn();
             self.toolbar.layer_redrawn();
@@ -558,15 +561,20 @@ impl Running {
             self.painted_zones = Some(zones);
         }
         let state = self.tool_state();
-        self.toolbar.paint(&mut self.layer, zones.top, scale, state);
-        self.panel.paint(&mut self.layer, self.swarm.paused());
+        let text = &self.text;
+        self.toolbar
+            .paint(&mut self.layer, (zones.top, scale), text, state);
+        self.panel.paint(&mut self.layer, text, self.swarm.paused());
         self.list
-            .paint(&mut self.layer, &mut self.swarm, self.chosen)?;
+            .paint(&mut self.layer, text, &mut self.swarm, self.chosen)?;
         if let Some(area) = self.inspector_area(scale) {
-            self.inspector.paint(&mut self.layer, area, scale);
+            self.inspector
+                .paint(&mut self.layer, &self.text, area, scale);
         }
-        self.band.paint(&mut self.layer, zones.band, scale);
-        self.status.paint(&mut self.layer, zones.status, scale);
+        self.band
+            .paint(&mut self.layer, &self.text, zones.band, scale);
+        self.status
+            .paint(&mut self.layer, &self.text, zones.status, scale);
         Ok(())
     }
 
@@ -801,6 +809,7 @@ impl App {
             window,
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
+            text: Text::load(&self.options.font),
             layer_drawn: false,
             frame: Canvas::with_capacity(largest_pixels),
             space: Space::new(largest_pixels),
@@ -871,9 +880,10 @@ impl App {
             .and_then(|entity| running.swarm.read(entity))
             .map(|values| values.position.at);
         let space = &mut running.space;
+        let text = &running.text;
         running
             .swarm
-            .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, chosen_at))?;
+            .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, (chosen_at, text)))?;
         // What the view shows, for the self-test alone.
         let fingerprint = self
             .self_test
@@ -1538,6 +1548,15 @@ struct AxisDrag {
     axis: usize,
     from: Vec3,
     grab: f32,
+}
+
+/// The body of the panel `panel` of `zones`: under its line of title, above its rounded bottom.
+fn body(zones: &Zones, panel: Rect) -> Rect {
+    let below = zones.below_title(panel);
+    Rect {
+        height: (below.height - zones.radius).max(0),
+        ..below
+    }
 }
 
 /// Turns the camera of `space` by `across` and `up` key presses: the one code of the keys that

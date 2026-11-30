@@ -21,9 +21,10 @@ use t3dd_math::projection::perspective_infinite_reverse;
 use t3dd_math::transcendental::{pow_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 
-use crate::canvas::{Canvas, Pixel, rgb};
-use crate::font;
+use crate::canvas::{Canvas, Pixel};
 use crate::swarm::{CUBE_HALF, Swarm, Tint};
+use crate::text::{Style, Text};
+use crate::theme;
 
 /// The vertical field of view of the camera, in radians (about 57 degrees).
 const FIELD_OF_VIEW: f32 = 1.0;
@@ -69,8 +70,8 @@ const GRID_STEP: f32 = 1.0;
 const GRID_MAJOR: i32 = 5;
 
 /// A line of the floor, and a brighter one.
-const GRID_INK: Pixel = rgb(48, 54, 72);
-const GRID_MAJOR_INK: Pixel = rgb(82, 90, 116);
+const GRID_INK: Pixel = theme::VIEWPORT_LINE;
+const GRID_MAJOR_INK: Pixel = theme::VIEWPORT_LINE_MAJOR;
 
 /// The thickness of a line of the floor, and of an axis, in points.
 const GRID_POINTS: f64 = 1.0;
@@ -84,9 +85,9 @@ const AXIS_LIFT: f32 = 0.01;
 
 /// The axes x, y and z, and their colours.
 const AXES: [(Vec3, Pixel); 3] = [
-    (Vec3::X, rgb(235, 70, 70)),
-    (Vec3::Y, rgb(90, 210, 90)),
-    (Vec3::Z, rgb(80, 140, 255)),
+    (Vec3::X, theme::AXIS_X),
+    (Vec3::Y, theme::AXIS_Y),
+    (Vec3::Z, theme::AXIS_Z),
 ];
 
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
@@ -105,29 +106,23 @@ const DOT_ENTITY_POINTS: f64 = 1.0;
 
 /// The words in the view, top left: how to move the camera and choose an entity.
 const HINT: &str =
-    "DRAG OR A D W S: TURN  |  WHEEL OR Z X: CLOSER, FARTHER  |  CLICK: CHOOSE  |  C: CAMERA BACK";
+    "Drag or A D W S: turn · wheel or Z X: closer, farther · click: choose · C: camera back";
 
-/// The ink of the words in the view.
-const HINT_INK: Pixel = rgb(120, 130, 155);
-
-/// The side of a dot of the words, in points, and the space around them, in dots.
-const HINT_DOT_POINTS: f64 = 1.0;
-const HINT_MARGIN_DOTS: i64 = 6;
+/// The space between the edge of the view and its words, in points.
+const HINT_MARGIN_POINTS: f64 = 8.0;
 
 /// The outline of the entity chosen, and its thickness in points; the length of its axes, in
 /// metres, and their thickness in points.
-const CHOSEN_INK: Pixel = rgb(255, 255, 255);
+const CHOSEN_INK: Pixel = theme::ACCENT;
 const CHOSEN_POINTS: f64 = 2.0;
 const CHOSEN_AXIS_LENGTH: f32 = 1.2;
 const CHOSEN_AXIS_POINTS: f64 = 3.0;
 
 /// The axes in the bottom left corner of the view, which turn with the camera: their length and
-/// their distance to the corner, in points; their thickness, in points; the side of a dot of their
-/// letters, in points.
+/// their distance to the corner, in points; their thickness, in points.
 const CORNER_AXIS_POINTS: f64 = 30.0;
 const CORNER_MARGIN_POINTS: f64 = 20.0;
 const CORNER_LINE_POINTS: f64 = 2.0;
-const CORNER_DOT_POINTS: f64 = 1.5;
 
 /// The letters of the axes x, y and z.
 const AXIS_LETTERS: [&str; 3] = ["X", "Y", "Z"];
@@ -670,7 +665,7 @@ impl Scene {
 
     /// The three axes in the bottom left corner of the view, turned as the camera sees them, and
     /// their letters, over everything.
-    fn corner_axes(&self, target: &mut Target<'_>, scale: f64) {
+    fn corner_axes(&self, target: &mut Target<'_>, text: &Text, scale: f64) {
         let length = to_pixels(CORNER_AXIS_POINTS, scale) as f32;
         let margin = to_pixels(CORNER_MARGIN_POINTS, scale) as f32;
         let origin = ScreenPoint {
@@ -678,7 +673,7 @@ impl Scene {
             y: self.viewport.bottom() as f32 - margin - length,
             depth: ON_TOP,
         };
-        let dot = to_pixels(CORNER_DOT_POINTS, scale);
+        let gap = to_pixels(CORNER_LINE_POINTS, scale);
         for ((axis, ink), letter) in AXES.into_iter().zip(AXIS_LETTERS) {
             let seen = self.view.transform_vector(axis.to_aligned()).store();
             let end = ScreenPoint {
@@ -688,11 +683,11 @@ impl Scene {
             };
             target.line(origin, end, ink, to_pixels(CORNER_LINE_POINTS, scale));
             let (x, y) = (
-                end.x as i64 + dot,
-                end.y as i64 - font::GLYPH_HEIGHT * dot / 2,
+                end.x as i64 + gap,
+                end.y as i64 - text.line_height(Style::Mini) / 2,
             );
             if self.viewport.contains((x as f64, y as f64)) {
-                font::draw(target.canvas, x, y, dot, ink, letter);
+                text.draw(target.canvas, (x, y), Style::Mini, ink, letter);
             }
         }
     }
@@ -952,7 +947,7 @@ impl Space {
         viewport: Viewport,
         scale: f64,
         swarm: &mut Swarm,
-        chosen: Option<Vec3>,
+        (chosen, text): (Option<Vec3>, &Text),
     ) -> Result<(), String> {
         let pixels = usize::try_from(viewport.width.max(0) * viewport.height.max(0)).unwrap_or(0);
         // Within the storage reserved for the largest screen: no allocation.
@@ -1010,21 +1005,13 @@ impl Space {
         if let Some(at) = chosen {
             scene.chosen(&mut target, at, scale);
         }
-        scene.corner_axes(&mut target, scale);
+        scene.corner_axes(&mut target, text, scale);
 
-        let dot = to_pixels(HINT_DOT_POINTS, scale);
-        let room = viewport.width / dot - 2 * HINT_MARGIN_DOTS;
-        if HINT_MARGIN_DOTS * dot + font::GLYPH_HEIGHT * dot <= viewport.height {
-            let text = font::prefix_within(HINT, room);
-            let margin = HINT_MARGIN_DOTS * dot;
-            font::draw(
-                canvas,
-                viewport.left + margin,
-                viewport.top + margin,
-                dot,
-                HINT_INK,
-                text,
-            );
+        let margin = to_pixels(HINT_MARGIN_POINTS, scale);
+        if margin + text.line_height(Style::Mini) <= viewport.height {
+            let hint = text.fit(Style::Mini, HINT, viewport.width - 2 * margin);
+            let at = (viewport.left + margin, viewport.top + margin);
+            text.draw(canvas, at, Style::Mini, theme::MUTED, hint);
         }
         Ok(())
     }
@@ -1048,6 +1035,7 @@ pub(crate) fn fingerprint(canvas: &Canvas, viewport: Viewport) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::rgb;
 
     const VIEW: Viewport = Viewport {
         left: 10,
