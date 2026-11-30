@@ -305,8 +305,8 @@ fn the_threadless_host_primes_on_the_caller() {
 static RELEASE: AtomicBool = AtomicBool::new(false);
 static HOLDING: AtomicU32 = AtomicU32::new(0);
 
-/// A task of an image that posts a task of check of its tag in its own queue, then holds its
-/// worker until the test lets go: the worker takes that check right after it.
+/// A task that posts a task of check of its tag in its own queue, then holds its worker until
+/// the test lets go: the worker takes that check right after it.
 fn hold_then_check(ctx: &TaskContext<'_>, payload: TaskPayload) {
     if ctx.spawn_fixed(&CHECK, payload, Band::Frame).is_err() {
         held(&CHECKS).push((payload.0[0], false));
