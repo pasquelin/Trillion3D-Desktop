@@ -56,7 +56,9 @@ A topic says an instant: a device plugged in, a device gone. A client that subsc
 come without reading a list again; what lasts, such as the number of devices, stays a fact you
 publish. Declare the topic in one of your sets of commands, then ask an emitter for it in your
 preparation: `context.emitter("mymodule.device_added")?`. A topic that none of your sets
-declares is refused with `module.topic_not_its_own`: a module emits only its own topics.
+declares is refused with `module.topic_not_its_own`: a module emits only its own topics. A
+topic you declare that the registry of the commands does not hold, because your sets were not
+merged into it when it was frozen, is refused with `command.not_found`.
 
 `TopicEmitter` can be cloned and shared between threads: keep it in your running state, on one
 of your threads, or in the state of your module in the world. `emit(payload)` sends the event
