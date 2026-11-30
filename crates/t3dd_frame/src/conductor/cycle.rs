@@ -250,7 +250,8 @@ pub struct ConductorStatus {
     pub pending_blocked: u64,
     /// The graphs of service a lot bound that the scheduler refused to install.
     pub service_graphs_refused: u64,
-    /// The sleeps skipped because a lot was already back: a cycle follows at once.
+    /// The sleeps skipped because a lot was already back, or, at rest, because the system had
+    /// asked for an image already: a cycle follows at once.
     pub sleeps_skipped: u64,
     /// The reloads of the clock of a track its world refused, waiting for its next lot of
     /// service.
@@ -1671,6 +1672,7 @@ impl FrameConductor {
         if self.rest.armed() && self.image_requests.rest() {
             // At rest, the system asked for an image since the cycle read the summary: served at
             // once, by the next cycle.
+            self.status.sleeps_skipped += 1;
             return;
         }
         self.status.waits += 1;
