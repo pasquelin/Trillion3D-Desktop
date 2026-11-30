@@ -107,10 +107,11 @@ pub struct InputBaseSettings {
 #[reflect(name = "input.devices_settings", version = 1, default)]
 #[settings(domain = "input.devices", group = none)]
 pub struct InputDevicesSettings {
-    /// The slots of the table of the devices.
+    /// The slots of the table of the devices for the real devices; the injected devices have
+    /// their slots beside them (`input.inject.devices`).
     #[reflect(range(4..=4_096), unit = "count(devices)")]
     #[setting(default = 64, machine = none,
-              origin = "reasoning: four local players, their devices, and adapted peripherals",
+              origin = "reasoning: four local players, their devices, and adapted peripherals; the injected devices have their slots besides (input.inject.devices)",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table and the board are reserved when the module starts"))]
     pub max: u16,
@@ -170,6 +171,15 @@ pub struct InputInjectSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = next_boundary)]
     pub max_events: u32,
+
+    /// The injected devices the module opens with the door of the injection: `injected-0` to
+    /// `injected-<n − 1>`, each its own source.
+    #[reflect(range(1..=64), unit = "count(devices)")]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: four local players, each its injected source, so that an agent plays each (the reason of input.devices.max)",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the injected devices are opened with the door of the injection when the module starts"))]
+    pub devices: u16,
 }
 
 /// The records of each ring: `ring_records` when given (the registry holds it within its

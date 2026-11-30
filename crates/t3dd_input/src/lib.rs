@@ -11,12 +11,17 @@
 //! without consuming and without a lock; the table of the devices (`DeviceTable`) follows
 //! them as they are attached and detached. The boundary of each step is the one reader of
 //! the rings (`InputRings`).
+//!
+//! The module (`MODULE`) makes all this a feature a project chooses: its preparation reserves
+//! the rings, the board and the table off the frame, and offers the ring of the window to the
+//! module `window`; switched off, nothing of it exists.
 
 pub mod board;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 pub mod devices;
 pub mod inject;
+pub mod module;
 pub mod producer;
 pub mod record;
 pub mod ring;
@@ -28,6 +33,7 @@ pub use devices::{
     InputDeviceId, InputPath,
 };
 pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
+pub use module::{InputModule, MODULE, WINDOW_RING};
 pub use producer::{InputProducer, ProducerKind};
 pub use record::{
     AXIS_CODES, BUTTON_CODES, InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES,

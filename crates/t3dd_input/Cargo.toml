@@ -12,11 +12,26 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/presentation.md"
+# A module a project chooses (docs/design/presentation.md §3.3, DEC-101): a dedicated server, or
+# a game of demonstration without input, takes it out.
+kind = "module"
 # t3dd_base is public: the handle of a device and the instants of the records are its types.
 # t3dd_collections through the interned name of a device (`NameId`). t3dd_tasks through the
 # dedicated thread whose stop request a producer reads. t3dd_settings and t3dd_reflect through
-# the sets of settings `input.*`, each a reflected value.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_settings", "t3dd_reflect"]
+# the sets of settings `input.*`, each a reflected value. t3dd_module through the definition of
+# the module `input`.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_settings", "t3dd_reflect", "t3dd_module"]
+
+# The module "input" (docs/design/presentation.md §3.3). It owns the domain `input`. It lives
+# in the game and the editor, and in a tool, which injects and replays input without a window;
+# never on a dedicated server. It needs no other module: without the window, only the injected
+# input and the gamepads exist. A new project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "input"
+hosts = ["game", "editor", "tool"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
 
 # The suite every producer of input plays (docs/design/presentation.md §3.20): turned on by
 # the tests of a realisation only, never in a shipped game.
@@ -25,21 +40,25 @@ conformance = []
 
 # The rings and the queue of the input (t3dd_collections), the lines of cache the words a
 # producer writes keep alone (t3dd_alloc), the stop request of a producer's thread
-# (t3dd_tasks), the settings `input.*` (t3dd_settings, t3dd_reflect). The module, its
-# commands and gilrs come with the lots that use them.
+# (t3dd_tasks), the settings `input.*` (t3dd_settings, t3dd_reflect), the contract of the
+# modules the module `input` fulfils (t3dd_module). Gilrs comes with the lot that uses it.
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
+t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
 # For the tests only: counts the allocations of one thread, for the test that proves the path
 # of an input allocates nothing; a machine given rather than read, for the scheduler the
-# conformance suite starts its producer on.
+# conformance suite starts its producer on; the registry of the commands and the world the
+# module is prepared with and installed in, as a game does.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]
