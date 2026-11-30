@@ -114,3 +114,31 @@ fn a_resume_while_the_old_connection_waits_takes_its_source() -> Outcome {
     ));
     Ok(())
 }
+
+#[test]
+fn the_sources_kept_follow_the_places_posted() -> Outcome {
+    let opened = LinkSettings::default();
+    let mut stepped = Stepped::open(opened.clone())?;
+    let start = Instant::now();
+    // Three clients greet, then go: their sources are kept for their keys.
+    let clients = (0..3)
+        .map(|_| {
+            let mut stream = stepped.raw()?;
+            send_raw(&mut stream, &hello(&stepped.token))?;
+            Ok(stream)
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 3)?;
+    drop(clients);
+    stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;
+    assert_eq!(stepped.endpoint.sources_kept(), 3);
+    // Fewer places posted: the oldest sources kept past them are forgotten at once.
+    let fewer = LinkSettings {
+        max_connections: 1,
+        ..opened
+    };
+    stepped.endpoint.handle().post_settings(&fewer);
+    stepped.turn_until(start, |endpoint| endpoint.settings_taken() == 1)?;
+    assert_eq!(stepped.endpoint.sources_kept(), 1);
+    Ok(())
+}

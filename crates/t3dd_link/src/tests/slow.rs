@@ -33,6 +33,65 @@ fn greeting_and_texts(token: &SessionToken, calls: u64, bytes: u32) -> Vec<u8> {
     messages
 }
 
+/// Writes `sent` to `raw`, then reads the welcome and `answers` answers, on a thread of its own
+/// while the endpoint turns at `start`, which the thread wakes once done: the length of the
+/// longest answer. A message longer than the buffers is written while the endpoint reads it.
+fn read_while_turning(
+    stepped: &mut Stepped,
+    raw: &UnixStream,
+    sent: Vec<u8>,
+    answers: u64,
+    start: Instant,
+) -> Result<usize, Box<dyn Error>> {
+    let read = Arc::new(AtomicUsize::new(0));
+    let longest = Arc::new(AtomicUsize::new(0));
+    let reader = {
+        let (read, longest) = (Arc::clone(&read), Arc::clone(&longest));
+        let mut raw = raw.try_clone()?;
+        let waker = stepped.endpoint.handle().outbound_waker();
+        std::thread::spawn(move || -> std::io::Result<()> {
+            send_raw(&mut raw, &sent)?;
+            read_raw(&mut raw)?;
+            for _ in 0..answers {
+                longest.fetch_max(read_raw(&mut raw)?.len(), Ordering::Relaxed);
+                read.fetch_add(1, Ordering::Relaxed);
+            }
+            waker.wake();
+            Ok(())
+        })
+    };
+    let all = usize::try_from(answers)?;
+    stepped.turn_until(start, |_| read.load(Ordering::Relaxed) == all)?;
+    reader.join().map_err(|_| "the reader panicked")??;
+    Ok(longest.load(Ordering::Relaxed))
+}
+
+#[test]
+fn a_long_message_gives_back_its_room() -> Outcome {
+    let settings = small_buffers(60_000);
+    let room = usize::try_from(settings.socket_buffer_bytes)?;
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, settings)?;
+    let raw = stepped.raw()?;
+    // A call whose arguments, and whose answer, are far longer than the room kept.
+    let long = usize::try_from(16 * ANSWER_TEXT_BYTES)?;
+    let mut messages = hello(&stepped.token);
+    let args = format!(r#"{{"bytes":{long}{}}}"#, " ".repeat(long));
+    push_call(&mut messages, 1, "probe.text.get", &args);
+    let start = Instant::now();
+    assert!(read_while_turning(&mut stepped, &raw, messages, 1, start)? > long);
+    // Read, answered and written: what each took past the room is given back.
+    let (inbox, outbox) = (
+        stepped.endpoint.largest_inbox(),
+        stepped.endpoint.largest_outbox(),
+    );
+    assert!(
+        inbox <= room && outbox <= room,
+        "{inbox} and {outbox} bytes held for {room}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_client_that_reads_nothing_holds_one_answer() -> Outcome {
     let settings = small_buffers(60_000);
@@ -50,29 +109,9 @@ fn a_client_that_reads_nothing_holds_one_answer() -> Outcome {
         endpoint.next_timeout(start) == Some(unread)
     })?;
     let held = stepped.endpoint.largest_unsent();
-    // A reader takes every answer while the endpoint turns, and wakes it once done: none is
-    // lost.
-    let answers = Arc::new(AtomicUsize::new(0));
-    let longest = Arc::new(AtomicUsize::new(0));
-    let reader = {
-        let (answers, longest) = (Arc::clone(&answers), Arc::clone(&longest));
-        let mut raw = raw.try_clone()?;
-        let waker = stepped.endpoint.handle().outbound_waker();
-        std::thread::spawn(move || -> std::io::Result<()> {
-            read_raw(&mut raw)?;
-            for _ in 0..CALLS_UNREAD {
-                longest.fetch_max(read_raw(&mut raw)?.len(), Ordering::Relaxed);
-                answers.fetch_add(1, Ordering::Relaxed);
-            }
-            waker.wake();
-            Ok(())
-        })
-    };
-    let all = usize::try_from(CALLS_UNREAD)?;
-    stepped.turn_until(start, |_| answers.load(Ordering::Relaxed) == all)?;
-    reader.join().map_err(|_| "the reader panicked")??;
-    // While its client read nothing, the endpoint held no more than about one answer.
-    let answer = longest.load(Ordering::Relaxed);
+    // Every answer read, none lost: while its client read nothing, the endpoint held no more
+    // than about one answer.
+    let answer = read_while_turning(&mut stepped, &raw, Vec::new(), CALLS_UNREAD, start)?;
     assert!(
         held <= 2 * answer,
         "{held} bytes held for answers of {answer}"

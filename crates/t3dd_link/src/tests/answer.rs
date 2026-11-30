@@ -130,7 +130,7 @@ fn a_bound_posted_waits_for_the_reload() -> Outcome {
     );
     // A call, and its answer, both past the bound posted and under the one announced: served.
     let past = usize::try_from(SMALL_BOUND)?;
-    let args = format!(r#"{{"bytes":{past}{:past$}}}"#, "");
+    let args = format!(r#"{{"bytes":{past}{}}}"#, " ".repeat(past));
     let mut call = Vec::new();
     push_call(&mut call, 1, "probe.text.get", &args);
     send_raw(&mut raw, &call)?;

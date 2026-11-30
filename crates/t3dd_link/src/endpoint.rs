@@ -31,8 +31,9 @@ use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token, Waker};
 use t3dd_base::TrackId;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, InvocationId,
-    MAIN_TRACK, NearestWait, OutboundWaker, Registry, codes as command_codes, source_ended,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
+    InvocationId, MAIN_TRACK, NearestWait, OutboundWaker, Registry, codes as command_codes,
+    source_ended,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -307,6 +308,10 @@ struct Connection {
     inbox: Vec<u8>,
     /// The bytes to write.
     outbox: Vec<u8>,
+    /// The room its inbox and its outbox keep once empty: `link.socket_buffer_bytes` when it
+    /// was accepted, at least the least the setting asks of the system; a longer message gives
+    /// back what it took past it.
+    room: usize,
     /// The bytes of `outbox` written.
     sent: usize,
     /// Since when its client took no byte of what waits, while some does: nothing more is read
@@ -320,6 +325,8 @@ struct Connection {
     nearest: Option<NearestWait>,
     /// The calls waiting for their envelope: the invocation, and the number its client gave.
     pending: Vec<(InvocationId, u64)>,
+    /// The tracks its source called on: its end is marked on each when it is forgotten.
+    tracks: Vec<TrackId>,
     /// To close once what it has to write is written: a refusal ends it.
     closing: bool,
     /// Its client sent its last byte: it is closed once its calls are answered and written.
@@ -329,7 +336,7 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(stream: Stream, token: Token, rank: u64, greeting_due: Instant) -> Self {
+    fn new(stream: Stream, token: Token, rank: u64, greeting_due: Instant, room: usize) -> Self {
         Self {
             stream,
             token,
@@ -338,12 +345,14 @@ impl Connection {
             greeting_due,
             inbox: Vec::new(),
             outbox: Vec::new(),
+            room,
             sent: 0,
             blocked_since: None,
             source: None,
             terminal: false,
             nearest: None,
             pending: Vec::new(),
+            tracks: Vec::new(),
             closing: false,
             input_ended: false,
             gone: false,
@@ -374,6 +383,9 @@ impl Connection {
             self.outbox.clear();
             self.sent = 0;
             self.blocked_since = None;
+            if self.outbox.capacity() > self.room {
+                self.outbox.shrink_to(self.room);
+            }
         } else if self.sent > before || self.blocked_since.is_none() {
             self.blocked_since = Some(now);
         }
@@ -402,12 +414,20 @@ impl Connection {
         self.closing |= closing;
     }
 
-    /// The answer to the call `id`: `envelope` as JSON, or a refusal when it passes `most`.
+    /// The answer to the call `id`, kept under its key of request: `envelope` as JSON; or, past
+    /// `most`, a refusal that says the call was applied, kept in its place, so that a key never
+    /// holds an answer longer than what the connection writes.
     fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, most: u64) {
+        if envelope.error_code() == Some(crate::codes::ANSWER_TOO_LARGE) {
+            // The refusal kept for a key: said again, never applied again.
+            self.refuse_too_large(id);
+            return;
+        }
         let mut message = wire::start_answer(&mut self.outbox, id);
         let written = envelope.write_json(registry, message.body());
         let head = message.head_bytes();
-        if written.is_err() {
+        let refusal;
+        let kept = if written.is_err() {
             message.abandon();
             self.refuse(
                 Some(id),
@@ -415,18 +435,32 @@ impl Connection {
                 "the envelope could not be written",
                 false,
             );
-        } else if !message.end(most) {
+            None
+        } else if message.end(most) {
+            Some(envelope)
+        } else {
             // The answer taken back, the room it took is given back down to what the longest
             // answer admitted needs: one cost, on this rare path.
             let room = usize::try_from(most).map_or(usize::MAX, |most| most.saturating_add(head));
             self.outbox.shrink_to(room);
-            self.refuse(
-                Some(id),
-                crate::codes::ANSWER_TOO_LARGE,
-                "the call was applied, and its answer is longer than link.max_message_bytes: do not call it again; ask for its result in smaller parts",
-                false,
-            );
+            self.refuse_too_large(id);
+            refusal = too_large_in_place_of(envelope);
+            Some(&refusal)
+        };
+        if let (Some(kept), Some(source)) = (kept, self.source.as_mut()) {
+            source.remember(kept);
         }
+    }
+
+    /// Refuses the call `id` whose answer is longer than `link.max_message_bytes`: it was
+    /// applied.
+    fn refuse_too_large(&mut self, id: u64) {
+        self.refuse(
+            Some(id),
+            crate::codes::ANSWER_TOO_LARGE,
+            "the call was applied, and its answer is longer than link.max_message_bytes: do not call it again; ask for its result in smaller parts",
+            false,
+        );
     }
 }
 
@@ -451,8 +485,7 @@ pub struct Endpoint {
     accept_again: bool,
     connections: Vec<Option<Connection>>,
     /// The sources of connections gone, kept for their keys of request, the oldest first.
-    /// Each with whether it was a terminal's.
-    retired: VecDeque<(Box<CallSource>, bool)>,
+    retired: VecDeque<Retired>,
     /// The files it made, removed when it goes: declared last, so that the sockets close first.
     _files: MadeFiles,
 }
@@ -662,15 +695,16 @@ impl Endpoint {
             .take();
         if let Some(settings) = taken {
             let kept = keys_kept(&settings);
-            for source in self
+            let open = self
                 .connections
                 .iter_mut()
                 .flatten()
-                .filter_map(|connection| connection.source.as_mut())
-            {
+                .filter_map(|connection| connection.source.as_mut());
+            for source in open.chain(self.retired.iter_mut().map(|retired| &mut retired.source)) {
                 source.keep_request_keys(kept);
             }
             self.settings = settings;
+            self.forget_past_the_places();
         }
     }
 
@@ -829,7 +863,13 @@ impl Endpoint {
         let rank = counters.accepted.fetch_add(1, Ordering::Relaxed);
         counters.open.fetch_add(1, Ordering::Relaxed);
         let greeting = Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
-        self.connections[slot] = Some(Connection::new(stream, token, rank, now + greeting));
+        let room = usize::try_from(
+            self.settings
+                .socket_buffer_bytes()
+                .max(crate::SOCKET_BUFFER_LEAST),
+        )
+        .unwrap_or(usize::MAX);
+        self.connections[slot] = Some(Connection::new(stream, token, rank, now + greeting, room));
         self.read_from(slot, now);
     }
 
@@ -884,6 +924,17 @@ impl Endpoint {
             .count()
     }
 
+    /// The largest room held to read from a connection, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_inbox(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.inbox.capacity())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The address the loopback of TCP listens on, for the tests that read it.
     #[cfg(all(test, unix))]
     pub(crate) fn loopback_address(&self) -> Option<SocketAddr> {
@@ -897,6 +948,12 @@ impl Endpoint {
     #[cfg(all(test, unix))]
     pub(crate) fn settings_taken(&self) -> u64 {
         self.posts_taken
+    }
+
+    /// The sources kept for their keys of request, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn sources_kept(&self) -> usize {
+        self.retired.len()
     }
 
     /// The connections whose client sent its last byte, for the tests that cut a client.
@@ -1036,6 +1093,9 @@ impl Endpoint {
         }
         if let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) {
             inbox.drain(..taken);
+            if inbox.is_empty() && inbox.capacity() > connection.room {
+                inbox.shrink_to(connection.room);
+            }
             connection.inbox = inbox;
         }
     }
@@ -1131,8 +1191,11 @@ impl Endpoint {
         }
         let was_resumed = resumed.is_some();
         let mut source = match resumed {
-            Some(mut source) => {
+            Some(Retired {
+                mut source, tracks, ..
+            }) => {
                 source.set_grants(grants);
+                connection.tracks = tracks;
                 source
             }
             None => {
@@ -1185,7 +1248,7 @@ impl Endpoint {
     /// of the client whose input ended or whose socket failed while a call still waited. That
     /// connection is closed now: its calls are answered to the keys of request of the source,
     /// which the client asks again.
-    fn take_back(&mut self, slot: usize, number: u32, terminal: bool) -> Option<Box<CallSource>> {
+    fn take_back(&mut self, slot: usize, number: u32, terminal: bool) -> Option<Retired> {
         let left = self
             .connections
             .iter()
@@ -1204,11 +1267,10 @@ impl Endpoint {
         if let Some(at) = left {
             self.close(at);
         }
-        let at = self
-            .retired
-            .iter()
-            .position(|(source, kind)| source.id().number == number && *kind == terminal)?;
-        self.retired.remove(at).map(|(source, _)| source)
+        let at = self.retired.iter().position(|retired| {
+            retired.source.id().number == number && retired.terminal == terminal
+        })?;
+        self.retired.remove(at)
     }
 
     /// A call: through the one gate with the source of the connection; its envelope now, or
@@ -1229,8 +1291,12 @@ impl Endpoint {
             return;
         };
         let mut request = CallRequest::json(&header.name, args).wait(header.wait_ms);
-        if let Some(track) = header.track {
-            request = request.on(TrackId::from_raw(track));
+        let track = header.track.map_or(MAIN_TRACK, TrackId::from_raw);
+        if header.track.is_some() {
+            request = request.on(track);
+        }
+        if !connection.tracks.contains(&track) {
+            connection.tracks.push(track);
         }
         if header.dry_run {
             request = request.dry_run();
@@ -1242,10 +1308,7 @@ impl Endpoint {
             CallTicket::Ready(envelope) if envelope.answer_follows => {
                 connection.pending.push((envelope.invocation, header.id));
             }
-            CallTicket::Ready(envelope) => {
-                source.remember(&envelope);
-                connection.answer(registry, header.id, &envelope, most);
-            }
+            CallTicket::Ready(envelope) => connection.answer(registry, header.id, &envelope, most),
             CallTicket::Queued(invocation) => connection.pending.push((invocation, header.id)),
         }
     }
@@ -1285,9 +1348,6 @@ impl Endpoint {
                 }
                 return;
             }
-            if let Some(source) = connection.source.as_mut() {
-                source.remember(envelope);
-            }
             match waited {
                 Some(at) => {
                     let (_, id) = connection.pending.swap_remove(at);
@@ -1296,16 +1356,20 @@ impl Endpoint {
                 None if envelope.request_key.is_none() => {
                     unclaimed.fetch_add(1, Ordering::Relaxed);
                 }
-                None => {}
+                None => {
+                    if let Some(source) = connection.source.as_mut() {
+                        source.remember(envelope);
+                    }
+                }
             }
             return;
         }
         match self
             .retired
             .iter_mut()
-            .find(|(source, _)| source.id() == owner)
+            .find(|retired| retired.source.id() == owner)
         {
-            Some((source, _)) if envelope.request_key.is_some() => source.remember(envelope),
+            Some(retired) if envelope.request_key.is_some() => retired.source.remember(envelope),
             _ => {
                 unclaimed.fetch_add(1, Ordering::Relaxed);
             }
@@ -1391,19 +1455,31 @@ impl Endpoint {
         self.shared.counters.open.fetch_sub(1, Ordering::Relaxed);
         if let Some(mut source) = connection.source.take() {
             self.registry.end_source(&mut source);
-            self.retired.push_back((source, connection.terminal));
-            while self.retired.len() > self.places() {
-                if let Some((source, _)) = self.retired.pop_front() {
-                    self.forget(&source);
-                }
+            self.retired.push_back(Retired {
+                source,
+                terminal: connection.terminal,
+                tracks: connection.tracks,
+            });
+            self.forget_past_the_places();
+        }
+    }
+
+    /// Forgets the oldest sources kept past `link.max_connections`.
+    fn forget_past_the_places(&mut self) {
+        while self.retired.len() > self.places() {
+            if let Some(retired) = self.retired.pop_front() {
+                self.forget(&retired);
             }
         }
     }
 
-    /// A source no connection will take back: its places of game actions are given back.
-    fn forget(&self, source: &CallSource) {
-        // A full queue keeps the places until the end of the session, which loses nothing.
-        let _marked = source_ended(&self.registry, source.id(), MAIN_TRACK);
+    /// A source no connection will take back: its places of game actions are given back, on
+    /// each track it called on.
+    fn forget(&self, retired: &Retired) {
+        for track in &retired.tracks {
+            // A full queue keeps the places until the end of the session, which loses nothing.
+            let _marked = source_ended(&self.registry, retired.source.id(), *track);
+        }
     }
 
     /// Closes every connection and forgets every source: the end of the loop.
@@ -1411,10 +1487,35 @@ impl Endpoint {
         for slot in 0..self.connections.len() {
             self.close(slot);
         }
-        while let Some((source, _)) = self.retired.pop_front() {
-            self.forget(&source);
+        while let Some(retired) = self.retired.pop_front() {
+            self.forget(&retired);
         }
     }
+}
+
+/// The source of a connection gone, kept for its keys of request until a client of the same
+/// kind takes it back.
+struct Retired {
+    source: Box<CallSource>,
+    /// Whether it was a terminal's.
+    terminal: bool,
+    /// The tracks it called on.
+    tracks: Vec<TrackId>,
+}
+
+/// What a key of request keeps of a call whose answer is longer than `link.max_message_bytes`:
+/// its refusal, which says it was applied, in the place of its envelope.
+fn too_large_in_place_of(envelope: &Envelope) -> Envelope {
+    let mut kept = Envelope::link_interrupted(envelope.invocation);
+    kept.track = envelope.track;
+    kept.request_key.clone_from(&envelope.request_key);
+    kept.error = Some(CommandError::new(
+        crate::codes::ANSWER_TOO_LARGE,
+        t3dd_base::message!(
+            "the call was applied, and its answer is longer than link.max_message_bytes"
+        ),
+    ));
+    kept
 }
 
 /// The bounds of a message read: `link.greeting_max_bytes` until a connection greeted,
