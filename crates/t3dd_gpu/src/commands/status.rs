@@ -141,6 +141,9 @@ pub struct AdapterList {
     /// The adapters, in the order of the list: every one, those under the floor with what
     /// they miss.
     pub adapters: Vec<AdapterEntry>,
+    /// The number of the last reading `gpu.adapter.reread` asked that is done; 0 before the
+    /// first. The reading `n` is done once this is at least `n`.
+    pub last_reread: u64,
     /// What the last reading of the list asked by `gpu.adapter.reread` changed.
     pub last_change: AdapterChangeEntry,
 }
@@ -150,8 +153,6 @@ pub struct AdapterList {
 #[reflect(name = "gpu.adapter_change", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AdapterChangeEntry {
-    /// How many readings `gpu.adapter.reread` asked were done.
-    pub readings: u64,
     /// The adapters the list gained, `id:<x>`.
     #[reflect(trusted)]
     pub added: Vec<String>,
@@ -221,8 +222,9 @@ pub struct CapabilityList {
 /// What a command asked the module, read at its next service.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Asked {
-    /// Whether a new reading of the adapters was asked.
-    pub(crate) reread: bool,
+    /// The number of the last reading of the adapters asked: one more at each
+    /// `gpu.adapter.reread`; 0 before the first.
+    pub(crate) reread: u64,
     /// What asks the service of the module: held here for its commands.
     pub(crate) requester: Option<ServiceRequester>,
 }
@@ -285,11 +287,12 @@ impl GpuState {
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
+                last_reread: 0,
                 last_change: AdapterChangeEntry::default(),
             },
             capabilities: capability_list(device.capabilities()),
             asked: Asked {
-                reread: false,
+                reread: 0,
                 requester: Some(requester),
             },
         }
@@ -327,21 +330,30 @@ fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> 
 }
 
 impl GpuState {
-    /// Takes the reading of the adapters a command asked: whether one was.
-    pub(crate) fn take_reread(&mut self) -> bool {
-        core::mem::take(&mut self.asked.reread)
+    /// Asks a new reading of the adapters: its number.
+    pub(crate) fn ask_reread(&mut self) -> u64 {
+        self.asked.reread = self.asked.reread.saturating_add(1);
+        self.asked.reread
     }
 
-    /// Writes what a reading of the adapters of `system` gave: the list as it is now, and what
-    /// changed, or the refusal of the backend, the list kept.
+    /// The number of the last reading of the adapters asked, when it is not done yet: one
+    /// reading does every one asked before it.
+    pub(crate) fn reread_due(&self) -> Option<u64> {
+        let asked = self.asked.reread;
+        (asked > self.adapters.last_reread).then_some(asked)
+    }
+
+    /// Writes what the reading `number` of the adapters of `system` gave: the list as it is
+    /// now, and what changed, or the refusal of the backend, the list kept.
     pub(crate) fn read_again(
         &mut self,
         system: &GpuSystem,
         device: &GpuDevice,
+        number: u64,
         reading: Result<AdapterChange, GpuError>,
     ) {
+        self.adapters.last_reread = number;
         let last = &mut self.adapters.last_change;
-        last.readings = last.readings.saturating_add(1);
         match reading {
             Ok(change) => {
                 let ids = |ids: &[AdapterId]| ids.iter().map(ToString::to_string).collect();

@@ -82,8 +82,8 @@ mod set {
     ///
     /// Every adapter of the list, in its order: its `id:` and `rank:` as `gpu.adapter.choice`
     /// takes them, its driver and the identity the pipeline cache keeps, its memory and the
-    /// displays it drives; under the floor, what it misses and why; and what the last reading
-    /// of the list changed.
+    /// displays it drives; under the floor, what it misses and why; and the number of the last
+    /// reading `gpu.adapter.reread` asked that is done (`last_reread`), with what it changed.
     #[command(
         name = "gpu.adapter.list",
         effect = observe,
@@ -103,13 +103,18 @@ mod set {
     pub struct RereadResult {
         /// Whether the reading waits for the next service point of the module.
         pub pending: bool,
+        /// The number of this reading: it is done once `gpu.adapter.list` shows
+        /// `last_reread` at least equal to it.
+        pub reread: u64,
     }
 
-    /// Read the adapters again, at the next service point; `gpu.adapter.list` says what changed.
+    /// Read the adapters again, at the next service point; answers the number of the reading.
     ///
-    /// The module reads the list of the system again at node S3 of this service lot, off the
-    /// frame; the adapters added and removed are in `gpu.adapter.list` (`last_change`), and
-    /// the fact `gpu.adapter_count` follows when the count changes.
+    /// The answer comes at once, the reading pending, with its number. The module reads the
+    /// list of the system again at node S3 of this service lot, off the frame, one reading for
+    /// every one asked before it; the reading is done once `gpu.adapter.list` shows
+    /// `last_reread` at least equal to its number, the adapters added and removed in
+    /// `last_change`, and the fact `gpu.adapter_count` follows when the count changes.
     #[command(
         name = "gpu.adapter.reread",
         effect = control,
@@ -122,11 +127,12 @@ mod set {
         result: &mut RereadResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        ctx.with_module_state::<GpuState, _>(|state| {
-            state.asked.reread = true;
+        result.reread = ctx.with_module_state::<GpuState, _>(|state| {
+            let number = state.ask_reread();
             if let Some(requester) = &state.asked.requester {
                 requester.request();
             }
+            number
         })?;
         result.pending = true;
         Ok(Applied::Done)

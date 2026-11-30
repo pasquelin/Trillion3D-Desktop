@@ -1073,7 +1073,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
 }
 
 #[test]
-fn gpu_adapter_reread_reads_the_adapters_at_the_next_service() -> Outcome {
+fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, registry) = host_with_commands(
         &P_SERVES,
@@ -1091,18 +1091,27 @@ fn gpu_adapter_reread_reads_the_adapters_at_the_next_service() -> Outcome {
     host.board().take_facts(&mut published);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
     let mut gate = Gate::new(&registry)?;
-    // Asked: the reading waits for the service of the module.
-    let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
-    assert!(asked.pending);
+    // Asked twice: each answer at once, pending, with its own number; the reading waits for
+    // the service of the module.
+    for number in [1, 2] {
+        let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+        assert_eq!(
+            asked,
+            RereadResult {
+                pending: true,
+                reread: number
+            }
+        );
+    }
     let before: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
     assert_eq!(before.adapters.len(), 1);
-    assert_eq!(before.last_change.readings, 0);
-    // Served: the adapters are read again, the change said, the count published again.
+    assert_eq!(before.last_reread, 0);
+    // Served: one reading does both, the change said, the count published again.
     let served = host.serve(&mut ctx, unbounded());
     assert_eq!(served.served, 1);
     let after: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
     assert_eq!(after.adapters.len(), 2);
-    assert_eq!(after.last_change.readings, 1);
+    assert_eq!(after.last_reread, 2);
     assert_eq!(after.last_change.added, ["id:3c"]);
     assert!(after.last_change.removed.is_empty());
     let mut published = FactSet::new();

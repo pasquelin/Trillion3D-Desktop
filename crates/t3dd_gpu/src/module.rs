@@ -472,9 +472,9 @@ struct Live {
 }
 
 impl Live {
-    /// Reads the adapters again, as a command asked, and writes what it found in `state`;
-    /// publishes the count again when it changed. Off the frame, at node S3.
-    fn read_again(&mut self, state: &mut GpuState) {
+    /// Reads the adapters again, as the reading `number` a command asked, and writes what it
+    /// found in `state`; publishes the count again when it changed. Off the frame, at node S3.
+    fn read_again(&mut self, state: &mut GpuState, number: u64) {
         let Opened { device, system, .. } = &mut self.opened;
         let reading = system.reread_adapters();
         if let Err(error) = &reading {
@@ -485,7 +485,7 @@ impl Live {
                 error.code()
             );
         }
-        state.read_again(system, device, reading);
+        state.read_again(system, device, number, reading);
         let count = facts::adapter_count(system, self.allow_software);
         if count != self.adapter_count {
             self.adapter_count = count;
@@ -551,8 +551,8 @@ impl RunningModule for Running {
         let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
             return;
         };
-        if state.take_reread() {
-            live.read_again(&mut state);
+        if let Some(number) = state.reread_due() {
+            live.read_again(&mut state, number);
         }
     }
 
