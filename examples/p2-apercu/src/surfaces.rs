@@ -39,6 +39,8 @@ pub(crate) enum Owner {
     Browser,
     /// The menu of the chooser of the project.
     Project,
+    /// The menu of the tabs of the documents that do not fit in their band.
+    Tabs,
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of

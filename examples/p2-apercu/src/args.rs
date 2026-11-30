@@ -61,8 +61,9 @@ Options:
                      without, press that control of the main window: view.add, view.light,
                      view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, details.background, quality.<rank>, outliner.order,
-                     generation.family, generation.operation, game.view, scene.view or
-                     scene.interface
+                     generation.family, generation.operation, game.view, scene.view,
+                     scene.interface; welcome (the tab of the scene closed) or document.<place>
+                     (that recent document opened from the welcome: 1 a material, 2 a script…)
   --window <name>    open a window of the editor at the opening: modules, new-document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, outliner,

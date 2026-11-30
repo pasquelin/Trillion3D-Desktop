@@ -436,6 +436,22 @@ pub(crate) static DOCUMENT_KINDS: [(crate::icons::Icon, Pixel, Label); KIND_COUN
     ),
 ];
 
+/// The count of the documents of example of the project.
+pub(crate) const DOCUMENT_COUNT: usize = 7;
+
+/// The documents of example of the project, its recent ones: the place of their kind in
+/// [`DOCUMENT_KINDS`] and their name. The first is the scene the view shows, the one open at the
+/// start.
+pub(crate) static DOCUMENTS: [(usize, &str); DOCUMENT_COUNT] = [
+    (1, crate::panels::SCENE_NAME),
+    (2, "Stone"),
+    (3, "Player"),
+    (4, "Title menu"),
+    (5, "Opening"),
+    (6, "Dusk"),
+    (7, "Logo"),
+];
+
 /// The templates a new document starts from: their names.
 pub(crate) static TEMPLATES: [Label; TEMPLATE_COUNT] = [Label::TemplateEmpty, Label::TemplateBasic];
 

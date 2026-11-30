@@ -185,6 +185,10 @@ pub(crate) const TEMPLATE_TILE: f64 = 112.0;
 pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
 pub(crate) const LIBRARY_TILE: f64 = 80.0;
 pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
+/// The welcome, shown when no document is open (§7.3): the width of its column at most, and the
+/// side of the tile of a recent document, in points.
+pub(crate) const HOME_WIDTH: f64 = 1100.0;
+pub(crate) const HOME_TILE: f64 = 112.0;
 /// The glyph of the kind of a template on its picture, in points.
 pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
 /// A switch: its width and its height.

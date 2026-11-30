@@ -147,6 +147,10 @@ pub(crate) enum Hit {
     FileTiles,
     /// A bar of tools over the view: its items and the lists they open.
     Tools(crate::view_tools::Bar),
+    /// The band of the tabs of the documents.
+    Tabs,
+    /// The welcome, when no document is open: its recent documents, its button of a new one.
+    Home,
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -335,6 +339,8 @@ pub(crate) struct Inputs {
     /// The folders chosen in the system's box, the last first: the recent projects of the
     /// chooser (the engine opens no other project yet).
     pub(crate) recent_projects: Vec<String>,
+    /// The documents of the centre: their tabs, the one shown, the welcome.
+    pub(crate) documents: crate::documents::Documents,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -367,6 +373,7 @@ impl Inputs {
             collections_row: widgets::TreeRow::default(),
             collections: Vec::new(),
             recent_projects: Vec::new(),
+            documents: crate::documents::Documents::new(),
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),
