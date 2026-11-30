@@ -58,7 +58,7 @@ impl ExclusiveTask for PlaySteps {
             return Ok(ExclusiveOutcome::EndRun);
         };
         let done = u32::try_from(slot.end().0.saturating_sub(first)).unwrap_or(u32::MAX);
-        if slot.close_tick(done + 1).is_err() {
+        if slot.close_tick(crate::clock::SimClock::default()).is_err() {
             return Ok(ExclusiveOutcome::EndRun);
         }
         if done + 1 < ticks {

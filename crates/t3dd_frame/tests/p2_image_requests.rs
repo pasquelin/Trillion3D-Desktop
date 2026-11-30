@@ -20,7 +20,8 @@ use std::sync::{Arc, Barrier, Mutex};
 use t3dd_base::{NameKey, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, FrameSettings, ImageReport, ImageRequest, ImageRequestHandle,
-    LotKind, MAIN_OUTPUT, OutputId, OutputStage, ParkWaiter, WaitPrecision, WakeCause, WakeHandle,
+    LatenessReader, LotKind, MAIN_OUTPUT, OutputId, OutputStage, ParkWaiter, WaitPrecision,
+    WakeCause, WakeHandle,
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::PublishedCopies;
@@ -375,6 +376,10 @@ impl ConductorWaiter for SeenWaiter {
 
     fn precision(&self) -> WaitPrecision {
         self.inner.precision()
+    }
+
+    fn lateness(&self) -> LatenessReader {
+        self.inner.lateness()
     }
 }
 
