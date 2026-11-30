@@ -617,3 +617,43 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+static NEWER_LOG: Log = Log::new();
+static NEWER_FIRST: Witness = witness("newer_first", &NEWER_LOG);
+static NEWER_SECOND: Witness = witness("newer_second", &NEWER_LOG);
+static P_NEWER_FIRST: PresentModule = present("newer_first", &[], &NEWER_FIRST);
+static P_NEWER_SECOND: PresentModule = present("newer_second", &[], &NEWER_SECOND);
+
+/// A switch-on whose own generation never comes in force is installed when a newer one does,
+/// which carries it too: two switch-ons, the graphs of the second said in force at once.
+#[test]
+fn a_newer_generation_still_installs() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(
+        &[&P_NEWER_FIRST, &P_NEWER_SECOND],
+        false,
+        &scheduler,
+        &commands,
+    )?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "newer_first", true, 81)?;
+    let first = host.board().wanted_generation();
+    ask(&host, "newer_second", true, 82)?;
+    let second = host.board().wanted_generation();
+    assert!(second > first);
+    host.graphs_in_force(second);
+    assert!(until(|| {
+        serve_only(&mut host, &mut ctx);
+        ["newer_first", "newer_second"]
+            .iter()
+            .all(|name| host.board().state_of(name) == Some(ModuleState::On))
+    }));
+    assert_eq!(host.board().generation_in_force(), second);
+    scheduler.stop();
+    Ok(())
+}
