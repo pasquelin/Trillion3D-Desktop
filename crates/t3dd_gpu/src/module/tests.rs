@@ -21,7 +21,7 @@ use t3dd_command::{
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
     InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState, PrepareInputs,
-    PresentModule, ServeLent, ServiceContext,
+    PresentModule, ServeLent, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
@@ -99,6 +99,7 @@ fn values() -> ModuleHostValues {
         history_records: NonZeroUsize::MIN.saturating_add(255),
         install_budget_fraction: 0.25,
         prepare_warn: NanoDuration(100_000_000),
+        max_dedicated_threads: 8,
     }
 }
 
@@ -174,16 +175,16 @@ fn world_of(types: TypeRegistry) -> Outcome<World> {
     Ok(World::new(&types.freeze()?, &rules)?)
 }
 
-/// The module of `host` installed in `world`: the context of its service points.
-fn installed<'w>(
-    host: &mut ModuleHost,
-    world: &'w mut World,
-) -> Result<ServiceContext<'w>, EngineError> {
+/// The module of `host` installed in `world` by the first service point: the context of its
+/// service points. An installation that failed is the error.
+fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<ServiceContext<'w>> {
     let mut ctx = ServiceContext {
         track: TRACK,
         world,
     };
-    host.install_all(&mut ctx)?;
+    if serve_point(host, &mut ctx).failed > 0 {
+        return Err("the installation of the module failed".into());
+    }
     Ok(ctx)
 }
 
@@ -300,17 +301,24 @@ fn prepare(
                 |inputs, copy| inputs.with_settings(copy.clone_set()),
             )
         },
+        &mut |_| {},
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(())
 }
 
-/// What a service point of the tests is lent: no settings service, no deadline.
-fn unbounded() -> ServeLent<'static> {
-    ServeLent {
-        settings: None,
-        deadline: None,
-    }
+/// A service point of the tests, as the facade makes it once the graphs of steps of the
+/// generation the modules want are installed: no settings service, no budget.
+fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+    let wanted = host.board().wanted_generation();
+    host.graphs_in_force(wanted);
+    host.serve(
+        ctx,
+        ServeLent {
+            settings: None,
+            budget: None,
+        },
+    )
 }
 
 /// Serves `host` until `done`, at most `WAIT_LIMIT`: whether it came.
@@ -324,7 +332,7 @@ fn serve_until(
         if start.elapsed() > WAIT_LIMIT {
             return false;
         }
-        host.serve(ctx, unbounded());
+        serve_point(host, ctx);
         std::thread::yield_now();
     }
     true
@@ -518,7 +526,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
         capability: "gpu.adapter",
     });
     for _ in 0..5 {
-        host.serve(&mut ctx, unbounded());
+        serve_point(&mut host, &mut ctx);
         assert_eq!(host.state_of("gpu"), blocked);
     }
     assert!(ctx.world.resource::<GpuState>().is_err());
@@ -806,7 +814,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     let counted = allocation_counter::measure(|| {
         for _ in 0..OFF_SERVICE_POINTS {
-            host.serve(&mut ctx, unbounded());
+            serve_point(&mut host, &mut ctx);
         }
     });
     // Chosen and off: no allocation at its service points, no backend made (a thread of the
@@ -1301,7 +1309,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     assert_eq!(before.adapters.len(), 1);
     assert_eq!(before.last_reread, 0);
     // Served: one reading does both, the change said, the count published again.
-    let served = host.serve(&mut ctx, unbounded());
+    let served = serve_point(&mut host, &mut ctx);
     assert_eq!(served.served, 1);
     let after: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
     assert_eq!(after.adapters.len(), 2);
@@ -1311,13 +1319,13 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let published = facts_of(&host);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(2));
     // Nothing asked, nothing read: the service is not asked again.
-    let served = host.serve(&mut ctx, unbounded());
+    let served = serve_point(&mut host, &mut ctx);
     assert_eq!(served.served, 0);
     assert_eq!(GROWING_LISTED.load(Ordering::Relaxed), 2);
     // A reading refused: the list kept, the refusal said, and no change said that did not
     // happen.
     let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
-    host.serve(&mut ctx, unbounded());
+    serve_point(&mut host, &mut ctx);
     let refused: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
     assert_eq!(refused.last_reread, asked.reread);
     assert_eq!(refused.adapters.len(), 2);
