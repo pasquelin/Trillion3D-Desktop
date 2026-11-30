@@ -774,7 +774,10 @@ impl GraphRuntime {
         // Never refused: every body in the list holds a place reserved, and no more places are
         // reserved than the list has.
         let _kept = self.retired.push(Retired { epoch, body: old });
-        if raise_posted::<Hardware>(&self.retire_posted, || !self.retired.is_empty()) {
+        // Its own body is listed: the list is not looked at again. A task that took the body
+        // out meanwhile reads the announcements again itself; at worst, one task finds the list
+        // empty.
+        if raise_posted::<Hardware>(&self.retire_posted, || true) {
             self.post_retirement(shared, usize::try_from(epoch).unwrap_or_default());
         }
     }
