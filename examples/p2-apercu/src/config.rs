@@ -372,10 +372,10 @@ fn choice_words(choices: &[Choice], language: Language) -> Vec<&'static str> {
         .collect()
 }
 
-/// The words of `value` with `decimals`, in `language`.
-fn decimal_words(value: f64, decimals: usize, language: Language) -> String {
+/// The words of `value` with `decimals`, its decimal sign the one of the regional formats.
+fn decimal_words(value: f64, decimals: usize) -> String {
     let mut out = String::new();
-    let _ = widgets::write_number(&mut out, value, decimals, language.decimal_sign());
+    let _ = widgets::write_number(&mut out, value, decimals, crate::labels::decimal_sign());
     out
 }
 
@@ -830,7 +830,7 @@ impl Config {
                 Source::Sample(rank) => {
                     row.differs = session.samples.changed(rank);
                     if let Some(value) = session.samples.value(rank) {
-                        show_value(&mut row.control, value, language);
+                        show_value(&mut row.control, value);
                     }
                 }
                 Source::Engine(key) => {
@@ -1580,11 +1580,10 @@ impl Config {
         }
         row.staged = None;
         let call = (row.name.to_string(), None);
-        let language = self.language;
         if let Source::Sample(rank) = row.source
             && let Some(sample) = sample_data::ROWS.get(rank)
         {
-            show_value(&mut row.control, &sample.default.value(), language);
+            show_value(&mut row.control, &sample.default.value());
         }
         Some(call)
     }
@@ -1597,7 +1596,6 @@ impl Config {
         rect: Rect,
         (text, look): (&Text, &Look),
     ) {
-        let language = self.language;
         if matches!(
             self.rows.get(index).map(|row| &row.control),
             Some(Control::Capture(_))
@@ -1637,12 +1635,12 @@ impl Config {
                 match slider.event(event, track, look, spec, *value) {
                     Intent::Changed(now) => {
                         *value = now;
-                        *words = decimal_words(now, 2, language);
+                        *words = decimal_words(now, 2);
                         None
                     }
                     Intent::Committed(now) => {
                         *value = now;
-                        *words = decimal_words(now, 2, language);
+                        *words = decimal_words(now, 2);
                         Some(Value::Number(now))
                     }
                     _ => None,
@@ -2170,14 +2168,14 @@ fn disable(control: &mut Control) {
 }
 
 /// Shows the value of example `value` in `control`.
-fn show_value(control: &mut Control, value: &Value, language: Language) {
+fn show_value(control: &mut Control, value: &Value) {
     match (control, value) {
         (Control::Toggle(_, on), Value::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), Value::Choice(rank)) => *chosen = usize::from(*rank),
         (Control::Number(field, _), Value::Number(number)) => field.set(*number),
         (Control::Slider(_, _, shown, words), Value::Number(number)) => {
             *shown = *number;
-            *words = decimal_words(*number, 2, language);
+            *words = decimal_words(*number, 2);
         }
         (Control::Text(field), Value::Text(words)) => field.set(words),
         (Control::Color(field), Value::Color(color)) => field.set(*color),

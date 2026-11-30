@@ -438,10 +438,10 @@ impl Running {
     }
 
     /// The look of the controls at the density of the window, numbers written with the decimal
-    /// sign of its language.
+    /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
         let mut look = widgets::Look::chart(self.scale());
-        look.decimal = self.language.decimal_sign();
+        look.decimal = labels::decimal_sign();
         look
     }
 
@@ -2079,7 +2079,7 @@ impl Running {
             let seconds = self.readout_total.as_secs_f64();
             if self.readout_intervals > 0 && seconds > 0.0 {
                 let images = f64::from(self.readout_intervals);
-                let sign = language.decimal_sign();
+                let sign = labels::decimal_sign();
                 let _ = widgets::write_number(&mut texts.readout, images / seconds, 0, sign);
                 let _ = write!(texts.readout, " {} · ", Label::PerSecond.text(language));
                 let _ = widgets::write_number(
@@ -2124,7 +2124,7 @@ impl Running {
                 texts.camera.push_str(" · ");
             }
             let _ = write!(texts.camera, "{letter} ");
-            let sign = language.decimal_sign();
+            let sign = labels::decimal_sign();
             let _ = widgets::write_number(&mut texts.camera, f64::from(value), 2, sign);
         }
         let _ = write!(

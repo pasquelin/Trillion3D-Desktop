@@ -100,8 +100,9 @@ impl Language {
         LANGUAGES[self.column()].1
     }
 
-    /// The sign that parts the whole of a number from its decimals.
-    pub(crate) fn decimal_sign(self) -> char {
+    /// The sign that parts the whole of a number from its decimals where it is spoken: taken when
+    /// the regional formats of the system give no sign of one character.
+    fn decimal_sign(self) -> char {
         match self {
             Self::French
             | Self::German
@@ -115,6 +116,49 @@ impl Language {
             _ => '.',
         }
     }
+}
+
+/// The sign that parts the whole of a number from its decimals in the regional formats of the
+/// system, not in the language of the window (a window in English on a French region writes
+/// « 1,5 »): read once, at the opening; else the sign of the language of the system.
+pub(crate) fn decimal_sign() -> char {
+    static SIGN: std::sync::OnceLock<char> = std::sync::OnceLock::new();
+    *SIGN.get_or_init(|| {
+        regional_decimal_sign().unwrap_or_else(|| Language::of_system().decimal_sign())
+    })
+}
+
+/// The sign of the decimals the regional formats of the system give, if it is one character: the
+/// current locale of the system, with what the person changed in it.
+#[cfg(target_os = "macos")]
+fn regional_decimal_sign() -> Option<char> {
+    single(
+        &objc2_foundation::NSLocale::currentLocale()
+            .decimalSeparator()
+            .to_string(),
+    )
+}
+
+/// The sign of the decimals the regional formats of the system give, if they name a language the
+/// table knows: the variables of the environment that name the formats of numbers.
+#[cfg(not(target_os = "macos"))]
+fn regional_decimal_sign() -> Option<char> {
+    /// The variables that name the formats of numbers, in the order read.
+    const NUMBER_VARIABLES: [&str; 3] = ["LC_ALL", "LC_NUMERIC", "LANG"];
+    NUMBER_VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.is_empty() && value != "C" && value != "POSIX")
+        .and_then(|value| Language::from_code(&value))
+        .map(Language::decimal_sign)
+}
+
+/// The one character of `words`, if it has exactly one.
+#[cfg(target_os = "macos")]
+fn single(words: &str) -> Option<char> {
+    let mut characters = words.chars();
+    let first = characters.next()?;
+    characters.next().is_none().then_some(first)
 }
 
 /// The language the preferences of macOS name first, read by the tool of the system that reads
@@ -1273,6 +1317,19 @@ mod tests {
         );
         assert_eq!(out, "5 acteurs · 0 sélectionnés");
         assert_eq!(out.capacity(), room);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_decimal_sign_is_the_one_character_the_regional_formats_give() {
+        assert_eq!(single(","), Some(','));
+        assert_eq!(single("٫"), Some('٫'));
+        assert_eq!(single(""), None);
+        assert_eq!(single(", "), None);
+        // Read once: the same sign each time, never a digit.
+        let sign = decimal_sign();
+        assert_eq!(decimal_sign(), sign);
+        assert!(!sign.is_ascii_digit());
     }
 
     #[test]
