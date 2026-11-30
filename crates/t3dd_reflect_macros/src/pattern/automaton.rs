@@ -31,10 +31,12 @@ pub(crate) struct Tables {
     pub(crate) stride: u16,
 }
 
-/// A rank of 32 bits as an index; refused, as a program too big, on a target whose `usize` is
-/// narrower and does not reach it.
+/// A rank of 32 bits as an index. It cannot fail on a host of the derivation; should it, the
+/// rank would be that of a node of a tree of bytes, whose nodes follow the intervals of the
+/// classes (the rank of an instruction, at most the room of a program, fits any `usize`): it is
+/// refused as classes too big, the very refusal of a node whose rank passes 32 bits.
 fn index(rank: u32) -> Result<usize, PatternError> {
-    usize::try_from(rank).map_err(|_| PatternError::Program)
+    usize::try_from(rank).map_err(|_| PatternError::Intervals)
 }
 
 /// The next node of a tree of bytes, or the end of the character.
