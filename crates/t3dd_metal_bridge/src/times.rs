@@ -1,0 +1,327 @@
+//! The times of presentation of a surface, by the safe way (`docs/design/gpu.md` §3.20, P149,
+//! P177): the images presented come back to their surface once their
+//! batch is done, and the thread of presentation keeps them until `presentedTime()` is no longer
+//! zero, or until a later image has a time; their times enter the history of the surface, which
+//! `BridgeSurface::presented_times` gives without any native call.
+//!
+//! The bookkeeping lives here, apart from Metal: the images kept are of any type, and their time is
+//! read by the caller's function, one call per image kept and per reading.
+
+use std::collections::VecDeque;
+
+/// Fixed (structure): the parts the history of the times is given in: a ring, read from its oldest
+/// place to its end, then from its start.
+pub const HISTORY_PARTS: usize = 2;
+
+/// What a time of presentation is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentedKind {
+    /// The time the image showed, given by Metal (`presentedTime`).
+    Shown,
+    /// The image never showed: a later image showed first (it was skipped). The time is the one
+    /// of that later image.
+    Replaced,
+    /// No time came from Metal: the image was let go without one (more images kept than the layer
+    /// has), or the surface is set to `estimate`. The time is the one aimed at, or the link's, or,
+    /// when none was, the time of the reading (an image let go) or of the presentation (`estimate`).
+    Estimated,
+}
+
+/// The time of presentation of one image, in seconds of the clock of Core Animation (brought to
+/// the monotonic clock of the engine by the backend).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PresentedTime {
+    /// The identity of the drawable in its layer (`drawableID`).
+    pub drawable_id: usize,
+    /// The time, in seconds.
+    pub seconds: f64,
+    /// What the time is.
+    pub kind: PresentedKind,
+}
+
+/// What a surface does with an image once its batch is done (`gpu.metal.presented_times`, §9):
+/// received at `create_surface`; the boundary reads no setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentedTimesMode {
+    /// Kept by its surface until Metal gives the time it showed.
+    Keep,
+    /// Never kept after its batch: the time given is the time aimed at, or the link's, or the time
+    /// of its presentation, said `Estimated`, entered once the image is submitted.
+    Estimate,
+}
+
+/// The counts of the times of a surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct TimeCounts {
+    /// Images skipped: a later image showed first.
+    pub(crate) skipped: u64,
+    /// Times of the history replaced by newer ones, the history full.
+    pub(crate) overwritten: u64,
+    /// Images let go without a time from Metal, more being kept than the layer has.
+    pub(crate) without_time: u64,
+}
+
+/// An image kept until its time, with what its entry needs.
+#[derive(Debug)]
+struct Kept<T> {
+    image: T,
+    drawable_id: usize,
+    /// The time aimed at, or the link's, if any: the time of an `Estimated` entry.
+    expected: Option<f64>,
+    /// The time read at the last reading: zero until Metal gives one.
+    seen: f64,
+    /// The time of the first later image that showed, for an image skipped.
+    replaced_at: f64,
+}
+
+/// The images a surface keeps until their time, and the history of the times, both bounded and
+/// reserved at the making of the surface: nothing here allocates afterwards.
+#[derive(Debug)]
+pub(crate) struct TimeKeeper<T> {
+    /// Oldest first: a ring, so that letting go of the oldest moves nothing.
+    kept: VecDeque<Kept<T>>,
+    /// At most this many images kept: `maximumDrawableCount` of the layer.
+    kept_bound: usize,
+    history: Vec<PresentedTime>,
+    /// The places of the history: `gpu.timing.history_images`.
+    history_bound: usize,
+    /// The place the next time goes once the history is full: its oldest.
+    oldest: usize,
+    counts: TimeCounts,
+}
+
+impl<T> TimeKeeper<T> {
+    /// A keeper of at most `kept_bound` images and `history_bound` times. Off the image: it
+    /// allocates both, once.
+    pub(crate) fn new(kept_bound: usize, history_bound: usize) -> Self {
+        Self {
+            kept: VecDeque::with_capacity(kept_bound),
+            kept_bound,
+            history: Vec::with_capacity(history_bound),
+            history_bound,
+            oldest: 0,
+            counts: TimeCounts::default(),
+        }
+    }
+
+    /// Keeps `image` until its time: at the bound, the oldest kept is let go first, without a
+    /// time, `Estimated` and counted. `now` gives the time of the reading, read only then.
+    pub(crate) fn keep(
+        &mut self,
+        image: T,
+        drawable_id: usize,
+        expected: Option<f64>,
+        now: impl FnOnce() -> f64,
+    ) {
+        if self.kept_bound == 0 {
+            return;
+        }
+        if self.kept.len() == self.kept_bound
+            && let Some(oldest) = self.kept.pop_front()
+        {
+            self.counts.without_time += 1;
+            self.record(PresentedTime {
+                drawable_id: oldest.drawable_id,
+                seconds: oldest.expected.unwrap_or_else(now),
+                kind: PresentedKind::Estimated,
+            });
+        }
+        self.kept.push_back(Kept {
+            image,
+            drawable_id,
+            expected,
+            seen: 0.0,
+            replaced_at: 0.0,
+        });
+    }
+
+    /// Reads the time of every image kept, `time_of` called once for each, newest first: an image
+    /// with a time enters the history as `Shown`, and every older one without a time as
+    /// `Replaced`, counted; all of them are let go. Images without a time and with no later one
+    /// that has one stay. Newest first, since the times are written oldest first: a time written
+    /// during the reading is seen for an older image if it is for a newer one, so an image that
+    /// showed is never said skipped.
+    pub(crate) fn read(&mut self, mut time_of: impl FnMut(&T) -> f64) {
+        let mut last_shown = None;
+        // A skipped image takes the time of the first later image that showed.
+        let mut later = 0.0;
+        for (index, kept) in self.kept.iter_mut().enumerate().rev() {
+            kept.seen = time_of(&kept.image);
+            if kept.seen > 0.0 {
+                later = kept.seen;
+                last_shown.get_or_insert(index);
+            }
+            kept.replaced_at = later;
+        }
+        let Some(last) = last_shown else {
+            return;
+        };
+        for index in 0..=last {
+            let kept = &self.kept[index];
+            let entry = if kept.seen > 0.0 {
+                PresentedTime {
+                    drawable_id: kept.drawable_id,
+                    seconds: kept.seen,
+                    kind: PresentedKind::Shown,
+                }
+            } else {
+                self.counts.skipped += 1;
+                PresentedTime {
+                    drawable_id: kept.drawable_id,
+                    seconds: kept.replaced_at,
+                    kind: PresentedKind::Replaced,
+                }
+            };
+            self.record(entry);
+        }
+        self.kept.drain(..=last);
+    }
+
+    /// A time of a surface set to `estimate`, entered as is.
+    pub(crate) fn estimate(&mut self, drawable_id: usize, seconds: f64) {
+        self.record(PresentedTime {
+            drawable_id,
+            seconds,
+            kind: PresentedKind::Estimated,
+        });
+    }
+
+    /// The history, oldest first, in two parts.
+    pub(crate) fn history(&self) -> [&[PresentedTime]; HISTORY_PARTS] {
+        let (newer, older) = self.history.split_at(self.oldest);
+        [older, newer]
+    }
+
+    /// The counts.
+    pub(crate) fn counts(&self) -> TimeCounts {
+        self.counts
+    }
+
+    /// The images kept, for the tests.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Enters `entry`, the newest; the history full, it replaces the oldest, counted.
+    fn record(&mut self, entry: PresentedTime) {
+        if self.history_bound == 0 {
+            return;
+        }
+        if self.history.len() < self.history_bound {
+            self.history.push(entry);
+            return;
+        }
+        self.counts.overwritten += 1;
+        self.history[self.oldest] = entry;
+        self.oldest = (self.oldest + 1) % self.history_bound;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `presented_image_is_kept_until_its_time` (P149), the bookkeeping, with times given by the
+    /// test: an image is kept until its time, then let go as `Shown`; an older one without a time
+    /// is `Replaced` and counted; past the bound of the layer, the oldest is let go `Estimated` and
+    /// counted; the history full replaces its oldest and counts it, oldest first always.
+    #[test]
+    fn presented_image_is_kept_until_its_time() {
+        let mut keeper = TimeKeeper::new(2, 3);
+        let mut times = [0.0_f64; 4];
+        keeper.keep(0, 10, None, || 1.0);
+        keeper.read(|image: &usize| times[*image]);
+        assert_eq!(keeper.kept(), 1, "kept until its time");
+        times[0] = 5.0;
+        keeper.read(|image| times[*image]);
+        assert_eq!(keeper.kept(), 0, "let go once it has its time");
+        keeper.keep(1, 11, Some(6.0), || 6.0);
+        keeper.keep(2, 12, None, || 6.0);
+        times[2] = 7.0;
+        keeper.read(|image| times[*image]);
+        assert_eq!(keeper.kept(), 0);
+        assert_eq!(keeper.counts().skipped, 1, "the older one was skipped");
+        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.drawable_id, entry.kind))
+                .collect::<Vec<_>>(),
+            [
+                (10, PresentedKind::Shown),
+                (11, PresentedKind::Replaced),
+                (12, PresentedKind::Shown)
+            ]
+        );
+        assert_eq!(
+            entries[1].seconds, 7.0,
+            "a skipped image takes the later time"
+        );
+        // Past the bound of the layer: the oldest kept goes without a time.
+        keeper.keep(3, 13, Some(9.0), || 8.0);
+        keeper.keep(0, 14, None, || 8.0);
+        keeper.keep(1, 15, None, || 8.5);
+        assert_eq!(keeper.counts().without_time, 1);
+        assert_eq!(keeper.counts().overwritten, 1, "the history was full");
+        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(entries.len(), 3);
+        let newest = entries[2];
+        assert_eq!(
+            (newest.drawable_id, newest.seconds, newest.kind),
+            (13, 9.0, PresentedKind::Estimated)
+        );
+        assert_eq!(entries[0].drawable_id, 11, "the oldest was replaced");
+    }
+
+    /// `a_time_written_during_a_reading_never_skips_an_image`: two images kept without a time;
+    /// both times are written while the keeper reads, after its first read: the image read after
+    /// the writing is `Shown`, the other stays for the next reading, and none is said skipped.
+    #[test]
+    fn a_time_written_during_a_reading_never_skips_an_image() {
+        let mut keeper = TimeKeeper::new(2, 4);
+        keeper.keep(0, 10, None, || 1.0);
+        keeper.keep(1, 11, None, || 1.0);
+        let mut reads = 0;
+        keeper.read(|image: &usize| {
+            reads += 1;
+            // The times are written between the first read and the second.
+            if reads == 1 { 0.0 } else { [2.0, 3.0][*image] }
+        });
+        assert_eq!(
+            keeper.counts().skipped,
+            0,
+            "no image that showed is skipped"
+        );
+        assert_eq!(keeper.kept(), 1, "the image read before the writing stays");
+        keeper.read(|image| [2.0, 3.0][*image]);
+        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.drawable_id, entry.kind))
+                .collect::<Vec<_>>(),
+            [(10, PresentedKind::Shown), (11, PresentedKind::Shown)]
+        );
+    }
+
+    /// A reading that settles several images into a full history keeps it oldest first.
+    #[test]
+    fn a_full_history_stays_oldest_first() {
+        let mut keeper = TimeKeeper::new(3, 2);
+        keeper.estimate(1, 1.0);
+        keeper.estimate(2, 2.0);
+        keeper.keep(0, 3, None, || 3.0);
+        keeper.keep(1, 4, None, || 3.0);
+        keeper.read(|image: &usize| [0.0, 4.0][*image]);
+        let entries: Vec<_> = keeper.history().concat();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.drawable_id)
+                .collect::<Vec<_>>(),
+            [3, 4]
+        );
+        assert_eq!(keeper.counts().overwritten, 2);
+    }
+}
