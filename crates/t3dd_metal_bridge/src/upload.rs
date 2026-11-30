@@ -528,11 +528,18 @@ mod tests {
     /// The bytes of each slice of the race.
     const RACE_SLICE: usize = 64;
 
+    /// The tries of the reopening thread the race waits for, counted once a slice is taken, so
+    /// that one whole try runs under the slice: the try under way when the count is read may have
+    /// begun before the slice, and the next begins after it.
+    const TRIES_FOR_A_WHOLE_REOPENING: u64 = 2;
+
     /// `begin_region_racing_a_slice_never_overlaps` (F12, P190): one thread opens a region again
     /// and again, its value reached, while another, for [`RACE_ROUNDS`] rounds, waits for a
     /// reopening, takes a slice, waits until a whole reopening was tried after it, then takes a
-    /// second slice: the two never overlap, and the reopenings that succeed come only between the
-    /// rounds. Every wait is for a fact, bounded only by the delay of a fault. On each path.
+    /// second slice: the two never overlap. A reopening that passed under the first slice would
+    /// put the position back to the start of the region, and the second slice on the first: so no
+    /// reopening passes while a slice lives. Every wait is for a fact, bounded only by the delay
+    /// of a fault. On each path.
     #[test]
     fn begin_region_racing_a_slice_never_overlaps() {
         use core::sync::atomic::AtomicBool;
@@ -569,7 +576,7 @@ mod tests {
                     let held = slice();
                     let before = tried.load(Ordering::Acquire);
                     wait_until("no reopening tried", || {
-                        tried.load(Ordering::Acquire) >= before + 2
+                        tried.load(Ordering::Acquire) >= before + TRIES_FOR_A_WHOLE_REOPENING
                     });
                     let second = slice();
                     let (a, b) = (held.offset(), second.offset());
