@@ -159,6 +159,35 @@ impl ToolButton {
         state: &ButtonState,
         (active, accented, tone): (bool, bool, Option<Pixel>),
     ) {
+        let (x, y, glyph, ink) =
+            Self::draw_ground(canvas, look, host, at, state, (active, accented, tone));
+        icons::draw(canvas, icon, x, y, glyph, ink);
+    }
+
+    /// Draws the button as [`ToolButton::draw`] does, its glyph through the cache of icons of
+    /// `text`: the one to call where the text is at hand.
+    pub(crate) fn draw_kept(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (host, icon): (ToolHost, Icon),
+        at: (i64, i64),
+        state: &ButtonState,
+        flags: (bool, bool, Option<Pixel>),
+    ) {
+        let (x, y, glyph, ink) = Self::draw_ground(canvas, look, host, at, state, flags);
+        text.icon(canvas, icon, x, y, glyph, ink);
+    }
+
+    /// Draws the ground of the button at `host` with its top left at `at`; gives where its glyph
+    /// goes, its side and its ink.
+    fn draw_ground(
+        canvas: &mut Canvas,
+        look: &Look,
+        host: ToolHost,
+        at: (i64, i64),
+        state: &ButtonState,
+        (active, accented, tone): (bool, bool, Option<Pixel>),
+    ) -> (i64, i64, i64, Pixel) {
         let disabled = state.disabled;
         let rect = Self::rect(look, host, at);
         let (_, glyph) = Self::sizes(look, host);
@@ -182,13 +211,11 @@ impl ToolButton {
             Some(tone) if !accented => tone,
             _ => ink,
         };
-        icons::draw(
-            canvas,
-            icon,
+        (
             rect.x + (rect.w - glyph) / 2,
             rect.y + (rect.h - glyph) / 2,
             glyph,
             look.faded(ink, disabled),
-        );
+        )
     }
 }

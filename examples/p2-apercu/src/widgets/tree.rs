@@ -294,9 +294,9 @@ impl TreeRow {
         }
         if let (Some(eye), Some(shown)) = (parts.eye, spec.shown) {
             let icon = if shown { Icon::Eye } else { Icon::EyeOff };
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, icon),
                 (eye.x, eye.y),
                 &self.eye,
@@ -304,9 +304,9 @@ impl TreeRow {
             );
         }
         if let (Some(button), Some(icon)) = (parts.action, action) {
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, icon),
                 (button.x, button.y),
                 &self.action,

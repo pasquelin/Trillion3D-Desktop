@@ -402,9 +402,9 @@ impl Toolbar {
             button.disabled = items[index].disabled();
             let open = state.is_open();
             match items[index] {
-                ToolItem::Tool(tool) => ToolButton::draw(
+                ToolItem::Tool(tool) => ToolButton::draw_kept(
                     canvas,
-                    look,
+                    (text, look),
                     (self.host, tool.icon),
                     (rect.x, rect.y),
                     &button,

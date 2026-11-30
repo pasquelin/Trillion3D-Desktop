@@ -722,6 +722,37 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
 }
 
 #[test]
+fn a_button_of_a_glyph_kept_draws_as_drawn_and_again_with_no_allocation() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let state = ButtonState::default();
+    let at = (4, 4);
+    let mut drawn = canvas(80, 80);
+    ToolButton::draw(
+        &mut drawn,
+        &look,
+        (ToolHost::Bar, crate::icons::Icon::Settings),
+        at,
+        &state,
+        (true, false, None),
+    );
+    let mut kept = canvas(80, 80);
+    let draw = |canvas: &mut Canvas| {
+        ToolButton::draw_kept(
+            canvas,
+            (&text, &look),
+            (ToolHost::Bar, crate::icons::Icon::Settings),
+            at,
+            &state,
+            (true, false, None),
+        );
+    };
+    draw(&mut kept);
+    assert!(kept.bytes() == drawn.bytes());
+    let counted = allocation_counter::measure(|| draw(&mut kept));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
 fn a_share_done_is_written_as_a_percentage_never_below_zero_nor_unread() {
     let written = |done: f32| {
         let mut into = Small::new();

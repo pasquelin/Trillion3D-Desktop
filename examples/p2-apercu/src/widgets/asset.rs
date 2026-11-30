@@ -381,9 +381,9 @@ impl AssetField {
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;
             state.disabled = disabled || !spec.playable[index];
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, BUTTONS[index]),
                 (buttons[index].x, buttons[index].y),
                 &state,

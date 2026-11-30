@@ -171,9 +171,9 @@ impl VectorField {
             } else {
                 Icon::LockOpen
             };
-            ToolButton::draw(
+            ToolButton::draw_kept(
                 canvas,
-                look,
+                (text, look),
                 (ToolHost::Row, icon),
                 (lock_rect.x, lock_rect.y),
                 state,

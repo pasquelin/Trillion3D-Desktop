@@ -483,9 +483,9 @@ impl BrowserBar {
         if let Some(sizes) = parts.sizes {
             for ((state, at), icon) in self.sizes.iter().zip(sizes).zip([Icon::Minus, Icon::Plus]) {
                 let host = (ToolHost::Header, icon);
-                ToolButton::draw(
+                ToolButton::draw_kept(
                     canvas,
-                    look,
+                    (text, look),
                     host,
                     (at.x, at.y),
                     state,
