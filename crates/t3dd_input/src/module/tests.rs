@@ -866,16 +866,22 @@ fn change(
     Ok(report.settings_told)
 }
 
-/// The times of the system the ring of the window refused, as `input.status` says them.
-fn window_stamps_rejected(world: &World) -> Outcome<u64> {
-    world
-        .resource::<InputState>()?
+/// The line of the producer `name`, as `input.status` says it.
+fn producer_line(
+    state: &InputState,
+    name: &str,
+) -> Outcome<crate::commands::status::ProducerEntry> {
+    state
         .status()
         .producers
-        .iter()
-        .find(|producer| producer.producer == "window")
-        .map(|producer| producer.stamp_rejected)
-        .ok_or_else(|| "the ring of the window in input.status".into())
+        .into_iter()
+        .find(|producer| producer.producer == name)
+        .ok_or_else(|| format!("the producer {name} in input.status").into())
+}
+
+/// The times of the system the ring of the window refused, as `input.status` says them.
+fn window_stamps_rejected(world: &World) -> Outcome<u64> {
+    Ok(producer_line(&world.resource::<InputState>()?, "window")?.stamp_rejected)
 }
 
 /// Fixed (structure): how much earlier than its receipt the tests date a time of the system,
@@ -1242,35 +1248,28 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
 
 #[test]
 fn a_text_past_the_bound_is_refused_before_its_pieces_are_made() -> Outcome {
-    let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
-        max_events: 3,
-        ..InputInjectSettings::default()
-    })];
-    let (scheduler, mut host, mut world, _gate) = running_with(&settings)?;
+    let (_rings, state) = state_over(
+        RING_RECORDS_LEAST,
+        InputInjectSettings {
+            max_events: 3,
+            ..InputInjectSettings::default()
+        },
+    )?;
     // Five pieces where the call takes three.
-    let args = crate::commands::inject::SimulateArgs {
-        events: vec![crate::commands::inject::SimulatedEvent {
+    let args = SimulateArgs {
+        events: vec![SimulatedEvent {
             kind: "text".to_owned(),
             text: Some("é".repeat(80)),
-            ..crate::commands::inject::SimulatedEvent::default()
+            ..SimulatedEvent::default()
         }],
     };
     let mut refused = None;
-    let counted = {
-        let state = world.resource::<InputState>()?;
-        allocation_counter::measure(|| {
-            refused = state.check(&args).err().map(|error| error.code());
-        })
-    };
+    let counted = allocation_counter::measure(|| {
+        refused = state.check(&args).err().map(|error| error.code());
+    });
     assert_eq!(refused, Some(codes::TEXT_TOO_LONG));
     // The room of the events of the call, and no piece made.
     assert_eq!(counted.count_total, 1, "{counted:?}");
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
     Ok(())
 }
 
@@ -1347,12 +1346,7 @@ fn handed(rings: &mut InputRings, now: u64) -> Vec<u16> {
 
 /// The status of the injection queue, as `input.status` says it.
 fn injection_line(state: &InputState) -> Outcome<crate::commands::status::ProducerEntry> {
-    state
-        .status()
-        .producers
-        .into_iter()
-        .find(|producer| producer.producer == "injection")
-        .ok_or_else(|| "the injection in input.status".into())
+    producer_line(state, "injection")
 }
 
 #[test]
