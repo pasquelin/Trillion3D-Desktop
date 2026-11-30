@@ -15,7 +15,8 @@ design = "docs/design/gpu.md"
 # t3dd_base through the handles of the model and the codes of its refusals; t3dd_collections
 # through the interned names of an adapter and of the extensions a runtime asks;
 # t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect"]
+# t3dd_alloc through the account of the module that asks a resource.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_alloc"]
 
 [features]
 # The reference backend: it runs on the processor, compiles everywhere and serves the tests
@@ -26,6 +27,8 @@ reference-backend = []
 [dependencies]
 # The handles, the codes of the refusals, the profile of the host.
 t3dd_base = { path = "../t3dd_base" }
+# The account of the module that asks a resource: the memory of the GPU reads by module.
+t3dd_alloc = { path = "../t3dd_alloc" }
 # The interned names: an adapter's, and the extensions a runtime asks for.
 t3dd_collections = { path = "../t3dd_collections" }
 # The set of settings `gpu.*` of the module, and its reflection.

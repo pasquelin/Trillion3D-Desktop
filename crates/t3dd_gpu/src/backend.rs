@@ -3,6 +3,8 @@
 //! reference backend, a console's) implements them; everything else is common and written
 //! once in this crate.
 
+pub(crate) mod objects;
+
 use core::any::Any;
 
 use t3dd_collections::NameId;
@@ -13,6 +15,12 @@ use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
 use crate::model::path::PathForces;
 use crate::settings::base::{MetalApi, VulkanBinding};
+use crate::settings::memory::ObjectOptions;
+
+pub use objects::{
+    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NotYet,
+    ObjectBackend, ResourceDesc,
+};
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module
 /// `xr`: no type of the runtime's API enters this crate.
@@ -40,6 +48,8 @@ pub struct DeviceOptions {
     pub vulkan_binding: VulkanBinding,
     /// What a headset's runtime imposes, when the module `xr` opens the device.
     pub runtime: Option<RuntimeConstraints>,
+    /// The sizes of its memory, its tables and its queue of retirements.
+    pub objects: ObjectOptions,
 }
 
 /// The system's side of a backend: lists the adapters and opens devices. Called at start,
@@ -74,7 +84,7 @@ pub trait GpuBackend: Send {
 /// The device's side of a backend: what an open device asks of its realization. It grows by
 /// supertraits, one trait per part of the layer, so that it stays one trait object and every
 /// method one indirect call.
-pub trait DeviceBackend: Send + Sync {
+pub trait DeviceBackend: Send + Sync + ObjectBackend {
     /// The realization's device itself, read through `GpuDevice::realization` only: cold,
     /// never on the path of an image.
     fn as_any(&self) -> &dyn Any;

@@ -19,7 +19,11 @@
 //! - **The reference backend** (option `reference-backend`): on the processor, for the tests.
 
 mod backend;
+mod binding;
 mod device;
+mod memory {
+    pub(crate) mod kinds;
+}
 mod model {
     pub(crate) mod capability;
     pub(crate) mod error;
@@ -27,15 +31,27 @@ mod model {
     pub(crate) mod identity;
     pub(crate) mod path;
 }
+mod queue;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
+mod retire;
 mod settings {
     pub(crate) mod base;
+    pub(crate) mod memory;
 }
 mod system;
 
+pub use backend::{
+    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NotYet,
+    ObjectBackend, ResourceDesc,
+};
 pub use backend::{DeviceBackend, DeviceOptions, GpuBackend, RuntimeConstraints};
+pub use binding::{SamplerAddress, SamplerDesc, SamplerFilter, ViewDesc, ViewResource};
 pub use device::GpuDevice;
+pub use memory::kinds::{
+    BufferDesc, BufferUsage, GpuObject, HeapDesc, MemoryKind, Placement, ResourceState,
+    TextureDesc, TextureFormat, TextureUsage,
+};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{
@@ -48,11 +64,27 @@ pub use model::identity::{
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
+pub use queue::timeline::TimelinePoint;
+pub use queue::{QueueMap, QueueRole, QueueService};
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
     GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,
     GpuRaysSettings, GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice,
     INDIRECT_MAX_LEVEL_HIGHEST, INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi,
     OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
+};
+pub use settings::memory::{
+    BLOCK_BYTES_HIGHEST, BLOCK_BYTES_LOWEST, BLOCKS_PER_BUDGET_DEFAULT, BLOCKS_PER_BUDGET_HIGHEST,
+    BLOCKS_PER_BUDGET_LOWEST, DEDICATED_MIN_HIGHEST, DEDICATED_MIN_LOWEST,
+    DEDICATED_SHARE_OF_BLOCK, GpuBindSettings, GpuFlightSettings, GpuHeapSettings,
+    GpuMemorySettings, GpuObjectSettings, GpuRetireSettings, GpuTableSettings, GpuUploadSettings,
+    IMAGES_IN_FLIGHT_HIGHEST, IMAGES_IN_FLIGHT_LOWEST, NEUTRAL_BUFFER_HIGHEST,
+    NEUTRAL_BUFFER_LOWEST, NEUTRAL_BUFFER_STEP, OBJECTS_HIGHEST, OBJECTS_LOWEST,
+    OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes, PRESSURE_PERMILLE_HIGHEST,
+    PRESSURE_PERMILLE_LOWEST, RESOURCE_SLOTS_HIGHEST, RESOURCE_SLOTS_LOWEST,
+    RETIRE_CAPACITY_HIGHEST, RETIRE_CAPACITY_LOWEST, SAMPLER_SLOTS_HIGHEST, SAMPLER_SLOTS_LOWEST,
+    TABLE_PERMILLE_HIGHEST, TABLE_PERMILLE_LOWEST, UPLOAD_BYTES_HIGHEST, UPLOAD_BYTES_LOWEST,
+    UPLOAD_CHUNK_DEFAULT, UPLOAD_CHUNK_HIGHEST, UPLOAD_CHUNK_LOWEST, UPLOAD_PERMILLE_HIGHEST,
+    UPLOAD_PERMILLE_LOWEST,
 };
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};

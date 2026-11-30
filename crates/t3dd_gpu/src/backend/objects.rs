@@ -1,0 +1,183 @@
+//! The part of the contract of a backend that makes, retires and releases the native objects
+//! of a device, and reads its counters and its memory. `t3dd_gpu` keeps the order (whom to ask,
+//! when); the realization keeps the proof (a native object the GPU may still see is never
+//! released). Every method is one indirect call of the one trait object of the device.
+
+use crate::binding::{SamplerDesc, ViewDesc};
+use crate::memory::kinds::{BufferDesc, HeapDesc, TextureDesc};
+use crate::model::error::GpuError;
+use crate::model::handles::{BindIndex, SamplerIndex};
+
+/// A native object of a realization: its rank in the realization's table, its generation
+/// there, and the device that made it. Only the realization reads its parts.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NativeSlot {
+    rank: u32,
+    generation: u32,
+    device: u32,
+}
+
+impl NativeSlot {
+    /// The slot `rank` of the generation `generation`, of the device `device` (the low bits of
+    /// the realization's own identifier of the device).
+    pub const fn new(rank: u32, generation: u32, device: u32) -> Self {
+        Self {
+            rank,
+            generation,
+            device,
+        }
+    }
+
+    /// Its rank in the table of the realization.
+    pub const fn rank(self) -> u32 {
+        self.rank
+    }
+
+    /// Its generation: changed at each release of the rank.
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+
+    /// The device that made it.
+    pub const fn device(self) -> u32 {
+        self.device
+    }
+}
+
+/// A native queue of a device: its index among the queues the device opened, checked by the
+/// realization against their count.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct NativeQueue(pub u32);
+
+/// A release refused for now: the GPU may still see the object, or another object still
+/// names it. Nothing was released; ask again at a later service point.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NotYet;
+
+/// Where a native resource is placed: a native heap and an offset in it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NativePlacement {
+    /// The heap.
+    pub heap: NativeSlot,
+    /// The offset, in bytes: a multiple of the alignment the footprint gives.
+    pub offset: u64,
+}
+
+/// What a device is asked to make.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CreateRequest<'a> {
+    /// A heap.
+    Heap(&'a HeapDesc),
+    /// A buffer, placed or of its own allocation.
+    Buffer {
+        /// What it is.
+        desc: &'a BufferDesc,
+        /// Where it is placed; `None`: an allocation of its own.
+        at: Option<NativePlacement>,
+        /// The mark of the upload ring: the processor writes it by slices, so the GPU never
+        /// does. Only the upload ring of the device sets it; a marked buffer that asks a use
+        /// the GPU writes by is refused (`gpu.usage_mismatch`).
+        upload_ring: bool,
+    },
+    /// A texture, placed or of its own allocation.
+    Texture {
+        /// What it is.
+        desc: &'a TextureDesc,
+        /// Where it is placed; `None`: an allocation of its own.
+        at: Option<NativePlacement>,
+    },
+    /// A view, written by the realization itself into its case of the resource table; it
+    /// keeps its resource alive until it is released.
+    View {
+        /// What it is.
+        desc: &'a ViewDesc,
+        /// The resource it names.
+        resource: NativeSlot,
+        /// Its case: taken from the free cases, never occupied.
+        case: BindIndex,
+    },
+    /// A sampler, written by the realization into its case of the sampler table.
+    Sampler {
+        /// What it is.
+        desc: &'a SamplerDesc,
+        /// Its case.
+        case: SamplerIndex,
+    },
+}
+
+/// A resource whose footprint in a heap is asked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResourceDesc<'a> {
+    /// A buffer.
+    Buffer(&'a BufferDesc),
+    /// A texture.
+    Texture(&'a TextureDesc),
+}
+
+/// What a resource takes in a heap, as the API gives it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Footprint {
+    /// Its size, in bytes.
+    pub bytes: u64,
+    /// The alignment of its offset, in bytes: a power of two.
+    pub align: u64,
+}
+
+/// The memory of the device as the system reads it now.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct MemoryReading {
+    /// The memory the system lets the engine keep resident, in bytes.
+    pub budget_bytes: u64,
+    /// What the process holds of it, in bytes.
+    pub used_bytes: u64,
+}
+
+/// The objects of a device: made, retired, released after the counters, and read. No method
+/// has a body of its own: a realization that forgets one does not compile.
+pub trait ObjectBackend: Send + Sync {
+    /// Makes a native object; a view or a sampler is written into its case by the realization
+    /// itself, which refuses an occupied case. Off the frame, or at the service point.
+    ///
+    /// # Errors
+    ///
+    /// What the description or the API refused, by its code.
+    fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError>;
+
+    /// Marks `slot` retiring: a batch encoded from now on that names it is refused. From any
+    /// thread.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle` for a slot of another generation or another device,
+    /// `gpu.already_retiring` for a slot already retiring: nothing is marked.
+    fn retire(&self, slot: NativeSlot) -> Result<(), GpuError>;
+
+    /// Releases `slot`, retired, once the GPU can see it no more and no other object names it.
+    /// A view or a sampler is released in two calls: the first writes the neutral value into
+    /// its case, a later one destroys the object. At the service point, in the order of the
+    /// retirements.
+    ///
+    /// # Errors
+    ///
+    /// `NotYet` while the proof is missing: nothing is released.
+    fn release(&self, slot: NativeSlot) -> Result<(), NotYet>;
+
+    /// Once per service point, before the releases: moves the proof of the releases forward.
+    fn service(&self);
+
+    /// Whether `slot` is resident, so that a batch may name it: one load of its word of state.
+    fn is_ready(&self, slot: NativeSlot) -> bool;
+
+    /// The highest value the GPU reached on `queue`: one atomic load.
+    fn completed(&self, queue: NativeQueue) -> u64;
+
+    /// What `resource` takes in a heap: off the frame, before it is placed.
+    ///
+    /// # Errors
+    ///
+    /// What the description refused, by its code.
+    fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError>;
+
+    /// The budget of the memory and its use, read now: at the service point.
+    fn memory(&self) -> MemoryReading;
+}

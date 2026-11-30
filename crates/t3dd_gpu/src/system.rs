@@ -252,7 +252,7 @@ impl GpuSystem {
             ..info.driver
         };
         let backend = self.backend.open(adapter, &capabilities, options)?;
-        Ok(GpuDevice::new(adapter, identity, capabilities, backend))
+        GpuDevice::new(adapter, identity, capabilities, options, backend)
     }
 
     /// The realization itself, cold: only the realization names its type, so only it can find

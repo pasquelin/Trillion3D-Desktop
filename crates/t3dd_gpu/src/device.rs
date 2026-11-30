@@ -3,10 +3,12 @@
 
 use core::any::Any;
 
-use crate::backend::DeviceBackend;
+use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::model::capability::GpuCapabilities;
+use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
+use crate::retire::DeviceObjects;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
 /// declared: the realization (`backend`) stays last, so that every part made on it is given
@@ -15,24 +17,38 @@ pub struct GpuDevice {
     adapter: AdapterId,
     identity: DriverIdentity,
     capabilities: GpuCapabilities,
+    /// Its objects, its tables, its queues: given back before the realization.
+    pub(crate) objects: DeviceObjects,
     backend: Box<dyn DeviceBackend>,
 }
 
 impl GpuDevice {
     /// A device of `backend`, opened on `adapter` of `identity` (its generation the one
-    /// spoken), with `capabilities` chosen at its opening.
+    /// spoken), with `capabilities` chosen at its opening and `options`.
+    ///
+    /// # Errors
+    ///
+    /// What the realization refused when the parts of the device were made.
     pub(crate) fn new(
         adapter: AdapterId,
         identity: DriverIdentity,
         capabilities: GpuCapabilities,
+        options: &DeviceOptions,
         backend: Box<dyn DeviceBackend>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, GpuError> {
+        Ok(Self {
             adapter,
             identity,
+            objects: DeviceObjects::new(&capabilities, options, backend.as_ref())?,
             capabilities,
             backend,
-        }
+        })
+    }
+
+    /// The realization's device, for the parts of the layer: one indirect call per method.
+    #[inline]
+    pub(crate) fn backend_ref(&self) -> &dyn DeviceBackend {
+        self.backend.as_ref()
     }
 
     /// The identity of its driver, the generation spoken in `api`: the key of the pipeline

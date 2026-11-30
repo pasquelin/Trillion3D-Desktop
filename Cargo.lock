@@ -1733,6 +1733,7 @@ version = "0.0.0"
 name = "t3dd_gpu"
 version = "0.0.0"
 dependencies = [
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_reflect",
