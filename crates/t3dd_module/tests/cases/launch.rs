@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
-    hold_job_places, prepare_every, present, scheduler, scheduler_refusing_preparations, until,
+    hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations, until,
     values, witness,
 };
 use t3dd_base::MonotonicClock;
@@ -48,7 +48,7 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
             drop(held);
             recorded
         });
-        let launched = prepare_every(&mut host, &scheduler, &commands, clock);
+        let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
         (launched, watcher.join().unwrap_or(false))
     });
     assert!(refusal_recorded, "the refusal never reached the history");
@@ -91,7 +91,7 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
     host.attach_commands(Arc::clone(&commands));
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
-    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
+    let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)

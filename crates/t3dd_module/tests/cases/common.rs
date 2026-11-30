@@ -405,6 +405,10 @@ impl Latch {
     /// Holds the latch shut for a test: it opens when the guard is opened or dropped, so that a
     /// test that fails before it opens it never keeps the worker of service waiting.
     pub fn held(&'static self) -> LatchHeld {
+        assert!(
+            !self.open.load(Ordering::Acquire),
+            "a latch is held once, shut"
+        );
         LatchHeld { latch: self }
     }
 
@@ -437,6 +441,7 @@ impl Latch {
 }
 
 /// A latch held shut by a test: opened as it drops.
+#[must_use = "a guard not kept opens its latch at once"]
 pub struct LatchHeld {
     latch: &'static Latch,
 }
@@ -787,20 +792,9 @@ pub fn prepare_and_attach(
     Ok(())
 }
 
-/// Prepares every module of `host` on `scheduler`, each asked on, its inputs reading the clock
-/// of the engine `clock`: what the launch gives back, nothing attached.
-pub fn prepare_every(
-    host: &mut ModuleHost,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-    clock: MonotonicClock,
-) -> Result<(), EngineError> {
-    prepare_on(host, true, scheduler, commands, clock)
-}
-
 /// Prepares every module of `host` on `scheduler`, each asked on under `all_on`, its inputs
-/// reading the clock of the engine `clock`.
-fn prepare_on(
+/// reading the clock of the engine `clock`: what the launch gives back, nothing attached.
+pub fn prepare_on(
     host: &mut ModuleHost,
     all_on: bool,
     scheduler: &Scheduler,
@@ -1565,6 +1559,7 @@ impl SteppedJob for Holder {
 
 /// Places of the table of the jobs held: let go when the guard drops, so that a test that fails
 /// before it lets them go never keeps the worker of service waiting.
+#[must_use = "a guard not kept lets its places go at once"]
 pub struct HeldPlaces {
     go: Arc<AtomicBool>,
 }

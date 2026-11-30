@@ -240,7 +240,10 @@ static FIRST_COUNTED: Counted = Counted {
 };
 static P_FIRST_COUNTED: PresentModule = present("tuned", &[], &FIRST_COUNTED);
 
-/// The width the test of the first change writes.
+/// The width the test of the first change writes, and the width both tests of
+/// `install_values` write while their module prepares: each needs a width that is neither the
+/// default of its set nor a width a world of its own holds — a change to it is a change to all
+/// three.
 pub(super) const WRITTEN_WIDTH: u64 = 12;
 
 /// The first set a pass changes reaches its module, and the lot that tells it allocates

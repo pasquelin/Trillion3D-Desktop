@@ -6,7 +6,7 @@ use super::common::{
     Log, Outcome, Step, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host,
     present, scheduler, serve, serve_only, until, witness, world,
 };
-use t3dd_module::{PresentModule, ServiceContext, codes};
+use t3dd_module::{ModuleState, PresentModule, ServiceContext, codes};
 
 static STAYING_LOG: Log = Log::new();
 static STAYING: Witness = witness("staying", &STAYING_LOG);
@@ -48,6 +48,10 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
         host.board().wanted_generation()
     );
     // Its preparation posted by that pass: the launch prepared it once, the pass again.
+    assert_eq!(
+        host.board().state_of("leaving"),
+        Some(ModuleState::Starting)
+    );
     assert!(until(|| LEAVING_LOG.of(Step::Prepare).len() == 2));
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

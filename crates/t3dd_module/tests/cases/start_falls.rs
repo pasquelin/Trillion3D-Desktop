@@ -10,9 +10,8 @@ use super::blocked::Kept;
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, DIRECTORY, Fault, Heard, Held, HeldStep, Inert, Latch, Latched,
     Log, Outcome, StepHold, TRACK, UNCHANGED, Witness, ask, behind, board_registry, closed,
-    head_of, history, prepare_every, present, said_host, scheduler,
-    scheduler_refusing_preparations, serve, serve_only, serve_until, switch_when_entered, until,
-    values, witness, world,
+    head_of, history, prepare_on, present, said_host, scheduler, scheduler_refusing_preparations,
+    serve, serve_only, serve_until, switch_when_entered, until, values, witness, world,
 };
 use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -83,7 +82,7 @@ fn a_failed_launch_says_every_start_it_cancels() -> Outcome {
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
     host.attach_commands(Arc::clone(&commands));
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
-    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
+    let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)

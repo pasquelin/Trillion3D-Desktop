@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::common::{
     DIRECTORY, Fault, Inert, Latch, Log, Outcome, TRACK, Witness, ask, board_registry, closed,
-    commands, hold_job_places, install_launch, journal_lines_after, prepare_every, prepared_host,
+    commands, hold_job_places, install_launch, journal_lines_after, prepare_on, prepared_host,
     present, result, said_host, scheduler, serve, serve_only, serve_until, until, values, witness,
     world,
 };
@@ -189,7 +189,7 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], DIRECTORY, values(), clock)?;
     let commands = Arc::new(board_registry(&host, DIRECTORY)?);
     host.attach_commands(Arc::clone(&commands));
-    let launched = prepare_every(&mut host, &scheduler, &commands, clock);
+    let launched = prepare_on(&mut host, true, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
         Some(codes::STEP_FAILED)
