@@ -5,8 +5,8 @@
 //! a switch undone before node S3 restores the state.
 
 use super::common::{
-    DIRECTORY, Log, Outcome, Step, TRACK, Witness, commands, launch_target, prepared_host, present,
-    scheduler, until, witness, world,
+    DIRECTORY, Log, Outcome, Step, TRACK, Witness, commands, journal_lines_after, launch_target,
+    prepared_host, present, scheduler, until, witness, world,
 };
 use t3dd_module::{
     ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext, Switch, codes,
@@ -195,6 +195,55 @@ fn an_undone_request_restores_the_state() -> Outcome {
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
     assert!(!host.board().pending());
     scheduler.stop();
+    Ok(())
+}
+
+/// The generation of the recompilation that fails without a module: one no other test
+/// refuses.
+const FAILED_ALONE: u64 = 77;
+
+/// A recompilation refused while no switch-on waits fails nothing: the refusal is said once
+/// for its generation, however often it comes, kept for `module.status`, and the generations
+/// wanted and in force stay.
+#[test]
+fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
+    let mut host = ModuleHost::declare(
+        &[],
+        DIRECTORY,
+        super::common::values(),
+        t3dd_base::MonotonicClock::start(),
+    )?;
+    host.graphs_in_force(FAILED_ALONE - 1);
+    let (wanted, in_force) = (
+        host.board().wanted_generation(),
+        host.board().generation_in_force(),
+    );
+    let after = t3dd_journal::newest_sequence();
+    for _ in 0..2 {
+        host.graphs_refused(FAILED_ALONE, codes::GRAPHS_REFUSED);
+    }
+    let text = format!("the graphs of the generation {FAILED_ALONE} were refused");
+    assert_eq!(journal_lines_after(after, &text)?, 1);
+    assert_eq!(host.board().wanted_generation(), wanted);
+    assert_eq!(host.board().generation_in_force(), in_force);
+    refusal_status(&host)?;
+    Ok(())
+}
+
+/// What `module.status` says of the refusal without a module: its generation and its code.
+fn refusal_status(host: &ModuleHost) -> Outcome {
+    let settings = super::common::command_settings();
+    let mut builder =
+        t3dd_command::RegistryBuilder::new(DIRECTORY, &settings, super::common::host_facts());
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let registry = builder.freeze()?;
+    let status: t3dd_module::commands::HostStatus =
+        super::common::result(&registry, "module.status", "{}")?;
+    assert_eq!(
+        (status.refused_generation, status.refused_code.as_str()),
+        (FAILED_ALONE, codes::GRAPHS_REFUSED.as_str())
+    );
     Ok(())
 }
 
