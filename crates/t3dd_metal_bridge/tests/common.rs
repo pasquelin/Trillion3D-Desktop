@@ -1,0 +1,109 @@
+//! The helpers the tests of the crate share, in one source (`docs/design/gpu.md` §14): included
+//! by `#[path]` by the tests of `src/` (as `crate::common`) and by the test binary of the surface.
+//! Every name it uses is one its parent module has in scope, so that both includers compile it the
+//! same way.
+
+use core::num::NonZeroUsize;
+use core::time::Duration;
+
+use super::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSizes, adapters};
+
+/// The bound of every wait of a test: never a condition of success, only the bound of a fault.
+pub(crate) const FAULT_DELAY: Duration = Duration::from_secs(10);
+
+/// The native queues of a device of the tests: two, so that a test may wait across queues.
+const QUEUES: NonZeroUsize = match NonZeroUsize::new(2) {
+    Some(queues) => queues,
+    None => NonZeroUsize::MIN,
+};
+
+/// The snapshots of the epochs of a device of the tests.
+const SNAPSHOTS: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(snapshots) => snapshots,
+    None => NonZeroUsize::MIN,
+};
+
+/// The reservoirs of command pools of a device of the tests: one spare pool and one background
+/// pool per queue at the start, each reservoir growing to twice that; at most 64 pools alive per
+/// queue, a value of the tests above what any of them makes, not the default of
+/// `gpu.pools.max_per_queue`, which the engine declares and this crate does not see.
+pub(crate) const POOLS: PoolSizes = PoolSizes {
+    spare: NonZeroUsize::MIN,
+    background: NonZeroUsize::MIN,
+    max_growth_factor: match NonZeroUsize::new(2) {
+        Some(factor) => factor,
+        None => NonZeroUsize::MIN,
+    },
+    max_per_queue: match NonZeroUsize::new(64) {
+        Some(bound) => bound,
+        None => NonZeroUsize::MIN,
+    },
+};
+
+/// The bytes of the neutral buffer of a device of the tests: a value of the tests, not the default
+/// of `gpu.bind.neutral_buffer_bytes`, which the engine declares and this crate does not see.
+const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
+
+/// The rings of readback slots of a device of the tests: a value of the tests, not the default of
+/// `gpu.readback.max_rings`, which the engine declares and this crate does not see.
+const MAX_RINGS: usize = 64;
+
+/// The sleep of the destruction of a device of the tests between two reads of the notifications in
+/// flight: a value of the tests, not the default of `gpu.device.metal_close_step_us`, which the
+/// engine declares and this crate does not see.
+const CLOSE_STEP: Duration = Duration::from_millis(1);
+
+/// What a device of the tests reserves, on the path `api`.
+pub(crate) fn options(api: ApiPath) -> OpenOptions {
+    OpenOptions {
+        api,
+        queues: QUEUES,
+        max_buffers: 32,
+        max_textures: 16,
+        max_pipelines: 0,
+        max_accels: 0,
+        max_heaps: 16,
+        close_wait: FAULT_DELAY,
+        close_step: CLOSE_STEP,
+        snapshots: SNAPSHOTS,
+        table_cases: 16,
+        neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
+        readback_slots: 4,
+        max_rings: MAX_RINGS,
+        readback_slot_bytes: 256,
+        pools: POOLS,
+    }
+}
+
+/// The adapter of the machine that meets the floor, if any: on a machine without one (a virtual
+/// machine, a Mac below the floor), a test of a device is skipped, never failed.
+pub(crate) fn floor_adapter() -> Option<AdapterInfo> {
+    adapters()
+        .into_iter()
+        .find(|adapter| adapter.floor == FloorVerdict::Meets)
+}
+
+/// The paths of the machine, each with the identity of its adapter: Metal 3 always, Metal 4 where
+/// the adapter takes it; none, said, without an adapter at the floor.
+pub(crate) fn paths() -> Vec<(u64, ApiPath)> {
+    let Some(adapter) = floor_adapter() else {
+        eprintln!("skipped: no adapter of this machine meets the floor");
+        return Vec::new();
+    };
+    let mut paths = vec![(adapter.registry_id, ApiPath::Metal3)];
+    if adapter.metal4 {
+        paths.push((adapter.registry_id, ApiPath::Metal4));
+    }
+    paths
+}
+
+/// Counts what `act` allocates on this thread (`allocation-counter` sees the allocations of the
+/// thread that measures, and of it alone), and gives what `act` gave.
+pub(crate) fn allocations<R>(act: impl FnOnce() -> R) -> (u64, R) {
+    let mut result = None;
+    let counted = allocation_counter::measure(|| result = Some(act()));
+    match result {
+        Some(result) => (counted.count_total, result),
+        None => panic!("the measure runs what it measures"),
+    }
+}
