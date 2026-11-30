@@ -1,27 +1,686 @@
 //! The objects of an open device and their lifetime: a destroyed object is given back only
-//! after the counters of every queue passed it. `t3dd_gpu` keeps the order; the realization
-//! keeps the proof.
+//! after the counters of every queue passed it. `t3dd_gpu` keeps the order (whom to ask,
+//! when); the realization keeps the proof (a native object the GPU may still see is never
+//! released, whatever this layer does).
+//!
+//! **The handles.** Each kind of object has a table of slots reserved at the opening
+//! (`gpu.objects.*`): per slot, one word of state (its generation and whether it is live or
+//! retiring), the native slot of the realization, and a count of the objects that name it.
+//! A free slot is taken from a queue without a lock; the frame reads the word only, one
+//! acquire load, and never takes a lock.
+//!
+//! **The order.** `destroy` marks the handle retiring (a second destruction is refused), puts
+//! the request in the queue of retirements, without a lock, then tells the realization, which
+//! notes its proof. The service point asks the realization to release the requests at the
+//! head, in their order, until the first refusal: what it pays is the objects released, plus
+//! one refusal. Two kinds of request do not hold the head, so that nothing waits behind them
+//! for good: a view or a sampler, whose release takes two calls (the neutral value written
+//! into its case, then the object destroyed), and a resource or a heap still named by a live
+//! view or a placed resource; both wait aside, tried again at each service point.
 
+use core::num::{NonZeroU32, NonZeroUsize};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError, TryLockError};
+
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::RawHandle;
+use t3dd_collections::{BoundedQueue, NameId, intern};
+
+use crate::backend::objects::NativeSlot;
 use crate::backend::{DeviceBackend, DeviceOptions};
+use crate::binding::{SamplerDesc, ViewResource};
+use crate::device::GpuDevice;
+use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
+use crate::memory::heap::HeapBlocks;
+use crate::memory::kinds::{BufferDesc, BufferUsage, GpuObject, MemoryKind, TextureDesc};
+use crate::memory::suballoc::Range;
+use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
+use crate::model::handles::{BindIndex, HeapId, SamplerIndex};
 use crate::queue::QueueMap;
+use crate::settings::memory::{ObjectSizes, dedicated_min_rule};
 
-/// The part of a device that holds its objects: its queues, made once at the opening.
-pub(crate) struct DeviceObjects {
-    /// Its logical queues and the native queues under them.
-    pub(crate) queues: QueueMap,
+/// Fixed (structure): where the state of a slot starts in its word, after its generation.
+const STATE_SHIFT: u32 = u32::BITS;
+/// Fixed (structure): the state of a free slot.
+const FREE: u64 = 0;
+/// Fixed (structure): the state of a live slot.
+const LIVE: u64 = 1;
+/// Fixed (structure): the state of a retiring slot.
+const RETIRING: u64 = 2;
+/// Fixed (format): the account of the upload ring, and the name of its buffer.
+const UPLOAD_ACCOUNT: &str = "gpu.upload_ring";
+
+/// Where the memory of a resource is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Backing {
+    /// An allocation of its own.
+    Own,
+    /// At an offset of a heap its owner made.
+    Placed {
+        /// The heap.
+        heap: HeapId,
+        /// The offset.
+        offset: u64,
+    },
+    /// A range of a block of the device.
+    Block(Range),
 }
 
-impl DeviceObjects {
-    /// The objects of a device opened with `capabilities` and `options` on `backend`.
-    pub(crate) fn new(
-        capabilities: &GpuCapabilities,
-        _options: &DeviceOptions,
-        _backend: &dyn DeviceBackend,
-    ) -> Result<Self, GpuError> {
-        Ok(Self {
-            queues: QueueMap::of(capabilities),
+/// What a table keeps of a buffer or a texture, for the commands and the release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ResourceInfo {
+    /// Its bytes.
+    pub(crate) bytes: u64,
+    /// Its kind of memory.
+    pub(crate) kind: MemoryKind,
+    /// The account of the module that asked it.
+    pub(crate) account: MemoryAccount,
+    /// Its name.
+    pub(crate) name: NameId,
+    /// Where its memory is.
+    pub(crate) backing: Backing,
+    /// Its description, for a texture.
+    pub(crate) texture: Option<TextureDesc>,
+}
+
+/// What a table keeps of a heap.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct HeapInfo {
+    /// Its bytes.
+    pub(crate) bytes: u64,
+    /// The kind of memory of what is placed in it.
+    pub(crate) kind: MemoryKind,
+    /// The account of the module that asked it.
+    pub(crate) account: MemoryAccount,
+    /// Its name.
+    pub(crate) name: NameId,
+    /// The number of the block, for a block of the device's own.
+    pub(crate) block: Option<u32>,
+}
+
+/// What a table keeps of a view: the resource it names, which it keeps alive.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ViewInfo {
+    pub(crate) resource: ViewResource,
+}
+
+/// The table of the handles of one kind of object.
+pub(crate) struct ObjectSlots<I> {
+    table: &'static str,
+    setting: &'static str,
+    /// Per slot: its generation, then its state.
+    words: Box<[AtomicU64]>,
+    /// Per slot: the rank and the generation of its native slot.
+    natives: Box<[AtomicU64]>,
+    /// Per slot: the live objects that name it (views of a resource, resources of a heap).
+    dependants: Box<[AtomicU32]>,
+    /// The device of the native slots.
+    device: AtomicU32,
+    free: BoundedQueue<u32>,
+    /// What the commands read, written at a creation and at a release, never in a frame.
+    info: Mutex<Vec<Option<I>>>,
+}
+
+/// The parts of a word.
+fn word_of(generation: u32, state: u64) -> u64 {
+    u64::from(generation) | state << STATE_SHIFT
+}
+
+/// The generation in a word.
+fn generation_of(word: u64) -> u32 {
+    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
+}
+
+/// An index of the arrays.
+fn widen(index: u32) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+impl<I: Copy> ObjectSlots<I> {
+    /// The table of `table`, of `capacity` slots set by `setting`, all reserved now.
+    pub(crate) fn new(table: &'static str, setting: &'static str, capacity: u32) -> Self {
+        let slots = widen(capacity);
+        let free = BoundedQueue::new(NonZeroUsize::new(slots).unwrap_or(NonZeroUsize::MIN));
+        for index in 0..capacity {
+            // The queue holds `capacity` indices: none is refused.
+            let _ = free.push(index);
+        }
+        Self {
+            table,
+            setting,
+            words: (0..slots)
+                .map(|_| AtomicU64::new(word_of(1, FREE)))
+                .collect(),
+            natives: (0..slots).map(|_| AtomicU64::new(0)).collect(),
+            dependants: (0..slots).map(|_| AtomicU32::new(0)).collect(),
+            device: AtomicU32::new(0),
+            free,
+            info: Mutex::new(Vec::with_capacity(slots)),
+        }
+    }
+
+    /// Its slots.
+    pub(crate) fn capacity(&self) -> u32 {
+        u32::try_from(self.words.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The slots not free: held, or being made.
+    pub(crate) fn held_count(&self) -> u32 {
+        let free = u32::try_from(self.free.len()).unwrap_or(u32::MAX);
+        self.capacity().saturating_sub(free)
+    }
+
+    fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
+        self.info.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes a free slot, or `gpu.table_full`.
+    pub(crate) fn take(&self) -> Result<u32, GpuError> {
+        self.free.pop().ok_or(GpuError::TableFull {
+            table: self.table,
+            capacity: self.capacity(),
+            setting: self.setting,
+        })
+    }
+
+    /// Gives back a slot taken and never published.
+    pub(crate) fn put_back(&self, index: u32) {
+        // The queue holds every index: none is refused.
+        let _ = self.free.push(index);
+    }
+
+    /// Publishes the slot `index`, live, for `native` and `info`: its handle.
+    pub(crate) fn publish(&self, index: u32, native: NativeSlot, info: I) -> RawHandle {
+        let slot = widen(index);
+        {
+            let mut infos = self.info();
+            if infos.len() <= slot {
+                infos.resize_with(slot + 1, || None);
+            }
+            infos[slot] = Some(info);
+        }
+        self.device.store(native.device(), Ordering::Relaxed);
+        self.natives[slot].store(
+            u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
+            Ordering::Relaxed,
+        );
+        self.dependants[slot].store(0, Ordering::Relaxed);
+        let generation = generation_of(self.words[slot].load(Ordering::Relaxed));
+        self.words[slot].store(word_of(generation, LIVE), Ordering::Release);
+        RawHandle::new(
+            index,
+            NonZeroU32::new(generation).unwrap_or(NonZeroU32::MIN),
+        )
+    }
+
+    /// The native slot of the slot `slot`.
+    fn native(&self, slot: usize) -> NativeSlot {
+        let packed = self.natives[slot].load(Ordering::Relaxed);
+        NativeSlot::new(
+            u32::try_from(packed & u64::from(u32::MAX)).unwrap_or(0),
+            u32::try_from(packed >> u32::BITS).unwrap_or(0),
+            self.device.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The word of the slot of `handle`, when it is of its generation.
+    fn word(&self, handle: RawHandle) -> Option<(usize, u64)> {
+        let slot = widen(handle.index());
+        let word = self.words.get(slot)?.load(Ordering::Acquire);
+        (generation_of(word) == handle.generation().get()).then_some((slot, word >> STATE_SHIFT))
+    }
+
+    /// The live object of `handle`, its index and its native slot: one acquire load.
+    /// `gpu.use_after_destroy` while it retires, `gpu.stale_handle` once it is gone.
+    #[inline]
+    pub(crate) fn live(
+        &self,
+        handle: RawHandle,
+        object: &'static str,
+    ) -> Result<(u32, NativeSlot), GpuError> {
+        match self.word(handle) {
+            Some((slot, LIVE)) => Ok((handle.index(), self.native(slot))),
+            Some((_, RETIRING)) => Err(GpuError::UseAfterDestroy { object }),
+            _ => Err(GpuError::StaleHandle { object }),
+        }
+    }
+
+    /// The handle of the live object in the slot `index`: for an object named by its case.
+    pub(crate) fn handle_at(
+        &self,
+        index: u32,
+        object: &'static str,
+    ) -> Result<RawHandle, GpuError> {
+        let word = self
+            .words
+            .get(widen(index))
+            .ok_or(GpuError::OutOfBounds {
+                what: "a case of a table",
+            })?
+            .load(Ordering::Acquire);
+        let handle = RawHandle::new(
+            index,
+            NonZeroU32::new(generation_of(word)).unwrap_or(NonZeroU32::MIN),
+        );
+        match word >> STATE_SHIFT {
+            LIVE => Ok(handle),
+            RETIRING => Err(GpuError::AlreadyRetiring),
+            _ => Err(GpuError::StaleHandle { object }),
+        }
+    }
+
+    /// Marks the object of `handle` retiring: its native slot. Refused when it is gone or
+    /// retiring already; nothing is marked then.
+    pub(crate) fn mark(
+        &self,
+        handle: RawHandle,
+        object: &'static str,
+    ) -> Result<NativeSlot, GpuError> {
+        let Some((slot, state)) = self.word(handle) else {
+            return Err(GpuError::StaleHandle { object });
+        };
+        match state {
+            LIVE => {
+                let generation = handle.generation().get();
+                self.words[slot]
+                    .compare_exchange(
+                        word_of(generation, LIVE),
+                        word_of(generation, RETIRING),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .map_err(|_| GpuError::AlreadyRetiring)?;
+                Ok(self.native(slot))
+            }
+            RETIRING => Err(GpuError::AlreadyRetiring),
+            _ => Err(GpuError::StaleHandle { object }),
+        }
+    }
+
+    /// Marks the object of `handle` live again: a retirement the queue refused.
+    pub(crate) fn unmark(&self, handle: RawHandle) {
+        let slot = widen(handle.index());
+        let generation = handle.generation().get();
+        let _ = self.words[slot].compare_exchange(
+            word_of(generation, RETIRING),
+            word_of(generation, LIVE),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// The native slot of the retiring object of `handle`, and its dependants.
+    pub(crate) fn retiring(&self, handle: RawHandle) -> Option<(NativeSlot, u32)> {
+        match self.word(handle) {
+            Some((slot, RETIRING)) => Some((
+                self.native(slot),
+                self.dependants[slot].load(Ordering::Acquire),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Frees the retiring slot of `handle`, released by the realization: its generation
+    /// changes, so that no handle of before names its next occupant. What it kept.
+    pub(crate) fn release(&self, handle: RawHandle) -> Option<I> {
+        let slot = widen(handle.index());
+        let kept = self.info().get_mut(slot).and_then(Option::take);
+        let next = handle.generation().get().checked_add(1).unwrap_or(1);
+        self.words[slot].store(word_of(next, FREE), Ordering::Release);
+        self.put_back(handle.index());
+        kept
+    }
+
+    /// One more live object names the slot `index`.
+    pub(crate) fn add_dependant(&self, index: u32) {
+        if let Some(count) = self.dependants.get(widen(index)) {
+            count.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// One object that named the slot of `handle` is released.
+    pub(crate) fn drop_dependant(&self, handle: RawHandle) {
+        if let Some(count) = self.dependants.get(widen(handle.index())) {
+            let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_sub(1)
+            });
+        }
+    }
+
+    /// What the slot `index` holds, live or retiring: read by the commands, off the frame.
+    pub(crate) fn held_at(&self, index: u32) -> Option<Held<I>> {
+        let slot = widen(index);
+        let word = self.words.get(slot)?.load(Ordering::Acquire);
+        let state = word >> STATE_SHIFT;
+        if state == FREE {
+            return None;
+        }
+        let info = self.info().get(slot).copied().flatten()?;
+        Some(Held {
+            handle: RawHandle::new(index, NonZeroU32::new(generation_of(word))?),
+            retiring: state == RETIRING,
+            dependants: self.dependants[slot].load(Ordering::Acquire),
+            info,
         })
     }
 }
+
+/// What a slot holds, as the commands read it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Held<I> {
+    /// The handle of the object.
+    pub(crate) handle: RawHandle,
+    /// Whether it retires.
+    pub(crate) retiring: bool,
+    /// The live objects that name it.
+    pub(crate) dependants: u32,
+    /// What its table keeps.
+    pub(crate) info: I,
+}
+
+/// The kind of a request of retirement.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum RetiredKind {
+    Buffer,
+    Texture,
+    Heap,
+    View,
+    Sampler,
+}
+
+/// A request of retirement: the kind of the object and its handle.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Retired {
+    kind: RetiredKind,
+    handle: RawHandle,
+}
+
+/// What one try of a release gave.
+enum Attempt {
+    /// Released, or gone already.
+    Released,
+    /// Not yet, and it holds nothing behind it: tried again aside.
+    Aside,
+    /// Not yet: the head waits.
+    Waiting,
+}
+
+/// What a service point did.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ServiceReport {
+    /// The objects released.
+    pub released: u32,
+    /// The requests still waiting: while there are some, ask the next service point.
+    pub waiting: u32,
+    /// What the reading of the budget changed.
+    pub budget: BudgetChange,
+    /// The bytes of the empty blocks given back under a critical pressure.
+    pub trimmed_bytes: u64,
+}
+
+/// The part of a device that holds its objects, made once at the opening.
+pub(crate) struct DeviceObjects {
+    /// Its logical queues and the native queues under them.
+    pub(crate) queues: QueueMap,
+    /// The sizes it opened with.
+    pub(crate) sizes: ObjectSizes,
+    /// Its buffers.
+    pub(crate) buffers: ObjectSlots<ResourceInfo>,
+    /// Its textures.
+    pub(crate) textures: ObjectSlots<ResourceInfo>,
+    /// Its heaps, the blocks of its own included.
+    pub(crate) heaps: ObjectSlots<HeapInfo>,
+    /// Its views, by their case in the resource table.
+    pub(crate) views: ObjectSlots<ViewInfo>,
+    /// Its samplers, by their case in the sampler table.
+    pub(crate) samplers: ObjectSlots<SamplerDesc>,
+    /// The blocks it makes itself.
+    pub(crate) blocks: HeapBlocks,
+    /// Its budget and its pressure.
+    pub(crate) budget: MemoryBudget,
+    /// Its upload ring.
+    pub(crate) upload: UploadRing,
+    /// `gpu.heap.dedicated_min_bytes`, which takes effect at once.
+    dedicated_min: AtomicU64,
+    /// The requests of retirement, in their order.
+    retiring: BoundedQueue<Retired>,
+    /// The requests that wait without holding the head.
+    aside: BoundedQueue<Retired>,
+    /// The request at the head that waits; its lock is held for a whole service point, one at
+    /// a time.
+    held: Mutex<Option<Retired>>,
+}
+
+impl DeviceObjects {
+    /// The objects of a device opened with `capabilities` and `options` on `backend`: every
+    /// table and queue reserved now.
+    pub(crate) fn new(
+        capabilities: &GpuCapabilities,
+        options: &DeviceOptions,
+        backend: &dyn DeviceBackend,
+    ) -> Result<Self, GpuError> {
+        let sizes = options.objects.sizes(capabilities.profile());
+        let ring = BufferDesc {
+            bytes: 0,
+            kind: MemoryKind::Upload,
+            usage: BufferUsage::default(),
+            account: declare_account(UPLOAD_ACCOUNT).map_err(|_| GpuError::TableFull {
+                table: "memory accounts",
+                capacity: u32::from(u16::MAX),
+                setting: "none (a format of 16 bits)",
+            })?,
+            name: intern(UPLOAD_ACCOUNT).map_err(|_| GpuError::TableFull {
+                table: "names",
+                capacity: u32::MAX,
+                setting: "names.max_bytes",
+            })?,
+        };
+        let requests = NonZeroUsize::new(widen(sizes.retire_capacity)).unwrap_or(NonZeroUsize::MIN);
+        Ok(Self {
+            queues: QueueMap::of(capabilities),
+            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers),
+            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures),
+            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps),
+            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots),
+            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots),
+            blocks: HeapBlocks::new(&sizes)?,
+            budget: MemoryBudget::new(
+                capabilities.profile().memory.budget_bytes,
+                &options.objects.memory,
+            ),
+            upload: UploadRing::new(backend, &sizes, ring)?,
+            dedicated_min: AtomicU64::new(sizes.dedicated_min_bytes),
+            retiring: BoundedQueue::new(requests),
+            aside: BoundedQueue::new(requests),
+            held: Mutex::new(None),
+            sizes,
+        })
+    }
+
+    /// From this size on, a resource has an allocation of its own.
+    pub(crate) fn dedicated_min_bytes(&self) -> u64 {
+        self.dedicated_min.load(Ordering::Relaxed)
+    }
+}
+
+impl GpuDevice {
+    /// Its upload ring.
+    pub fn upload_ring(&self) -> &UploadRing {
+        &self.objects.upload
+    }
+
+    /// Takes `gpu.heap.dedicated_min_bytes`, which takes effect at once: empty, the rule, half
+    /// a block.
+    pub fn set_dedicated_min_bytes(&self, value: Option<u64>) {
+        let objects = &self.objects;
+        objects.dedicated_min.store(
+            dedicated_min_rule(value, objects.sizes.block_bytes),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Destroys `object`, from any thread: its handle is refused from now on, and the object is
+    /// given back at a service point once every queue passed it. No lock, no allocation: one
+    /// exchange on the word of its handle, one push into the queue of retirements, one
+    /// indirect call.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle` for an object gone, `gpu.already_retiring` for one destroyed already
+    /// (nothing marked); `gpu.retire_full` when the queue of retirements is full (nothing
+    /// marked: destroy it again after the next service point); what the realization refused,
+    /// the object retiring anyway.
+    pub fn destroy(&self, object: GpuObject) -> Result<(), GpuError> {
+        let objects = &self.objects;
+        let (kind, handle) = match object {
+            GpuObject::Buffer(id) => (RetiredKind::Buffer, id.raw()),
+            GpuObject::Texture(id) => (RetiredKind::Texture, id.raw()),
+            GpuObject::Heap(id) => (RetiredKind::Heap, id.raw()),
+            GpuObject::View(BindIndex(case)) => {
+                (RetiredKind::View, objects.views.handle_at(case, "view")?)
+            }
+            GpuObject::Sampler(SamplerIndex(case)) => (
+                RetiredKind::Sampler,
+                objects.samplers.handle_at(case, "sampler")?,
+            ),
+        };
+        let native = match kind {
+            RetiredKind::Buffer => objects.buffers.mark(handle, "buffer"),
+            RetiredKind::Texture => objects.textures.mark(handle, "texture"),
+            RetiredKind::Heap => objects.heaps.mark(handle, "heap"),
+            RetiredKind::View => objects.views.mark(handle, "view"),
+            RetiredKind::Sampler => objects.samplers.mark(handle, "sampler"),
+        }?;
+        if objects.retiring.push(Retired { kind, handle }).is_err() {
+            match kind {
+                RetiredKind::Buffer => objects.buffers.unmark(handle),
+                RetiredKind::Texture => objects.textures.unmark(handle),
+                RetiredKind::Heap => objects.heaps.unmark(handle),
+                RetiredKind::View => objects.views.unmark(handle),
+                RetiredKind::Sampler => objects.samplers.unmark(handle),
+            }
+            return Err(GpuError::RetireFull {
+                capacity: objects.sizes.retire_capacity,
+            });
+        }
+        self.backend_ref().retire(native)
+    }
+
+    /// The work of the service point on the objects: the proof moved forward, the budget read
+    /// and the pressure classed (the empty blocks given back under a critical one), then the
+    /// releases, the requests aside first, then the head of the queue until its first refusal.
+    /// One service point at a time: a second call meanwhile returns at once. No allocation.
+    pub fn serve_objects(&self) -> ServiceReport {
+        let objects = &self.objects;
+        let mut held = match objects.held.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return ServiceReport::default(),
+        };
+        let backend = self.backend_ref();
+        backend.service();
+        let mut report = ServiceReport {
+            budget: objects.budget.read(backend.memory()),
+            ..ServiceReport::default()
+        };
+        if objects.budget.pressure() == MemoryPressure::Critical {
+            report.trimmed_bytes = self.trim(false);
+        }
+        for _ in 0..objects.aside.len() {
+            let Some(request) = objects.aside.pop() else {
+                break;
+            };
+            match self.attempt(request) {
+                Attempt::Released => report.released += 1,
+                Attempt::Aside | Attempt::Waiting => {
+                    // The service point alone pushes aside, and it just took this place.
+                    let _ = objects.aside.push(request);
+                }
+            }
+        }
+        while let Some(request) = held.take().or_else(|| objects.retiring.pop()) {
+            match self.attempt(request) {
+                Attempt::Released => report.released += 1,
+                Attempt::Aside if objects.aside.push(request).is_ok() => {}
+                Attempt::Aside | Attempt::Waiting => {
+                    *held = Some(request);
+                    break;
+                }
+            }
+        }
+        let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
+        report.waiting = u32::try_from(waiting).unwrap_or(u32::MAX);
+        report
+    }
+
+    /// Gives back the empty blocks of the device's own heaps: the bytes they held. With
+    /// `dry_run`, counted only. Off the frame.
+    pub fn trim(&self, dry_run: bool) -> u64 {
+        self.trim_blocks(dry_run, |heap| {
+            // A block closed is a live heap of the device: its destruction is not refused,
+            // unless the queue is full, and then it stays until the realization closes.
+            let _ = self.destroy(GpuObject::Heap(heap));
+        })
+    }
+
+    /// One try of the release of `request`.
+    fn attempt(&self, request: Retired) -> Attempt {
+        let objects = &self.objects;
+        let handle = request.handle;
+        let found = match request.kind {
+            RetiredKind::Buffer => objects.buffers.retiring(handle),
+            RetiredKind::Texture => objects.textures.retiring(handle),
+            RetiredKind::Heap => objects.heaps.retiring(handle),
+            RetiredKind::View => objects.views.retiring(handle),
+            RetiredKind::Sampler => objects.samplers.retiring(handle),
+        };
+        let Some((native, dependants)) = found else {
+            return Attempt::Released;
+        };
+        if dependants != 0 {
+            return Attempt::Aside;
+        }
+        if self.backend_ref().release(native).is_err() {
+            return match request.kind {
+                RetiredKind::View | RetiredKind::Sampler => Attempt::Aside,
+                RetiredKind::Buffer | RetiredKind::Texture | RetiredKind::Heap => Attempt::Waiting,
+            };
+        }
+        match request.kind {
+            RetiredKind::Buffer => {
+                if let Some(info) = objects.buffers.release(handle) {
+                    self.give_backing(info.backing);
+                }
+            }
+            RetiredKind::Texture => {
+                if let Some(info) = objects.textures.release(handle) {
+                    self.give_backing(info.backing);
+                }
+            }
+            RetiredKind::Heap => {
+                objects.heaps.release(handle);
+            }
+            RetiredKind::View => {
+                if let Some(view) = objects.views.release(handle) {
+                    match view.resource {
+                        ViewResource::Buffer(buffer) => {
+                            objects.buffers.drop_dependant(buffer.raw())
+                        }
+                        ViewResource::Texture(texture) => {
+                            objects.textures.drop_dependant(texture.raw());
+                        }
+                    }
+                }
+            }
+            RetiredKind::Sampler => {
+                objects.samplers.release(handle);
+            }
+        }
+        Attempt::Released
+    }
+}
+
+#[cfg(test)]
+mod tests;

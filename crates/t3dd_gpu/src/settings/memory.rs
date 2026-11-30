@@ -339,6 +339,14 @@ pub struct GpuObjectSettings {
     pub max_heaps: Option<u32>,
 }
 
+/// `gpu.heap.dedicated_min_bytes` applied: `value`, or half of a block of `block_bytes` when it
+/// is empty, within the bounds.
+pub(crate) fn dedicated_min_rule(value: Option<u64>, block_bytes: u64) -> u64 {
+    value
+        .unwrap_or(block_bytes / DEDICATED_SHARE_OF_BLOCK)
+        .clamp(DEDICATED_MIN_LOWEST, DEDICATED_MIN_HIGHEST)
+}
+
 /// What the memory of a device opens with: the values of its settings, taken once by the
 /// module, a rule left empty. The realization reads them at its opening through `sizes`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -430,11 +438,7 @@ impl ObjectOptions {
                 share.checked_ilog2().map_or(0, |power| 1 << power)
             })
             .clamp(BLOCK_BYTES_LOWEST, BLOCK_BYTES_HIGHEST);
-        let dedicated_min_bytes = self
-            .heap
-            .dedicated_min_bytes
-            .unwrap_or(block_bytes / DEDICATED_SHARE_OF_BLOCK)
-            .clamp(DEDICATED_MIN_LOWEST, DEDICATED_MIN_HIGHEST);
+        let dedicated_min_bytes = dedicated_min_rule(self.heap.dedicated_min_bytes, block_bytes);
         let upload_bytes_per_image = self
             .upload
             .bytes_per_image

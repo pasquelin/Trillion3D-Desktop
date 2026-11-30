@@ -1,0 +1,419 @@
+//! The sub-allocator of the blocks of a device: two levels of free lists (a class per power of
+//! two, cut in subdivisions), so that taking and giving back a range cost a constant time and
+//! the fragmentation stays bounded. Its ranges are nodes of one array reserved at the opening
+//! for every range the device can hold (two per resource it can hold, one per block): taking a
+//! range allocates nothing on the processor, and the array is touched only as far as it is
+//! used.
+
+/// Fixed (structure): the subdivisions of a class of a power of two, as a power of two: sixteen
+/// lists per class, a range at most 1/16 larger than the one asked.
+const SUBDIVISION_BITS: u32 = 4;
+/// Fixed (structure): the subdivisions of a class.
+const SUBDIVISIONS: usize = 1 << SUBDIVISION_BITS;
+/// Fixed (structure): the classes of a power of two a 64-bit size falls in.
+const CLASSES: usize = u64::BITS as usize;
+/// Fixed (structure): the mark of « no node ».
+const NONE: u32 = u32::MAX;
+/// Fixed (structure): the nodes a range taken may add, its padding and its rest.
+const SPLIT_NODES: usize = 2;
+
+/// A range of a block: taken, or free in its list.
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    offset: u64,
+    bytes: u64,
+    block: u32,
+    free: bool,
+    /// The ranges before and after it in the block.
+    previous: u32,
+    next: u32,
+    /// Its neighbours in its free list, or in the list of nodes to take again.
+    previous_free: u32,
+    next_free: u32,
+}
+
+/// The free lists of one block.
+#[derive(Clone, Debug)]
+struct Lists {
+    classes: u64,
+    subdivisions: [u16; CLASSES],
+    heads: [[u32; SUBDIVISIONS]; CLASSES],
+    bytes: u64,
+    /// The bytes of its free ranges.
+    free_bytes: u64,
+}
+
+/// A range taken: what gives it back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Range {
+    /// The block.
+    pub(crate) block: u32,
+    /// Its offset in the block.
+    pub(crate) offset: u64,
+    node: u32,
+}
+
+/// The ranges of every block of a device.
+#[derive(Debug)]
+pub(crate) struct SubAllocator {
+    nodes: Vec<Node>,
+    /// The nodes given back, to take again first, and their count.
+    spare: u32,
+    spares: usize,
+    /// The free lists of each open block, made when the block opens.
+    blocks: Vec<Option<Box<Lists>>>,
+}
+
+/// The class and the subdivision of a range of `bytes`, not zero.
+fn class_of(bytes: u64) -> (usize, usize) {
+    let class = bytes.ilog2();
+    let subdivision = if class >= SUBDIVISION_BITS {
+        bytes >> (class - SUBDIVISION_BITS)
+    } else {
+        bytes << (SUBDIVISION_BITS - class)
+    };
+    (
+        usize::try_from(class).unwrap_or(0),
+        usize::try_from(subdivision).unwrap_or(0) & (SUBDIVISIONS - 1),
+    )
+}
+
+/// The first class and subdivision whose every range holds `bytes`: `bytes` rounded up to the
+/// next boundary of a subdivision.
+fn class_holding(bytes: u64) -> Option<(usize, usize)> {
+    let class = bytes.ilog2();
+    let rounded = if class >= SUBDIVISION_BITS {
+        bytes.checked_add((1 << (class - SUBDIVISION_BITS)) - 1)?
+    } else {
+        bytes
+    };
+    Some(class_of(rounded))
+}
+
+impl SubAllocator {
+    /// A sub-allocator for at most `blocks` blocks and `nodes` ranges, reserved now.
+    pub(crate) fn new(blocks: u32, nodes: u32) -> Self {
+        Self {
+            nodes: Vec::with_capacity(widen(nodes)),
+            spare: NONE,
+            spares: 0,
+            blocks: (0..blocks).map(|_| None).collect(),
+        }
+    }
+
+    /// A node for a range, the spare ones first; `None` when every node is in use.
+    fn take_node(&mut self, node: Node) -> Option<u32> {
+        if self.spare != NONE {
+            let index = self.spare;
+            let slot = &mut self.nodes[widen(index)];
+            self.spare = slot.next_free;
+            *slot = node;
+            self.spares -= 1;
+            return Some(index);
+        }
+        if self.nodes.len() == self.nodes.capacity() {
+            return None;
+        }
+        let index = u32::try_from(self.nodes.len()).ok()?;
+        self.nodes.push(node);
+        Some(index)
+    }
+
+    /// Gives the node `index` back.
+    fn give_node(&mut self, index: u32) {
+        self.nodes[widen(index)].next_free = self.spare;
+        self.spare = index;
+        self.spares += 1;
+    }
+
+    /// Whether `count` nodes can be taken now.
+    fn nodes_left(&self, count: usize) -> bool {
+        self.spares + (self.nodes.capacity() - self.nodes.len()) >= count
+    }
+
+    /// Opens the block `block` of `bytes`, one free range; false when its number is past the
+    /// blocks reserved or no node is left.
+    pub(crate) fn open_block(&mut self, block: u32, bytes: u64) -> bool {
+        if bytes == 0 || widen(block) >= self.blocks.len() {
+            return false;
+        }
+        let Some(node) = self.take_node(Node {
+            offset: 0,
+            bytes,
+            block,
+            free: true,
+            previous: NONE,
+            next: NONE,
+            previous_free: NONE,
+            next_free: NONE,
+        }) else {
+            return false;
+        };
+        self.blocks[widen(block)] = Some(Box::new(Lists {
+            classes: 0,
+            subdivisions: [0; CLASSES],
+            heads: [[NONE; SUBDIVISIONS]; CLASSES],
+            bytes,
+            free_bytes: 0,
+        }));
+        self.insert_free(node);
+        true
+    }
+
+    /// Closes the block `block`, empty: its one free range given back.
+    pub(crate) fn close_block(&mut self, block: u32) {
+        let Some(Some(lists)) = self.blocks.get(widen(block)) else {
+            return;
+        };
+        if lists.free_bytes != lists.bytes {
+            return;
+        }
+        let head = lists
+            .heads
+            .iter()
+            .flatten()
+            .copied()
+            .find(|&node| node != NONE);
+        if let Some(node) = head {
+            self.remove_free(node);
+            self.give_node(node);
+        }
+        self.blocks[widen(block)] = None;
+    }
+
+    /// Whether the block `block` is open and holds no range taken.
+    pub(crate) fn is_empty(&self, block: u32) -> bool {
+        matches!(self.blocks.get(widen(block)), Some(Some(lists)) if lists.free_bytes == lists.bytes)
+    }
+
+    /// The bytes taken in the block `block`.
+    pub(crate) fn taken_bytes(&self, block: u32) -> u64 {
+        match self.blocks.get(widen(block)) {
+            Some(Some(lists)) => lists.bytes - lists.free_bytes,
+            _ => 0,
+        }
+    }
+
+    /// Takes `bytes` aligned on `align` (a power of two) in the block `block`: a constant time,
+    /// no allocation. `None` when no free range of the block holds it, or no node is left.
+    pub(crate) fn take(&mut self, block: u32, bytes: u64, align: u64) -> Option<Range> {
+        // A padding before the range and a rest after it may each take a node.
+        if bytes == 0 || !align.is_power_of_two() || !self.nodes_left(SPLIT_NODES) {
+            return None;
+        }
+        let asked = bytes.checked_add(align - 1)?;
+        let (class, subdivision) = class_holding(asked)?;
+        let node = self.find_free(block, class, subdivision)?;
+        self.remove_free(node);
+        let found = self.nodes[widen(node)];
+        let aligned = found.offset.checked_add(align - 1)? & !(align - 1);
+        let before = aligned - found.offset;
+        // The padding before the range, then what is left after it, become free ranges of
+        // their own.
+        let taken = if before > 0 {
+            self.split(node, before)?
+        } else {
+            node
+        };
+        let rest = self.nodes[widen(taken)].bytes - bytes;
+        if rest > 0 {
+            let after = self.split(taken, bytes)?;
+            self.insert_free(after);
+        }
+        if before > 0 {
+            self.insert_free(node);
+        }
+        self.nodes[widen(taken)].free = false;
+        Some(Range {
+            block,
+            offset: aligned,
+            node: taken,
+        })
+    }
+
+    /// Cuts the node `node` at `bytes`: it keeps its first `bytes`, a new node after it takes
+    /// the rest. Neither is in a free list.
+    fn split(&mut self, node: u32, bytes: u64) -> Option<u32> {
+        let cut = self.nodes[widen(node)];
+        let after = self.take_node(Node {
+            offset: cut.offset + bytes,
+            bytes: cut.bytes - bytes,
+            block: cut.block,
+            free: true,
+            previous: node,
+            next: cut.next,
+            previous_free: NONE,
+            next_free: NONE,
+        })?;
+        if cut.next != NONE {
+            self.nodes[widen(cut.next)].previous = after;
+        }
+        let first = &mut self.nodes[widen(node)];
+        first.bytes = bytes;
+        first.next = after;
+        Some(after)
+    }
+
+    /// Gives `range` back, merged with the free ranges beside it.
+    pub(crate) fn give(&mut self, range: Range) {
+        let mut node = range.node;
+        let Some(given) = self.nodes.get(widen(node)).copied() else {
+            return;
+        };
+        if given.free || given.offset != range.offset || given.block != range.block {
+            return;
+        }
+        self.nodes[widen(node)].free = true;
+        if given.next != NONE && self.nodes[widen(given.next)].free {
+            let next = given.next;
+            self.remove_free(next);
+            self.merge(node, next);
+        }
+        let previous = self.nodes[widen(node)].previous;
+        if previous != NONE && self.nodes[widen(previous)].free {
+            self.remove_free(previous);
+            self.merge(previous, node);
+            node = previous;
+        }
+        self.insert_free(node);
+    }
+
+    /// Merges `second`, right after `first`, into `first`.
+    fn merge(&mut self, first: u32, second: u32) {
+        let gone = self.nodes[widen(second)];
+        if gone.next != NONE {
+            self.nodes[widen(gone.next)].previous = first;
+        }
+        let kept = &mut self.nodes[widen(first)];
+        kept.bytes += gone.bytes;
+        kept.next = gone.next;
+        self.give_node(second);
+    }
+
+    /// The first free node of the block `block` in the class `class` and subdivision
+    /// `subdivision` or above: two bit searches.
+    fn find_free(&self, block: u32, class: usize, subdivision: usize) -> Option<u32> {
+        let lists = self.blocks.get(widen(block))?.as_ref()?;
+        let above = u32::try_from(subdivision).ok()?;
+        let in_class =
+            u32::from(lists.subdivisions[class]) & u32::MAX.checked_shl(above).unwrap_or(0);
+        let (class, subdivisions) = if in_class != 0 {
+            (class, in_class)
+        } else {
+            let next = u32::try_from(class + 1).ok()?;
+            let classes = lists.classes & u64::MAX.checked_shl(next).unwrap_or(0);
+            if classes == 0 {
+                return None;
+            }
+            let class = usize::try_from(classes.trailing_zeros()).ok()?;
+            (class, u32::from(lists.subdivisions[class]))
+        };
+        let subdivision = usize::try_from(subdivisions.trailing_zeros()).ok()?;
+        let head = lists.heads[class][subdivision];
+        (head != NONE).then_some(head)
+    }
+
+    /// Puts the free node `node` at the head of its list.
+    fn insert_free(&mut self, node: u32) {
+        let entry = self.nodes[widen(node)];
+        let (class, subdivision) = class_of(entry.bytes);
+        let Some(Some(lists)) = self.blocks.get_mut(widen(entry.block)) else {
+            return;
+        };
+        let head = lists.heads[class][subdivision];
+        lists.heads[class][subdivision] = node;
+        lists.classes |= 1 << class;
+        lists.subdivisions[class] |= 1 << subdivision;
+        lists.free_bytes += entry.bytes;
+        if head != NONE {
+            self.nodes[widen(head)].previous_free = node;
+        }
+        let entry = &mut self.nodes[widen(node)];
+        entry.free = true;
+        entry.previous_free = NONE;
+        entry.next_free = head;
+    }
+
+    /// Takes the free node `node` out of its list.
+    fn remove_free(&mut self, node: u32) {
+        let entry = self.nodes[widen(node)];
+        let (class, subdivision) = class_of(entry.bytes);
+        if entry.previous_free != NONE {
+            self.nodes[widen(entry.previous_free)].next_free = entry.next_free;
+        }
+        if entry.next_free != NONE {
+            self.nodes[widen(entry.next_free)].previous_free = entry.previous_free;
+        }
+        let Some(Some(lists)) = self.blocks.get_mut(widen(entry.block)) else {
+            return;
+        };
+        if lists.heads[class][subdivision] == node {
+            lists.heads[class][subdivision] = entry.next_free;
+            if entry.next_free == NONE {
+                lists.subdivisions[class] &= !(1 << subdivision);
+                if lists.subdivisions[class] == 0 {
+                    lists.classes &= !(1 << class);
+                }
+            }
+        }
+        lists.free_bytes -= entry.bytes;
+        let entry = &mut self.nodes[widen(node)];
+        entry.previous_free = NONE;
+        entry.next_free = NONE;
+    }
+}
+
+/// An index of the arrays.
+fn widen(index: u32) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_aligned_disjoint_and_merge_back() {
+        let mut ranges = SubAllocator::new(2, 64);
+        assert!(ranges.open_block(0, 1 << 20));
+        let a = ranges
+            .take(0, 1000, 256)
+            .unwrap_or_else(|| panic!("a range"));
+        let b = ranges
+            .take(0, 3000, 4096)
+            .unwrap_or_else(|| panic!("a range"));
+        let c = ranges.take(0, 10, 1).unwrap_or_else(|| panic!("a range"));
+        for range in [a, b] {
+            assert_eq!(range.offset % 256, 0);
+        }
+        assert_eq!(b.offset % 4096, 0);
+        let mut spans = [(a.offset, 1000), (b.offset, 3000), (c.offset, 10)];
+        spans.sort_unstable();
+        for pair in spans.windows(2) {
+            assert!(pair[0].0 + pair[0].1 <= pair[1].0, "{spans:?}");
+        }
+        assert!(!ranges.is_empty(0));
+        ranges.give(b);
+        ranges.give(a);
+        ranges.give(c);
+        assert!(ranges.is_empty(0));
+        let whole = ranges
+            .take(0, 1 << 20, 1)
+            .unwrap_or_else(|| panic!("a range"));
+        assert_eq!(whole.offset, 0);
+        assert!(ranges.take(0, 1, 1).is_none());
+    }
+
+    #[test]
+    fn a_block_too_full_refuses_and_takes_no_node() {
+        let mut ranges = SubAllocator::new(1, 8);
+        assert!(ranges.open_block(0, 4096));
+        let a = ranges.take(0, 4000, 1).unwrap_or_else(|| panic!("a range"));
+        assert!(ranges.take(0, 200, 1).is_none());
+        ranges.give(a);
+        ranges.close_block(0);
+        assert!(!ranges.is_empty(0));
+        assert!(ranges.open_block(0, 4096));
+        assert!(ranges.take(0, 4096, 1).is_some());
+    }
+}

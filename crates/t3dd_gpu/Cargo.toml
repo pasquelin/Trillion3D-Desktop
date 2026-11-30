@@ -35,5 +35,15 @@ t3dd_collections = { path = "../t3dd_collections" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 
+# Tests only: the allocator that counts every allocation of the process (C-2).
+[dev-dependencies]
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+
+# Its own program, so that no other test allocates while its window is open; on the reference
+# backend.
+[[test]]
+name = "objects_no_allocation"
+required-features = ["reference-backend"]
+
 [lints]
 workspace = true

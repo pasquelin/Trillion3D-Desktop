@@ -6,6 +6,8 @@
 //! passed the counters: the GPU never reads a case while it is written, and no copy of a table
 //! is ever made.
 
+pub(crate) mod table;
+
 use crate::model::handles::{BufferId, TextureId};
 
 /// The resource a view names.

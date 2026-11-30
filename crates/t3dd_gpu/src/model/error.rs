@@ -92,6 +92,12 @@ pub mod codes {
         pub UPLOAD_FULL = "gpu.upload_full"
     );
     t3dd_base::error_code!(
+        /// A region of the upload ring written again after its image was submitted: the GPU
+        /// may read it already. What to do: write it before the submission, or in the region
+        /// of the next image.
+        pub REGION_SUBMITTED = "gpu.region_submitted"
+    );
+    t3dd_base::error_code!(
         /// The queue of retirements is full: the destruction was refused, nothing marked. What
         /// to do: destroy it again after the next service point, or raise
         /// `gpu.retire.capacity`.
@@ -115,6 +121,7 @@ pub mod codes {
         &USAGE_MISMATCH,
         &CASE_TAKEN,
         &UPLOAD_FULL,
+        &REGION_SUBMITTED,
         &RETIRE_FULL,
     ];
 }
@@ -206,6 +213,9 @@ pub enum GpuError {
         /// The bytes left in the region.
         left: u64,
     },
+    /// `gpu.region_submitted`: a region of the upload ring written again after its image was
+    /// submitted.
+    RegionSubmitted,
     /// `gpu.retire_full`: the queue of retirements is full.
     RetireFull {
         /// Its size, `gpu.retire.capacity`.
@@ -231,6 +241,7 @@ impl HasErrorCode for GpuError {
             Self::UsageMismatch { .. } => codes::USAGE_MISMATCH,
             Self::CaseTaken => codes::CASE_TAKEN,
             Self::UploadFull { .. } => codes::UPLOAD_FULL,
+            Self::RegionSubmitted => codes::REGION_SUBMITTED,
             Self::RetireFull { .. } => codes::RETIRE_FULL,
         }
     }
@@ -295,6 +306,10 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: {asked} bytes asked, {left} left in the region of this image"
             ),
+            Self::RegionSubmitted => write!(
+                f,
+                "{code}: the region was submitted already; write it before the submission"
+            ),
             Self::RetireFull { capacity } => write!(
                 f,
                 "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
@@ -350,6 +365,7 @@ mod tests {
             },
             GpuError::CaseTaken,
             GpuError::UploadFull { asked: 2, left: 1 },
+            GpuError::RegionSubmitted,
             GpuError::RetireFull { capacity: 1_024 },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
