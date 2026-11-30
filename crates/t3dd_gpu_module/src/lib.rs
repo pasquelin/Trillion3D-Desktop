@@ -15,7 +15,7 @@ use t3dd_gpu::{GpuModule, Realization};
 /// each enters as one element under the condition of its target
 /// (`#[cfg(target_os = "…")] t3dd_gpu_<api>::REALIZATION`). A platform whose list is empty
 /// refuses `auto`, and every realization it does not hold, by its name (`gpu.backend_absent`).
-const PLATFORM: &[Realization] = &[];
+const PLATFORM_REALIZATIONS: &[Realization] = &[];
 
 // The reference backend, held under the option `reference-backend` alone: `auto` never tries
 // it, `gpu.backend = reference` names it.
@@ -25,7 +25,7 @@ const REFERENCE: Option<Realization> = Some(t3dd_gpu::reference::REFERENCE_REALI
 const REFERENCE: Option<Realization> = None;
 
 /// The module `gpu`.
-pub static MODULE: GpuModule = GpuModule::new(PLATFORM, REFERENCE);
+pub static MODULE: GpuModule = GpuModule::new(PLATFORM_REALIZATIONS, REFERENCE);
 
 // The module is what the contract of the modules takes.
 const _: &dyn t3dd_module::ModuleDefinition = &MODULE;
