@@ -104,6 +104,59 @@ fn a_span_takes_the_nearer_thumb_and_its_thumbs_meet_without_crossing() {
         play(&mut slider, Event::Move(on_rail(50.0), NONE), top),
         SpanIntent::Changed(Span::new(50.0, 100.0))
     );
+    play(
+        &mut slider,
+        Event::Up(on_rail(50.0), NONE),
+        Span::new(50.0, 100.0),
+    );
+    // Met in the middle, the first move chooses: to the left, the start parts.
+    let middle = Span::new(40.0, 40.0);
+    play(&mut slider, Event::Down(on_rail(40.0), NONE), middle);
+    assert_eq!(
+        play(&mut slider, Event::Move(on_rail(35.0), NONE), middle),
+        SpanIntent::Changed(Span::new(35.0, 40.0)),
+        "the start parts to the left"
+    );
+    play(
+        &mut slider,
+        Event::Up(on_rail(35.0), NONE),
+        Span::new(35.0, 40.0),
+    );
+    play(&mut slider, Event::Down(on_rail(40.0), NONE), middle);
+    assert_eq!(
+        play(&mut slider, Event::Move(on_rail(45.0), NONE), middle),
+        SpanIntent::Changed(Span::new(40.0, 45.0)),
+        "the end parts to the right"
+    );
+    play(
+        &mut slider,
+        Event::Up(on_rail(45.0), NONE),
+        Span::new(40.0, 45.0),
+    );
+    // A key against the other thumb, or at the end, moves nothing: no step of undo.
+    assert_eq!(
+        play(&mut slider, Event::Key(Key::Left, NONE), middle),
+        SpanIntent::None
+    );
+    let mut single = Slider::default();
+    assert_eq!(
+        single.event(Event::Key(Key::Right, NONE), rect, &look, &PERCENT, 100.0),
+        Intent::None,
+        "at its end"
+    );
+    // A step counted from the start, its error of rounding away.
+    let tenths = SliderSpec {
+        min: 0.05,
+        max: 1.0,
+        step: 0.1,
+    };
+    let Intent::Committed(stepped) =
+        single.event(Event::Key(Key::Right, NONE), rect, &look, &tenths, 0.25)
+    else {
+        panic!("a step");
+    };
+    assert_eq!(stepped, 0.35);
+    assert_eq!(NumberSpec::new(0.1, 2).within(0.05, 1.0).snap(0.21), 0.25);
     slider.disabled = true;
     assert_eq!(
         play(&mut slider, Event::Down(on_rail(30.0), NONE), span),

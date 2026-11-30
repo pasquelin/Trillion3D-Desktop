@@ -102,13 +102,33 @@ impl NumberSpec {
         if self.exact_typing || !value.is_finite() {
             return value;
         }
-        let stepped = if self.step > 0.0 {
-            (value / self.step).round() * self.step
-        } else {
-            value
-        };
-        self.constrain(stepped)
+        self.constrain(on_step(value, self.step, self.min))
     }
+}
+
+/// `value` on the nearest step of `step` counted from `low` (from zero when `low` is not a
+/// number), its error of rounding taken away: the one landing on a step of a number typed and of a
+/// slider. No step (zero) leaves it as it is.
+pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
+    if step <= 0.0 || !value.is_finite() {
+        return value;
+    }
+    let origin = if low.is_finite() { low } else { 0.0 };
+    let stepped = origin + ((value - origin) / step).round() * step;
+    round_to(stepped, step_decimals(step).max(step_decimals(origin)))
+}
+
+/// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
+const MOST_DECIMALS: usize = 15;
+
+/// The decimals `value` is written with, at most [`MOST_DECIMALS`]: 0.25 has two.
+fn step_decimals(value: f64) -> usize {
+    (0..MOST_DECIMALS)
+        .find(|decimals| {
+            let scaled = value * 10f64.powi(i32::try_from(*decimals).unwrap_or(0));
+            (scaled - scaled.round()).abs() < f64::EPSILON * scaled.abs().max(1.0) * 8.0
+        })
+        .unwrap_or(MOST_DECIMALS)
 }
 
 /// Fixed (format): what may be typed in a field of a number besides the digits and the decimal
@@ -124,7 +144,7 @@ fn in_a_number(typed: char, sign: char) -> bool {
 
 /// `value` rounded to `decimals`.
 fn round_to(value: f64, decimals: usize) -> f64 {
-    let power = 10f64.powi(i32::try_from(decimals).unwrap_or(i32::MAX).min(15));
+    let power = 10f64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
     let rounded = (value * power).round() / power;
     if rounded.is_finite() { rounded } else { value }
 }

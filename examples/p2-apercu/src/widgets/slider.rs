@@ -7,6 +7,7 @@
 //! rail filled between them; a press takes the nearer thumb; they meet and never cross, a drag
 //! past the other stopping on it; the arrows move the thumb pressed last.
 
+use super::number::on_step;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 
@@ -30,12 +31,7 @@ impl SliderSpec {
 
     /// `value` on the step, within the ends.
     fn within(&self, value: f64) -> f64 {
-        let stepped = if self.step > 0.0 {
-            self.min + ((value - self.min) / self.step).round() * self.step
-        } else {
-            value
-        };
-        stepped.clamp(self.min.min(self.max), self.max.max(self.min))
+        on_step(value, self.step, self.min).clamp(self.min.min(self.max), self.max.max(self.min))
     }
 
     /// How far along `value` is, 0 to 1.
@@ -86,6 +82,9 @@ pub(crate) struct Slider {
     dragging: bool,
     /// The thumb pressed last (0 for a single thumb, or the start of a span; 1 for its end).
     thumb: usize,
+    /// Whether the two thumbs of a span met under the press: the first move chooses the one it
+    /// drags, by its way.
+    meeting: bool,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -146,12 +145,20 @@ impl Slider {
             Event::Down(point, _) if rect.contains(point) => {
                 let value = Self::value_at(look, rect, spec, point.0);
                 self.thumb = Self::nearer(ends, spec, value);
+                self.meeting = matches!(ends, [from, to] if from == to && *from == value);
                 self.dragging = true;
                 Some((value, false))
             }
             Event::Move(point, _) if self.dragging => {
                 let moved = Self::value_at(look, rect, spec, point.0);
-                (moved != now).then_some((moved, false))
+                if moved == now {
+                    return None;
+                }
+                if std::mem::take(&mut self.meeting) {
+                    // The thumbs met: the one on the side of the move parts.
+                    self.thumb = usize::from(moved > now);
+                }
+                Some((moved, false))
             }
             Event::Up(point, _) | Event::Down(point, _) if self.dragging => {
                 self.dragging = false;
@@ -170,7 +177,9 @@ impl Slider {
                 } else {
                     -1.0
                 };
-                Some((spec.within(now + sign * step * factor), true))
+                // At its end, a key moves nothing: no step of undo.
+                let moved = spec.within(now + sign * step * factor);
+                (moved != now).then_some((moved, true))
             }
             _ => None,
         }
@@ -221,6 +230,8 @@ impl Slider {
             }
         };
         match (last, moved == span) {
+            // A key against the other thumb moves nothing: no step of undo.
+            (true, true) if matches!(event, Event::Key(..)) => SpanIntent::None,
             (true, _) => SpanIntent::Committed(moved),
             (false, true) => SpanIntent::None,
             (false, false) => SpanIntent::Changed(moved),
