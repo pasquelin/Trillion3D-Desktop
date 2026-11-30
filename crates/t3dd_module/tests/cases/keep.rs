@@ -364,6 +364,74 @@ fn a_value_kept_for_the_host_drops_caught_at_its_end() -> Outcome {
     Ok(())
 }
 
+/// The values kept for the host by the ordered keepers, in the order they dropped.
+static DROPPED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// A value that notes, as it drops, the module that kept it.
+struct Noted {
+    module: &'static str,
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        DROPPED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.module);
+    }
+}
+
+/// A module whose preparation hands the host a value that notes its drop.
+struct OrderedKeeper {
+    module: &'static str,
+}
+
+impl ModuleDefinition for OrderedKeeper {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context.keep_for_host(Arc::new(Noted {
+            module: self.module,
+        }));
+        Ok(Box::new(Inert))
+    }
+}
+
+static ORDERED_FIRST: OrderedKeeper = OrderedKeeper {
+    module: "ordered_first",
+};
+static P_ORDERED_FIRST: PresentModule = present("ordered_first", &[], &ORDERED_FIRST);
+static ORDERED_SECOND: OrderedKeeper = OrderedKeeper {
+    module: "ordered_second",
+};
+static P_ORDERED_SECOND: PresentModule =
+    present("ordered_second", &["ordered_first"], &ORDERED_SECOND);
+
+/// At the end of the host, the values kept for it drop in the reverse order of the start: the
+/// value of a module before the value of the module it requires.
+#[test]
+fn the_values_kept_for_the_host_drop_in_the_reverse_order_of_the_start() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let host = prepared_host(
+        &[&P_ORDERED_SECOND, &P_ORDERED_FIRST],
+        true,
+        &scheduler,
+        &commands,
+    )?;
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    let dropped = core::mem::take(&mut *DROPPED.lock().unwrap_or_else(PoisonError::into_inner));
+    assert_eq!(dropped, ["ordered_second", "ordered_first"]);
+    Ok(())
+}
+
 /// Whether the preparation of the replacing bomb keeper went on past its second hand-over.
 static WENT_ON: AtomicBool = AtomicBool::new(false);
 
