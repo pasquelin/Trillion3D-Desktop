@@ -1681,6 +1681,84 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+/// Forty files in a table.
+struct ManyFiles;
+
+impl Cells for ManyFiles {
+    fn rows(&self) -> usize {
+        40
+    }
+
+    fn cell(&self, _row: usize, column: usize) -> &str {
+        ["sol.png", "2,4 Mo", "hier"][column % 3]
+    }
+}
+
+/// Whether anything was drawn on `canvas` (filled with `ground`) under `rect`, in the band of
+/// `band` pixels below it.
+fn spills(canvas: &Canvas, rect: Rect, band: i64, ground: crate::canvas::Pixel) -> bool {
+    (rect.bottom()..rect.bottom() + band)
+        .any(|y| (rect.x..rect.right()).any(|x| canvas.pixel(x, y) != Some(ground)))
+}
+
+#[test]
+fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let ground = [1, 2, 3, 255];
+    // Heights that end in the middle of a line.
+    let rect = Rect::new(0, 0, 300, 3 * look.control + look.control / 2);
+    let band = 2 * look.tile_row;
+    let fresh = || {
+        let mut canvas = super::test_kit::canvas(400, 600);
+        canvas.fill(0, 0, 400, 600, ground);
+        canvas
+    };
+    let mut canvas = fresh();
+    ScrolledTree::default().draw(&mut canvas, (&text, &look), rect, &Forest::new(40), None);
+    assert!(!spills(&canvas, rect, band, ground), "the tree");
+    let mut canvas = fresh();
+    Table::default().draw(&mut canvas, &text, &look, (rect, 0), (&HEADS, &ManyFiles));
+    assert!(!spills(&canvas, rect, band, ground), "the table");
+    let mut canvas = fresh();
+    let tall = Rect::new(0, 0, 300, 3 * look.tile_row + look.tile_row / 2);
+    Tiles::default().draw(
+        &mut canvas,
+        (&text, &look),
+        (tall, 0),
+        (TileLay::Lines, &[SHAPES[0]; 8]),
+        None,
+    );
+    assert!(!spills(&canvas, tall, band, ground), "the tiles");
+    let mut canvas = fresh();
+    Shelves::new(3, 16).draw(&mut canvas, (&text, &look), tall, &shelf(0), "");
+    assert!(!spills(&canvas, tall, band, ground), "the shelves");
+    let mut canvas = fresh();
+    let pages = pages(true);
+    NavList::default().draw_pages(&mut canvas, &text, &look, rect, (&pages, 2));
+    // Inside its padding: nothing under the view of its lines but its rule.
+    let inner = Rect::new(rect.x, rect.y, rect.w - 2 * look.edge, rect.h - look.nav.1);
+    assert!(!spills(&canvas, inner, look.nav.1, ground), "the pages");
+    // A text drawn in a clip is cut at it.
+    let mut canvas = fresh();
+    let before = canvas.clip_to((0, 0, 40, 600));
+    text.draw(
+        &mut canvas,
+        (0, 10),
+        crate::text::Style::Row,
+        look.text,
+        "Lumière du soleil",
+    );
+    canvas.restore(before);
+    assert!(
+        (40..400).all(|x| (0..40).all(|y| canvas.pixel(x, y) == Some(ground))),
+        "the text"
+    );
+    assert!(
+        (0..40).any(|x| (0..40).any(|y| canvas.pixel(x, y) != Some(ground))),
+        "the text drawn"
+    );
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 

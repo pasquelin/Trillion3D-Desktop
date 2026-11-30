@@ -5,6 +5,7 @@
 //! a color), and the button that puts back its default at the end of the line. Nothing of its
 //! own: every part is a control written elsewhere. Only the lines in view are played and drawn.
 
+use super::paint;
 use super::scroll::Rows;
 use super::{
     ColorField, ColorIntent, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine,
@@ -363,6 +364,7 @@ impl Form {
         fields: &[FormField<'_>],
     ) {
         let rows = Self::rows(look, (rect, offset), fields.len().min(self.controls.len()));
+        let before = paint::clip(canvas, rect);
         for index in rows.seen() {
             let field = fields[index];
             let line = Self::line(look, &rows, index);
@@ -403,6 +405,7 @@ impl Form {
                 _ => {}
             }
         }
+        canvas.restore(before);
     }
 
     /// Draws what floats of the field that has the focus (its list, its picker), after

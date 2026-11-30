@@ -293,6 +293,7 @@ impl Table {
             count: cells.rows(),
             offset,
         };
+        let before = paint::clip(canvas, body);
         for row in rows.seen() {
             let line = rows.place(row);
             if self.chosen == Some(row) {
@@ -335,6 +336,7 @@ impl Table {
                 }
             }
         }
+        canvas.restore(before);
     }
 }
 

@@ -1291,24 +1291,14 @@ fn blend(
     light: &[u8; COVERAGE_LEVELS],
 ) {
     let wide = width as i64;
-    let canvas_width = i64::from(canvas.width());
-    // The columns of the glyph inside the canvas.
-    let first = (-x).clamp(0, wide);
-    let last = (canvas_width - x).clamp(0, wide);
-    if first >= last {
-        return;
-    }
-    let (first_pixel, last_pixel) = ((x + first) as usize, (x + last) as usize);
-    let (first, last) = (first as usize, last as usize);
     let color_lightness = lightness(color);
     for (row, line) in (0..).zip(coverage.chunks_exact(width)) {
-        let Some(pixels) = canvas.row_mut(y + row) else {
+        // The part of the row of the glyph inside the clip of the canvas.
+        let Some((left, pixels)) = canvas.span_mut(y + row, x, wide) else {
             continue;
         };
-        for (pixel, cover) in pixels[first_pixel..last_pixel]
-            .iter_mut()
-            .zip(&line[first..last])
-        {
+        let first = usize::try_from(left - x).unwrap_or(0);
+        for (pixel, cover) in pixels.iter_mut().zip(line.get(first..).unwrap_or_default()) {
             if *cover == 0 {
                 continue;
             }

@@ -8,6 +8,7 @@
 //! lines found from the search; the view follows the line lit. Only the lines in view are drawn.
 
 use super::combo::{holds, searches};
+use super::paint;
 use super::scroll::{Scroller, bounded};
 use super::tile::draw_tile_line;
 use super::{
@@ -363,6 +364,7 @@ impl Shelves {
         let heads = &self.heads;
         let rest = SectionHead::new(true);
         let mut first = true;
+        let before = paint::clip(canvas, body);
         let content = self.walk(look, (catalog, body, false), |place, row| {
             match place {
                 Place::Head(category) => {
@@ -392,6 +394,7 @@ impl Shelves {
             first = false;
             false
         });
+        canvas.restore(before);
         self.scroll.draw(canvas, look, body, content);
     }
 }

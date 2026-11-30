@@ -276,6 +276,7 @@ impl Tiles {
         let seen = Self::lines(text, look, (rect, offset), (lay, specs.len())).seen();
         let first = seen.start.saturating_mul(columns).min(specs.len());
         let end = seen.end.saturating_mul(columns).min(specs.len());
+        let before = paint::clip(canvas, rect);
         for (index, spec) in specs.iter().enumerate().take(end).skip(first) {
             let place = Self::place(text, look, (rect, offset), lay, index);
             let lit = (self.chosen == Some(index), self.hover == Some(index));
@@ -291,6 +292,7 @@ impl Tiles {
                 }
             }
         }
+        canvas.restore(before);
     }
 
     /// Draws a tile of a grid at `cell`, its picture `side` square, its name under it.

@@ -504,6 +504,7 @@ impl NavList {
             look.border,
         );
         let rows = self.rows(look, rect, pages.count());
+        let before = paint::clip(canvas, rows.view);
         for index in rows.seen() {
             let line = Self::line(&rows, look, index);
             let page = pages.page(index);
@@ -538,6 +539,7 @@ impl NavList {
             let room = (line.right() - look.field_padding - x).max(0);
             text.draw_within(canvas, (x, top), Style::Row, ink, label, room, Cut::End);
         }
+        canvas.restore(before);
         self.scroll
             .draw(canvas, look, Self::view(look, rect), rows.content());
     }
