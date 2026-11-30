@@ -374,7 +374,11 @@ impl UploadRing {
         // Inside the buffer: `index < regions`, `start + bytes <= region_bytes`, and the regions
         // fit in the buffer.
         let offset = index * region_bytes + start;
-        let at = self.base.load(Ordering::Relaxed).wrapping_add(offset);
+        let at = self
+            .base
+            .load(Ordering::Relaxed)
+            .wrapping_add(offset)
+            .cast::<MaybeUninit<u8>>();
         // SAFETY: P190 — `at` is inside the memory of the buffer, which `contents()` gave once,
         // non-null for a buffer the processor sees (the kind is checked at the making), and valid
         // on its whole length while the buffer lives: the ring holds it, and the slice borrows the
@@ -388,7 +392,7 @@ impl UploadRing {
         // before it read the position, and is counted out only at its end: no slice of a turn
         // before lives when the position goes back to zero. The bytes may never have been written:
         // the slice is of `MaybeUninit<u8>`, which has no invalid value.
-        let slice = unsafe { core::slice::from_raw_parts_mut(at.cast::<MaybeUninit<u8>>(), bytes) };
+        let slice = unsafe { core::slice::from_raw_parts_mut(at, bytes) };
         Ok(UploadSlice {
             bytes: slice,
             offset: offset as u64,

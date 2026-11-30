@@ -2088,13 +2088,12 @@ impl BridgeDevice {
                 let place = place.ok_or(BridgeError::TableFull)?;
                 let feedback = commit_feedback(place);
                 let pass = MTL4RenderPassDescriptor::new();
+                let attachments = pass.colorAttachments();
                 // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
                 // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
                 // targets every pass descriptor of the floor has: inside the array.
-                let attachment = unsafe {
-                    pass.colorAttachments()
-                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
-                };
+                let attachment =
+                    unsafe { attachments.objectAtIndexedSubscript(CLEARED_ATTACHMENT) };
                 Parts::Metal4 {
                     queue: Retained::clone(queue),
                     allocator: self
@@ -2112,13 +2111,12 @@ impl BridgeDevice {
             }
             QueueObject::Metal3 { queue, fence } => {
                 let pass = MTLRenderPassDescriptor::new();
+                let attachments = pass.colorAttachments();
                 // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
                 // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
                 // targets every pass descriptor of the floor has: inside the array.
-                let attachment = unsafe {
-                    pass.colorAttachments()
-                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
-                };
+                let attachment =
+                    unsafe { attachments.objectAtIndexedSubscript(CLEARED_ATTACHMENT) };
                 Parts::Metal3 {
                     wait_buffer: None,
                     fence: Retained::clone(fence),
@@ -2310,6 +2308,7 @@ fn commit_run(
         #[cfg(test)]
         mark.count_set();
     }
+    let block = RcBlock::as_ptr(&first.block);
     // SAFETY: P209 — the block is a valid pointer, the one of `first.block`, of the type Metal
     // takes; the parts hold the block and the options as long as a commit that names them may call
     // it back; let go before its feedback, which their mark tells truly, they leave both, with
@@ -2319,11 +2318,7 @@ fn commit_run(
     // closure is `Send + Sync + 'static` (checked when it is made), holds only a count of the marks
     // and an index read by `get`, and panics nowhere; set once per commit, here, just before the
     // commit that takes it, so never twice without a commit between.
-    unsafe {
-        first
-            .options
-            .addFeedbackHandler(RcBlock::as_ptr(&first.block))
-    };
+    unsafe { first.options.addFeedbackHandler(block) };
     let array = token.array();
     let count = array.len();
     let pointer = NonNull::from(array.as_mut_slice()).cast::<CommandBufferPointer>();
