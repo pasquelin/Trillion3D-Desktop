@@ -109,6 +109,30 @@ fn the_limit_of_the_card_wins_and_is_said() {
     assert_eq!(sizes.card_limited.resource_slots, None);
 }
 
+/// Fixed (test): a budget no rule of the sizes falls on a bound or on a power of two with: six
+/// gibibytes and one byte.
+const ODD_BUDGET_BYTES: u64 = (6 << 30) + 1;
+/// Fixed (test): the bytes of one descriptor of a card that says them.
+const DESCRIPTOR_BYTES: u32 = 64;
+
+#[test]
+fn the_default_rule_of_the_slots_is_not_a_limit_of_the_card() {
+    let mut profile = profile();
+    profile.memory.budget_bytes = ODD_BUDGET_BYTES;
+    profile.limits.descriptor_bytes = DESCRIPTOR_BYTES;
+    let options = ObjectOptions::default();
+    let share = ODD_BUDGET_BYTES / PERMILLE * u64::from(options.table.memory_permille)
+        / u64::from(DESCRIPTOR_BYTES);
+    // A card that holds fewer cases than the share of the budget, more than the lowest bound.
+    let limit = u32::try_from(share / 2).unwrap_or(u32::MAX);
+    assert!(limit > *GpuTableSettings::RESOURCE_SLOTS_RANGE.start());
+    profile.limits.resource_slots = limit;
+    let sizes = sizes_of(&options, &profile);
+    // The rule takes the smaller, the limit: nothing asked was brought down.
+    assert_eq!(sizes.resource_slots, limit);
+    assert_eq!(sizes.card_limited, CardLimited::default());
+}
+
 #[test]
 fn the_rules_of_the_sizes_read_the_profile() {
     let mut profile = profile();

@@ -499,13 +499,17 @@ impl ObjectOptions {
             GpuTableSettings::RESOURCE_SLOTS,
             GpuTableSettings::RESOURCE_SLOTS_RANGE,
             table.resource_slots,
+            // The smaller of the limit of the card and the share of the budget: what the rule
+            // gives is never a size the card brought down.
             || {
                 let descriptor = u64::from(limits.descriptor_bytes);
                 let share = budget / PERMILLE * u64::from(table_permille);
                 share
                     .checked_div(descriptor)
                     .map_or(limits.resource_slots, |slots| {
-                        u32::try_from(slots).unwrap_or(u32::MAX)
+                        u32::try_from(slots).map_or(limits.resource_slots, |slots| {
+                            slots.min(limits.resource_slots)
+                        })
                     })
             },
         )?;
