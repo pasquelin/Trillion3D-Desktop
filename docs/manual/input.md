@@ -7,6 +7,25 @@ producer, then in the order of its ring. Beside the rings, the board keeps for e
 what it holds now — its buttons held, the values of its axes, the sums of its motions — which
 anything may read without consuming it.
 
+## Not wired yet
+
+The module is written; some of what this page describes waits for other parts of the engine.
+
+- **Nobody reads the input while the game runs.** The rings are read at the boundary of a
+  step only once the frame calls the input there. Until then, the game receives no key, and
+  the board of an injected device is not put back in the order of the queue.
+- **The injection queue fills, then stops taking events.** Nothing empties it yet: after
+  `input.ring_records` injections, each call answers that nothing passed, with the warning
+  `input.ring_full`. Restarting the module empties it. The same reading of the rings at the
+  boundary of a step wires it.
+- **No event `input.*` is sent.** A ring that overflows, a device attached or detached, says
+  nothing to a subscriber: `input.status` gives the overflows of each producer, and
+  `input.device.list` the devices. `input.report_interval_ms` changes nothing yet. The events
+  come once a running module can send its own.
+- **There is no window yet.** The keyboard, the mouse and the touches of the window system
+  arrive with the module `window`, and so does the loss of the focus of the process: until
+  then, only the injected input exists, and the process keeps the focus.
+
 ## Choosing the module
 
 The module is taken by a new project for the game, the editor and the tools; a dedicated
@@ -48,13 +67,16 @@ t3dd call input.event.simulate --args '{"events":[{"kind":"text","code":0,"value
   value; a motion and a wheel take both; a touch takes its position, its phase and, when
   given, its pressure, `code` being the place of its finger.
 - A text is cut into whole keystrokes: each piece counts as one event of the call.
-- A call injects at most `input.inject.max_events` events. Every event is checked before any
-  is written: a refusal names its reason (`input.unknown_device`, `input.unknown_code`,
-  `input.missing_argument`, `input.kind_not_injectable`, `input.text_too_long`) and nothing
-  of the call is injected.
-- When the queue of the injection fills, the events that do not fit are refused, the answer
-  says how many passed, and carries the warning `input.ring_full`: retry after the next
-  step.
+- A call injects at most `input.inject.max_events` events, a text counting one per piece: a
+  call of more events is refused `command.limit_exceeded`, and so is a call whose pieces add
+  up to more. A single text of more pieces than that is refused `input.text_too_long`.
+- Every event is checked before any is written, in the order of the call: the first refusal
+  met names its reason (`input.unknown_device`, `input.unknown_code`,
+  `input.missing_argument`, `input.kind_not_injectable`, `input.text_too_long`,
+  `command.limit_exceeded`) and nothing of the call is injected.
+- When the queue of the injection fills, the event that does not fit and those after it are
+  not injected: the answer says those that passed and carries the warning `input.ring_full`,
+  or answers unchanged, with the same warning, when none passed. Retry after the next step.
 - Two callers that press and release the same key at once may write the board in the other
   order than the queue: the next boundary puts the board back in the order of the queue.
   An injection that finished is never undone.
@@ -68,7 +90,9 @@ When the process loses the focus, the keys and buttons held are released, the ax
 the fingers are cancelled, unless `input.focus_loss.release` is false. While the process has
 not the focus, nothing pressed for another application reaches the game; `input.background
 = keep` writes everything, for a tool or a game played with a gamepad beside another
-application. Both settings take effect at the next service point.
+application. `input.focus_loss.release` takes effect at the next loss of the focus.
+`input.background` takes effect at the next service point for the gamepads and the producers
+of a console's kit, and at the next change of the focus for the window and the raw input.
 
 ## The settings that matter most
 
