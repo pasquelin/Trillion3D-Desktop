@@ -10,6 +10,7 @@ use super::tables::{
     DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,
     PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST, PROGRAM_CAPACITY_SETTING, search,
 };
+use super::utf8::char_set;
 use super::{PatternError, compiled, pattern_expression, program_refusal, refusal};
 
 /// Whether the tables find their pattern in `text`, by the search the reflection ships.
@@ -436,6 +437,22 @@ fn a_jump_past_sixteen_bits_is_refused_as_a_program_too_big() {
     assert_eq!(
         compile(&format!("(?:a{{{past}}})*"), usize::MAX).err(),
         Some(PatternError::Program)
+    );
+}
+
+#[test]
+fn a_class_past_the_intervals_of_its_program_is_refused_not_read_empty() {
+    // No program writes it: a class whose intervals its program does not hold.
+    let class = Inst::Class {
+        first: 1,
+        count: 1,
+        shorthands: 0,
+        negated_shorthands: 0,
+        negated: false,
+    };
+    assert_eq!(
+        char_set(class, &[('a', 'z')]).err(),
+        Some(PatternError::Intervals)
     );
 }
 

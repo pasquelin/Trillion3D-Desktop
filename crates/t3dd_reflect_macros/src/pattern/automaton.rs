@@ -193,7 +193,7 @@ impl<'p> Builder<'p> {
         let mut known: HashMap<CharSet, usize> = HashMap::new();
         let mut tree_of = Vec::with_capacity(program.insts.len());
         for &inst in &program.insts {
-            let Some(set) = char_set(inst, &program.intervals) else {
+            let Some(set) = char_set(inst, &program.intervals)? else {
                 tree_of.push(None);
                 continue;
             };

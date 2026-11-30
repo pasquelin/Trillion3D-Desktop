@@ -3,6 +3,7 @@
 //! the bytes of a text then reads whole characters only, and a search that starts in the middle
 //! of a character finds nothing.
 
+use super::PatternError;
 use super::syntax::{Inst, Shorthand};
 
 /// A set of characters: intervals of scalar values, sorted, apart from one another.
@@ -124,8 +125,13 @@ fn shorthand_or_negation(class: Shorthand, negated: bool) -> CharSet {
 }
 
 /// The characters `inst` reads, the intervals of its classes in `intervals`; `None` for an
-/// instruction that reads none.
-pub(crate) fn char_set(inst: Inst, intervals: &[(char, char)]) -> Option<CharSet> {
+/// instruction that reads none. A class whose intervals are not all in `intervals` is refused as
+/// classes too big rather than read as empty: the program writes each class from intervals it
+/// holds, so this never happens, and should it, no verdict would be wrong.
+pub(crate) fn char_set(
+    inst: Inst,
+    intervals: &[(char, char)],
+) -> Result<Option<CharSet>, PatternError> {
     let set = match inst {
         Inst::Char(c) => vec![(u32::from(c), u32::from(c))],
         Inst::Any => {
@@ -143,7 +149,7 @@ pub(crate) fn char_set(inst: Inst, intervals: &[(char, char)]) -> Option<CharSet
             let first = usize::from(first);
             let own = intervals
                 .get(first..first + usize::from(count))
-                .unwrap_or_default();
+                .ok_or(PatternError::Intervals)?;
             let mut ranges: CharSet = scalars(own).collect();
             for class in Shorthand::ALL {
                 if shorthands & class.bit() != 0 {
@@ -156,9 +162,9 @@ pub(crate) fn char_set(inst: Inst, intervals: &[(char, char)]) -> Option<CharSet
             let set = normalized(ranges);
             if negated { complement(&set) } else { set }
         }
-        Inst::Split(..) | Inst::Jump(_) | Inst::Start | Inst::End | Inst::Match => return None,
+        Inst::Split(..) | Inst::Jump(_) | Inst::Start | Inst::End | Inst::Match => return Ok(None),
     };
-    Some(without_surrogates(set))
+    Ok(Some(without_surrogates(set)))
 }
 
 /// The bytes of `c` in UTF-8, and how many.
