@@ -283,6 +283,7 @@ Constats de lecture, pas mesures.
 - `[à vérifier]` : la fenêtre d'historique d'annulation (module séparé) ; seule son existence est constatée.
 - `[à vérifier]` : coût réel de la relecture du pick ; seul le mécanisme (attente de toutes les commandes de rendu) est lu.
 - `[à vérifier]` : le script Python expose-t-il une portée de transaction ? Une portée nommée existe dans le plugin Python, non relue en détail.
+- Lecture étroite de la section 18 (2026-11-30) : sept comportements de pièces d'interface (champ de nombre, grille de vignettes, bande d'onglets, capture de raccourci, sortie d'un champ, liste déroulante, sélecteur de couleur) ; le reste du navigateur de contenu, des raccourcis et des onglets demeure non lu.
 - Non mesuré : tous les coûts de la section 10 sont des constats de lecture.
 - Les plugins expérimentaux d'automatisation (registre d'outils, client MCP, inspecteur d'interface, assistant) ne sont constatés qu'en surface ; leur contenu relève de `pilotage-et-automatisation`.
 - Dépendances : cette spec s'appuie sur `core-modele-objet` pour la réflexion et les crochets de modification, sur `core-boucle-de-frame` pour l'ordre d'une frame, sur `presentation-et-latence` pour la cadence et la présentation.
@@ -544,3 +545,138 @@ La « zone de travail préférée » (utilisée pour centrer les dialogues et re
 | Désigner où s'ouvre un menu (fenêtre ou couche) | réglage | code (méthode passée à l'ouverture) | non | aucun réglage utilisateur |
 
 Trous à ne pas reproduire : aucune commande pour agir sur une fenêtre, aucune lecture de la liste des fenêtres, aucune valeur de comportement d'en-tête, de menu ou d'avis en réglage.
+
+## 18. Sept comportements de pièces d'interface de base
+
+Section ajoutée le 2026-11-30, à la demande du mainteneur (DEC-277 : en cas de doute sur un comportement, on prend la logique d'Unreal, c'est-à-dire ce que la personne voit et obtient, jamais le code). Lecture étroite : sept questions posées par l'auteur des pièces d'interface de notre éditeur, rien d'autre. Source lu seulement, rien lancé. Ce n'est ni une étude ni une mesure. Les sections 4 à 16 ne sont pas modifiées. Les repères de lecture (fichiers, fonctions) ne sont pas consignés dans la trace locale pour cette lecture étroite ; ils sont à y ajouter si l'on reprend ces points. Chaque phrase non établie par la lecture porte `[à vérifier]`.
+
+### 18.1 Le champ de nombre du panneau de détails
+
+**Ce que fait la pièce.** C'est un champ à glisser qui devient un champ de texte au clic sans glisser, ou quand il reçoit le focus par la touche de tabulation ou par le code. Tant que la personne tape, la valeur de l'objet ne change pas : seul le glissement envoie des changements intermédiaires (sans transaction, une seule à l'appui et une à la fin).
+
+**Ce qui est accepté à la frappe.** Chaque modification du texte est filtrée : on garde le texte jusqu'au premier caractère refusé et on jette la suite. Sont acceptés les chiffres, les parenthèses, les signes plus, moins, égal, étoile, barre oblique, barre oblique inverse, accent circonflexe, pour-cent, le point et la virgule, plus le séparateur décimal et les chiffres de la langue de l'éditeur. Une lettre est donc refusée à la frappe ; si le tout premier caractère est refusé, le champ revient à la valeur affichée. La virgule est acceptée à la frappe quelle que soit la langue ; ce qu'elle devient se décide à la lecture.
+
+**Comment le texte est lu (ordre fixe, au premier succès).**
+1. Le texte entier est lu comme un nombre selon les règles de la langue de l'éditeur : son séparateur décimal, **sans séparateur de milliers** (le regroupement est coupé).
+2. Sinon, le texte entier est lu selon des règles neutres : le **point est le signe décimal**, sans regroupement.
+3. Sinon, le texte est évalué comme une expression.
+4. Sinon, rien n'est reconnu.
+
+Un réglage de l'éditeur, « saisie numérique localisée », choisit les règles de l'étape 1 : actif dans la configuration livrée de l'éditeur (lu), il prend alors la langue de l'éditeur ; éteint, ou absent, l'étape 1 utilise déjà les règles neutres. La langue de l'éditeur est celle de ses réglages d'internationalisation `[à vérifier : sa valeur par défaut, supposée la langue du système]`.
+
+**Conséquences pour la virgule et le point.**
+- Le point est **toujours accepté** comme signe décimal, quelle que soit la langue (l'étape 2 le garantit), y compris dans une expression.
+- La virgule est un **signe décimal si la langue de l'éditeur l'est** (français, par exemple : « 1,5 » vaut un et demi).
+- Dans une langue où la virgule sert aux milliers, elle n'est **jamais un séparateur de milliers à la saisie** (le regroupement est coupé) : « 1,5 » n'est pas reconnu comme nombre, et on tombe sur l'évaluation d'expression, qui ne connaît pas non plus la virgule `[à vérifier : l'échec exact de l'analyseur d'expression sur une virgule isolée ; déduit du code, pas observé]`. La valeur d'avant revient alors (voir plus bas).
+- Le réglage éteint : la virgule n'est jamais un signe décimal.
+
+**Les expressions sont calculées.** Opérateurs : addition, soustraction, multiplication, division, reste (pour-cent), puissance (accent circonflexe), parenthèses, signe plus ou moins en préfixe, racine carrée en préfixe. Priorité : la puissance d'abord, puis multiplication, division et reste, puis addition et soustraction. Les espaces sont ignorés. **Un opérateur d'affectation en tête** (plus-égal, moins-égal, étoile-égal, barre-égal) prend la valeur actuelle du champ comme premier terme : « +=5 » ajoute cinq, « *=2 » double. Le résultat est borné aux limites du type ; l'arrondi d'un résultat décimal vers un champ entier n'est pas lu `[à vérifier]`. Pour une sélection de plusieurs objets aux valeurs différentes, l'expression est évaluée **pour chaque objet** avec sa propre valeur comme point de départ : le texte « plusieurs valeurs » y est remplacé par la valeur de chacun, si bien que « plusieurs valeurs + 1 » ajoute un à chaque objet.
+
+**À la validation.** Entrée valide ; une perte de focus valide aussi (voir 18.5). Si le texte n'est pas un nombre ni une expression valide, **rien n'est envoyé** : ni modification, ni transaction, ni message d'erreur ; le champ se recharge depuis la valeur courante de l'objet, donc **la valeur d'avant revient**. Un texte vide fait de même. Si le nombre lu est égal à la valeur actuelle, aucune modification n'est faite. Échap, quand le texte a changé depuis l'entrée dans le champ, remet le texte d'origine sans quitter le champ ; sinon la touche n'est pas prise par le champ.
+
+**À l'affichage.** Aucun séparateur de milliers ; pour un nombre à virgule, au moins un et au plus six chiffres après le signe décimal par défaut ; pour un entier, aucun. Un champ avec unités a sa propre mise en forme `[à vérifier : non lue]`.
+
+### 18.2 Les flèches du clavier dans la grille de vignettes du navigateur de contenu
+
+Le navigateur de contenu utilise la grille de tuiles standard de Slate, alignée à gauche, avec ses réglages par défaut (passage à la rangée voisine activé, entrée de liste par proximité éteinte). Ce qui suit est donc le comportement de cette grille.
+
+**Principe.** Une flèche **sélectionne** l'élément visé (la sélection suit la navigation) et le fait défiler dans la vue. Avec Maj, la sélection s'étend en plage ; avec Ctrl, elle ajoute l'élément. Une touche Alt enfoncée fait ignorer Début, Fin et les touches de page.
+
+| Situation | Ce que fait la grille |
+|---|---|
+| Droite, Gauche | élément suivant ou précédent dans l'ordre de lecture ; **au bout d'une rangée on passe à la rangée voisine** (Droite sur la dernière vignette d'une rangée prend la première de la suivante) ; Gauche sur la toute première vignette et Droite sur la toute dernière ne font rien |
+| Bas | même colonne, rangée suivante |
+| Bas depuis l'avant-dernière rangée quand la dernière est plus courte et n'a pas cette colonne | prend **la dernière vignette** de la grille |
+| Bas depuis la dernière rangée | rien dans la grille |
+| Haut | même colonne, rangée précédente |
+| Haut sur la première rangée | la grille ne fait rien ; la touche est rendue au traitement général de navigation de l'interface `[à vérifier : où va alors le focus]` |
+| Début, Fin | première, dernière vignette de la liste |
+| Page précédente, Page suivante | saut d'un nombre de vignettes égal à celui des vignettes actuellement construites, arrondi vers le bas à un nombre entier de rangées ; si le saut dépasse le début ou la fin, on prend la première ou la dernière vignette `[à vérifier : ce que vaut ce nombre, qui dépend des vignettes créées par la mise en page]` |
+
+**Sans élément choisi.** Les flèches partent comme si l'indice courant était la première vignette pour Gauche et Droite, et un cran avant la première pour Haut et Bas. Résultat constaté par la lecture : la **première Droite choisit la deuxième vignette** ; la première Gauche et la première Haut ne choisissent rien ; **la première Bas choisit la dernière vignette de la première rangée**. Début, Fin et les touches de page partent de la première vignette. Cette bizarrerie (Bas sans sélection qui saute à la fin de la première rangée, Droite qui saute la première vignette) est un défaut de la pièce, pas un choix visible (EDT-F33) ; la lecture ne dit pas si le navigateur la corrige par ailleurs, par exemple en sélectionnant une vignette à l'ouverture `[à vérifier]`.
+
+### 18.3 Les onglets qui ne tiennent pas dans leur bande
+
+Les onglets d'une pile partagent la bande à **largeur égale** : largeur de l'espace moins le recouvrement, divisée par le nombre d'onglets, puis plus le recouvrement. Pendant un glisser d'onglet, l'onglet tiré est compté en plus. La largeur est plafonnée (valeurs figées : 160 sur 25 unités pour un onglet ordinaire, 210 sur 50 pour un onglet « majeur »), et ne descend sous aucun plancher dans le code lu : les onglets **rétrécissent sans limite**, tous toujours à l'écran. Un onglet sans nom est d'une largeur fixe (53 unités avec bouton de fermeture, 32 sans).
+
+Par conséquent : **aucun défilement de la bande, aucun bouton de dépassement, aucun menu qui liste les onglets cachés** n'a été trouvé dans la bande ; et comme tous les onglets sont visibles, **l'onglet actif est toujours visible**. Le clic droit sur une bande ouvre un menu d'options et de fermeture (fermer cet onglet, fermer les autres, etc.), qui n'est pas une liste d'onglets. L'avant-plan d'une bande est peint par-dessus ses voisins. Ce qui reste non établi : la coupure ou les points de suspension du libellé d'un onglet très étroit `[à vérifier]` ; la taille minimale de fenêtre qui borne en pratique le rétrécissement `[à vérifier]` ; la liste de tous les onglets possibles par le menu de fenêtre de l'éditeur, qui est un menu de lancement et pas une liste des onglets d'une bande `[à vérifier : non lu]`.
+
+Défaut : EDT-F34.
+
+### 18.4 La capture d'un raccourci clavier dans les préférences
+
+**Enregistrement.** On clique dans la case (elle passe en mode capture, une aide « Type a new binding » apparaît, ou « Default : <combinaison par défaut> » si la commande en a une) puis on **tape la combinaison** elle-même : chaque appui de touche est lu avec les modificateurs enfoncés à cet instant ; il n'y a pas de bouton « enregistrer ». La **première touche qui n'est pas un modificateur** valide la combinaison tout de suite (si elle n'est pas en conflit) : elle est enregistrée, la capture s'arrête et le focus clavier est rendu. Appuyer seulement sur Maj, Ctrl, Alt ou Cmd ne valide rien : la case montre les modificateurs enfoncés.
+
+**Affichage.** Les modificateurs, dans l'ordre Ctrl, Cmd, Alt, Maj, puis la touche, séparés par un signe plus : **« Shift+G »** dans la langue anglaise (le mot « Maj » dépend de la traduction de l'éditeur). Sur macOS, les mots affichés sont « Cmd », « Ctrl », « Option » et « Shift » `[à vérifier : la correspondance exacte entre l'indicateur de modificateur du code et la touche physique, sur macOS]`.
+
+**Une touche seule sans modificateur est acceptée** (par exemple la lettre G) : pour la lecture, seule une touche qui n'est pas un modificateur est requise.
+
+**Échap n'annule pas la capture : il est enregistré comme n'importe quelle touche** (le widget de capture n'a aucun traitement particulier pour lui). Pour sortir sans changer, on clique ailleurs (ou on perd le focus) sans avoir tapé de touche : l'ancienne combinaison est conservée ; on peut aussi retirer une combinaison par une petite croix, visible quand la case n'est pas en capture et qu'une combinaison existe. Si une combinaison valide a été tapée sans conflit, elle est déjà enregistrée au moment de la perte de focus.
+
+**Conflit.** La vérification se fait dans le **même contexte de raccourcis** seulement (pas entre contextes différents) et ne compte pas la commande en cours d'édition. Si la combinaison est déjà prise : une fenêtre de mise en garde s'ouvre sous la case, en couleur d'avertissement, avec le texte « <combinaison> is already bound to <commande> » et un bouton « Override ». La combinaison n'est **pas enregistrée tant que la personne n'a pas cliqué** « Override » ; alors la combinaison est **retirée de l'autre commande** et donnée à celle-ci (remplacement, pas partage). Fermer la mise en garde (clic ailleurs, Échap sur la fenêtre de mise en garde) ou perdre le focus pendant un conflit **n'enregistre rien**. Une commande peut avoir plusieurs combinaisons (jusqu'à un petit nombre d'emplacements, chacun avec sa case) `[à vérifier : le nombre exact]`.
+
+### 18.5 Quitter un champ en cours de saisie par un clic ailleurs
+
+**Règle commune : quitter un champ le valide, il ne l'abandonne pas.** La perte du focus clavier d'un champ de texte déclenche toujours la validation du texte courant, au même titre qu'Entrée ; seule la raison de la validation est différente (Entrée, déplacement du focus par la souris ou par Tab, focus effacé, autre). Le champ de nombre et le champ de texte du panneau de détails **appliquent le texte sans regarder la raison** : la valeur est donc posée dans les deux cas. Le seul moyen d'abandonner est Échap **avant** de quitter : Échap remet le texte d'origine, et la validation qui suit ne change plus rien.
+
+Détails :
+- **Clic sur une autre ligne, un autre champ, un autre panneau : le champ est validé si l'endroit cliqué prend le focus clavier.** La pièce qui reçoit le clic prend le focus si elle sait le recevoir (champ, bouton focalisable, liste) ; sinon la lecture ne montre **aucun effacement du focus** par un clic sur une zone qui ne reçoit pas le focus (fond, libellé) : le champ **reste en saisie et n'est pas validé** `[à vérifier : ce cas, qui est conforme au code lu mais surprenant ; à observer]`.
+- **Champ de texte du panneau de détails** : même validation à la perte du focus, avec ou sans changement ; la valeur n'est modifiée (et une transaction ouverte) que si le texte est différent du texte actuel. Après Entrée, le champ garde le focus ; le texte d'un champ à une ligne est sélectionné en entier.
+- **La fenêtre perd l'activation** : la fenêtre mémorise le widget qui avait le focus et **le lui redonne à la réactivation** ; la lecture ne montre pas d'effacement du focus à la désactivation, donc le champ reste en saisie sans validation tant que le focus n'est pas réellement retiré par un autre chemin `[à vérifier : si la plateforme retire le focus au système au moment de la désactivation ; à observer]`.
+
+### 18.6 La liste déroulante déjà ouverte
+
+- **Le bouton qui montre la valeur ouvre sur l'appui de la souris**, pas au relâchement. Un clic sur ce bouton quand la liste est ouverte **la ferme** et ne la rouvre pas : l'appui active d'abord la fenêtre du bouton, ce qui ferme la liste et la marque « fermée à l'instant » ; le bouton, qui n'ouvre que si la liste n'est pas ouverte ni « fermée à l'instant », ne la rouvre donc pas. La marque disparaît au tick suivant.
+- **Un clic ailleurs ferme la liste ET agit sur ce qui est cliqué** : la liste est fermée par l'activation de la fenêtre cliquée (ou la perte de focus), pas par un traitement de la souris ; le clic lui-même n'est pas avalé (aucun code d'absorption de clic trouvé dans la pile de menus). Le premier clic ne se contente donc pas de fermer. `[à vérifier : si le système d'exploitation livre bien ce clic d'activation à l'application sur chaque plateforme ; observé nulle part ici]`.
+- Échap ferme la liste sans changer la valeur ; le choix d'une ligne ferme la liste, **même si c'est la valeur déjà choisie**. La valeur n'est annoncée comme changée que si la ligne est différente de l'actuelle (sauf option contraire de l'appelant).
+- **La molette au-dessus d'une liste fermée ne change pas la valeur** : la pièce n'a aucune gestion de molette. Pour un champ à choix focalisé et fermé, **les flèches Haut et Bas changent la valeur** pour la ligne précédente ou suivante, sans ouvrir la liste, et sans effet aux deux extrémités `[à vérifier : si la liste a la valeur du panneau de détails (variante propre aux énumérations) a le même comportement]`. Le bouton de la liste ne prend pas la bulle d'aide quand elle est ouverte.
+
+### 18.7 Le sélecteur de couleur
+
+**Ouverture.** Un clic gauche sur la pastille de couleur d'une propriété ouvre le sélecteur **dans une fenêtre à part**, ordinaire, **non modale** : titre « Color Picker », avec **barre de titre dessinée comme les autres fenêtres de l'éditeur** (voir 17.1) mais sans boutons réduire ni agrandir, taille automatique, posée près du curseur en restant dans l'écran. Elle est enfant de la fenêtre qui contient la pastille. Une seule fenêtre de sélecteur existe à la fois : en ouvrir une seconde détruit la première (elle équivaut à un abandon si le réglage « ne valider qu'avec OK » de la première était demandé, sinon la valeur courante reste). Un clic droit n'ouvre rien. Si la propriété est en lecture seule, rien ne s'ouvre. Cas particulier : une pastille située dans un menu ouvre le sélecteur comme un menu (fenêtre de menu), non traité plus loin. Le sélecteur du système n'est pas utilisé.
+
+**Pendant qu'elle est ouverte.** La valeur de l'objet **change en direct** à chaque modification dans le sélecteur (sans transaction par changement : une seule transaction ouverte à l'ouverture, nommée d'après la propriété), sauf si la propriété demande de ne valider qu'avec OK, ou seulement à la fin du glissement. La fenêtre **reste ouverte quand on clique ailleurs** (elle n'est ni un menu ni une modale) : on peut continuer à travailler dans l'éditeur.
+
+**Fermeture, et ce que devient la valeur.**
+
+| Façon de fermer | Valeur finale | Transaction |
+|---|---|---|
+| bouton OK | la valeur choisie (elle est aussi ajoutée aux couleurs récentes) | fermée : une étape d'annulation unique pour l'ensemble |
+| bouton Annuler | **l'ancienne valeur** de chaque objet est remise | transaction abandonnée (aucune étape d'annulation) |
+| bouton de fermeture de la fenêtre | la valeur du moment est **gardée** (sauf pour une propriété qui ne valide qu'avec OK : alors annulée comme Annuler) | fermée comme OK |
+| **Échap** | **aucun traitement de la touche trouvé dans le sélecteur** : elle ne ferme pas la fenêtre `[à vérifier : par observation, car une autre couche pourrait la prendre]` | |
+| clic ailleurs | rien : la fenêtre reste ouverte | |
+
+Le sélecteur propose aussi une pipette (prélèvement d'une couleur à l'écran, pouvant être annulé), une bascule de l'espace de couleur et des listes de couleurs. Où va le **focus du clavier après la fermeture** : **non établi** par la lecture (Slate rend le focus à la fenêtre parente par son traitement général d'activation, non lu pour ce cas) `[à vérifier : observer ; ce qui reçoit le focus après OK et après Annuler]`.
+
+### 18.8 Défauts, exigences et questions de la section 18
+
+**Défauts**
+
+| Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
+|---|---|---|---|:---:|:---:|
+| EDT-F33 | La grille de vignettes sans sélection choisit une vignette arbitraire | Pour Gauche et Droite l'indice de départ est la première vignette, pour Haut et Bas c'est un cran avant ; le calcul de la rangée suivante en part | Première Bas : dernière vignette de la première rangée ; première Droite : deuxième vignette ; la personne ne voit pas de règle | hors liste | basse |
+| EDT-F34 | Les onglets d'une bande rétrécissent sans limite et sans repli | Largeur égale divisée par le nombre d'onglets, aucun plancher, aucun défilement, aucune liste des onglets | Beaucoup d'onglets : libellés illisibles, onglet actif difficile à repérer | hors liste | moyenne |
+| EDT-F35 | La validation d'un champ à la perte de focus est silencieuse et dépend de ce qui reçoit le clic | Un clic sur une zone qui ne prend pas le focus n'efface pas le focus ; un texte invalide est écarté sans message | Une valeur peut sembler acceptée alors qu'elle ne l'est pas, ou rester en saisie alors que la personne est passée à autre chose | hors liste | basse |
+
+**Exigences pour le design** (à la suite de EX-26 ; ce sont des demandes tirées de ce que fait Unreal, au moins aussi bien, à peser avec les règles écrites du mainteneur)
+
+- EX-27 : un champ de nombre accepte le point comme signe décimal quelle que soit la langue, et la virgule comme signe décimal quand la langue l'est ; un séparateur de milliers n'est pas accepté à la saisie ; un texte qui n'est pas un nombre ni une expression laisse la valeur d'avant, sans modification ni transaction.
+- EX-28 : un champ de nombre calcule les expressions (opérateurs courants, parenthèses, puissance, racine) et les opérateurs d'affectation en tête sur la valeur actuelle, par objet pour une sélection multiple.
+- EX-29 : quitter un champ de saisie le valide, comme Entrée ; Échap avant de quitter l'abandonne ; la valeur n'est modifiée que si elle diffère.
+- EX-30 : dans une grille de vignettes, les flèches sélectionnent, passent à la rangée voisine aux bouts, vont à la dernière vignette quand la rangée du dessous est plus courte, et Début, Fin et les touches de page ont les effets décrits en 18.2 ; avec aucune sélection, une règle visible et sans saut de vignette est définie (la première flèche choisit la première vignette).
+- EX-31 : une liste déroulante se ferme au clic sur son propre bouton, ne se rouvre pas au même appui, se ferme au clic ailleurs **sans** avaler ce clic ; la molette au-dessus d'une liste fermée ne change pas la valeur ; Haut et Bas sur une liste fermée focalisée la changent.
+- EX-32 : la capture d'un raccourci valide à la première touche non modificatrice, accepte une touche seule, enregistre Échap comme les autres touches (la capture s'abandonne par un clic ailleurs sans frappe), signale un conflit dans le même contexte par un avertissement avec un bouton de remplacement qui retire la combinaison de l'autre commande, et n'enregistre rien tant que le conflit n'est pas tranché.
+- EX-33 : le sélecteur de couleur est une fenêtre non modale qui reste ouverte quand on clique ailleurs ; la valeur change en direct ; OK valide en une étape d'annulation, Annuler remet l'ancienne valeur sans étape d'annulation, la fermeture par la fenêtre garde la valeur.
+- EX-34 : quand les onglets ne tiennent pas dans la bande, la bande a une règle écrite (plancher de largeur, défilement ou liste) et l'onglet actif reste visible ; la règle est un réglage.
+
+**Questions pour le design** (à la suite de Q-25)
+
+- Q-26 : notre champ de nombre prend-il la langue du système ou la langue de l'éditeur pour la virgule ? Doit-il refuser à la frappe ou à la validation un texte qui n'est pas un nombre, sans message ?
+- Q-27 : un clic sur une zone qui ne prend pas le focus doit-il retirer le focus d'un champ en saisie (et donc le valider) ? Unreal ne le fait pas, d'après la lecture, et c'est une surprise pour la personne.
+- Q-28 : que fait notre grille de vignettes avec aucune sélection ? Unreal n'a pas de règle visible (EDT-F33).
+- Q-29 : quel plancher de largeur et quel repli (défilement, liste de tous les onglets) pour une bande trop pleine ? Unreal n'en a pas (EDT-F34).
+- Q-30 : Échap doit-il fermer le sélecteur de couleur ? Unreal ne le fait pas d'après la lecture ; sur une fenêtre qui n'est pas un menu, on le pense attendu.
+- Q-31 : où va le focus après la fermeture du sélecteur de couleur ?
+
+**Limites propres à la section 18 (`[à vérifier]`).** Aucun des sept points n'a été observé en lançant Unreal ; tout est lecture. Les plus fragiles : la virgule en langue à milliers (18.1), le comportement d'un clic sur une zone sans focus et de la désactivation de la fenêtre (18.5), le sort du clic qui active une autre fenêtre (18.6), l'effet d'Échap dans le sélecteur de couleur et le focus après sa fermeture (18.7), la bande d'onglets très étroite (18.3).
