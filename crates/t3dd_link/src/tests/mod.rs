@@ -23,6 +23,7 @@ use crate::{
 };
 
 mod answer;
+mod client;
 mod greeting;
 mod loopback;
 mod probe;
@@ -308,6 +309,68 @@ fn push_call_with(
     assert!(wire::write_call(out, &header, args, u64::MAX));
 }
 
+/// A host played by the test itself, on a socket of a folder of its own: it accepts one
+/// connection, reads its greeting, then does what the test says.
+struct PlayedHost {
+    listener: std::os::unix::net::UnixListener,
+    announcement: HostAnnouncement,
+    token: SessionToken,
+    // Declared last: the folder goes once the socket is closed.
+    _scratch: Scratch,
+}
+
+impl PlayedHost {
+    /// A host whose announcement bounds a message by `most`, in the folder `name`.
+    fn new(name: &str, most: u64) -> Result<Self, Box<dyn Error>> {
+        let scratch = Scratch::new(name)?;
+        let socket = scratch.0.join("h.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+        let announcement = HostAnnouncement {
+            wire: WIRE.to_owned(),
+            pid: std::process::id(),
+            host: "game".to_owned(),
+            project: "demo".to_owned(),
+            transport: AnnouncedTransport::Unix(socket),
+            token_file: scratch.0.join("h.token"),
+            max_message_bytes: most,
+        };
+        Ok(Self {
+            listener,
+            announcement,
+            token: SessionToken::draw()?,
+            _scratch: scratch,
+        })
+    }
+
+    /// Plays the host on a thread of its own: `then` gets the connection, its greeting read.
+    fn serve(
+        &self,
+        then: impl FnOnce(&mut UnixStream) -> std::io::Result<bool> + Send + 'static,
+    ) -> JoinHandle<std::io::Result<bool>> {
+        let listener = self.listener.try_clone();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener?.accept()?;
+            stream.set_read_timeout(Some(READ_GUARD))?;
+            read_raw(&mut stream)?;
+            then(&mut stream)
+        })
+    }
+
+    /// A client of the host, attached as `identity`, its reads bounded.
+    fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, LinkError> {
+        let client = LinkClient::attach_as(&self.announcement, &self.token, identity)?;
+        client.set_read_timeout(Some(READ_GUARD))?;
+        Ok(client)
+    }
+}
+
+/// Welcomes a client on a raw socket, on the source 1.
+fn welcome(stream: &mut UnixStream) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    wire::write_welcome(&mut out, 1, false, 1);
+    send_raw(stream, &out)
+}
+
 /// Reads the welcome of a raw socket: the number of its source, and whether it was taken back.
 fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Error>> {
     match wire::read_to_client(&read_raw(stream)?)? {
@@ -427,7 +490,7 @@ fn link_rejects_foreign_peer() -> Outcome {
     // Closed before any exchange: not a byte comes back, not even a refusal.
     let mut raw = served.raw()?;
     assert!(ended(&mut raw)?);
-    assert!(matches!(served.client(), Err(LinkError::Interrupted)));
+    assert!(matches!(served.client(), Err(LinkError::NotWelcomed)));
     assert_eq!(served.handle.status().peers_refused, 2);
     assert_eq!(served.handle.status().accepted, 0);
     Ok(())
@@ -453,8 +516,8 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
     let mut back = served.client_as(&identity_of(source))?;
     assert!(back.resumed() && back.source() == source);
     assert_eq!(back.call(&keyed)?, first);
-    // A source nobody held is a new one.
-    let fresh = served.client_as(&identity_of(source + 100))?;
+    // A source nobody held is not taken back: said, with a connection on a new source.
+    let fresh = refused_resume(served.client_as(&identity_of(source + 100)))?;
     assert!(!fresh.resumed() && fresh.source() != source);
     // A source is taken back by the same kind alone: a terminal never takes an agent's, and
     // the source stays for the agent.
@@ -464,12 +527,20 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
         terminal: true,
         ..ClientIdentity::default()
     };
-    let other = served.client_as(&terminal)?;
+    let other = refused_resume(served.client_as(&terminal))?;
     assert!(!other.resumed() && other.source() != source);
     let mut agent = served.client_as(&identity_of(source))?;
     assert!(agent.resumed() && agent.source() == source);
     assert_eq!(agent.call(&keyed)?, first);
     Ok(())
+}
+
+/// The connection of an attach whose source asked back was refused; an error otherwise.
+fn refused_resume(attached: Result<LinkClient, LinkError>) -> Result<LinkClient, Box<dyn Error>> {
+    match attached {
+        Err(LinkError::ResumeRefused { client, .. }) => Ok(*client),
+        other => Err(format!("{other:?}").into()),
+    }
 }
 
 /// An agent that takes back the source `number`.

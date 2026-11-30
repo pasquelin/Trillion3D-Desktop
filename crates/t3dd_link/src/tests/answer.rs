@@ -1,8 +1,6 @@
 //! `link.max_message_bytes` bounds the messages both ways: an answer past it is not written,
 //! and says that its call ran; a client reads no message past the bound it was announced.
 
-use std::os::unix::net::UnixListener;
-
 use super::*;
 
 /// Fixed (structure): a bound of a message far under the whole catalogue of the foundation,
@@ -78,40 +76,31 @@ fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
 
 #[test]
 fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
-    let scratch = Scratch::new("bound")?;
-    let socket = scratch.0.join("h.sock");
-    let listener = UnixListener::bind(&socket)?;
-    let token = SessionToken::draw()?;
-    let announcement = HostAnnouncement {
-        wire: WIRE.to_owned(),
-        pid: std::process::id(),
-        host: "game".to_owned(),
-        project: "demo".to_owned(),
-        transport: AnnouncedTransport::Unix(socket),
-        token_file: scratch.0.join("h.token"),
-        max_message_bytes: SMALL_BOUND,
-    };
+    let played = PlayedHost::new("bound", SMALL_BOUND)?;
     // A host that welcomes, then announces a message past the bound, and reads what follows.
-    let host = std::thread::spawn(move || -> std::io::Result<bool> {
-        let (mut stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(READ_GUARD))?;
-        read_raw(&mut stream)?;
+    let host = played.serve(|stream| {
+        welcome(stream)?;
         let mut out = Vec::new();
-        wire::write_welcome(&mut out, 1, false, 1);
         wire::prefix(
             &mut out,
             u32::try_from(SMALL_BOUND + 1).map_err(std::io::Error::other)?,
         );
-        send_raw(&mut stream, &out)?;
-        ended(&mut stream)
+        send_raw(stream, &out)?;
+        ended(stream)
     });
-    let mut client = LinkClient::attach(&announcement, &token)?;
+    let mut client = played.attach(&ClientIdentity::default())?;
     client.set_read_timeout(Some(READ_GUARD))?;
+    // Said applied, never "nothing was done": the caller does not call it again.
+    let refused = client.receive();
     assert!(matches!(
-        client.receive(),
-        Err(LinkError::TooLarge { bytes, most })
-            if bytes == SMALL_BOUND + 1 && most == SMALL_BOUND
+        &refused,
+        Err(LinkError::AnswerTooLarge { bytes, most })
+            if *bytes == SMALL_BOUND + 1 && *most == SMALL_BOUND
     ));
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(crate::codes::ANSWER_TOO_LARGE)
+    );
     // The client closed the connection while it still lives: the host reads the end.
     assert!(host.join().map_err(|_| "the host of the test panicked")??);
     drop(client);

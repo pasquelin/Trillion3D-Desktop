@@ -84,19 +84,48 @@ pub enum LinkError {
         /// The message.
         message: String,
     },
-    /// The link broke before the answer came: call again with the same key of request.
+    /// The link broke before the answer came: the call may have been applied. Called again with
+    /// the same key of request on a connection that took its source back
+    /// ([`crate::LinkClient::resumed`]), it gives the result kept; on any other, the state is
+    /// read first.
     Interrupted,
     /// A message of the wire could not be read.
     Malformed {
         /// What was wrong.
         why: &'static str,
     },
-    /// A message longer than `link.max_message_bytes`.
+    /// A message longer than `link.max_message_bytes`, refused before it was sent: nothing was
+    /// done.
     TooLarge {
         /// Its length.
         bytes: u64,
         /// The longest admitted.
         most: u64,
+    },
+    /// The host sent a message longer than the bound it announced, never read: the connection
+    /// is closed, and the call it answered may have been applied; it is not called again.
+    AnswerTooLarge {
+        /// Its length.
+        bytes: u64,
+        /// The bound the host announced.
+        most: u64,
+    },
+    /// No answer began within the time of a read: the call may have been applied, its answer
+    /// still to come; the connection goes on, and the answer is received later, never asked
+    /// again.
+    TimedOut,
+    /// The host closed the connection, or did not answer in the time of the attach, before it
+    /// welcomed the client: no call was made.
+    NotWelcomed,
+    /// The host did not take back the source asked (`ClientIdentity::resume`): the keys of
+    /// request of the calls before the cut are lost, and a call that writes may have been
+    /// applied; its state is read before it is called again. The connection is open, on a new
+    /// source, for a caller that goes on knowingly.
+    ResumeRefused {
+        /// The source asked back.
+        asked: u32,
+        /// The connection, on a new source.
+        client: Box<crate::LinkClient>,
     },
 }
 
@@ -124,6 +153,10 @@ impl LinkError {
                 .unwrap_or(command_codes::IO_FAILED),
             Self::Malformed { .. } => command_codes::INVALID_ARGUMENTS,
             Self::TooLarge { .. } => command_codes::LIMIT_EXCEEDED,
+            Self::AnswerTooLarge { .. } => codes::ANSWER_TOO_LARGE,
+            Self::TimedOut => command_codes::TIMEOUT,
+            Self::NotWelcomed => command_codes::UNAVAILABLE,
+            Self::ResumeRefused { .. } => command_codes::NOT_FOUND,
         }
     }
 }
@@ -152,12 +185,26 @@ impl fmt::Display for LinkError {
             Self::Io { what, error } => write!(f, "{what}: {error}"),
             Self::Refused { code, message } => write!(f, "the host refused ({code}): {message}"),
             Self::Interrupted => f.write_str(
-                "the link to the host broke before the answer came: call again with the same key of request",
+                "the link to the host broke before the answer came, and the call may have been applied: call it again with the same key of request on a connection that took its source back; on any other, read the state first",
             ),
             Self::Malformed { why } => write!(f, "a message of the wire is malformed: {why}"),
             Self::TooLarge { bytes, most } => write!(
                 f,
-                "a message of {bytes} bytes is longer than link.max_message_bytes, {most}"
+                "a message of {bytes} bytes is longer than link.max_message_bytes, {most}: it was not sent"
+            ),
+            Self::AnswerTooLarge { bytes, most } => write!(
+                f,
+                "the host sent a message of {bytes} bytes, longer than the bound it announced, {most}: the call may have been applied; do not call it again, ask for its result in smaller parts"
+            ),
+            Self::TimedOut => f.write_str(
+                "no answer began within the time of a read: the call may have been applied; receive its answer later, do not call it again",
+            ),
+            Self::NotWelcomed => f.write_str(
+                "the host closed the connection, or did not answer, before it welcomed the client: no call was made",
+            ),
+            Self::ResumeRefused { asked, .. } => write!(
+                f,
+                "the host did not take back the source {asked}: the keys of request of the calls before the cut are lost; read the state before calling again a call that writes"
             ),
         }
     }

@@ -1,8 +1,15 @@
 //! The client of the link (docs/design/commandes.md §4): blocking, for the tool `t3dd` and
 //! the tests. It reaches a host by its announcement, greets it with the token, and sends calls
-//! numbered by itself; each answer carries the number of its call. A link that breaks before an
-//! answer gives [`LinkError::Interrupted`]: a call that writes is called again with the same
-//! key of request, after a new greeting that takes the source back (`ClientIdentity::resume`).
+//! numbered by itself; each answer carries the number of its call.
+//!
+//! A link that breaks before an answer gives [`LinkError::Interrupted`]: the call may have been
+//! applied. Calling it again with the same key of request is safe only on a new connection that
+//! took the source back (`ClientIdentity::resume`, then [`LinkClient::resumed`]): its keys came
+//! back with it. A source the host did not take back gives [`LinkError::ResumeRefused`], with
+//! the connection, so that the caller cannot miss it: the keys are lost, and the state is read
+//! before a call that writes is called again. A read that runs out of time before an answer
+//! begins gives [`LinkError::TimedOut`] and keeps the connection: the answer is received later,
+//! never asked again.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -22,6 +29,11 @@ pub struct ClientIdentity {
     pub terminal: bool,
     /// The number of a source it held before a cut, to take its keys of request back.
     pub resume: Option<u32>,
+    /// How long the attach waits for the host — to connect over the loopback of TCP, to send
+    /// the greeting, to read the welcome —; `None`: for ever. Past it, a host that does not
+    /// answer (stopped in a debugger, for one) gives [`LinkError::NotWelcomed`]. The reads
+    /// after the attach wait as [`LinkClient::set_read_timeout`] says.
+    pub wait: Option<Duration>,
 }
 
 /// A call, as a client sends it.
@@ -96,6 +108,24 @@ impl ClientStream {
             Self::Tcp(stream) => stream,
         }
     }
+
+    /// Bounds how long a read waits; `None`: for ever.
+    fn bound_reads(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.set_read_timeout(timeout),
+            Self::Tcp(stream) => stream.set_read_timeout(timeout),
+        }
+    }
+
+    /// Bounds how long a write waits; `None`: for ever.
+    fn bound_writes(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.set_write_timeout(timeout),
+            Self::Tcp(stream) => stream.set_write_timeout(timeout),
+        }
+    }
 }
 
 /// A connection to a host.
@@ -107,8 +137,6 @@ pub struct LinkClient {
     source: u32,
     resumed: bool,
     generation: u64,
-    /// The bytes of the last message read.
-    message: Vec<u8>,
 }
 
 impl std::fmt::Debug for LinkClient {
@@ -130,7 +158,9 @@ impl LinkClient {
         Self::attach_as(announcement, token, &ClientIdentity::default())
     }
 
-    /// Reaches the host of `announcement` and greets it with `token`, as `identity`.
+    /// Reaches the host of `announcement` and greets it with `token`, as `identity`. A source
+    /// asked back and not taken back gives [`LinkError::ResumeRefused`], which carries the
+    /// connection, open on a new source.
     pub fn attach_as(
         announcement: &HostAnnouncement,
         token: &SessionToken,
@@ -142,8 +172,8 @@ impl LinkClient {
             });
         }
         // The greeting is written before the connection, so that it follows the connection at
-        // once, in one write: a host takes a greeting already there when it accepts.
-        let most = announcement.max_message_bytes;
+        // once, in one write: a host takes a greeting already there when it accepts. Its bound
+        // is the host's, which refuses a greeting too long.
         let mut hello = Vec::new();
         let greeting = Hello {
             wire: WIRE.to_owned(),
@@ -152,12 +182,10 @@ impl LinkClient {
             terminal: identity.terminal,
             resume: identity.resume,
         };
-        // Written whole, then measured: a greeting too long is said with its length.
-        let _whole = wire::write_hello(&mut hello, &greeting, u64::MAX);
-        let bytes =
-            u64::try_from(hello.len().saturating_sub(LENGTH_PREFIX_BYTES)).unwrap_or(u64::MAX);
-        if bytes > most {
-            return Err(LinkError::TooLarge { bytes, most });
+        if !wire::write_hello(&mut hello, &greeting, u64::MAX) {
+            return Err(LinkError::Malformed {
+                why: "the greeting is longer than a message of the wire can say",
+            });
         }
         let stream = match &announcement.transport {
             #[cfg(unix)]
@@ -172,8 +200,12 @@ impl LinkClient {
                 });
             }
             AnnouncedTransport::Tcp(port) => {
-                let stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, *port)))
-                    .map_err(LinkError::io("reaching the host"))?;
+                let host = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
+                let stream = match identity.wait {
+                    Some(wait) => TcpStream::connect_timeout(&host, wait),
+                    None => TcpStream::connect(host),
+                }
+                .map_err(LinkError::io("reaching the host"))?;
                 // A call is small and its answer awaited: sent at once, never held back to join
                 // what follows.
                 stream
@@ -184,33 +216,49 @@ impl LinkClient {
         };
         let mut client = Self {
             stream,
-            most,
+            most: announcement.max_message_bytes,
             next_id: 0,
             source: 0,
             resumed: false,
             generation: 0,
-            message: Vec::new(),
         };
-        let unsent = match client.send_bytes(&hello) {
-            Ok(()) => None,
-            // A host that refused the connection (every place taken) may have closed it before
-            // the greeting came: what it said before closing is read all the same.
-            Err(LinkError::Interrupted) => Some(LinkError::Interrupted),
-            Err(other) => return Err(other),
-        };
-        if let Err(error) = client.read_message() {
-            return Err(unsent.unwrap_or(error));
+        if let Some(wait) = identity.wait {
+            client.bound_attach(Some(wait)).map_err(|error| {
+                // A wait of zero is refused by the system; any other refusal is the one of a
+                // socket its host closed already.
+                if wait.is_zero() {
+                    LinkError::io("bounding the attach")(error)
+                } else {
+                    LinkError::NotWelcomed
+                }
+            })?;
         }
-        match wire::read_to_client(&client.message) {
+        // A host that refused the connection (every place taken) may have closed it before the
+        // greeting came: what it said before closing is read all the same. Whatever breaks
+        // before the welcome, no call was made.
+        let _sent = client.send_bytes(&hello);
+        let welcome = client.read_message().map_err(|_| LinkError::NotWelcomed)?;
+        match wire::read_to_client(&welcome) {
             Ok(ToClient::Welcome {
                 source,
                 resumed,
                 generation,
             }) => {
+                if identity.wait.is_some() {
+                    client
+                        .bound_attach(None)
+                        .map_err(LinkError::io("bounding the attach"))?;
+                }
                 client.source = source;
                 client.resumed = resumed;
                 client.generation = generation;
-                Ok(client)
+                match identity.resume {
+                    Some(asked) if !resumed => Err(LinkError::ResumeRefused {
+                        asked,
+                        client: Box::new(client),
+                    }),
+                    _ => Ok(client),
+                }
             }
             Ok(ToClient::Refused { code, message, .. }) => {
                 Err(LinkError::Refused { code, message })
@@ -222,13 +270,21 @@ impl LinkClient {
         }
     }
 
+    /// Bounds the writes and the reads of the attach by `wait`; `None`: for ever.
+    fn bound_attach(&self, wait: Option<Duration>) -> io::Result<()> {
+        self.stream
+            .bound_writes(wait)
+            .and_then(|()| self.stream.bound_reads(wait))
+    }
+
     /// The number of the source of the connection: given back in `ClientIdentity::resume` after
     /// a cut, it takes back the keys of request.
     pub fn source(&self) -> u32 {
         self.source
     }
 
-    /// Whether the host took back a source held before a cut.
+    /// Whether the host took back a source held before a cut: calling again with a key of
+    /// request of a call made before the cut is safe then, and only then.
     pub fn resumed(&self) -> bool {
         self.resumed
     }
@@ -247,14 +303,13 @@ impl LinkClient {
         }
     }
 
-    /// Bounds how long a read waits for the host; `None`: for ever.
+    /// Bounds how long a read waits for the host; `None`: for ever. A read that runs out before
+    /// an answer begins gives [`LinkError::TimedOut`] and keeps the connection; one that runs
+    /// out within an answer breaks it ([`LinkError::Interrupted`]).
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), LinkError> {
-        match &self.stream {
-            #[cfg(unix)]
-            ClientStream::Unix(stream) => stream.set_read_timeout(timeout),
-            ClientStream::Tcp(stream) => stream.set_read_timeout(timeout),
-        }
-        .map_err(LinkError::io("bounding a read"))
+        self.stream
+            .bound_reads(timeout)
+            .map_err(LinkError::io("bounding a read"))
     }
 
     /// Sends `call`; its number comes back, which its answer carries.
@@ -282,8 +337,8 @@ impl LinkClient {
 
     /// The next answer of the host, whichever call it answers.
     pub fn receive(&mut self) -> Result<ClientAnswer, LinkError> {
-        self.read_message()?;
-        match wire::read_to_client(&self.message) {
+        let message = self.read_message()?;
+        match wire::read_to_client(&message) {
             Ok(ToClient::Answer { id, envelope }) => Ok(ClientAnswer {
                 id: Some(id),
                 outcome: Ok(envelope.to_vec()),
@@ -313,41 +368,70 @@ impl LinkClient {
         }
     }
 
-    /// Writes `bytes`; a link that broke is said `Interrupted`.
+    /// Writes `bytes`; a link that broke is said `Interrupted`. A write that failed may have
+    /// left a part of a message: the connection is closed, since what would follow could not be
+    /// told apart.
     fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
-        self.stream
+        let written = self
+            .stream
             .writer()
             .write_all(bytes)
-            .map_err(broken("writing to the host"))
+            .map_err(broken("writing to the host"));
+        if written.is_err() {
+            self.stream.shut();
+        }
+        written
     }
 
-    /// Reads one message into `message`, its prefix removed, bounded by `most`: a longer one is
-    /// never read, and the connection is closed, since what follows cannot be told apart.
-    fn read_message(&mut self) -> Result<(), LinkError> {
+    /// Reads one message, its prefix removed, bounded by `most`: a longer one is never read,
+    /// and the connection is closed, since what follows cannot be told apart. A read that runs
+    /// out of time before the first byte of the message keeps the connection; once a byte of it
+    /// came, any failure closes it, the message cut. Each message has a room of its own, of its
+    /// length: nothing of a long answer stays held.
+    fn read_message(&mut self) -> Result<Vec<u8>, LinkError> {
         let mut prefix = [0_u8; LENGTH_PREFIX_BYTES];
-        self.stream
-            .reader()
-            .read_exact(&mut prefix)
-            .map_err(broken("reading from the host"))?;
+        let mut got = 0;
+        while got < prefix.len() {
+            match self.stream.reader().read(&mut prefix[got..]) {
+                Ok(0) => return Err(self.cut()),
+                Ok(read) => got += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) if got > 0 => return Err(self.cut()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(LinkError::TimedOut);
+                }
+                Err(error) => return Err(broken("reading from the host")(error)),
+            }
+        }
         let bytes = u64::from(u32::from_be_bytes(prefix));
         let Some(length) = usize::try_from(bytes).ok().filter(|_| bytes <= self.most) else {
             self.stream.shut();
-            return Err(LinkError::TooLarge {
+            return Err(LinkError::AnswerTooLarge {
                 bytes,
                 most: self.most,
             });
         };
-        self.message.clear();
-        self.message.resize(length, 0);
-        self.stream
-            .reader()
-            .read_exact(&mut self.message)
-            .map_err(broken("reading from the host"))
+        let mut message = vec![0_u8; length];
+        match self.stream.reader().read_exact(&mut message) {
+            Ok(()) => Ok(message),
+            Err(_) => Err(self.cut()),
+        }
+    }
+
+    /// The link broke within a message, or the host closed it: closed here too, `Interrupted`.
+    fn cut(&self) -> LinkError {
+        self.stream.shut();
+        LinkError::Interrupted
     }
 }
 
 /// An error of the socket while doing `what`: a link that broke (`Interrupted`), or another
-/// error of input or output, a read that ran out of time among them.
+/// error of input or output.
 fn broken(what: &'static str) -> impl FnOnce(io::Error) -> LinkError {
     move |error| match error.kind() {
         io::ErrorKind::UnexpectedEof
