@@ -1,8 +1,10 @@
 //! The reference of the decider, for its exhaustive test: the rules of the switches written
 //! again without the mechanics of the host — no lists, no counts, no walk of a reserved stack:
 //! every set is a closure computed to its fixed point, every request waiting is found by a scan
-//! of those waiting, in the order they came. Its demands (I4) and its answers (I5) are the
-//! decider's.
+//! of those waiting, in the order they came. The decider's demands are compared to its own (I4),
+//! and the decider's answers to its own (I5). It decides no act: the acts, the stops and starts
+//! due and the published state are the decider's alone, which the host of the test plays and
+//! tells back to both.
 //!
 //! And the host of the test: it keeps the phase each module is really in, the queue, the
 //! preparations in flight, and plays the passes of the host on the decider, one act a pass,
@@ -261,11 +263,11 @@ impl Reference {
         let mut taken: Vec<usize> = if cascade { d } else { Vec::new() };
         taken.push(x);
         taken.sort_unstable();
-        let changing = taken
+        let mut changing = taken
             .iter()
             .copied()
             .filter(|&at| at != x || self.demand[x]);
-        if !admin && let Some(first) = changing.clone().find(|&at| self.needs_admin[at]) {
+        if !admin && let Some(first) = changing.find(|&at| self.needs_admin[at]) {
             return self.say(
                 invocation,
                 kind,
@@ -347,11 +349,10 @@ impl Reference {
     /// keeps the fall and its switch-ons are failed now; else it ends unstarted.
     fn fail_one(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
         self.demand[module] = false;
+        self.kept[module] = Some(code);
         if phases[module] == RulePhase::Preparing {
-            self.kept[module] = Some(code);
             self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
         } else {
-            self.kept[module] = Some(code);
             self.ended(module, true);
         }
     }

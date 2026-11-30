@@ -9,13 +9,14 @@
 //! Each command's wait ends and raises « reader gone »: without it no place comes back. An
 //! outcome is a function of its invocation, so that a reader who gets another's is seen.
 //!
-//! The checks, in this order: at each answer, I1 (`a request is never answered twice`); at
-//! rest, I3 (`every request has its answer`, the host running or stopped: the queue keeps only
-//! places refused by their command), then, for Q-6 and Q-7, I7 (`each wait gives the outcome of
-//! its request`, and each late reader that of its own or « not found », never another), then
-//! I8 (`each place comes back once`, counted on the list of the free places and the places
-//! held; and checked at each giving back, a rank never entering a list twice). For Q-8, I10
-//! (`a live request is never said not found`), as the late reader ends.
+//! The checks: at each answer, I1 (`a request is never answered twice`); at each outcome read —
+//! by a wait (Q-6), at a deadline (Q-7), by a late reader (Q-7, Q-8) —, I7 (`each wait gives the
+//! outcome of its request`: its own, or « not found » for a late reader, never another's), and
+//! in Q-6, once the game ends, that the wait got one; at each giving back, I8 (`each place comes
+//! back once`: a rank never enters a list twice); in Q-8, as the late reader ends, I10 (`a live
+//! request is never said not found`); at rest, I3 (`every request has its answer`, the host
+//! running or stopped: the queue keeps only places refused by their command), then I8 again,
+//! counted on the list of the free places and the places held.
 //!
 //! An exchange of the command that would compare the state alone, without the use count, has
 //! no interleaving here that shows it: a place comes back only once the wait of its command
@@ -31,8 +32,8 @@ use loom::sync::{Arc, Mutex};
 use loom::thread;
 
 use super::{
-    Flag, HELD_OUTCOME_WORDS, PlaceRead, PlaceState, PlaceUse, PlaceWord, QueueAtomics, Ranks,
-    SwitchQueue, Word,
+    Deposit, Flag, HELD_OUTCOME_WORDS, PlaceRead, PlaceState, PlaceUse, PlaceWord, QueueAtomics,
+    Ranks, SwitchQueue, Word,
 };
 
 /// The atomics of the model checker, and its lock for the queues of ranks.
@@ -230,11 +231,13 @@ impl Model {
             self.answered(invocation);
             return None;
         };
-        self.queue.write_request(taken, invocation, 0);
-        self.queue.enqueue(taken.rank);
-        let refused = match self.fault {
-            Fault::CloseNotRead => false,
-            _ => self.queue.closed_after_deposit() && self.queue.refuse_own(taken),
+        let refused = if self.fault == Fault::CloseNotRead {
+            // Reconstruction (QF1): written and queued, the close never read again.
+            self.queue.write_request(taken, invocation, 0);
+            self.queue.enqueue(taken.rank);
+            false
+        } else {
+            self.queue.deposit(taken, invocation, 0) == Deposit::RefusedClosed
         };
         if refused {
             self.answered(invocation);
@@ -260,7 +263,7 @@ impl Model {
                 .word_of(used)
                 .is_some_and(|word| word.is(used.count, PlaceState::Answered))
         {
-            self.queue.give_back_checked(used);
+            self.queue.give_back(used);
         }
     }
 
@@ -278,7 +281,7 @@ impl Model {
             };
             if self.fault == Fault::GivenBackAtTake {
                 // Reconstruction (QF3): the place given back as it is taken.
-                self.queue.give_back_checked(used);
+                self.queue.give_back(used);
             }
             taken.push(used);
         }
@@ -329,7 +332,7 @@ impl Model {
                 if self.split_answer {
                     thread::yield_now();
                 }
-                self.queue.give_back_checked(used);
+                self.queue.give_back(used);
             }
             Fault::RankFreedFirst => {
                 if self
@@ -391,12 +394,7 @@ impl Model {
             return;
         };
         if word.is(used.count, PlaceState::Answered) {
-            let outcome = self.queue.outcome_of(used, &mut []);
-            assert_eq!(
-                outcome,
-                outcome_of(invocation),
-                "each wait gives the outcome of its request"
-            );
+            self.judged(invocation, self.queue.outcome_of(used, &mut []));
         }
     }
 
@@ -411,12 +409,7 @@ impl Model {
             if let Some(word) = self.queue.word_of(used)
                 && word.is(used.count, PlaceState::Answered)
             {
-                let outcome = self.queue.outcome_of(used, &mut []);
-                assert_eq!(
-                    outcome,
-                    outcome_of(invocation),
-                    "each wait gives the outcome of its request"
-                );
+                self.judged(invocation, self.queue.outcome_of(used, &mut []));
                 return true;
             }
             loop {
@@ -461,12 +454,12 @@ impl Model {
         LateRead::NotFound
     }
 
-    /// I7 for a late reader: the outcome read is that of `invocation`.
+    /// I7, for a wait or a late reader: the outcome read is that of `invocation`.
     fn judged(&self, invocation: u64, outcome: [u64; HELD_OUTCOME_WORDS]) -> LateRead {
         assert_eq!(
             outcome,
             outcome_of(invocation),
-            "each wait gives the outcome of its request: a late reader read another's"
+            "each wait gives the outcome of its request: {invocation} read another's"
         );
         LateRead::Outcome(outcome)
     }
@@ -525,11 +518,6 @@ impl SwitchQueue<Explored> {
                 .compare_exchange(from.0, to.0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         })
-    }
-
-    /// Gives a place back, as the engine does.
-    fn give_back_checked(&self, used: PlaceUse) {
-        self.give_back(used);
     }
 
     /// Reconstruction (QF7): the rank back in the list first, the word written after.
