@@ -991,6 +991,76 @@ mod tests {
         }
     }
 
+    /// The values the hosts of the tests run with.
+    fn host_values() -> crate::host::ModuleHostValues {
+        crate::host::ModuleHostValues {
+            history_records: NonZeroUsize::MIN,
+            install_budget_fraction: 0.25,
+            prepare_warn: t3dd_base::NanoDuration(1),
+            max_dedicated_threads: 1,
+        }
+    }
+
+    static DIAMOND_TOP: PresentModule = PresentModule {
+        name: ModuleName("diamond_top"),
+        ..PRESENT
+    };
+    static DIAMOND_LEFT: PresentModule = PresentModule {
+        name: ModuleName("diamond_left"),
+        requires: &["diamond_top"],
+        ..PRESENT
+    };
+    static DIAMOND_RIGHT: PresentModule = PresentModule {
+        name: ModuleName("diamond_right"),
+        requires: &["diamond_top"],
+        ..PRESENT
+    };
+    static DIAMOND_BOTTOM: PresentModule = PresentModule {
+        name: ModuleName("diamond_bottom"),
+        requires: &["diamond_left", "diamond_right"],
+        ..PRESENT
+    };
+    static DIAMOND_ASIDE: PresentModule = PresentModule {
+        name: ModuleName("diamond_aside"),
+        ..PRESENT
+    };
+
+    /// The modules that require one whose code panicked are found at any depth — both sides of
+    /// a diamond and its bottom, never a module aside — in one walk that allocates nothing.
+    #[test]
+    fn the_dependents_of_a_panic_are_found_without_allocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = crate::host::ModuleHost::declare(
+            &[
+                &DIAMOND_TOP,
+                &DIAMOND_LEFT,
+                &DIAMOND_RIGHT,
+                &DIAMOND_BOTTOM,
+                &DIAMOND_ASIDE,
+            ],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let top = host
+            .board
+            .place_of("diamond_top")
+            .ok_or("the top is present")?;
+        let counted = allocation_counter::measure(|| host.mark_dependents(top));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        let mut marked: Vec<&str> = host
+            .board
+            .entries
+            .iter()
+            .zip(&host.dependents)
+            .filter(|(_, marked)| **marked)
+            .map(|(entry, _)| entry.name.0)
+            .collect();
+        marked.sort_unstable();
+        assert_eq!(marked, ["diamond_bottom", "diamond_left", "diamond_right"]);
+        Ok(())
+    }
+
     /// Fixed (structure): the invocation and the source of the write of the test.
     const WRITE_INVOCATION: u64 = 1;
     const SAVES_SOURCE: u32 = 7;
@@ -1029,14 +1099,12 @@ mod tests {
             compiler,
             t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
         );
-        let values = crate::host::ModuleHostValues {
-            history_records: NonZeroUsize::MIN,
-            install_budget_fraction: 0.25,
-            prepare_warn: t3dd_base::NanoDuration(1),
-            max_dedicated_threads: 1,
-        };
-        let mut host =
-            crate::host::ModuleHost::declare(&[], &[], values, t3dd_base::MonotonicClock::start())?;
+        let mut host = crate::host::ModuleHost::declare(
+            &[],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         host.set_core_settings(Box::new(ToldRanks(std::sync::Arc::clone(&told))));
         service.apply(

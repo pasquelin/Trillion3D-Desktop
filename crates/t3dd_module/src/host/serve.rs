@@ -1299,8 +1299,9 @@ impl ModuleHost {
             step,
             name.0
         );
+        self.mark_dependents(place);
         for dependent in (place + 1..self.modules.len()).rev() {
-            if !self.requires(dependent, place) {
+            if !self.dependents.get(dependent).copied().unwrap_or(false) {
                 continue;
             }
             if matches!(self.modules[dependent].phase, Phase::On(_)) {
@@ -1351,19 +1352,26 @@ impl ModuleHost {
         self.record_change(place, RecordedState::Off, ChangeCause::Failure, said);
     }
 
-    /// Whether the module at `dependent` requires the module at `place`, at any depth.
-    fn requires(&self, dependent: usize, place: usize) -> bool {
-        let mut stack = vec![dependent];
-        while let Some(at) = stack.pop() {
+    /// Marks in `dependents` each module that requires the module at `place`, at any depth: one
+    /// walk of the links `required_by`, each module visited once, in the room the declaration
+    /// reserved for every module. Nothing allocated, at a panic only.
+    pub(super) fn mark_dependents(&mut self, place: usize) {
+        self.dependents.fill(false);
+        self.to_visit.clear();
+        self.to_visit.push(place);
+        while let Some(at) = self.to_visit.pop() {
             let Some(entry) = self.board.entries.get(at) else {
                 continue;
             };
-            if entry.requires.contains(&place) {
-                return true;
+            for &dependent in &entry.required_by {
+                if let Some(seen) = self.dependents.get_mut(dependent)
+                    && !*seen
+                {
+                    *seen = true;
+                    self.to_visit.push(dependent);
+                }
             }
-            stack.extend(entry.requires.iter().copied());
         }
-        false
     }
 
     /// Drops every value prepared and not installed: the modules go back off.

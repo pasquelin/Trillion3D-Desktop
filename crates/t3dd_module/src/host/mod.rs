@@ -166,6 +166,11 @@ pub struct ModuleHost {
     /// the time their module gives them; and the vector the scheduler fills at a stop.
     waiting: Vec<Waiting>,
     still_running: Vec<ThreadWatch>,
+    /// The modules that require the one whose code panicked, at any depth, and the places still
+    /// to visit to find them: one flag per module and one place per module and one more,
+    /// reserved at the declaration.
+    dependents: Vec<bool>,
+    to_visit: Vec<usize>,
     /// `module.thread_stop_grace_ms` in force.
     grace: NanoDuration,
     /// Where the trim of the modules goes on: the place of the next module to trim.
@@ -313,6 +318,8 @@ impl ModuleHost {
             reads,
             waiting: Vec::with_capacity(values.max_dedicated_threads),
             still_running: Vec::with_capacity(values.max_dedicated_threads),
+            dependents: vec![false; count],
+            to_visit: Vec::with_capacity(count.saturating_add(1)),
             grace: waiting::millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,
