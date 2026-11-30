@@ -708,10 +708,7 @@ fn a_key_inside_command_call_holds_its_wait() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(13);
     source.keep_request_keys(1, u64::MAX);
-    let args = format!(
-        "{{\"name\":\"event.read\",\"args\":{},\"request_key\":\"inside\"}}",
-        short_read_args()
-    );
+    let args = read_by_name("inside");
     let call = || CallRequest::json("command.call", &args);
     let first = registry
         .call(&mut source, call())
@@ -734,10 +731,7 @@ fn a_call_with_two_different_keys_is_refused() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(14);
     source.keep_request_keys(1, u64::MAX);
-    let args = format!(
-        "{{\"name\":\"event.read\",\"args\":{},\"request_key\":\"inside\"}}",
-        short_read_args()
-    );
+    let args = read_by_name("inside");
     let refused = registry
         .call(
             &mut source,

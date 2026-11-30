@@ -908,28 +908,26 @@ impl Registry {
             approved,
         } in expired
         {
-            if approved {
-                call.fail(
-                    CommandError::new(
-                        codes::UNAVAILABLE,
-                        t3dd_base::message!("the call was approved, but the table of confirmations shrank before it ran: nothing ran; call it again"),
-                    )
-                    .worth_retrying(),
+            let error = if approved {
+                CommandError::new(
+                    codes::UNAVAILABLE,
+                    t3dd_base::message!("the call was approved, but the table of confirmations shrank before it ran: nothing ran; call it again"),
+                )
+                .worth_retrying()
+            } else {
+                self.emit_core(
+                    crate::events::CoreTopic::ConfirmationResolved,
+                    call.track,
+                    TickIndex(0),
+                    call.invocation,
+                    [token, RESOLVED_EXPIRED, 0],
                 );
-                self.deliver(call);
-                continue;
-            }
-            self.emit_core(
-                crate::events::CoreTopic::ConfirmationResolved,
-                call.track,
-                TickIndex(0),
-                call.invocation,
-                [token, RESOLVED_EXPIRED, 0],
-            );
-            call.fail(CommandError::new(
-                codes::CONFIRMATION_EXPIRED,
-                t3dd_base::message!("no person confirmed the call in time"; hint_command = "confirmation.list"),
-            ));
+                CommandError::new(
+                    codes::CONFIRMATION_EXPIRED,
+                    t3dd_base::message!("no person confirmed the call in time"; hint_command = "confirmation.list"),
+                )
+            };
+            call.fail(error);
             self.deliver(call);
         }
     }

@@ -517,9 +517,10 @@ impl Connection {
             Some(InPlace::TooLong)
         };
         let keyed = envelope.request_key.is_some();
-        // Made once, when it is written or kept: nothing is kept of an answer without a key.
+        // Made once, only when it is written or kept: nothing is kept of an answer without a key.
         let in_place = refused
             .or((keyed && kept > bounds.keys).then_some(InPlace::TooLong))
+            .filter(|_| keyed || envelope.status == Status::Pending)
             .map(|said| said.in_place_of(envelope));
         match (refused, &in_place) {
             (Some(_), Some(short)) if envelope.status == Status::Pending => {
@@ -1513,7 +1514,8 @@ impl Endpoint {
         // its source: a call again of a key whose call already waits here is refused at once.
         // The gate alone knows where a key was carried (the header, the arguments of a call by
         // name); a call that joined another is given an invocation its source did not just draw,
-        // and only such a call is looked for among those that wait.
+        // and only such a call is looked for among those that wait, with a call that started a
+        // job, which drew the number of its job after its own and is not found there.
         let joined = !source.is_latest_invocation(invocation);
         if joined
             && connection
@@ -1975,7 +1977,8 @@ pub(crate) fn kept_measure(length: usize, head: usize) -> u64 {
 }
 
 /// The bytes a key counts for `envelope`: the measure of the message that answers it, with the
-/// widest head of an answer. For a short refusal kept in place of an answer, always written.
+/// widest head of an answer. For a short envelope kept in place of an answer (a refusal, or a
+/// short `pending`), always written.
 pub(crate) fn measure_of(registry: &Registry, envelope: &Envelope) -> u64 {
     let head = wire::widest_answer_head();
     match envelope.measure_json(registry, u64::MAX) {
