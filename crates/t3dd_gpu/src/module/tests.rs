@@ -169,6 +169,46 @@ fn new_world() -> Outcome<World> {
     Ok(World::new(&types.freeze()?, &rules)?)
 }
 
+/// The module of `host` installed in `world`: the context of its service points.
+fn installed<'w>(
+    host: &mut ModuleHost,
+    world: &'w mut World,
+) -> Result<ServiceContext<'w>, EngineError> {
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world,
+    };
+    host.install_all(&mut ctx)?;
+    Ok(ctx)
+}
+
+/// The capabilities `host` gives.
+fn given(host: &ModuleHost) -> Vec<&'static str> {
+    let mut given = Vec::new();
+    host.capabilities(&mut given);
+    given
+}
+
+/// The facts the board of `host` holds, taken.
+fn facts_of(host: &ModuleHost) -> FactSet {
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    published
+}
+
+/// Fixed (structure): the memory allowed to the process of the tests, in bytes.
+const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
+
+/// The settings of the commands of the tests.
+fn command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES)
+}
+
+/// Fixed (structure): the steps a second of the main track of the tests plays.
+const STEPS_PER_SECOND: u32 = 120;
+/// The duration of one of its steps, in nanoseconds.
+const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+
 /// The host the registries of the commands of the tests serve: it has a GPU.
 fn host_facts() -> HostFacts {
     HostFacts {
@@ -178,14 +218,14 @@ fn host_facts() -> HostFacts {
         capabilities: Capabilities::GPU,
         caller_may_wait: true,
         session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
+        steps_per_second: STEPS_PER_SECOND,
         project_fingerprint: 0x5e7,
     }
 }
 
 /// The frozen registry of the commands of the tests.
 fn commands() -> Outcome<Arc<Registry>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let settings = command_settings();
     let builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
     Ok(Arc::new(builder.freeze()?))
 }
@@ -199,6 +239,21 @@ struct Start {
 }
 
 impl Start {
+    /// A host without a window, under `gpu.headless = none`, the module on.
+    fn headless_none() -> Self {
+        Self {
+            facts: FactSet::new().with(
+                HOST_PROFILE,
+                FactValue::Text(HostProfile::Headless.as_str().into()),
+            ),
+            settings: vec![Box::new(GpuSettings {
+                headless: HeadlessChoice::None,
+                ..GpuSettings::default()
+            })],
+            on: true,
+        }
+    }
+
     /// The module on, with these settings, no fact.
     fn on(settings: Vec<Box<dyn SettingSetValue>>) -> Self {
         Self {
@@ -301,11 +356,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
         let start = Start::on(vec![choosing(choice)]);
         let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
         let mut world = new_world()?;
-        let mut ctx = ServiceContext {
-            track: TRACK,
-            world: &mut world,
-        };
-        host.install_all(&mut ctx)?;
+        let mut ctx = installed(&mut host, &mut world)?;
         assert_eq!(host.state_of("gpu"), Some(ModuleState::On), "{choice}");
         let said = status(ctx.world)?;
         assert_eq!(said.state, "open");
@@ -328,11 +379,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
     let start = Start::on(vec![choosing("rank:0")]);
     let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(status(ctx.world)?.choice_fallback, None);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
@@ -352,11 +399,7 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
         };
         let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
         let mut world = new_world()?;
-        let mut ctx = ServiceContext {
-            track: TRACK,
-            world: &mut world,
-        };
-        host.install_all(&mut ctx)?;
+        let mut ctx = installed(&mut host, &mut world)?;
         let packed = OsVersion::parse(version).map(OsVersion::packed);
         let listed: Vec<u64> = ctx
             .world
@@ -377,11 +420,7 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
     // Absent, the identity holds no version, and the status says so.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(status(ctx.world)?.os_version, "absent");
     assert!(
         ctx.world
@@ -396,22 +435,18 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
     Ok(())
 }
 
-/// The times the adapters of `ARRIVING` were made, and listed.
-static ARRIVING_MADE: AtomicUsize = AtomicUsize::new(0);
-static ARRIVING_LISTED: AtomicUsize = AtomicUsize::new(0);
-
-/// A backend whose first listing finds only an adapter under the floor, and every later one a
-/// card at the floor: an adapter that came.
-struct Arriving {
+/// A backend whose list of adapters changes from one listing to the next: `list` gives that of
+/// the listing at its rank, counted by `listed`, from the adapters of `inner`.
+struct Changing {
     inner: ReferenceBackend,
+    listed: &'static AtomicUsize,
+    list: fn(usize, &mut ReferenceBackend) -> Result<Vec<GpuAdapterInfo>, GpuError>,
 }
 
-impl GpuBackend for Arriving {
+impl GpuBackend for Changing {
     fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
-        if ARRIVING_LISTED.fetch_add(1, Ordering::Relaxed) == 0 {
-            return Ok(vec![adapter(0x2a, AdapterKind::Discrete, BELOW)]);
-        }
-        self.inner.adapters()
+        let rank = self.listed.fetch_add(1, Ordering::Relaxed);
+        (self.list)(rank, &mut self.inner)
     }
 
     fn open(
@@ -428,15 +463,27 @@ impl GpuBackend for Arriving {
     }
 }
 
-/// Makes `Arriving`, and counts it.
+/// The times the backend of `arriving` was made, and listed its adapters.
+static ARRIVING_MADE: AtomicUsize = AtomicUsize::new(0);
+static ARRIVING_LISTED: AtomicUsize = AtomicUsize::new(0);
+
+/// A backend whose first listing finds only an adapter under the floor, and every later one a
+/// card at the floor: an adapter that came. Its making is counted.
 fn arriving(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     ARRIVING_MADE.fetch_add(1, Ordering::Relaxed);
-    Ok(Box::new(Arriving {
+    Ok(Box::new(Changing {
         inner: ReferenceBackend::new(vec![adapter(
             0x1f,
             AdapterKind::Discrete,
             FloorVerdict::Meets,
         )]),
+        listed: &ARRIVING_LISTED,
+        list: |rank, inner| {
+            if rank == 0 {
+                return Ok(vec![adapter(0x2a, AdapterKind::Discrete, BELOW)]);
+            }
+            inner.adapters()
+        },
     }))
 }
 
@@ -461,11 +508,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     // places nothing; served, it stays so.
     let mut host = host_of(&P_WAITS, &Start::on(Vec::new()), &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     let blocked = Some(ModuleState::Blocked {
         capability: "gpu.adapter",
     });
@@ -474,29 +517,21 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
         assert_eq!(host.state_of("gpu"), blocked);
     }
     assert!(ctx.world.resource::<GpuState>().is_err());
-    let mut given = Vec::new();
-    host.capabilities(&mut given);
-    assert!(given.is_empty());
+    assert!(given(&host).is_empty());
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
 
     // An adapter comes: asked its service, the module reads the adapters of the system it kept
     // again, never makes another, and runs, without being switched on again.
     let mut host = host_of(&P_COMES, &Start::on(Vec::new()), &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     assert!(serve_until(&mut host, &mut ctx, |host| {
         host.state_of("gpu") == Some(ModuleState::On)
     }));
     assert_eq!(ARRIVING_MADE.load(Ordering::Relaxed), 1);
     assert_eq!(ARRIVING_LISTED.load(Ordering::Relaxed), 2);
     assert_eq!(status(ctx.world)?.adapter, "id:1f");
-    let mut given = Vec::new();
-    host.capabilities(&mut given);
-    assert_eq!(given, ["gpu"]);
+    assert_eq!(given(&host), ["gpu"]);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -629,11 +664,7 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     let start = Start::on(vec![asking(BackendChoice::Reference), choosing("auto")]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     let said = status(ctx.world)?;
     assert_eq!(said.realization, "reference");
     assert_eq!(said.adapter, REFERENCE_ADAPTER.to_string());
@@ -655,11 +686,7 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     ]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(
         host.state_of("gpu"),
         Some(ModuleState::Blocked {
@@ -671,28 +698,18 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     Ok(())
 }
 
-/// The times `counted` made its backend.
-static COUNTED_MADE: AtomicUsize = AtomicUsize::new(0);
+/// The times `never_made` made its backend: the modules that hold it must make none.
+static NEVER_MADE: AtomicUsize = AtomicUsize::new(0);
 
 /// A card at the floor, its making counted.
-fn counted(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
-    COUNTED_MADE.fetch_add(1, Ordering::Relaxed);
+fn never_made(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    NEVER_MADE.fetch_add(1, Ordering::Relaxed);
     card_and_old_card(options)
 }
 
-static HEADLESS: GpuModule = GpuModule::new(&[realization(counted)], None);
+static HEADLESS: GpuModule = GpuModule::new(&[realization(never_made)], None);
 static P_HEADLESS: PresentModule = present(&HEADLESS);
-
-/// The times `counted_off` made its backend.
-static OFF_MADE: AtomicUsize = AtomicUsize::new(0);
-
-/// A card at the floor, its making counted: the module that holds it stays off.
-fn counted_off(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
-    OFF_MADE.fetch_add(1, Ordering::Relaxed);
-    card_and_old_card(options)
-}
-
-static STAYS_OFF: GpuModule = GpuModule::new(&[realization(counted_off)], None);
+static STAYS_OFF: GpuModule = GpuModule::new(&[realization(never_made)], None);
 static P_STAYS_OFF: PresentModule = present(&STAYS_OFF);
 
 /// Fixed (structure): the service points the test of the module off serves.
@@ -709,11 +726,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     };
     let mut host = host_of(&P_STAYS_OFF, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     let counted = allocation_counter::measure(|| {
         for _ in 0..OFF_SERVICE_POINTS {
             host.serve(&mut ctx, unbounded());
@@ -723,14 +736,11 @@ fn gpu_off_costs_nothing() -> Outcome {
     // no state in the world, no capability, no fact.
     assert_eq!(counted.count_total, 0);
     assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
-    assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<GpuState>().is_err());
-    let mut given = Vec::new();
-    host.capabilities(&mut given);
-    assert!(given.is_empty());
-    let mut published = FactSet::new();
-    host.board().take_facts(&mut published);
+    assert!(given(&host).is_empty());
+    let published = facts_of(&host);
     assert_eq!(published.len(), 0);
     scheduler.stop();
     Ok(())
@@ -740,34 +750,17 @@ fn gpu_off_costs_nothing() -> Outcome {
 fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let start = Start {
-        facts: FactSet::new().with(
-            HOST_PROFILE,
-            FactValue::Text(HostProfile::Headless.as_str().into()),
-        ),
-        settings: vec![Box::new(GpuSettings {
-            headless: HeadlessChoice::None,
-            ..GpuSettings::default()
-        })],
-        on: true,
-    };
+    let start = Start::headless_none();
     let mut host = host_of(&P_HEADLESS, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     // Installed, not blocked; no backend made, no device; the capability withheld.
     assert_eq!(host.state_of("gpu"), Some(ModuleState::On));
-    assert_eq!(COUNTED_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(status(ctx.world)?.state, "off");
-    let mut given = Vec::new();
-    host.capabilities(&mut given);
-    assert!(given.is_empty());
+    assert!(given(&host).is_empty());
     // No fact of a device that is not.
-    let mut published = FactSet::new();
-    host.board().take_facts(&mut published);
+    let published = facts_of(&host);
     assert_eq!(published.members(facts::GPU_FACTS).count(), 0);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
@@ -802,8 +795,7 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
             allow_software,
         })]);
         let host = host_of(&P_PUBLISHES, &start, &scheduler, &commands)?;
-        let mut published = FactSet::new();
-        host.board().take_facts(&mut published);
+        let published = facts_of(&host);
         let names: Vec<&str> = published
             .members(facts::GPU_FACTS)
             .map(|(name, _)| name)
@@ -869,15 +861,10 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
     })]);
     let mut host = host_of(&P_SPEAKS, &start, &scheduler, &commands)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     // Asked to speak Metal 3, the device speaks it: the fact and the status say it, and the
     // list of the adapters still says what the card carries.
-    let mut published = FactSet::new();
-    host.board().take_facts(&mut published);
+    let published = facts_of(&host);
     assert_eq!(published.get("gpu.api"), &FactValue::Text("metal3".into()));
     assert_eq!(status(ctx.world)?.api, "metal3");
     let listed = ctx.world.resource::<GpuState>()?.adapters.adapters.clone();
@@ -1012,11 +999,6 @@ impl Gate {
     }
 }
 
-/// Fixed (structure): the steps a second of the main track of the tests plays.
-const STEPS_PER_SECOND: u32 = 120;
-/// The duration of one of its steps, in nanoseconds.
-const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
-
 /// The limits of the game actions of the tests.
 fn play_limits() -> Outcome<PlayLimits> {
     Ok(PlayLimits::with_rules(
@@ -1034,7 +1016,7 @@ fn host_with_commands(
 ) -> Outcome<(ModuleHost, Arc<Registry>)> {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let settings = command_settings();
     let mut builder = RegistryBuilder::new(
         DIRECTORY,
         &settings,
@@ -1050,54 +1032,34 @@ fn host_with_commands(
     Ok((host, registry))
 }
 
-/// The times `growing` listed its adapters.
+/// The times the backend of `growing` listed its adapters.
 static GROWING_LISTED: AtomicUsize = AtomicUsize::new(0);
 
-/// Fixed (format): what `Growing` cannot list from its third listing on.
+/// Fixed (format): what the backend of `growing` cannot list from its third listing on.
 const LISTING_OBJECT: &str = "the list of the adapters of the test";
 
 /// A backend whose first listing finds one card, its second a second card too, and every later
 /// one is refused.
-struct Growing {
-    inner: ReferenceBackend,
-}
-
-impl GpuBackend for Growing {
-    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
-        let mut listed = self.inner.adapters()?;
-        match GROWING_LISTED.fetch_add(1, Ordering::Relaxed) {
-            0 => listed.truncate(1),
-            1 => {}
-            _ => {
-                return Err(GpuError::NativeRefused {
-                    object: LISTING_OBJECT,
-                });
-            }
-        }
-        Ok(listed)
-    }
-
-    fn open(
-        &mut self,
-        adapter: AdapterId,
-        capabilities: &GpuCapabilities,
-        options: &DeviceOptions,
-    ) -> Result<Box<dyn DeviceBackend>, GpuError> {
-        self.inner.open(adapter, capabilities, options)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// Makes `Growing`.
 fn growing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
-    Ok(Box::new(Growing {
+    Ok(Box::new(Changing {
         inner: ReferenceBackend::new(vec![
             adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
             adapter(0x3c, AdapterKind::Discrete, FloorVerdict::Meets),
         ]),
+        listed: &GROWING_LISTED,
+        list: |rank, inner| {
+            let mut listed = inner.adapters()?;
+            match rank {
+                0 => listed.truncate(1),
+                1 => {}
+                _ => {
+                    return Err(GpuError::NativeRefused {
+                        object: LISTING_OBJECT,
+                    });
+                }
+            }
+            Ok(listed)
+        },
     }))
 }
 
@@ -1146,11 +1108,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         Capabilities::GPU,
     )?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(
@@ -1245,13 +1203,8 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
         Capabilities::GPU,
     )?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
-    let mut published = FactSet::new();
-    host.board().take_facts(&mut published);
+    let mut ctx = installed(&mut host, &mut world)?;
+    let published = facts_of(&host);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
     let mut gate = Gate::new(&registry)?;
     // Asked twice: each answer at once, pending, with its own number; the reading waits for
@@ -1277,8 +1230,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     assert_eq!(after.last_reread, 2);
     assert_eq!(after.last_change.added, ["id:3c"]);
     assert!(after.last_change.removed.is_empty());
-    let mut published = FactSet::new();
-    host.board().take_facts(&mut published);
+    let published = facts_of(&host);
     assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(2));
     // Nothing asked, nothing read: the service is not asked again.
     let served = host.serve(&mut ctx, unbounded());
@@ -1310,11 +1262,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         Capabilities::GPU,
     )?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(
@@ -1328,25 +1276,11 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     assert_eq!(off.error_code(), Some(t3dd_command::codes::MODULE_OFF));
     // A host without the capability gpu: what needs a device is refused by its mode; the status
     // answers.
-    let start = Start {
-        facts: FactSet::new().with(
-            HOST_PROFILE,
-            FactValue::Text(HostProfile::Headless.as_str().into()),
-        ),
-        settings: vec![Box::new(GpuSettings {
-            headless: HeadlessChoice::None,
-            ..GpuSettings::default()
-        })],
-        on: true,
-    };
+    let start = Start::headless_none();
     let (mut host, registry) =
         host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
     let mut world = new_world()?;
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    host.install_all(&mut ctx)?;
+    let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
     for name in [
         "gpu.adapter.list",
