@@ -592,34 +592,23 @@ impl Paint<'_> {
         field.draw(self.canvas, self.text, &self.inputs.look, rect.control());
     }
 
-    /// A list to choose from at `rect`, closed (§4.2): `surface`, an edge, its value, a chevron
-    /// at its end; dim when it is not in the engine yet.
+    /// A list to choose from at `rect`, closed (§4.2): the component of a list; a list the
+    /// engine cannot change yet reads as the others, does nothing, and its tooltip says why.
     pub(crate) fn select(&mut self, rect: Rect, words: &str, inert: bool) {
-        self.edged(rect, theme::RADIUS_SMALL, theme::SURFACE, theme::BORDER);
-        let pad = self.p(theme::INSET) + self.p(2.0);
-        let chevron = self.p(theme::ICON_TINY);
-        // A list the engine cannot change yet reads as the others (its value in the colour of
-        // the text); it does nothing, and its tooltip says why.
         if inert {
             self.note_inert(rect);
         }
-        let (ink, muted) = (theme::TEXT, theme::MUTED);
-        self.write(
-            (rect.x + pad, rect.y, rect.height),
-            Style::Label,
-            ink,
+        widgets::Select::default().draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect.control(),
             words,
-            rect.width - 3 * pad - chevron,
         );
-        let at = (
-            rect.right() - pad - chevron,
-            rect.y + (rect.height - chevron) / 2,
-        );
-        self.icon(Icon::ChevronDown, at, theme::ICON_TINY, muted);
     }
 
-    /// The head of a section (§4.4) at `rect`: a chevron, its title in capitals 11 points
-    /// medium; a switch at its end when it has one. Plays `hit`.
+    /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one:
+    /// the component of a head. Plays `hit`.
     pub(crate) fn section(
         &mut self,
         rect: Rect,
@@ -629,46 +618,18 @@ impl Paint<'_> {
         switch: Option<bool>,
     ) {
         self.note(rect, hit);
-        let pad = self.p(theme::INSET);
-        let chevron = if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
+        let spec = widgets::SectionSpec {
+            title: self.word(title),
+            aside: "",
+            enable: switch,
         };
-        let side = self.p(theme::ICON_SMALL);
-        self.icon(
-            chevron,
-            (rect.x + pad, rect.y + (rect.height - side) / 2),
-            theme::ICON_SMALL,
-            theme::MUTED,
+        widgets::SectionHead::new(open).draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect.control(),
+            &spec,
         );
-        let x = rect.x + pad + side + pad;
-        let words = self.word(title);
-        let mut room = rect.right() - x - pad;
-        if let Some(on) = switch {
-            let toggle = self.toggle_rect(rect);
-            room = toggle.x - x - pad;
-            self.toggle(toggle, on, true);
-        }
-        self.write(
-            (x, rect.y, rect.height),
-            Style::Section,
-            theme::TEXT,
-            words,
-            room,
-        );
-    }
-
-    /// Where the switch of a line at `rect` goes: at its end.
-    fn toggle_rect(&self, rect: Rect) -> Rect {
-        let width = self.p(theme::TOGGLE_WIDTH);
-        let height = self.p(theme::TOGGLE_HEIGHT);
-        Rect::new(
-            rect.right() - self.p(theme::INSET) - width,
-            rect.y + (rect.height - height) / 2,
-            width,
-            height,
-        )
     }
 
     /// A switch at `rect`, on or off, dim when not in the engine yet (it does nothing then).
@@ -679,32 +640,13 @@ impl Paint<'_> {
         widgets::Toggle::default().draw(self.canvas, &self.inputs.look, rect.control(), on);
     }
 
-    /// A line of property (§3.3) at `rect`: its name in `muted` in a column of 30 % (200 points
-    /// at most) with a rule at its end; the room of its control, after it.
+    /// A line of property (§3.3) at `rect`: the component of a line, its name drawn; the room
+    /// of its control.
     pub(crate) fn property(&mut self, rect: Rect, name: Label) -> Rect {
-        let label_width =
-            ((rect.width as f64 * theme::LABEL_SHARE) as i64).min(self.p(theme::LABEL_MAX));
-        let gap = self.p(theme::GAP);
+        let line = widgets::PropertyLine::at(&self.inputs.look, rect.control());
         let words = self.word(name);
-        self.write(
-            (rect.x, rect.y, rect.height),
-            Style::Label,
-            theme::MUTED,
-            words,
-            label_width - gap,
-        );
-        self.canvas.fill(
-            rect.x + label_width,
-            rect.y,
-            theme::EDGE_PIXELS,
-            rect.height,
-            theme::BORDER,
-        );
-        Rect::new(
-            rect.x + label_width + gap,
-            rect.y,
-            rect.width - label_width - gap,
-            rect.height,
-        )
+        line.draw_label(self.canvas, self.text, &self.inputs.look, words, None);
+        let control = line.control;
+        Rect::new(control.x, control.y, control.w, control.h)
     }
 }
