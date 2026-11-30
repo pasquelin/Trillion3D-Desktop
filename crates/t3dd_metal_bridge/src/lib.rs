@@ -92,7 +92,7 @@ pub use surface::{
 };
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
+pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
 
 /// Keeps a native object until the end of the process: a count of it is taken and never
 /// given back. For what the GPU may still read or write when its owner dies (P4).

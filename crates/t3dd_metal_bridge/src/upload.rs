@@ -36,11 +36,21 @@ use crate::table::NativeSlot;
 const UPLOAD_SLICE_ALIGNMENT: usize =
     TextureFormat::texel_multiple(APPLE_BUFFER_COPY_ALIGNMENT) as usize;
 
-// Every copy from a slice starts at a multiple of its own alignment.
+// Every copy from a slice starts at a multiple of its own alignment; the alignment is told as a
+// 32-bit count.
 const _: () = assert!(
     (UPLOAD_SLICE_ALIGNMENT as u64).is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
         && TextureFormat::every_texel_divides(UPLOAD_SLICE_ALIGNMENT as u64)
+        && UPLOAD_SLICE_ALIGNMENT <= u32::MAX as usize
 );
+
+/// The multiple of bytes every slice of an upload ring starts at (§3.8, F12): the least common
+/// multiple of the alignment of a copy between buffers and of the pixel of every format the
+/// boundary takes, computed on its table of formats, never written, so that a slice is the source
+/// of any copy the boundary takes. The one source of the alignment of an upload on this path.
+pub const fn upload_slice_alignment() -> u32 {
+    UPLOAD_SLICE_ALIGNMENT as u32
+}
 
 /// Fixed (format): the bits of the word of a region that count its live slices, its low half.
 const LIVE_BITS: u32 = u32::BITS;
@@ -651,12 +661,18 @@ mod tests {
 
     /// The alignment of a slice is a least common multiple, not the largest of its terms (§3.8):
     /// with the pixels of the formats admitted (4, 8 and 16 bytes), a start of 12 or of 3 bytes
-    /// gives 48, where the largest would give 16 and miss a term; the alignment of today, 16.
+    /// gives 48, where the largest would give 16 and miss a term; the alignment of today, 16, the
+    /// one the boundary tells.
     #[test]
     fn slice_alignment_is_a_least_common_multiple() {
         assert_eq!(TextureFormat::texel_multiple(12), 48);
         assert_eq!(TextureFormat::texel_multiple(3), 48);
         assert_eq!(UPLOAD_SLICE_ALIGNMENT, 16);
+        assert_eq!(
+            upload_slice_alignment(),
+            16,
+            "the alignment told is the one applied"
+        );
     }
 
     /// `upload_slice_feeds_a_wide_texture_copy` (§3.8): a slice is the source of a copy to a
