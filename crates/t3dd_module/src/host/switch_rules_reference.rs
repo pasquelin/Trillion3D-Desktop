@@ -1294,10 +1294,21 @@ impl TestHost {
             self.played
         );
         // S: a request applied and not answered waits on its module, whose list holds the sense
-        // of its demand alone — save a module whose imposed end waits for its act.
+        // of its demand alone — save a module the reference imposed an end on, waiting for its
+        // act, whose list holds one sense all the same.
+        let mut imposed_sense: Vec<Option<Direction>> = vec![None; self.held.len()];
         for (&invocation, &(target, sense)) in &self.asked {
             let queued = self.queue.iter().any(|&(_, it, _)| it == invocation);
-            if queued || self.rules.ending(target).is_some() {
+            if queued {
+                continue;
+            }
+            if self.reference.imposed[target].is_some() {
+                let first = *imposed_sense[target].get_or_insert(sense);
+                assert!(
+                    sense == first,
+                    "a list holds one sense while an end is imposed, seen by the test: {invocation} on {target}, after {:?}",
+                    self.played
+                );
                 continue;
             }
             let demand = if self.rules.asked(target) {
