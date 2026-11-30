@@ -23,10 +23,22 @@ fn the_installed_allocator_is_the_one_chosen() {
     let major = info
         .version
         .map(|version| version / t3dd_alloc::allocator::MIMALLOC_VERSION_MAJOR_UNIT);
+    // Where the readings of mimalloc do not build, it runs all the same, its readings said
+    // unavailable.
+    let readings_here =
+        !t3dd_alloc::allocator::MIMALLOC_READINGS_MISSING_SYSTEMS.contains(&std::env::consts::OS);
+    let unavailable = Some(t3dd_alloc::allocator::MIMALLOC_READINGS_UNAVAILABLE);
     match installed {
-        InstalledAllocator::Mimalloc3 => assert_eq!(major, Some(3), "{info:?}"),
-        InstalledAllocator::Mimalloc2 => assert_eq!(major, Some(2), "{info:?}"),
+        InstalledAllocator::Mimalloc3 if readings_here => assert_eq!(major, Some(3), "{info:?}"),
+        InstalledAllocator::Mimalloc2 if readings_here => assert_eq!(major, Some(2), "{info:?}"),
+        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
+            assert_eq!(major, None, "{info:?}");
+            assert_eq!(info.readings_unavailable, unavailable);
+        }
         InstalledAllocator::System => assert_eq!(major, None),
+    }
+    if installed == InstalledAllocator::System || readings_here {
+        assert_eq!(info.readings_unavailable, None, "{info:?}");
     }
     let values: Vec<u64> = (0..100_000).collect();
     assert_eq!(values.iter().sum::<u64>(), 4_999_950_000);

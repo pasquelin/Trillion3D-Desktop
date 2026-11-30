@@ -75,8 +75,11 @@ glam = { version = "0.34.3", default-features = false, features = ["std", "f64",
 wide = { version = "1.7.1", default-features = false, features = ["std"] }
 # The latest 3.x of mimalloc (DEC-154, core.md §6.7 and point C-M5 of §13): the newest
 # release of the crate, 0.1.52, embeds mimalloc 3.3.2; none embeds 3.4.1 or later yet
-# (crates.io, read on 2026-11-19). Version 2 is its `v2` option, never a second key.
-mimalloc = { version = "0.1.52", default-features = false, features = ["extended"] }
+# (crates.io, read on 2026-11-19). Version 2 is its `v2` option, never a second key. Its
+# option `extended` (the reading of its version and of its statistics) is not here: Cargo
+# adds a key's options to every target, and that one does not build on every system;
+# `t3dd_alloc` turns it on per target, where it builds (core.md §6.7, amendment 25).
+mimalloc = { version = "0.1.52", default-features = false }
 quanta = { version = "0.13.0", default-features = false }
 bumpalo = { version = "3.20.4", default-features = false, features = ["collections", "allocator-api2"] }
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more", "allocator-api2", "equivalent"] }

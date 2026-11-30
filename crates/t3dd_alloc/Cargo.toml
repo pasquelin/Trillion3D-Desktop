@@ -30,8 +30,20 @@ bytemuck = { workspace = true }
 cap = { workspace = true, optional = true }
 
 # The global allocator of every target but WebAssembly, where the target's own allocator
-# serves. Version 2 through the `mimalloc-v2` option below.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# serves. Version 2 through the `mimalloc-v2` option below. Its option `extended`, which
+# reads its version and its statistics, is taken only on the systems where it builds: with
+# `mimalloc` 0.1.52 (over `libmimalloc-sys` 0.1.49), it does not build for iOS and iPadOS,
+# tvOS and visionOS, where two crates under it disagree on the sign of a C `char` (the
+# signed one of the language, the unsigned one of `cty` 0.2.2 on 64-bit ARM outside macOS).
+# There, the allocator is the same and `allocator_info` says those two readings are
+# unavailable, by `MIMALLOC_READINGS_UNAVAILABLE`. The systems are those of
+# `MIMALLOC_READINGS_MISSING_SYSTEMS` in `src/allocator.rs`, a test holds the three lists
+# together. To check again with each new version of `mimalloc`: when `extended` builds for
+# those systems, the second table goes and the first one takes them back.
+[target.'cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "tvos", target_os = "visionos")))'.dependencies]
+mimalloc = { workspace = true, features = ["extended"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 mimalloc = { workspace = true }
 
 # The readings of the machine, per system: the Apple systems the crate supports (not
