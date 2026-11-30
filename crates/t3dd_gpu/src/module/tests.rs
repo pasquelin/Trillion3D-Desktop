@@ -15,39 +15,46 @@ use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
     Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
-    HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
-    Status, TrackCommands, WorldAccess, WorldRead,
+    HistoryStore, HostFacts, MAIN_TRACK, Plan, PlayLimits, Registry, RegistryBuilder,
+    ShippedOutput, Status, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
-    InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState, PrepareInputs,
-    PresentModule, ServeLent, ServeReport, ServiceContext,
+    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
+    PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
-use t3dd_settings::{FactSet, FactValue, SettingSetValue};
+use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
-use crate::commands::RereadResult;
 use crate::commands::status::{
-    AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
+    AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
 };
+use crate::commands::{READ_THE_JOURNAL, RereadResult};
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
 use crate::reference::{
     ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, SIMULATED_BUDGET_BYTES,
     simulated_adapter, simulated_profile,
 };
-use crate::settings::base::{HeadlessChoice, MetalApi};
+use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 
 /// What a test gives back: a failure is said by its message.
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Fixed (structure): the facts of the table of the facts `gpu.*`, each named once.
-const GPU_FACT_COUNT: usize = 12;
+/// The facts `gpu.*` the table of the known facts names, each once, given by the module.
+fn gpu_fact_count() -> usize {
+    KNOWN_FACTS
+        .iter()
+        .filter(|fact| {
+            fact.provider == commands::MODULE_NAME && name_matches(facts::GPU_FACTS, fact.name)
+        })
+        .count()
+}
 
 /// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
 /// it: a slow machine does not change the result.
@@ -351,6 +358,11 @@ fn status(world: &World) -> Outcome<GpuStatus> {
     Ok(world.resource::<GpuState>()?.status.clone())
 }
 
+/// The adapters the commands list in `world`.
+fn adapters_listed(world: &World) -> Outcome<Vec<AdapterEntry>> {
+    Ok(world.resource::<GpuState>()?.adapters.adapters.clone())
+}
+
 /// The settings of the choice of adapter, `choice` and the processor's adapters allowed.
 fn choosing(choice: &str) -> Box<dyn SettingSetValue> {
     Box::new(GpuAdapterSettings {
@@ -390,7 +402,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
             }),
             "{choice}"
         );
-        host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(
             world.resource::<GpuState>().is_err(),
             "{choice}: nothing stays"
@@ -398,7 +410,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
         // Stopped, every fact `gpu.*` it published goes absent.
         let published = facts_of(&host);
         let left: Vec<(&str, &FactValue)> = published.members(facts::GPU_FACTS).collect();
-        assert_eq!(left.len(), GPU_FACT_COUNT, "{choice}");
+        assert_eq!(left.len(), gpu_fact_count(), "{choice}");
         assert!(
             left.iter().all(|(_, value)| **value == FactValue::Absent),
             "{choice}: {left:?}"
@@ -410,7 +422,7 @@ fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(status(ctx.world)?.choice_fallback, None);
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -430,11 +442,7 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let packed = OsVersion::parse(version).map(OsVersion::packed);
-        let listed: Vec<u64> = ctx
-            .world
-            .resource::<GpuState>()?
-            .adapters
-            .adapters
+        let listed: Vec<u64> = adapters_listed(ctx.world)?
             .iter()
             .map(|adapter| adapter.os_version)
             .collect();
@@ -442,7 +450,7 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|&os| Some(os) == packed), "{version}");
         seen.push(listed[0]);
-        host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
     }
     // Another version, another identity.
     assert_ne!(seen[0], seen[1]);
@@ -452,14 +460,11 @@ fn driver_identity_takes_the_os_version_fact() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     assert_eq!(status(ctx.world)?.os_version, "absent");
     assert!(
-        ctx.world
-            .resource::<GpuState>()?
-            .adapters
-            .adapters
+        adapters_listed(ctx.world)?
             .iter()
             .all(|adapter| adapter.os_version == 0)
     );
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -547,7 +552,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     }
     assert!(ctx.world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
 
     // An adapter comes: asked its service, the module reads the adapters of the system it kept
     // again, never makes another, and runs, without being switched on again.
@@ -561,7 +566,7 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     assert_eq!(ARRIVING_LISTED.load(Ordering::Relaxed), 2);
     assert_eq!(status(ctx.world)?.adapter, "id:1f");
     assert_eq!(given(&host), ["gpu"]);
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -585,9 +590,16 @@ fn processor_only(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
     )])
 }
 
+/// One realization under the floor, one without a driver, one on the processor. Used by one
+/// test only: the journal is shared by every test of the binary running at once, and the lines
+/// that test counts are its own because no other module has the realizations `console` and
+/// `d3d12`, nor gives its counts; another test that prepared it would make those counts wrong.
 static MIXED: GpuModule = GpuModule::new(
     &[
-        realization(old_card_only),
+        Realization {
+            backend: BackendChoice::Console,
+            make: old_card_only,
+        },
         Realization {
             backend: BackendChoice::Metal,
             make: no_driver,
@@ -599,6 +611,7 @@ static MIXED: GpuModule = GpuModule::new(
     ],
     None,
 );
+static P_MIXED: PresentModule = present(&MIXED);
 static NO_DRIVER: GpuModule = GpuModule::new(
     &[Realization {
         backend: BackendChoice::Metal,
@@ -612,7 +625,7 @@ static NO_DRIVER: GpuModule = GpuModule::new(
 /// search.
 const DRAINS_BEFORE_SEARCH: u32 = 2;
 
-/// The messages of the channel of the module that hold a text.
+/// The messages of a channel of the journal that hold a text.
 struct TextSearch<'a> {
     text: &'a str,
     found: usize,
@@ -629,9 +642,9 @@ impl t3dd_journal::JournalSink for TextSearch<'_> {
     fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
 }
 
-/// The records of the channel of the module numbered past `after` that hold `text`, once every
+/// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
-fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
+fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
     let start = Instant::now();
     let mut drained = 0;
     while drained < DRAINS_BEFORE_SEARCH {
@@ -645,13 +658,16 @@ fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
         }
     }
     let filter = t3dd_journal::JournalFilter {
-        channel: Some(GPU_CHANNEL),
+        channel: Some(channel),
         ..t3dd_journal::JournalFilter::ALL
     };
     let mut search = TextSearch { text, found: 0 };
     t3dd_journal::read_after(after, &filter, &mut search);
     Ok(search.found)
 }
+
+/// Fixed (format): the channel of the journal of the host of the modules.
+const HOST_CHANNEL: &str = "module";
 
 /// What the journal says of the realization without a driver as a preparation skips it.
 const NO_DRIVER_SAID: &str = "the realization metal lists no adapter";
@@ -682,7 +698,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 1,
         }
     );
-    assert_eq!(journal_lines_after(before, NO_DRIVER_SAID)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
     // No realization that makes its backend: blocked all the same, having listed nothing, its
     // refusal in the journal.
     let before = t3dd_journal::newest_sequence();
@@ -694,7 +710,73 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             software_refused: 0,
         }
     );
-    assert_eq!(journal_lines_after(before, NO_DRIVER_SAID)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
+    // Prepared by the host: the module says in its journal what each adapter listed misses, at
+    // its rank, and gives the host its reason, whole in the line the host says as it blocks the
+    // module.
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let start = Start::on(vec![Box::new(values.adapter.clone())]);
+    let before = t3dd_journal::newest_sequence();
+    let mut host = host_of(&P_MIXED, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert_eq!(
+        host.state_of("gpu"),
+        Some(ModuleState::Blocked {
+            capability: ADAPTER_CAPABILITY
+        })
+    );
+    let reason = text_of(&GpuError::NoUsableAdapter {
+        listed: 2,
+        below_floor: 1,
+        software_refused: 1,
+    });
+    let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
+    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    let FloorVerdict::Below { missing, reason } = BELOW else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    let under = format!(
+        "the realization console did not take the adapter rank:0 (reference): it misses {missing} ({reason})"
+    );
+    let software = "the realization d3d12 did not take the adapter rank:0 (reference): it runs on the processor, and gpu.adapter.allow_software refuses it";
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, &under)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, software)?, 1);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// A system that lists no adapter: its backend is made all the same.
+fn lists_nothing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(Vec::new())
+}
+
+/// Used by one test only: the line it counts in the journal, shared by every test of the
+/// binary running at once, is written by no other module.
+static LISTS_NONE: GpuModule = GpuModule::new(&[realization(lists_nothing)], None);
+
+#[test]
+fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
+    let values = Values::default();
+    // Its backend made, the realization lists nothing: the module is blocked, having listed
+    // nothing, and says so in its journal, as one whose backend is not made.
+    let before = t3dd_journal::newest_sequence();
+    let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, Kept::default())
+    else {
+        return Err("a realization that lists nothing blocks the module".into());
+    };
+    assert_eq!(
+        reason,
+        GpuError::NoUsableAdapter {
+            listed: 0,
+            below_floor: 0,
+            software_refused: 0,
+        }
+    );
+    let said = format!("the realization vulkan lists no adapter: {NONE_LISTED}");
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, &said)?, 1);
     Ok(())
 }
 
@@ -707,8 +789,15 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
     let mut world = world_of(TypeRegistry::new())?;
+    let before = t3dd_journal::newest_sequence();
     let installation = installed(&mut host, &mut world);
     assert!(installation.is_err());
+    // Refused for that cause: the world does not know the type of the state.
+    let said = format!(
+        "the installation of the module gpu failed ({})",
+        t3dd_ecs::codes::UNKNOWN_TYPE.as_str()
+    );
+    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
     assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
     assert!(world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
@@ -752,16 +841,38 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
         panic!("metal is absent");
     };
     assert!(error.to_string().contains("gpu.backend_absent"), "{error}");
-    let refused = REFERENCE_ONLY
-        .tried(BackendChoice::Metal)
-        .err()
-        .map(|error| error.message.to_string());
+    // Each refusal says what the binary holds and advises from it, never what just failed.
+    let refused = |module: &GpuModule, asked| module.tried(asked).err().map(|e| e.to_string());
+    let auto_empty = refused(&EMPTY, BackendChoice::Auto);
+    let auto_reference = refused(&REFERENCE_ONLY, BackendChoice::Auto);
     assert_eq!(
-        refused.as_deref(),
+        auto_empty.as_deref(),
         Some(
-            "the realization metal is not in this binary; choose auto, or a binary of its platform; this binary holds: reference"
+            "gpu.backend_absent: no realization of its platform is in this binary, and auto takes only those; this binary holds: none; choose a binary that holds the realization of its platform"
         )
     );
+    assert_eq!(
+        auto_reference.as_deref(),
+        Some(
+            "gpu.backend_absent: no realization of its platform is in this binary, and auto takes only those; this binary holds: reference; choose gpu.backend = reference, or a binary that holds the realization of its platform"
+        )
+    );
+    assert_eq!(
+        refused(&REFERENCE_ONLY, BackendChoice::Metal).as_deref(),
+        Some(
+            "gpu.backend_absent: the realization metal is not in this binary; this binary holds: reference; choose gpu.backend = reference, or a binary that holds metal"
+        )
+    );
+    // A binary that holds a realization of its platform advises `auto` for a named value.
+    assert_eq!(
+        refused(&OPENS, BackendChoice::Metal).as_deref(),
+        Some(
+            "gpu.backend_absent: the realization metal is not in this binary; this binary holds: vulkan; choose gpu.backend = auto or vulkan, or a binary that holds metal"
+        )
+    );
+    for text in [auto_empty, auto_reference].into_iter().flatten() {
+        assert!(!text.contains("gpu.backend = auto"), "{text}");
+    }
     // The one it holds opens, on its one adapter, which runs on the processor.
     let start = Start::on(vec![asking(BackendChoice::Reference), choosing("auto")]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
@@ -770,13 +881,13 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     let said = status(ctx.world)?;
     assert_eq!(said.realization, "reference");
     assert_eq!(said.adapter, REFERENCE_ADAPTER.to_string());
-    let listed = ctx.world.resource::<GpuState>()?.adapters.adapters.clone();
+    let listed = adapters_listed(ctx.world)?;
     let kinds: Vec<(&str, &str)> = listed
         .iter()
         .map(|entry| (entry.kind.as_str(), entry.floor.as_str()))
         .collect();
     assert_eq!(kinds, [("software", "meets")]);
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     // The adapters on the processor refused, the rule of `auto` finds none: blocked by its
     // name.
     let start = Start::on(vec![
@@ -795,23 +906,34 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
             capability: "gpu.adapter"
         })
     );
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
 
-/// The times `never_made` made its backend: the modules that hold it must make none.
-static NEVER_MADE: AtomicUsize = AtomicUsize::new(0);
+/// The times `made_headless` made its backend: the module of the host without a window that
+/// holds it must make none.
+static HEADLESS_MADE: AtomicUsize = AtomicUsize::new(0);
 
-/// A card at the floor, its making counted.
-fn never_made(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
-    NEVER_MADE.fetch_add(1, Ordering::Relaxed);
+/// A card at the floor, its making counted for the host without a window.
+fn made_headless(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    HEADLESS_MADE.fetch_add(1, Ordering::Relaxed);
     card_and_old_card(options)
 }
 
-static HEADLESS: GpuModule = GpuModule::new(&[realization(never_made)], None);
+/// The times `made_off` made its backend: the module switched off that holds it must make
+/// none.
+static OFF_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// A card at the floor, its making counted for the module switched off.
+fn made_off(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    OFF_MADE.fetch_add(1, Ordering::Relaxed);
+    card_and_old_card(options)
+}
+
+static HEADLESS: GpuModule = GpuModule::new(&[realization(made_headless)], None);
 static P_HEADLESS: PresentModule = present(&HEADLESS);
-static STAYS_OFF: GpuModule = GpuModule::new(&[realization(never_made)], None);
+static STAYS_OFF: GpuModule = GpuModule::new(&[realization(made_off)], None);
 static P_STAYS_OFF: PresentModule = present(&STAYS_OFF);
 
 /// Fixed (structure): the service points the test of the module off serves.
@@ -839,7 +961,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     // scheduler, no state in the world, no capability, no fact.
     assert_eq!(counted.count_total, 0);
     assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
-    assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
@@ -859,13 +981,13 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     // Installed, not blocked; no backend made, no device; the capability withheld.
     assert_eq!(host.state_of("gpu"), Some(ModuleState::On));
-    assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(HEADLESS_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(status(ctx.world)?.state, "off");
     assert!(given(&host).is_empty());
     // No fact of a device that is not.
     let published = facts_of(&host);
     assert_eq!(published.members(facts::GPU_FACTS).count(), 0);
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -904,7 +1026,7 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
             .map(|(name, _)| name)
             .collect();
         // Every fact of the table, named once.
-        assert_eq!(names.len(), GPU_FACT_COUNT, "{names:?}");
+        assert_eq!(names.len(), gpu_fact_count(), "{names:?}");
         let fact = |name| published.get(name).clone();
         // The adapters `auto` may take: at the floor, on the processor only where allowed.
         assert_eq!(
@@ -924,7 +1046,11 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
         assert_eq!(fact("gpu.queue.async_native"), FactValue::Bool(false));
         assert_eq!(fact("gpu.mesh"), FactValue::Bool(true));
         assert_eq!(fact("gpu.rays"), FactValue::Bool(true));
-        assert_eq!(fact("gpu.indirect_level"), FactValue::Unsigned(2));
+        // The card carries every level: the rule of `gpu.indirect.max_level` caps it.
+        assert_eq!(
+            fact("gpu.indirect_level"),
+            FactValue::Unsigned(u64::from(INDIRECT_MAX_LEVEL_RULE_CAP))
+        );
         assert_eq!(
             fact("gpu.memory.budget_bytes"),
             FactValue::Unsigned(SIMULATED_BUDGET_BYTES)
@@ -970,9 +1096,9 @@ fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
     let published = facts_of(&host);
     assert_eq!(published.get("gpu.api"), &FactValue::Text("metal3".into()));
     assert_eq!(status(ctx.world)?.api, "metal3");
-    let listed = ctx.world.resource::<GpuState>()?.adapters.adapters.clone();
+    let listed = adapters_listed(ctx.world)?;
     assert_eq!(listed[0].api, "metal4");
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -1048,9 +1174,13 @@ impl Gate {
 
     /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
     fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
-        let ticket = self
-            .registry
-            .call(&mut self.source, CallRequest::json(name, args));
+        self.call(world, CallRequest::json(name, args))
+    }
+
+    /// Calls `request`; its answer, once the service lot that runs it is over.
+    fn call(&mut self, world: &mut World, request: CallRequest<'_>) -> Outcome<Envelope> {
+        let name = request.name;
+        let ticket = self.registry.call(&mut self.source, request);
         let invocation = match ticket {
             CallTicket::Ready(envelope) => return Ok(*envelope),
             CallTicket::Queued(invocation) => invocation,
@@ -1247,7 +1377,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     // Each capability of the table, and the blocked ones alone when asked.
     let every: CapabilityList = gate.result(ctx.world, "gpu.capability.list", "{}")?;
     assert_eq!(every.capabilities.len(), Technique::COUNT);
-    assert_eq!(every.indirect_level, 2);
+    assert_eq!(every.indirect_level, INDIRECT_MAX_LEVEL_RULE_CAP);
     let blocked: CapabilityList =
         gate.result(ctx.world, "gpu.capability.list", r#"{"filter":"blocked"}"#)?;
     assert!(!blocked.capabilities.is_empty());
@@ -1291,7 +1421,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         longer.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS)
     );
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }
@@ -1349,9 +1479,21 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     assert_eq!(refused.last_change.refused, codes::NATIVE_REFUSED.as_str());
     assert!(refused.last_change.added.is_empty());
     assert!(refused.last_change.removed.is_empty());
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
+}
+
+/// The refusal `envelope` carries: its code, its text and the command it advises.
+fn refusal_of(envelope: &Envelope) -> Option<(t3dd_base::ErrorCode, String, Option<&'static str>)> {
+    envelope.error.as_ref().map(|error| {
+        let message = &error.0.message;
+        (
+            error.code(),
+            message.to_string(),
+            message.template().hint_command,
+        )
+    })
 }
 
 #[test]
@@ -1372,8 +1514,47 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         (said.state.as_str(), said.detail.as_str()),
         ("blocked", "gpu.adapter")
     );
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
-    // Switched off: every command says the module is off.
+    // Where the verdict of each adapter is read; no version of the system, no identity holding
+    // one.
+    assert_eq!(said.hint_command, READ_THE_JOURNAL);
+    assert_eq!(said.os_version, "");
+    // Blocked, the commands that read the adapters say where their verdicts are, and how to
+    // read them again.
+    let readers = [
+        ("gpu.adapter.list", "{}"),
+        ("gpu.adapter.reread", "{}"),
+        ("gpu.capability.list", "{}"),
+        ("gpu.capability.get", r#"{"name":"binding"}"#),
+    ];
+    for (name, args) in readers {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(
+            refusal_of(&refused),
+            Some((
+                t3dd_command::codes::UNAVAILABLE,
+                String::from(
+                    "the module gpu is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel gpu; to read the adapters again, turn the module off and on"
+                ),
+                Some(READ_THE_JOURNAL)
+            )),
+            "{name}"
+        );
+    }
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // Stopped, the board saying it off and the gate of the commands not yet: the status and
+    // the commands that read the adapters say where a switch-on that failed is.
+    let off = (
+        t3dd_command::codes::MODULE_OFF,
+        String::from(
+            "the module gpu is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
+        ),
+        Some(READ_THE_JOURNAL),
+    );
+    for (name, args) in [("gpu.status", "{}")].into_iter().chain(readers) {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
+    }
+    // Switched off at the gate too: every command says the module is off.
     registry.set_module_on("gpu", false);
     let off = gate.run(ctx.world, "gpu.status", "{}")?;
     assert_eq!(off.error_code(), Some(t3dd_command::codes::MODULE_OFF));
@@ -1399,7 +1580,58 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     }
     let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
     assert_eq!(said.state, "off");
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The answers of a call of `gpu.adapter.reread` through `gate` and of its dry run, on `world`.
+fn reread_and_dry_run(gate: &mut Gate, world: &mut World) -> Outcome<(Envelope, Envelope)> {
+    let request = || CallRequest::json("gpu.adapter.reread", "{}");
+    let called = gate.call(world, request())?;
+    let dry = gate.call(world, request().dry_run())?;
+    Ok((called, dry))
+}
+
+#[test]
+fn a_dry_reread_refuses_as_the_call() -> Outcome {
+    let scheduler = scheduler()?;
+    // Open: the dry run answers its plan, and asks no reading.
+    let (mut host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let planned = gate.call(
+        ctx.world,
+        CallRequest::json("gpu.adapter.reread", "{}").dry_run(),
+    )?;
+    assert_eq!(planned.status, Status::Done, "{:?}", planned.error);
+    assert!(planned.result_as::<Plan>().is_some());
+    assert_eq!(serve_point(&mut host, &mut ctx).served, 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // Blocked: the dry run refuses as the call does, by the same code, text and advice.
+    let (mut host, registry) = host_with_commands(
+        &P_WAITS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(called.error_code(), Some(t3dd_command::codes::UNAVAILABLE));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
+    // Off: the same.
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(called.error_code(), Some(t3dd_command::codes::MODULE_OFF));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
     scheduler.stop();
     Ok(())
 }

@@ -11,6 +11,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
 use crate::model::handles::{AdapterAsked, AdapterId};
+use crate::settings::base::BackendChoice;
 
 /// The codes of the domain `gpu` that the device and its adapters give.
 pub mod codes {
@@ -29,8 +30,10 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// No adapter of the list meets the floor, or the only ones run on the processor and
-        /// `gpu.adapter.allow_software` refuses them. What to do: read `gpu.adapter.list`; on
-        /// a machine of tests, allow the adapters that run on the processor.
+        /// `gpu.adapter.allow_software` refuses them. What to do: read the verdict of each
+        /// adapter in the journal, channel gpu (`journal.read`), written as the module blocks;
+        /// on a machine of tests, allow the adapters that run on the processor; once an adapter
+        /// is there, turn the module off and on.
         pub NO_USABLE_ADAPTER = "gpu.no_usable_adapter"
     );
     t3dd_base::error_code!(
@@ -108,8 +111,9 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// The realization `gpu.backend` names is not in this binary, or the binary holds no
-        /// realization for `auto`. What to do: `auto`, or a binary of that realization's
-        /// platform.
+        /// realization of its platform for `auto`. What to do: choose a realization the binary
+        /// holds, as the refusal lists them (`gpu.backend`), or a binary that holds the one
+        /// asked; `auto` takes only the realizations of the platform, never `reference`.
         pub BACKEND_ABSENT = "gpu.backend_absent"
     );
     t3dd_base::error_code!(
@@ -338,7 +342,7 @@ impl fmt::Display for GpuError {
                 software_refused,
             } => write!(
                 f,
-                "{code}: no adapter meets the floor and may be taken ({listed} listed, {below_floor} under the floor, {software_refused} on the processor refused by gpu.adapter.allow_software)"
+                "{code}: {listed} listed, {below_floor} under the floor, {software_refused} refused as software"
             ),
             Self::PathBlocked { capability, reason } => {
                 write!(f, "{code}: {capability} is blocked: {reason}")
@@ -383,10 +387,13 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
             ),
-            Self::BackendAbsent { asked } => write!(
+            Self::BackendAbsent { asked } if *asked == BackendChoice::Auto.as_str() => write!(
                 f,
-                "{code}: the realization {asked} is not in this binary; choose auto, or a binary of its platform"
+                "{code}: no realization of its platform is in this binary, and auto takes only those"
             ),
+            Self::BackendAbsent { asked } => {
+                write!(f, "{code}: the realization {asked} is not in this binary")
+            }
             Self::NameRefused { what, error } => write!(
                 f,
                 "{code}: {what} could not be named ({}: {error})",
@@ -489,7 +496,7 @@ mod tests {
         );
         assert_eq!(
             refusals[2].to_string(),
-            "gpu.no_usable_adapter: no adapter meets the floor and may be taken (3 listed, 2 under the floor, 1 on the processor refused by gpu.adapter.allow_software)"
+            "gpu.no_usable_adapter: 3 listed, 2 under the floor, 1 refused as software"
         );
     }
 }

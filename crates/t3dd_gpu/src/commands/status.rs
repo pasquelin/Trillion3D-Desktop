@@ -3,6 +3,7 @@
 //! here when something changes (the installation, a new reading of the adapters), off the
 //! frame: a command reads a copy, and nothing is computed per image.
 
+use t3dd_base::HasErrorCode;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
@@ -10,12 +11,10 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
 use crate::model::capability::GpuCapabilities;
-use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
-use crate::model::path::{PathState, Technique};
-use t3dd_base::HasErrorCode;
-
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
+use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
+use crate::model::path::{PathState, Technique};
 use crate::system::{AdapterChange, AdapterChoice, GpuSystem};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
@@ -78,9 +77,14 @@ pub(crate) struct GpuStatus {
     #[reflect(trusted)]
     pub(crate) state: String,
     /// Off, why; blocked, the capability it misses (`gpu.adapter`), its reason said by the host
-    /// in its journal as it blocks the module (`module.blocked`); empty when open.
+    /// in its journal as it blocks the module (`module.blocked`), and the verdict of each
+    /// adapter where `hint_command` reads it; empty when open.
     #[reflect(trusted)]
     pub(crate) detail: String,
+    /// Blocked, the command that says more: `journal.read`, the verdict of each adapter on the
+    /// channel `gpu`; empty in the other states.
+    #[reflect(trusted)]
+    pub(crate) hint_command: String,
     /// The realization the device opened on (`metal`, `vulkan`, `d3d12`, `console`,
     /// `reference`); empty without a device.
     #[reflect(trusted)]
@@ -94,7 +98,9 @@ pub(crate) struct GpuStatus {
     /// The choice of adapter that named nothing at the floor, when the rule of `auto` was
     /// taken instead.
     pub(crate) choice_fallback: Option<ChoiceFallback>,
-    /// The version of the system the identities carry, `major.minor.patch`, or `absent`.
+    /// The version of the system the identities carry, `major.minor.patch`, or `absent` when
+    /// the fact `os.version` is; empty when the module holds no state (blocked); the fact
+    /// itself is read by `setting.fact.list`.
     #[reflect(trusted)]
     pub(crate) os_version: String,
 }
@@ -284,8 +290,8 @@ impl GpuState {
         }
     }
 
-    /// The state of a device open on `system`: the realization `realization`, the fallback
-    /// of the choice when one was taken, and what asks the service of the module.
+    /// The state of `device`, open on `system` as `opened` says, and `requester`, what asks
+    /// the service of the module.
     pub(crate) fn open(
         system: &GpuSystem,
         device: &GpuDevice,
@@ -296,6 +302,7 @@ impl GpuState {
             status: GpuStatus {
                 state: STATE_OPEN.to_owned(),
                 detail: String::new(),
+                hint_command: String::new(),
                 realization: opened.realization.to_owned(),
                 api: device.identity().api.as_str().to_owned(),
                 adapter: device.adapter().to_string(),
@@ -317,39 +324,7 @@ impl GpuState {
             },
         }
     }
-}
 
-/// How the device of the module was opened: on which realization, from which choice, with
-/// which version of the system.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct OpenedBy {
-    /// The value of `gpu.backend` of the realization.
-    pub(crate) realization: &'static str,
-    /// The choice that named nothing at the floor, and why, when `auto` was taken instead.
-    pub(crate) fallback: Option<(AdapterChoice, t3dd_base::ErrorCode)>,
-    /// The version of the system, from the fact `os.version`.
-    pub(crate) os_version: Option<OsVersion>,
-}
-
-/// `version` as `gpu.status` writes it.
-fn os_version_text(version: Option<OsVersion>) -> String {
-    version.map_or_else(
-        || OS_VERSION_ABSENT.to_owned(),
-        |version| format!("{}.{}.{}", version.major, version.minor, version.patch),
-    )
-}
-
-/// The adapters of `system`, `device` open on one of them.
-fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> {
-    system
-        .adapters()
-        .iter()
-        .enumerate()
-        .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
-        .collect()
-}
-
-impl GpuState {
     /// Asks a new reading of the adapters: its number.
     pub(crate) fn ask_reread(&mut self) -> u64 {
         self.asked.reread = self.asked.reread.saturating_add(1);
@@ -390,6 +365,36 @@ impl GpuState {
             }
         }
     }
+}
+
+/// How the device of the module was opened: on which realization, from which choice, with
+/// which version of the system.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenedBy {
+    /// The value of `gpu.backend` of the realization.
+    pub(crate) realization: &'static str,
+    /// The choice that named nothing at the floor, and why, when `auto` was taken instead.
+    pub(crate) fallback: Option<(AdapterChoice, t3dd_base::ErrorCode)>,
+    /// The version of the system, from the fact `os.version`.
+    pub(crate) os_version: Option<OsVersion>,
+}
+
+/// `version` as `gpu.status` writes it.
+fn os_version_text(version: Option<OsVersion>) -> String {
+    version.map_or_else(
+        || OS_VERSION_ABSENT.to_owned(),
+        |version| format!("{}.{}.{}", version.major, version.minor, version.patch),
+    )
+}
+
+/// The adapters of `system`, `device` open on one of them.
+fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> {
+    system
+        .adapters()
+        .iter()
+        .enumerate()
+        .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
+        .collect()
 }
 
 /// The entry of `adapter`, at `rank` in its list.
