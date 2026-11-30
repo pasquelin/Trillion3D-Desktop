@@ -1,0 +1,695 @@
+//! The host of the modules of a program (`docs/design/core.md` §3.6, §3.7): the modules
+//! present in the order of the start, their declarations merged, their flags of presence,
+//! their states and history, and their steps.
+//!
+//! - **Built once**, at the start of the program (`ModuleHost::declare`): the order, then the
+//!   `declare` of each module in that order, a name declared by two modules refused with both
+//!   named, a flag of presence per module made absent, kept for the life of the host.
+//! - **Prepared in the background** (`ModuleHost::prepare_all` at the start, node S3 later):
+//!   the modules of one rank at once, each giving back its own prepared value; none sees
+//!   another's.
+//! - **Installed, stopped, told at node S3** (`ModuleHost::serve`): stops in the reverse order;
+//!   a module asked on is installed, in the order of the sort, once prepared, once what it
+//!   requires runs, and once the graphs in force carry its generation; then the sets of
+//!   settings that changed, the facts it reads that changed, and the service it asked. The flag
+//!   of presence of a module is set present when its installation succeeds, absent at the start
+//!   of its stop. The recipe of the graphs of a new set of modules is built there too.
+//! - **Trimmed at node S5** (`ModuleHost::trim`), a module whose flag says absent skipped.
+
+mod board;
+mod history;
+mod prepare_job;
+mod reads;
+mod recipe;
+mod serve;
+mod waiting;
+
+use std::num::NonZeroUsize;
+use std::sync::{Arc, OnceLock};
+
+use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
+use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
+use t3dd_command::{Capabilities, Registry};
+use t3dd_ecs::{AuthorityCheck, FrozenTypes};
+use t3dd_frame::step::{OwnedStepTarget, StepSystem};
+use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
+use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
+
+pub use board::{ModuleBoard, ModuleDemand, PresentNames, Switch};
+pub use history::{ChangeCause, ModuleChange, RecordedState};
+pub use recipe::GraphRecipe;
+pub use serve::{ServeLent, ServeReport};
+
+use crate::codes;
+use crate::contract::{PreparedModule, PresentModule, RunningModule};
+use crate::declarations::{ModuleDeclarations, declared_twice};
+use crate::offer::OfferPlace;
+use crate::order::place;
+use crate::output::StartOutput;
+use board::{BoardEntry, DeclaredNames, StateByte};
+use prepare_job::Outcomes;
+use reads::FactReads;
+use recipe::RecipePart;
+use waiting::Waiting;
+
+/// The values the host runs with, resolved by the registry of the settings and handed by the
+/// facade: `module.history_records`, `module.install_budget_fraction`,
+/// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ModuleHostValues {
+    /// The changes of state the history keeps.
+    pub history_records: NonZeroUsize,
+    /// The share of the service lot node S3 takes for its stops, installations and settings.
+    pub install_budget_fraction: f64,
+    /// Past this duration, a preparation is said slow in the journal; nothing is stopped.
+    pub prepare_warn: NanoDuration,
+    /// The dedicated threads the scheduler may hold at once: the most threads of stopped
+    /// modules the host watches, for which it reserves its room.
+    pub max_dedicated_threads: usize,
+}
+
+/// Where the settings of the core of the engine are applied when the host has tracks: node S3
+/// is the one taker of the sets a pass changed, and tells this sink first, then the modules.
+/// The facade plugs its application of the settings of the core here.
+pub trait CoreSettingsSink: Send {
+    /// The sets of ranks `sets` changed, read in `registry`: writes of values only. What may
+    /// make a thread or take the locks of the scheduler is handed to the facade, out of the lot.
+    fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry);
+}
+
+/// Where a module is in its steps.
+enum Phase {
+    /// Off: nothing prepared, nothing installed.
+    Off,
+    /// Its preparation runs in the background.
+    Preparing,
+    /// Prepared, waiting for its installation.
+    Prepared(Box<dyn PreparedModule>),
+    /// Installed and running.
+    On(Box<dyn RunningModule>),
+    /// Its preparation said it blocked: its life stays, with what it kept, until a thread of
+    /// it asks its service.
+    Blocked(Option<Box<dyn core::any::Any + Send>>),
+}
+
+/// One module present, as the host keeps it.
+struct Hosted {
+    present: &'static PresentModule,
+    declarations: ModuleDeclarations,
+    presence: ModulePresence,
+    phase: Phase,
+    /// What its installation registered, emptied by its stop.
+    record: StartOutput,
+    /// The time its threads may take to end after its stop, read for the living life from the
+    /// setting it names (`stop_wait`), and the key of that setting once found.
+    stop_wait: NanoDuration,
+    stop_wait_key: Option<SettingKey>,
+    /// Since when its preparation waits for an offer a lease of an earlier life still holds.
+    held_since: Option<Nanos>,
+    /// Whether a switch-on of it is under way whose end is not said yet: `module.started` or
+    /// `module.start_failed` says it once.
+    starting: bool,
+    /// Whether its trim panicked: node S3, which has the world, takes it off at its next pass.
+    trim_panicked: bool,
+    /// The number of its current or last life: 0 before its first switch-on.
+    instance: u32,
+    /// The places of the offers its living life made, held from the outcome of its
+    /// preparation until the life ends.
+    offered: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// Whether its living life was blocked: its next success is said unblocked.
+    was_blocked: bool,
+}
+
+/// The host of the modules of a program.
+pub struct ModuleHost {
+    modules: Vec<Hosted>,
+    board: Arc<ModuleBoard>,
+    outcomes: Arc<Outcomes>,
+    history: SequencedRing<ModuleChange>,
+    pub(crate) values: ModuleHostValues,
+    clock: MonotonicClock,
+    /// What posts the preparations, given at the start.
+    spawner: Option<JobSpawner>,
+    /// What opens, for each module, its threads and timers, given at the start.
+    opener: Option<TaskOpener>,
+    /// The frozen registry of the commands, once attached: what a preparation reads, and where
+    /// the changes of state are said.
+    commands: Option<Arc<Registry>>,
+    /// The last number given to a life of a module: each switch-on takes the next.
+    lives: u32,
+    /// What each module brings to a recipe of graphs, made at the declaration.
+    parts: Arc<[RecipePart]>,
+    /// The recipe node S3 fills next, when it is home; the target recipes are built for, given
+    /// at the launch; the generation of the last recipe built, its set and its mode; the set of
+    /// the graphs in force; whether a recipe is due while none is home; whether the types of
+    /// the main world changed.
+    spare: Option<GraphRecipe>,
+    base: Option<OwnedStepTarget>,
+    built: u64,
+    built_set: Vec<bool>,
+    built_authority: Option<AuthorityCheck>,
+    in_force_set: Vec<bool>,
+    recipe_due: bool,
+    /// The generation whose refusal without a module was said, so that it is said once.
+    failed_said: u64,
+    /// The application of the settings of the core.
+    sink: Option<Box<dyn CoreSettingsSink>>,
+    /// The ranks of the sets a pass changed, copied before the registry is read: reserved for
+    /// every set of the registry at the recipe of the launch.
+    ranks: Vec<usize>,
+    /// The module that declares each set of settings, by the address of its declaration.
+    set_owner: FastMap<usize, usize>,
+    /// The facts the modules read, and what the host last saw of them.
+    reads: FactReads,
+    /// The threads of the modules stopped that still run, watched until they end or outlive
+    /// the time their module gives them; and the vector the scheduler fills at a stop.
+    waiting: Vec<Waiting>,
+    still_running: Vec<ThreadWatch>,
+    /// `module.thread_stop_grace_ms` in force.
+    grace: NanoDuration,
+    /// Where the trim of the modules goes on: the place of the next module to trim.
+    trim_cursor: usize,
+    /// Whether the host was lent to a lot: the recipe of the launch is refused from then on.
+    lent_once: bool,
+    /// Whether a module went off where the registry of the settings was not lent — a panic,
+    /// a stop of the host —: the next pass that has it switches every module not running off
+    /// there.
+    settings_owed: bool,
+}
+
+impl core::fmt::Debug for ModuleHost {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ModuleHost")
+            .field("board", &self.board)
+            .field("values", &self.values)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ModuleHost {
+    /// The host of the modules `present`: placed in the order of the start, each declared in
+    /// that order, with the directory of every module of the engine.
+    ///
+    /// # Errors
+    ///
+    /// A requirement unknown or in a loop (`module.requires_unknown`,
+    /// `module.requires_cycle`); a `declare` that failed (`module.step_failed`, the module and
+    /// its code named); a name declared by two modules (`module.declared_twice`, both named).
+    pub fn declare(
+        present: &[&'static PresentModule],
+        directory: &'static [KnownModule],
+        values: ModuleHostValues,
+        clock: MonotonicClock,
+    ) -> Result<Self, EngineError> {
+        let placed = place(present)?;
+        let mut modules = Vec::with_capacity(placed.len());
+        for module in &placed {
+            let declarations = module
+                .present
+                .module
+                .declare()
+                .map_err(|error| step_failed("declare", module.present.name, &error))?;
+            // One place per offer it declares, reserved here.
+            let offered = Vec::with_capacity(declarations.offered().len());
+            modules.push(Hosted {
+                present: module.present,
+                declarations,
+                presence: ModulePresence::new_absent(),
+                phase: Phase::Off,
+                record: StartOutput::new(),
+                stop_wait: NanoDuration(0),
+                stop_wait_key: None,
+                held_since: None,
+                starting: false,
+                trim_panicked: false,
+                instance: 0,
+                offered,
+                was_blocked: false,
+            });
+        }
+        check_names(&modules)?;
+        check_offers(&modules)?;
+        let parts: Arc<[RecipePart]> = modules
+            .iter()
+            .map(|module| RecipePart {
+                systems: module
+                    .declarations
+                    .systems()
+                    .iter()
+                    .map(|&decl| StepSystem {
+                        decl,
+                        presence: Some(module.presence.clone()),
+                    })
+                    .collect(),
+                families: module.declarations.families().to_vec(),
+            })
+            .collect();
+        let mut set_owner = FastMap::default();
+        for (at, module) in modules.iter().enumerate() {
+            for &set in module.declarations.setting_sets() {
+                set_owner.insert(core::ptr::from_ref(set).addr(), at);
+            }
+        }
+        let reads = FactReads::of(
+            modules
+                .iter()
+                .map(|module| module.declarations.read_facts()),
+        );
+        let history = SequencedRing::new(values.history_records);
+        let entries = placed
+            .iter()
+            .zip(&modules)
+            .enumerate()
+            .map(|(at, (module, hosted))| {
+                let required_by = placed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.requires.contains(&at))
+                    .map(|(other, _)| other)
+                    .collect();
+                BoardEntry::new(
+                    module.present,
+                    module.rank,
+                    (module.requires.clone(), required_by),
+                    DeclaredNames::of(&hosted.declarations),
+                    hosted.declarations.facts().to_vec(),
+                )
+            })
+            .collect();
+        let board = Arc::new(ModuleBoard::new(directory, entries, history.reader()));
+        // One place per module present: a module has one preparation at most in flight.
+        let capacity = NonZeroUsize::new(modules.len()).unwrap_or(NonZeroUsize::MIN);
+        let outcomes = Arc::new(Outcomes {
+            results: BoundedQueue::new(capacity),
+            waiter: OnceLock::new(),
+            board: Arc::clone(&board),
+        });
+        let count = modules.len();
+        let grace = crate::settings::ModuleStateSettings::default().thread_stop_grace_ms;
+        Ok(Self {
+            modules,
+            board,
+            outcomes,
+            history,
+            values,
+            clock,
+            spawner: None,
+            opener: None,
+            commands: None,
+            lives: 0,
+            parts,
+            spare: None,
+            base: None,
+            built: 0,
+            built_set: vec![false; count],
+            built_authority: None,
+            in_force_set: vec![false; count],
+            recipe_due: false,
+            failed_said: 0,
+            sink: None,
+            ranks: Vec::new(),
+            set_owner,
+            reads,
+            waiting: Vec::with_capacity(values.max_dedicated_threads),
+            still_running: Vec::with_capacity(values.max_dedicated_threads),
+            grace: waiting::millis(u64::from(grace)),
+            trim_cursor: 0,
+            lent_once: false,
+            settings_owed: false,
+        })
+    }
+
+    /// Plugs the application of the settings of the core: node S3 tells it first of the sets
+    /// a pass changed, before the modules. Once, by the facade, before the first lot.
+    pub fn set_core_settings(&mut self, sink: Box<dyn CoreSettingsSink>) {
+        self.sink = Some(sink);
+    }
+
+    /// The values the host runs with changed (`task.max_dedicated_threads` among them): the
+    /// room of the threads watched grows at the next pass of node S3, never at a stop.
+    pub fn values_changed(&mut self, values: ModuleHostValues) {
+        self.values = values;
+    }
+
+    /// The main world changed its keys: the graphs bound to the old ones would be refused, so a
+    /// recipe is built with the types `types` at the next pass of node S3. Before the lot that
+    /// follows, by whoever rekeys the main world.
+    pub fn types_changed(&mut self, types: Arc<FrozenTypes>) {
+        if let Some(base) = &mut self.base {
+            base.types = types;
+        }
+        self.recipe_due = true;
+        self.board.wake();
+    }
+
+    /// Attaches the frozen registry of the commands, once it is made with the board published
+    /// (`RegistryBuilder::publish`): the preparations asked later read it, and each change of
+    /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`).
+    pub fn attach_commands(&mut self, commands: Arc<Registry>) {
+        self.commands = Some(commands);
+    }
+
+    /// The board the commands read: published with the registry of the commands.
+    pub fn board(&self) -> Arc<ModuleBoard> {
+        Arc::clone(&self.board)
+    }
+
+    /// The modules present and their declarations, in the order of the start: what the facade
+    /// merges into the registries, in that order.
+    pub fn declarations(&self) -> HostDeclarations<'_> {
+        HostDeclarations {
+            modules: self.modules.iter(),
+        }
+    }
+
+    /// The flag of presence of the module `name`: what each node of the module carries
+    /// (`NodeSpec::presence`).
+    pub fn presence(&self, name: &str) -> Option<&ModulePresence> {
+        self.modules
+            .iter()
+            .find(|module| module.present.name.0 == name)
+            .map(|module| &module.presence)
+    }
+
+    /// The keys of `frame.family.*.budget_permille`, one per family of the modules present,
+    /// each with the budget its module gives by default: what the facade gives the registry of
+    /// the settings at its freeze.
+    pub fn family_budget_keys(&self) -> Vec<DeclaredKey> {
+        self.modules
+            .iter()
+            .flat_map(|module| module.declarations.families())
+            .map(|family| DeclaredKey::with_default(family.name, family.default_budget.clone()))
+            .collect()
+    }
+
+    /// The keys of `module.*.initial_state`, one per module present, each with the state its
+    /// manifest gives for the profile of the launch `profile` (`initial-state`): what the facade
+    /// gives the registry of the settings at its freeze, as the keys of the families.
+    pub fn initial_state_keys(&self, profile: t3dd_base::HostProfile) -> Vec<DeclaredKey> {
+        self.modules
+            .iter()
+            .filter_map(|module| {
+                let key = t3dd_base::NameKey::new(module.present.name.0).ok()?;
+                let on = module.present.initial_state.for_profile(profile);
+                Some(DeclaredKey::with_default(
+                    key,
+                    t3dd_settings::KeyDefault {
+                        value: crate::settings::InitialChoice::of(on).value(),
+                        module: module.present.name,
+                        text: crate::settings::INITIAL_STATE_ORIGIN,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Writes into `into` the capabilities the modules installed give: those each declares,
+    /// less those its installation withheld for this life. What the facade adds to the
+    /// capabilities of the kind of host, at an installation or a stop only.
+    pub fn capabilities(&self, into: &mut Vec<&'static str>) {
+        for module in &self.modules {
+            if matches!(module.phase, Phase::On(_)) {
+                into.extend(
+                    module
+                        .declarations
+                        .capabilities()
+                        .iter()
+                        .filter(|given| !module.record.withheld().contains(given)),
+                );
+            }
+        }
+    }
+
+    /// The state of the module `name`, as the commands read it.
+    pub fn state_of(&self, name: &str) -> Option<crate::state::ModuleState> {
+        self.board.state_of(name)
+    }
+
+    /// Writes a change of state of the module at `place` in the history, at the instant read
+    /// now: off the steady state, only when a state changes.
+    fn record_change(&mut self, place: usize, state: RecordedState, cause: ChangeCause) {
+        let byte = match state {
+            RecordedState::Off => StateByte::Off,
+            RecordedState::On => StateByte::On,
+        };
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.set_byte(byte);
+        }
+        let change = ModuleChange {
+            place: u32::try_from(place).unwrap_or(u32::MAX),
+            state,
+            cause,
+            at: self.clock.now(),
+        };
+        self.history.push(change);
+        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
+            crate::commands::say_change(commands, module.present.name, &change);
+        }
+    }
+}
+
+/// The modules present and their declarations, in the order of the start
+/// (`ModuleHost::declarations`).
+#[derive(Clone)]
+pub struct HostDeclarations<'a> {
+    modules: core::slice::Iter<'a, Hosted>,
+}
+
+impl<'a> Iterator for HostDeclarations<'a> {
+    type Item = (ModuleName, &'a ModuleDeclarations);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.modules
+            .next()
+            .map(|module| (module.present.name, &module.declarations))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.modules.size_hint()
+    }
+}
+
+impl ExactSizeIterator for HostDeclarations<'_> {}
+
+impl core::fmt::Debug for HostDeclarations<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HostDeclarations")
+            .field("left", &self.modules.len())
+            .finish()
+    }
+}
+
+/// The error of a step of `module` that failed: the module and the code of its failure named.
+pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -> EngineError {
+    EngineError::new(
+        codes::STEP_FAILED,
+        t3dd_base::message!(
+            "the step {step} of the module {module} failed: {code}",
+            step = step,
+            module = module.0,
+            code = error.code
+        ),
+    )
+}
+
+/// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
+/// channel, a memory account, a family of systems, a set of keys, an error code; and a fact, a
+/// capability or a `stop_wait` that a module may not declare.
+fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
+    // At the start of the program only: the names are copied into the table.
+    let mut seen: FastMap<(&'static str, String), ModuleName> = FastMap::default();
+    let mut note = |what: &'static str, name: &str, module: ModuleName| match seen
+        .insert((what, name.to_owned()), module)
+    {
+        Some(first) if first != module => Err(declared_twice(what, name, first, module)),
+        _ => Ok(()),
+    };
+    for module in modules {
+        let name = module.present.name;
+        let declared = &module.declarations;
+        for set in declared.command_sets() {
+            for command in set.commands {
+                note("command", command.name, name)?;
+            }
+            for topic in set.topics {
+                note("topic", topic.name, name)?;
+            }
+        }
+        for set in declared.setting_sets() {
+            for setting in set.settings {
+                note("setting", setting.name, name)?;
+            }
+        }
+        for channel in declared.channels() {
+            note("journal channel", channel.name, name)?;
+        }
+        for account in declared.accounts() {
+            note("memory account", account.name, name)?;
+        }
+        for family in declared.families() {
+            note("family", family.name.as_str(), name)?;
+        }
+        for keys in declared.keyed_sets() {
+            note("set of keys", keys.name, name)?;
+        }
+        for code in declared.codes() {
+            note("error code", code.as_str(), name)?;
+        }
+        for &capability in declared.capabilities() {
+            check_capability(capability, name)?;
+        }
+        // Each fact names one provider and the names of the modules differ: two modules that
+        // pass this check never give the same fact.
+        for fact in declared.facts() {
+            check_fact(fact, name)?;
+        }
+        if let Some(setting) = declared.stop_wait_setting() {
+            check_stop_wait(declared, setting, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an offer taken from a module not required (`module.offer_not_required`), never made
+/// by the module named (`module.offer_unknown`), or taken by two modules
+/// (`module.offer_taken_twice`, both named).
+fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
+    let mut takers: Vec<(&str, &str, ModuleName)> = Vec::new();
+    for module in modules {
+        let taker = module.present.name;
+        for &(from, name) in module.declarations.taken() {
+            let fault = if !module.present.requires.contains(&from) {
+                Some((codes::OFFER_NOT_REQUIRED, "a module it does not require"))
+            } else if !modules.iter().any(|offerer| {
+                offerer.present.name.0 == from && offerer.declarations.offered().contains(&name)
+            }) {
+                Some((codes::OFFER_UNKNOWN, "a module that never makes it"))
+            } else {
+                None
+            };
+            if let Some((code, why)) = fault {
+                return Err(EngineError::new(
+                    code,
+                    t3dd_base::message!(
+                        "the module {taker} takes the offer {name} of {from}, {why}",
+                        taker = taker.0,
+                        name = name,
+                        from = from,
+                        why = why
+                    ),
+                ));
+            }
+            if let Some(&(_, _, first)) = takers
+                .iter()
+                .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
+            {
+                return Err(EngineError::new(
+                    codes::OFFER_TAKEN_TWICE,
+                    t3dd_base::message!(
+                        "the offer {name} of {from} is taken by the module {first} and by the module {second}",
+                        name = name,
+                        from = from,
+                        first = first.0,
+                        second = taker.0
+                    ),
+                ));
+            }
+            takers.push((from, name, taker));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a capability `module` declares it gives that is none of the capabilities of a host
+/// (`Capabilities::NAMES`): a name mistyped is refused at the launch, never left unannounced.
+fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineError> {
+    if Capabilities::NAMES.contains(&capability) {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        codes::CAPABILITY_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} declares it gives the capability {capability}, which no host has; a host has: {names}",
+            module = module.0,
+            capability = capability,
+            names = Capabilities::NAMES.join(", ");
+            hint = "name one of the capabilities a host has"
+        ),
+    ))
+}
+
+/// Refuses a `stop_wait` of `module` that names a setting none of its sets declares.
+fn check_stop_wait(
+    declared: &ModuleDeclarations,
+    setting: &str,
+    module: ModuleName,
+) -> Result<(), EngineError> {
+    let known = declared
+        .setting_sets()
+        .iter()
+        .any(|set| set.settings.iter().any(|decl| decl.name == setting));
+    if known {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        codes::STOP_WAIT_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} names {setting} as the time its threads may take to end, a setting none of its sets declares",
+            module = module.0,
+            setting = setting;
+            hint = "name one of the module's own settings, in milliseconds"
+        ),
+    ))
+}
+
+/// Refuses a fact `module` declares it gives that the engine does not know, or whose provider
+/// is another.
+fn check_fact(fact: &str, module: ModuleName) -> Result<(), EngineError> {
+    let over_exact_lines = fact.ends_with(".*") && t3dd_settings::known_fact(fact).is_none();
+    let provider = if over_exact_lines {
+        family_provider(fact)
+    } else {
+        t3dd_settings::known_fact(fact).map(|known| known.provider)
+    };
+    let Some(provider) = provider else {
+        return Err(EngineError::new(
+            codes::FACT_UNKNOWN,
+            t3dd_base::message!(
+                "the module {module} declares it gives the fact {fact}, which the engine does not know",
+                module = module.0,
+                fact = fact;
+                hint = "add the fact to the facts the engine knows, with this module as its provider"
+            ),
+        ));
+    };
+    if provider != module.0 {
+        return Err(EngineError::new(
+            codes::FACT_NOT_ITS_OWN,
+            t3dd_base::message!(
+                "the module {module} declares it gives the fact {fact}, whose provider is {provider}",
+                module = module.0,
+                fact = fact,
+                provider = provider
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The provider of a family `prefix.*` that no line of its own declares: the one provider of
+/// every line under the prefix, when there is at least one and they all name the same;
+/// `SEVERAL_PROVIDERS` when they differ, which no module is.
+fn family_provider(family: &str) -> Option<&'static str> {
+    let mut lines = t3dd_settings::KNOWN_FACTS
+        .iter()
+        .filter(|known| t3dd_settings::name_matches(family, known.name));
+    let first = lines.next()?.provider;
+    if lines.all(|known| known.provider == first) {
+        Some(first)
+    } else {
+        Some(SEVERAL_PROVIDERS)
+    }
+}
+
+/// Fixed (text): what a refusal names as the provider of a family whose lines name several.
+const SEVERAL_PROVIDERS: &str = "several modules";

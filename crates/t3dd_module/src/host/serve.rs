@@ -1,0 +1,1929 @@
+//! The steps of the modules of a host: the preparations of the start, rank by rank; node S3 of
+//! the service lot (stops, the recipe of the graphs, installations, settings, facts, services,
+//! the threads still watched); the generations of the graphs the facade says in force or
+//! refused; the trim of the modules; the stop of the host.
+//!
+//! Every call of the code of a module at node S3 and at the trim is caught
+//! (`catch_unwind`, the safe interface of the standard library): a panic turns that module
+//! off — and, first, the modules that require it — never the engine. Without a panic, a call
+//! costs a call.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::{EngineError, ErrorCode, ModuleName, NanoDuration, Nanos};
+use t3dd_frame::conductor::LotBudget;
+use t3dd_frame::step::OwnedStepTarget;
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
+use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
+
+use super::board::{ModuleBoard, StateByte};
+use super::history::{ChangeCause, ModuleChange, RecordedState};
+use super::prepare_job::{Outcome, PrepareJob};
+use super::recipe::GraphRecipe;
+use super::waiting::{Waiting, millis, sweep};
+use super::{ModuleHost, Phase, step_failed};
+use crate::codes;
+use crate::contract::ServiceContext;
+use crate::declarations::ModuleDeclarations;
+use crate::offer::OfferPlace;
+use crate::opener::ModuleOpener;
+use crate::output::{LeftOver, StartOutput, StopContext};
+use crate::prepare::{OfferToTake, PrepareInputs};
+use crate::settings::ModuleStateSettings;
+
+/// What node S3 did in one service lot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ServeReport {
+    /// The modules installed.
+    pub installed: u32,
+    /// The modules stopped.
+    pub stopped: u32,
+    /// The steps of modules that failed.
+    pub failed: u32,
+    /// The calls of `settings_changed` for a set that changed.
+    pub settings_told: u32,
+    /// The calls of `facts_changed` for facts read that changed.
+    pub facts_told: u32,
+    /// The calls of `serve` for a service asked.
+    pub served: u32,
+    /// The steps that lasted past the share of the lot.
+    pub overran: u32,
+    /// Whether a recipe of graphs was built.
+    pub recipe_built: bool,
+    /// What the modules stopped left, which the host removed itself.
+    pub left_over: LeftOver,
+    /// Whether the share of the lot ran out with work left, which the next service takes.
+    pub unfinished: bool,
+}
+
+/// What node S3 is lent besides the world: in the lot of the main track, the settings service
+/// (the sets that changed, the facts, the registry the modules are switched in) and the budget
+/// of the lot.
+pub struct ServeLent<'a> {
+    /// The settings service, in the lot of the main track.
+    pub settings: Option<&'a mut SettingsService>,
+    /// When the lot began and how long it may last; `None`: no bound.
+    pub budget: Option<LotBudget>,
+}
+
+/// The share of the lot node S3 takes: counted from its entry, read only when it has work.
+struct Share {
+    /// Past it, node S3 stops between two units.
+    deadline: Option<Nanos>,
+    /// What one unit may last.
+    unit: Option<NanoDuration>,
+    /// Whether a unit was done: at least one is, at each pass.
+    done_one: bool,
+}
+
+impl Share {
+    /// The share of a lot of `budget` entered at `now`: the smaller of `fraction` of the
+    /// budget from now and the end of the budget.
+    fn begin(now: Nanos, budget: Option<LotBudget>, fraction: f64) -> Self {
+        let Some(budget) = budget else {
+            return Self {
+                deadline: None,
+                unit: None,
+                done_one: false,
+            };
+        };
+        let part = t3dd_base::noise::whole_of(t3dd_base::noise::real(budget.duration.0) * fraction);
+        let own = Nanos(now.0.saturating_add(part));
+        Self {
+            deadline: Some(own.min(budget.end())),
+            unit: Some(NanoDuration(part)),
+            done_one: false,
+        }
+    }
+
+    /// Whether one more unit may start at `now`.
+    fn may_go(&self, now: Nanos) -> bool {
+        !self.done_one || self.deadline.is_none_or(|deadline| now <= deadline)
+    }
+}
+
+/// Calls `call`, catching a panic: `None` when it panicked. Without a panic, a call.
+fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
+    catch_unwind(AssertUnwindSafe(call)).ok()
+}
+
+impl ModuleHost {
+    /// Prepares, rank by rank, the modules `initially_on` says to start, with what they
+    /// require: the modules of a rank at once, as jobs of the background, each with the inputs
+    /// `inputs` gives it as it is posted; the calling thread sleeps until the rank is prepared,
+    /// woken by each outcome. Between two ranks, `between_ranks` is called with the board: the
+    /// facade takes there the facts the rank published, so that the next rank reads them. The
+    /// switch-ons of the launch are marked generation 1: node S3 installs them once the graphs
+    /// of that generation are in force. Once, at the start of the program, before the first
+    /// service lot; the spawner and the opener are kept for the preparations asked later.
+    ///
+    /// # Errors
+    ///
+    /// A preparation failed or could not be posted (`module.step_failed`, the module and its
+    /// code named): every prepared value is dropped, nothing is installed.
+    pub fn prepare_all(
+        &mut self,
+        spawner: &JobSpawner,
+        opener: &TaskOpener,
+        initially_on: &dyn Fn(ModuleName) -> bool,
+        inputs: &mut dyn FnMut(ModuleName) -> PrepareInputs,
+        between_ranks: &mut dyn FnMut(&ModuleBoard),
+    ) -> Result<(), EngineError> {
+        self.spawner = Some(spawner.clone());
+        self.opener = Some(opener.clone());
+        // Whoever waits is woken by each outcome; a host prepares once at its start.
+        let _ = self.outcomes.waiter.set(std::thread::current());
+        let wanted = self.with_requirements(initially_on);
+        let generation = if wanted.contains(&true) {
+            self.board.raise_wanted()
+        } else {
+            self.board.wanted_generation()
+        };
+        let ranks = self.board.entries.iter().map(|entry| entry.rank).max();
+        for rank in 0..=ranks.unwrap_or(0) {
+            let mut posted = 0_usize;
+            for place in 0..self.modules.len() {
+                let in_rank = self
+                    .board
+                    .entries
+                    .get(place)
+                    .is_some_and(|entry| entry.rank == rank);
+                if !in_rank || !wanted.get(place).copied().unwrap_or(false) {
+                    continue;
+                }
+                let name = self.modules[place].present.name;
+                self.ask(place, true);
+                if let Some(entry) = self.board.entries.get(place) {
+                    entry.set_mark(generation);
+                }
+                if let Err(error) = self.post(place, inputs(name), false) {
+                    self.drop_prepared();
+                    return Err(error);
+                }
+                posted += 1;
+            }
+            let mut failure = None;
+            while posted > 0 {
+                let Some(outcome) = self.outcomes.results.pop() else {
+                    std::thread::park();
+                    continue;
+                };
+                posted -= 1;
+                if let Err(error) = self.take_outcome(outcome, None) {
+                    failure.get_or_insert(error);
+                }
+            }
+            if let Some(error) = failure {
+                self.drop_prepared();
+                return Err(error);
+            }
+            between_ranks(&self.board);
+        }
+        Ok(())
+    }
+
+    /// The recipe of the graphs of the launch, generation 1, for the owned target `target`
+    /// (the main world, its frozen types, its mode of authority at the start, the counts of
+    /// passes read in the registry): built by the same function as node S3, in the first of
+    /// the two recipes the host makes now; the target is kept for every later recipe. The
+    /// room of the ranks of the sets a pass changes is reserved here for the `set_count` sets
+    /// of the registry of the settings, so that no service lot allocates it. Called by the
+    /// facade after `prepare_all` and the freeze of the settings, before any lot, the host
+    /// not lent; the recipe comes back by `ModuleBoard::give_recipe_back`.
+    ///
+    /// # Errors
+    ///
+    /// `module.launch_recipe_late`: the host was lent to a lot already; every later recipe
+    /// comes from node S3.
+    pub fn launch_recipe(
+        &mut self,
+        target: OwnedStepTarget,
+        set_count: usize,
+    ) -> Result<GraphRecipe, EngineError> {
+        if self.lent_once {
+            return Err(EngineError::new(
+                codes::LAUNCH_RECIPE_LATE,
+                t3dd_base::message!(
+                    "the recipe of the launch is asked once the host of the modules was lent to a lot"
+                ),
+            ));
+        }
+        // Every rank a pass may give has its room: a set changed allocates nothing.
+        self.ranks
+            .reserve(set_count.saturating_sub(self.ranks.len()));
+        // Room for one count per system declared in passes: filling never allocates.
+        let passes = self
+            .parts
+            .iter()
+            .flat_map(|part| part.systems.iter())
+            .filter(|system| system.decl.passes.is_some())
+            .count();
+        let mut base = target;
+        base.settings
+            .counts
+            .reserve(passes.saturating_sub(base.settings.counts.len()));
+        let make = || {
+            GraphRecipe::new(
+                Arc::clone(&self.parts),
+                base.clone(),
+                Arc::clone(&self.board),
+                self.clock,
+            )
+        };
+        let mut first = make();
+        let mut second = make();
+        for recipe in [&mut first, &mut second] {
+            let counts = &mut recipe.target.settings.counts;
+            counts.reserve(passes.saturating_sub(counts.len()));
+        }
+        self.spare = Some(second);
+        self.base = Some(base);
+        self.fill(&mut first, None);
+        Ok(first)
+    }
+
+    /// The graph of steps of generation `generation` is installed on the main track: the
+    /// generation in force rises to it, never lower, and node S3 is told when a switch marked
+    /// at most `generation` waits for it. Called by the facade when the conductor says a graph
+    /// of steps installed (`ServiceSource::step_graph_installed`), or when the main track is
+    /// born with these graphs bound.
+    pub fn graphs_in_force(&mut self, generation: u64) {
+        let before = self.board.raise_in_force(generation);
+        if generation == self.built {
+            self.in_force_set.copy_from_slice(&self.built_set);
+        }
+        if generation <= before {
+            return;
+        }
+        let waits = self.board.entries.iter().enumerate().any(|(place, entry)| {
+            entry.asked_on()
+                && entry.mark() <= generation
+                && !matches!(
+                    self.modules.get(place).map(|m| &m.phase),
+                    Some(Phase::On(_))
+                )
+        });
+        if waits {
+            self.board.wake();
+        }
+    }
+
+    /// The graphs of generation `generation` were refused with `code` — their compilation
+    /// failed, their binding was refused twice, their installation was refused: each switch-on
+    /// marked at most `generation` that waits fails (`module.start_failed`, code
+    /// `module.graphs_refused`), and the generation wanted rises, since those modules leave the
+    /// set wanted. With no switch-on to fail, the refusal is said once for the generation and
+    /// kept for `module.status`; the graphs in force stay.
+    pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
+        let counts = &self.board.counts;
+        counts
+            .refused_generation
+            .store(generation, core::sync::atomic::Ordering::Release);
+        *counts
+            .refused_code
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
+        if self.board.authority_waited().is_some() {
+            counts
+                .authority_refused
+                .store(true, core::sync::atomic::Ordering::Release);
+        }
+        let mut failed = false;
+        for place in 0..self.modules.len() {
+            let waits = self
+                .board
+                .entries
+                .get(place)
+                .is_some_and(|entry| entry.asked_on() && entry.mark() <= generation)
+                && !matches!(self.modules[place].phase, Phase::On(_));
+            if waits {
+                failed = true;
+                self.fail_start(place, ChangeCause::Failure, codes::GRAPHS_REFUSED, None);
+            }
+        }
+        if failed {
+            self.board.raise_wanted();
+        } else if self.failed_said != generation {
+            self.failed_said = generation;
+            t3dd_journal::journal!(
+                error,
+                "module",
+                "module.graphs_failed_without_module: the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and the next recipe tries again",
+                generation,
+                code.as_str()
+            );
+        }
+    }
+
+    /// Node S3 of the service lot. At rest — nothing asked, no set changed, no fact moved, no
+    /// thread watched — it pays the load of the word of demand, the look at the sets changed,
+    /// one comparison of the generation of the facts and the test of an empty list: no clock,
+    /// no allocation, no lock. With work: the outcomes of the preparations; the modules asked
+    /// off stop, in the reverse order of the sort; the recipe of the graphs of a new set is
+    /// built; the modules asked on are prepared in the background, and installed once prepared,
+    /// once what they require runs and once the graphs in force reach their generation; then
+    /// the core and each module running are told of the sets of settings that changed, each
+    /// module of the facts it reads that changed, and each module whose service was asked is
+    /// served. One unit — a stop, a recipe, an installation, a service — is done at each pass;
+    /// past the share of the lot, the rest waits for the next lot.
+    pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
+        let mut report = ServeReport::default();
+        self.lent_once = true;
+        let ServeLent {
+            mut settings,
+            budget,
+        } = lent;
+        let had_work = self.board.pending() && self.board.take_waiting();
+        let missed = settings.is_some()
+            && self
+                .board
+                .counts
+                .settings_missed
+                .load(core::sync::atomic::Ordering::Acquire);
+        let mut sets_changed = missed;
+        let mut facts_moved = false;
+        if let Some(service) = settings.as_deref_mut() {
+            let ranks = service.take_changed_sets();
+            if !ranks.is_empty() {
+                self.ranks.clear();
+                self.ranks.extend_from_slice(ranks);
+                sets_changed = true;
+            }
+            facts_moved = self.reads.moved(service.registry().facts_generation());
+        }
+        let threads_wait = !self.waiting.is_empty();
+        if !(had_work || sets_changed || facts_moved || threads_wait) {
+            return report;
+        }
+        let mut share = Share::begin(
+            self.clock.now(),
+            budget,
+            self.values.install_budget_fraction,
+        );
+        self.keep_room();
+        if had_work {
+            for place in 0..self.modules.len() {
+                if core::mem::take(&mut self.modules[place].trim_panicked) {
+                    let facts = settings
+                        .as_deref()
+                        .map(|service| service.registry().facts());
+                    self.fail_running(place, ctx, facts, "trim");
+                    report.failed += 1;
+                }
+            }
+            while let Some(outcome) = self.outcomes.results.pop() {
+                let facts = settings
+                    .as_deref()
+                    .map(|service| service.registry().facts());
+                if self.take_outcome(outcome, facts).is_err() {
+                    report.failed += 1;
+                }
+            }
+            if !self.switch_off(ctx, &mut settings, &mut share, &mut report)
+                || !self.build_recipe(settings.as_deref(), &mut share, &mut report)
+                || !self.switch_on(ctx, &mut settings, &mut share, &mut report)
+            {
+                report.unfinished = true;
+                self.board.wake();
+            }
+        }
+        if sets_changed && let Some(service) = settings.as_deref_mut() {
+            self.tell_sets(ctx, service.registry(), missed, &mut report);
+        }
+        if facts_moved && let Some(service) = settings.as_deref() {
+            self.tell_facts(ctx, service.registry(), &mut report);
+        }
+        if had_work && !report.unfinished && !self.serve_asked(ctx, &mut share, &mut report) {
+            report.unfinished = true;
+            self.board.wake();
+        }
+        if self.settings_owed
+            && let Some(service) = settings
+        {
+            self.settle_modules_off(service.registry_mut());
+        }
+        if threads_wait {
+            self.sweep_threads();
+        }
+        report
+    }
+
+    /// Switches off, in the registry of the settings, every module not running: those that
+    /// went off where the registry was not lent. Off the steady state: after a panic or a stop
+    /// of the host only.
+    fn settle_modules_off(&mut self, registry: &mut SettingsRegistry) {
+        self.settings_owed = false;
+        for module in &self.modules {
+            if !matches!(module.phase, Phase::On(_)) {
+                registry.set_module_on(module.present.name, false);
+            }
+        }
+    }
+
+    /// Grows the room of the threads watched when `task.max_dedicated_threads` rose: at node
+    /// S3, at that change only.
+    fn keep_room(&mut self) {
+        let most = self.values.max_dedicated_threads;
+        if self.waiting.capacity() < most {
+            self.waiting.reserve(most - self.waiting.len());
+        }
+        if self.still_running.capacity() < most {
+            self.still_running.reserve(most - self.still_running.len());
+        }
+    }
+
+    /// Measures the unit begun at `began` of the module at `place`: past the share of one
+    /// unit, it is said and counted.
+    fn unit_done(&self, began: Nanos, who: &str, step: &str, share: &mut Share) -> bool {
+        share.done_one = true;
+        let took = self.clock.now().saturating_since(began);
+        let over = share.unit.is_some_and(|unit| took > unit);
+        if over {
+            self.board
+                .counts
+                .overran
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            t3dd_journal::journal!(
+                warn,
+                "module",
+                "module.service_overran: the {} of {} took {} ns at node S3, past the share of the lot",
+                step,
+                who,
+                took.0
+            );
+        }
+        over
+    }
+
+    /// The modules asked off stop, in the reverse order of the sort; a switch undone before
+    /// this pass is said undone. Whether the pass may go on.
+    fn switch_off(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        settings: &mut Option<&mut SettingsService>,
+        share: &mut Share,
+        report: &mut ServeReport,
+    ) -> bool {
+        for place in (0..self.modules.len()).rev() {
+            let Some(entry) = self.board.entries.get(place) else {
+                continue;
+            };
+            let asked_on = entry.asked_on();
+            match self.modules[place].phase {
+                Phase::On(_) if !asked_on => {
+                    let began = self.clock.now();
+                    if !share.may_go(began) {
+                        return false;
+                    }
+                    let cause = cause_of(entry.take_stop());
+                    if let Some(left) = self.stop_one(place, ctx, settings.as_deref_mut(), cause) {
+                        report.stopped += 1;
+                        report.left_over = report.left_over.with(left);
+                    }
+                    let who = self.modules[place].present.name.0;
+                    if self.unit_done(began, who, "stop", share) {
+                        report.overran += 1;
+                    }
+                }
+                Phase::Prepared(_) | Phase::Blocked(_) if !asked_on => {
+                    let cause = cause_of(entry.take_stop());
+                    if let Some(service) = settings.as_deref() {
+                        self.read_grace(service.registry());
+                    }
+                    let facts = settings
+                        .as_deref()
+                        .map(|service| service.registry().facts());
+                    self.fail_start(place, cause, codes::START_CANCELLED, facts);
+                }
+                Phase::Off if !asked_on && (entry.start_pending() || entry.stop_pending()) => {
+                    // Asked on, then off, before this pass: the switch-on is said cancelled,
+                    // the switch-off said done, the module had not run.
+                    let started = entry.take_start();
+                    let stopped = entry.take_stop();
+                    entry.set_byte(StateByte::Off);
+                    self.modules[place].starting = false;
+                    self.say_start_failed(place, started, codes::START_CANCELLED);
+                    self.say_without_record(place, RecordedState::Off, stopped);
+                }
+                Phase::On(_) if asked_on && entry.stop_pending() => {
+                    // Asked off, then on, before this pass: the switch-off is said cancelled,
+                    // the switch-on said done, the module ran on.
+                    let stopped = entry.take_stop();
+                    let started = entry.take_start();
+                    entry.set_byte(StateByte::On);
+                    self.say_stop_cancelled(place, stopped);
+                    self.say_without_record(place, RecordedState::On, started);
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The modules asked on are prepared, or installed in the order of the sort. Whether the
+    /// pass may go on.
+    fn switch_on(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        settings: &mut Option<&mut SettingsService>,
+        share: &mut Share,
+        report: &mut ServeReport,
+    ) -> bool {
+        let in_force = self.board.generation_in_force();
+        let mut keep_awake = false;
+        for place in 0..self.modules.len() {
+            let Some(entry) = self.board.entries.get(place) else {
+                continue;
+            };
+            if !entry.asked_on() {
+                continue;
+            }
+            let mark = entry.mark();
+            match self.modules[place].phase {
+                Phase::Off => {
+                    let facts = settings
+                        .as_deref()
+                        .map(|service| service.registry().facts());
+                    match self.waits_to_start(place) {
+                        Some(Ok(())) => keep_awake = true,
+                        Some(Err(code)) => {
+                            self.fail_start(place, ChangeCause::Failure, code, facts);
+                            report.failed += 1;
+                        }
+                        None => {
+                            let posted = self
+                                .inputs_now(place, ctx, facts)
+                                .and_then(|inputs| self.post(place, inputs, false));
+                            if let Err(error) = posted {
+                                t3dd_journal::journal!(
+                                    warn,
+                                    "module",
+                                    "the module {} could not be prepared ({}): it stays off",
+                                    self.modules[place].present.name.0,
+                                    error.code.as_str()
+                                );
+                                self.modules[place].starting = true;
+                                self.fail_start(place, ChangeCause::Failure, error.code, facts);
+                                report.failed += 1;
+                            }
+                        }
+                    }
+                }
+                Phase::Prepared(_) if self.requirements_run(place) && in_force >= mark => {
+                    let began = self.clock.now();
+                    if !share.may_go(began) {
+                        return false;
+                    }
+                    match self.install_one(place, ctx, settings.as_deref_mut()) {
+                        Ok(()) => report.installed += 1,
+                        Err(_) => report.failed += 1,
+                    }
+                    let who = self.modules[place].present.name.0;
+                    if self.unit_done(began, who, "install", share) {
+                        report.overran += 1;
+                    }
+                }
+                Phase::Blocked(_) if self.take_service(place) => {
+                    let facts = settings
+                        .as_deref()
+                        .map(|service| service.registry().facts());
+                    if let Err(error) = self.prepare_again(place, ctx, facts) {
+                        t3dd_journal::journal!(
+                            warn,
+                            "module",
+                            "the blocked module {} could not be prepared again ({}): it goes off",
+                            self.modules[place].present.name.0,
+                            error.code.as_str()
+                        );
+                        self.fail_start(place, ChangeCause::Failure, error.code, facts);
+                        report.failed += 1;
+                    }
+                }
+                Phase::Prepared(_) | Phase::Preparing | Phase::On(_) | Phase::Blocked(_) => {}
+            }
+        }
+        if keep_awake {
+            // A switch-on waits for a thread or a lease of an earlier life, whose end wakes
+            // nobody: one lot per period, bounded by the time of the stop.
+            self.board.wake();
+        }
+        true
+    }
+
+    /// Whether the preparation of the module at `place`, asked on again, waits: for a thread
+    /// of an earlier life, or for a lease of an earlier life of an offer it takes —
+    /// `Some(Ok)` while within the time its stop gives them; `Some(Err)` with the code of its
+    /// failure past that time; `None` when nothing holds it. One atomic load per thread or
+    /// lease watched.
+    fn waits_to_start(&mut self, place: usize) -> Option<Result<(), ErrorCode>> {
+        let mut thread_alive = false;
+        let mut past = false;
+        let mut now = None;
+        for waiting in self.waiting.iter().filter(|waiting| waiting.place == place) {
+            if waiting.watch.is_finished() {
+                continue;
+            }
+            thread_alive = true;
+            let at = *now.get_or_insert_with(|| self.clock.now());
+            past |= waiting.outlived(at);
+        }
+        if thread_alive {
+            return Some(if past {
+                Err(codes::EARLIER_THREAD_ALIVE)
+            } else {
+                Ok(())
+            });
+        }
+        if !self.offers_wait(place) {
+            self.modules[place].held_since = None;
+            return None;
+        }
+        if !self.lease_held(place) {
+            // The module that makes an offer it takes is not prepared yet: the outcome of its
+            // preparation wakes node S3.
+            return Some(Ok(()));
+        }
+        let at = self.clock.now();
+        let module = &mut self.modules[place];
+        let since = *module.held_since.get_or_insert(at);
+        let limit = since
+            .0
+            .saturating_add(module.stop_wait.0)
+            .saturating_add(self.grace.0);
+        Some(if at.0 > limit {
+            module.held_since = None;
+            Err(codes::OFFER_HELD)
+        } else {
+            Ok(())
+        })
+    }
+
+    /// Calls `serve` on each module running whose service was asked, its flag cleared just
+    /// before: each call one unit of the share of the lot. Whether the pass may go on.
+    fn serve_asked(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        share: &mut Share,
+        report: &mut ServeReport,
+    ) -> bool {
+        for place in 0..self.modules.len() {
+            if !matches!(self.modules[place].phase, Phase::On(_)) {
+                continue;
+            }
+            let asked = self
+                .board
+                .entries
+                .get(place)
+                .is_some_and(|entry| entry.service_asked());
+            if !asked {
+                continue;
+            }
+            let began = self.clock.now();
+            if !share.may_go(began) {
+                return false;
+            }
+            if !self.take_service(place) {
+                continue;
+            }
+            let Phase::On(running) = &mut self.modules[place].phase else {
+                continue;
+            };
+            if caught(|| running.serve(ctx)).is_none() {
+                self.fail_running(place, ctx, None, "serve");
+                report.failed += 1;
+            } else {
+                report.served += 1;
+            }
+            let who = self.modules[place].present.name.0;
+            if self.unit_done(began, who, "serve", share) {
+                report.overran += 1;
+            }
+        }
+        true
+    }
+
+    /// Tells the core, then each module running, of the sets of the ranks a pass changed:
+    /// with `missed`, of every set, every field marked, for the passes a lot without the host
+    /// took. Not cut by the share: bounded by the number of modules, no file read.
+    fn tell_sets(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        registry: &SettingsRegistry,
+        missed: bool,
+        report: &mut ServeReport,
+    ) {
+        let mut ranks = core::mem::take(&mut self.ranks);
+        if missed {
+            ranks.clear();
+            ranks.reserve(registry.set_count());
+            ranks.extend(0..registry.set_count());
+        }
+        if let Some(sink) = &mut self.sink {
+            sink.sets_changed(&ranks, registry);
+        }
+        if missed {
+            self.board
+                .counts
+                .settings_missed
+                .store(false, core::sync::atomic::Ordering::Release);
+            self.tell_every_set(ctx, registry, report);
+        } else {
+            for &rank in &ranks {
+                if let Some((set, changed, values)) = registry.changed_set(rank) {
+                    self.tell_set(ctx, registry, (set, changed, values), report);
+                }
+            }
+            self.check_passes(registry);
+        }
+        self.ranks = ranks;
+    }
+
+    /// Tells each module running of each of its sets, every field marked.
+    fn tell_every_set(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        registry: &SettingsRegistry,
+        report: &mut ServeReport,
+    ) {
+        for place in 0..self.modules.len() {
+            if !matches!(self.modules[place].phase, Phase::On(_)) {
+                continue;
+            }
+            for set_at in 0..self.modules[place].declarations.setting_sets().len() {
+                let set = self.modules[place].declarations.setting_sets()[set_at];
+                let Some(values) = registry.current(set, None) else {
+                    continue;
+                };
+                let every = FieldBits::all(set.settings.len());
+                self.tell_set(ctx, registry, (set, &every, values), report);
+            }
+        }
+    }
+
+    /// Tells the module that declares `set` of its change, when it runs; reads again the
+    /// margin of the threads, and the time of its threads it names.
+    fn tell_set(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        registry: &SettingsRegistry,
+        changed: (
+            &'static t3dd_settings::SettingSetDecl,
+            &FieldBits,
+            &dyn t3dd_settings::SettingSetValue,
+        ),
+        report: &mut ServeReport,
+    ) {
+        let (set, fields, values) = changed;
+        if core::ptr::eq(set, ModuleStateSettings::DECL)
+            && let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values)
+        {
+            self.grace = millis(u64::from(own.thread_stop_grace_ms));
+        }
+        let Some(&place) = self.set_owner.get(&core::ptr::from_ref(set).addr()) else {
+            return;
+        };
+        let Phase::On(running) = &mut self.modules[place].phase else {
+            return;
+        };
+        if caught(|| running.settings_changed(set, fields, values, ctx)).is_none() {
+            self.fail_running(place, ctx, Some(registry.facts()), "settings_changed");
+            report.failed += 1;
+            return;
+        }
+        report.settings_told += 1;
+        self.read_stop_wait(place, registry);
+    }
+
+    /// A recipe is due when a count of passes the last recipe was built with moved.
+    fn check_passes(&mut self, registry: &SettingsRegistry) {
+        let Some(base) = &self.base else {
+            return;
+        };
+        let moved = base
+            .settings
+            .counts
+            .iter()
+            .any(|&(key, count)| count_of(registry, key) != Some(count));
+        if moved {
+            self.recipe_due = true;
+            self.board.wake();
+        }
+    }
+
+    /// Tells each module running of the facts it reads that changed since it was last told.
+    fn tell_facts(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        registry: &SettingsRegistry,
+        report: &mut ServeReport,
+    ) {
+        let facts = registry.facts();
+        for place in 0..self.modules.len() {
+            let Phase::On(running) = &mut self.modules[place].phase else {
+                continue;
+            };
+            let changed = self.reads.changed(place, facts);
+            if changed.is_empty() {
+                continue;
+            }
+            if caught(|| running.facts_changed(changed, facts, ctx)).is_none() {
+                self.fail_running(place, ctx, Some(facts), "facts_changed");
+                report.failed += 1;
+            } else {
+                report.facts_told += 1;
+            }
+        }
+    }
+
+    /// Reads each watch of a thread of a module stopped: an end leaves without a word, a thread
+    /// past its time is counted once and said (`module.stop_left_over`, kind
+    /// `thread_outlived_stop`).
+    fn sweep_threads(&mut self) {
+        let now = self.clock.now();
+        let commands = self.commands.as_deref();
+        sweep(&mut self.waiting, now, &mut |waiting| {
+            if let Some(commands) = commands {
+                let left = LeftOver {
+                    threads_outlived_stop: 1,
+                    ..LeftOver::default()
+                };
+                crate::commands::say_left_over(commands, waiting.place, waiting.module, left);
+            }
+        });
+        self.board.counts.waiting_threads.store(
+            u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Node S5: each module running whose flag says present gives back what it keeps beyond
+    /// `scope`, module after module, from where the last trim stopped; past `end`, it stops
+    /// between two modules, keeps its place and says the trim left unfinished
+    /// (`ModuleDemand::TRIM_LEFT`), which the next lot takes. A module stopped by node S3 of
+    /// the same lot is skipped. Whether every module was trimmed.
+    pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport, end: Option<Nanos>) -> bool {
+        self.board.take(super::ModuleDemand::TRIM_LEFT);
+        let start = self.trim_cursor.min(self.modules.len());
+        for place in start..self.modules.len() {
+            if place > start && end.is_some_and(|end| self.clock.now() > end) {
+                self.trim_cursor = place;
+                self.board.raise(super::ModuleDemand::TRIM_LEFT);
+                return false;
+            }
+            let module = &mut self.modules[place];
+            if let Phase::On(running) = &mut module.phase
+                && module.presence.is_present()
+                && caught(|| running.trim(scope, report)).is_none()
+            {
+                // Torn down at the next pass of node S3, which has the world.
+                module.trim_panicked = true;
+                self.board.wake();
+            }
+        }
+        self.trim_cursor = 0;
+        true
+    }
+
+    /// Stops every module running, in the reverse order of the sort, in the world of `ctx`, and
+    /// drops what was prepared and not installed: the stop of the host. Gives back what they
+    /// left, which the host removed itself.
+    pub fn stop_all(&mut self, ctx: &mut ServiceContext<'_>, cause: ChangeCause) -> LeftOver {
+        let mut left_over = LeftOver::default();
+        for place in (0..self.modules.len()).rev() {
+            match self.modules[place].phase {
+                Phase::On(_) => {
+                    self.ask(place, false);
+                    if let Some(left) = self.stop_one(place, ctx, None, cause) {
+                        left_over = left_over.with(left);
+                    }
+                }
+                Phase::Prepared(_) | Phase::Blocked(_) => {
+                    self.fail_start(place, cause, codes::START_CANCELLED, None);
+                }
+                Phase::Off | Phase::Preparing => {}
+            }
+        }
+        left_over
+    }
+
+    /// Asks the module at `place` on or off, as the host does itself.
+    fn ask(&self, place: usize, on: bool) {
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.ask(on);
+            if on && entry.byte() == StateByte::Off {
+                entry.set_byte(StateByte::Starting);
+            }
+        }
+    }
+
+    /// Whether every module the module at `place` requires runs.
+    fn requirements_run(&self, place: usize) -> bool {
+        self.board.entries.get(place).is_some_and(|entry| {
+            entry.requires.iter().all(|&required| {
+                self.modules
+                    .get(required)
+                    .is_some_and(|module| matches!(module.phase, Phase::On(_)))
+            })
+        })
+    }
+
+    /// The modules `wanted` says to start, with every module they require.
+    fn with_requirements(&self, wanted: &dyn Fn(ModuleName) -> bool) -> Vec<bool> {
+        let mut on: Vec<bool> = self
+            .modules
+            .iter()
+            .map(|module| wanted(module.present.name))
+            .collect();
+        // The order of the sort puts what a module requires before it: one pass from the end
+        // reaches every requirement.
+        for place in (0..on.len()).rev() {
+            if on[place]
+                && let Some(entry) = self.board.entries.get(place)
+            {
+                for &required in &entry.requires {
+                    if let Some(flag) = on.get_mut(required) {
+                        *flag = true;
+                    }
+                }
+            }
+        }
+        on
+    }
+
+    /// The inputs of a preparation asked while the host runs: the registry of the commands
+    /// attached, the facts of the registry of the settings, and a copy of each set of settings
+    /// of the module the world of `ctx` reads.
+    fn inputs_now(
+        &self,
+        place: usize,
+        ctx: &ServiceContext<'_>,
+        facts: Option<&FactSet>,
+    ) -> Result<PrepareInputs, EngineError> {
+        let module = &self.modules[place];
+        let Some(commands) = &self.commands else {
+            return Err(step_failed(
+                "prepare",
+                module.present.name,
+                &EngineError::new(
+                    t3dd_command::codes::UNAVAILABLE,
+                    t3dd_base::message!(
+                        "no registry of commands is attached to the host of the modules"
+                    ),
+                ),
+            ));
+        };
+        let mut inputs = PrepareInputs::new(
+            Arc::clone(commands),
+            facts.cloned().unwrap_or_default(),
+            self.clock,
+        );
+        for set in module.declarations.setting_sets() {
+            if let Ok(Some(copy)) = copy_of(ctx, set) {
+                inputs = inputs.with_settings(copy);
+            }
+        }
+        Ok(inputs)
+    }
+
+    /// Takes the flag of service of the module at `place`: whether it was asked.
+    fn take_service(&self, place: usize) -> bool {
+        self.board
+            .entries
+            .get(place)
+            .is_some_and(|entry| entry.take_service())
+    }
+
+    /// Posts again the preparation of the module at `place`, blocked, for the same life: with
+    /// fresh copies of the facts and the settings, and what it kept.
+    fn prepare_again(
+        &mut self,
+        place: usize,
+        ctx: &ServiceContext<'_>,
+        facts: Option<&FactSet>,
+    ) -> Result<(), EngineError> {
+        let Phase::Blocked(kept) = core::mem::replace(&mut self.modules[place].phase, Phase::Off)
+        else {
+            return Ok(());
+        };
+        let mut inputs = self.inputs_now(place, ctx, facts)?;
+        inputs.kept = kept;
+        self.post(place, inputs, true)
+    }
+
+    /// Posts the preparation of the module at `place`, with `inputs`: for a new life, or
+    /// `again` for its living one, blocked. What it reads of the facts is noted as seen.
+    fn post(
+        &mut self,
+        place: usize,
+        inputs: PrepareInputs,
+        again: bool,
+    ) -> Result<(), EngineError> {
+        let name = self.modules[place].present.name;
+        if !again {
+            // A new life of the module: its handles carry its number, never given before.
+            let Some(next) = next_life(self.lives) else {
+                self.modules[place].starting = true;
+                return Err(step_failed("prepare", name, &lives_exhausted(name)));
+            };
+            self.lives = next;
+            self.modules[place].instance = next;
+        }
+        let instance = self.modules[place].instance;
+        let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
+            return Err(step_failed(
+                "prepare",
+                name,
+                &EngineError::new(
+                    t3dd_tasks::codes::STOPPING,
+                    t3dd_base::message!("no scheduler is given to the host of the modules"),
+                ),
+            ));
+        };
+        if !again && let Some(entry) = self.board.entries.get(place) {
+            entry.begin_life(instance);
+        }
+        self.reads.note(place, inputs.facts());
+        let offers = self.modules[place].declarations.offered().to_vec();
+        let to_take = self.offers_to_take(place);
+        let job = PrepareJob::new(
+            place,
+            self.modules[place].present,
+            inputs.with_offers(offers, to_take),
+            (
+                ModuleOpener::new(
+                    opener.clone(),
+                    TaskOwner {
+                        module: name,
+                        instance,
+                    },
+                    Arc::clone(&self.board),
+                    place,
+                ),
+                self.board.outbox(place, name, instance),
+            ),
+            (Arc::clone(&self.outcomes), self.clock),
+        );
+        // A preparation may read its files: it blocks in the system.
+        let traits = JobTraits {
+            priority: t3dd_command::JobPriority::Normal,
+            blocking: true,
+        };
+        let spawned = spawner.spawn_job(Box::new(job), traits);
+        if spawned.is_err()
+            && !again
+            && let Some(entry) = self.board.entries.get(place)
+        {
+            entry.end_life();
+        }
+        spawned.map_err(|error| {
+            let code = t3dd_base::HasErrorCode::code(&error);
+            step_failed(
+                "prepare",
+                name,
+                &EngineError::new(code, t3dd_base::message!("the job was refused")),
+            )
+        })?;
+        let module = &mut self.modules[place];
+        module.phase = Phase::Preparing;
+        module.starting = true;
+        Ok(())
+    }
+
+    /// Takes the outcome of a preparation: the prepared value kept for the installation, a slow
+    /// preparation said, a failure said and recorded; the outcome of a module asked off since
+    /// is dropped, its switch-on said cancelled.
+    fn take_outcome(
+        &mut self,
+        outcome: Outcome,
+        facts: Option<&FactSet>,
+    ) -> Result<(), EngineError> {
+        let Outcome {
+            place,
+            prepared,
+            took,
+            offered,
+            blocked,
+        } = outcome;
+        let Some(module) = self.modules.get_mut(place) else {
+            return Ok(());
+        };
+        let name = module.present.name;
+        if took > self.values.prepare_warn {
+            t3dd_journal::journal!(
+                warn,
+                "module",
+                "the preparation of the module {} took {} ns",
+                name.0,
+                took.0
+            );
+        }
+        let asked_on = self
+            .board
+            .entries
+            .get(place)
+            .is_some_and(super::board::BoardEntry::asked_on);
+        if !asked_on {
+            // Asked off while it was prepared: what it prepared, offered or kept drops here.
+            module.phase = Phase::Off;
+            drop((prepared, offered, blocked));
+            let cause = cause_of(
+                self.board
+                    .entries
+                    .get(place)
+                    .map_or(0, super::board::BoardEntry::take_stop),
+            );
+            self.fail_start(place, cause, codes::START_CANCELLED, facts);
+            return Ok(());
+        }
+        match prepared {
+            Ok(prepared) => {
+                module.phase = Phase::Prepared(prepared);
+                module.offered.clear();
+                module.offered.extend(offered);
+                if core::mem::take(&mut module.was_blocked)
+                    && let Some(commands) = &self.commands
+                {
+                    crate::commands::say_unblocked(commands, place);
+                }
+                Ok(())
+            }
+            Err(_) if let Some(blocked) = blocked => {
+                // Its life stays: its handles, its outbox and its threads live on.
+                module.phase = Phase::Blocked(blocked.keep);
+                module.was_blocked = true;
+                let mut invocation = 0;
+                if let Some(entry) = self.board.entries.get(place) {
+                    entry.set_blocked(blocked.capability);
+                    invocation = entry.start_invocation();
+                }
+                let reason = blocked.reason.to_string();
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "module.blocked: the module {} waits, blocked: it misses {} ({}); asked on by the invocation {}",
+                    name.0,
+                    blocked.capability,
+                    reason.as_str(),
+                    invocation
+                );
+                if let Some(commands) = &self.commands {
+                    crate::commands::say_blocked(commands, place, blocked.capability);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                module.phase = Phase::Off;
+                let failed = step_failed("prepare", name, &error);
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "the preparation of the module {} failed ({}): it stays off",
+                    name.0,
+                    error.code.as_str()
+                );
+                self.fail_start(place, ChangeCause::Failure, error.code, facts);
+                Err(failed)
+            }
+        }
+    }
+
+    /// The switch-on of the module at `place` fails, or is cancelled, with `code`: what it
+    /// prepared or kept drops, its life ends — its handles refuse, what it opened is closed,
+    /// its facts go absent —, it goes back off with `cause`, never left starting; its
+    /// switch-on is said failed (`module.start_failed`) unless already said; and the modules
+    /// that require it and wait go off with it (`module.requirement_failed`).
+    fn fail_start(
+        &mut self,
+        place: usize,
+        cause: ChangeCause,
+        code: ErrorCode,
+        facts: Option<&FactSet>,
+    ) {
+        let mut stack = vec![(place, code)];
+        while let Some((at, code)) = stack.pop() {
+            let Some(module) = self.modules.get_mut(at) else {
+                continue;
+            };
+            let preparing = matches!(module.phase, Phase::Preparing);
+            let alive = !preparing
+                && self
+                    .board
+                    .entries
+                    .get(at)
+                    .is_some_and(|entry| entry.lives(module.instance));
+            if !preparing {
+                // What it prepared or kept drops before its life ends.
+                drop(core::mem::replace(&mut module.phase, Phase::Off));
+            }
+            // Said once: a switch-on posted, or asked by a command and not posted yet — one
+            // that waits for a thread or an offer of an earlier life.
+            let said = core::mem::take(&mut module.starting)
+                || self
+                    .board
+                    .entries
+                    .get(at)
+                    .is_some_and(super::board::BoardEntry::start_pending);
+            self.ask(at, false);
+            if !preparing {
+                if alive {
+                    self.end_life(at, facts);
+                }
+                if let Some(entry) = self.board.entries.get(at) {
+                    entry.set_byte(StateByte::Off);
+                }
+            }
+            if said {
+                let invocation = self
+                    .board
+                    .entries
+                    .get(at)
+                    .map_or(0, super::board::BoardEntry::take_start);
+                self.say_start_failed(at, invocation, code);
+            }
+            if !preparing {
+                self.record_change(at, RecordedState::Off, cause);
+            }
+            if let Some(entry) = self.board.entries.get(at) {
+                for &dependent in &entry.required_by {
+                    let waits = self
+                        .board
+                        .entries
+                        .get(dependent)
+                        .is_some_and(super::board::BoardEntry::asked_on)
+                        && !matches!(self.modules[dependent].phase, Phase::On(_));
+                    if waits {
+                        stack.push((dependent, codes::REQUIREMENT_FAILED));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The code of a module running at `place` panicked in `step`: the modules running that
+    /// require it stop first, in the reverse order of the sort (`module.requirement_failed`),
+    /// those that wait for it fail; then it is dropped without its `stop` — its fields drop: a
+    /// lease gives its offer back, a thread kept is asked by the close —, its resources are
+    /// removed, its life ends, its facts go absent, and its stop is said with the cause
+    /// `failure`. What it wrote in the world before it panicked stays. The engine goes on.
+    fn fail_running(
+        &mut self,
+        place: usize,
+        ctx: &mut ServiceContext<'_>,
+        facts: Option<&FactSet>,
+        step: &str,
+    ) {
+        let name = self.modules[place].present.name;
+        t3dd_journal::journal!(
+            error,
+            "module",
+            "module.panicked: the {} of the module {} panicked: it goes off, with the modules that require it",
+            step,
+            name.0
+        );
+        for dependent in (place + 1..self.modules.len()).rev() {
+            if !self.requires(dependent, place) {
+                continue;
+            }
+            if matches!(self.modules[dependent].phase, Phase::On(_)) {
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "module.requirement_failed: the module {} stops, its requirement {} failed",
+                    self.modules[dependent].present.name.0,
+                    name.0
+                );
+                self.ask(dependent, false);
+                self.stop_one(dependent, ctx, None, ChangeCause::Failure);
+            } else if self
+                .board
+                .entries
+                .get(dependent)
+                .is_some_and(super::board::BoardEntry::asked_on)
+            {
+                self.fail_start(
+                    dependent,
+                    ChangeCause::Failure,
+                    codes::REQUIREMENT_FAILED,
+                    facts,
+                );
+            }
+        }
+        let module = &mut self.modules[place];
+        module.presence.set_absent();
+        module.trim_panicked = false;
+        let phase = core::mem::replace(&mut module.phase, Phase::Off);
+        // Its fields drop here, caught as well: a drop that panics leaves nothing to undo.
+        let _ = caught(move || drop(phase));
+        let _ = self.modules[place].record.clear_left_over(ctx.world);
+        self.ask(place, false);
+        self.end_life(place, facts);
+        // Switched off in the registry of the settings by the end of this pass.
+        self.settings_owed = true;
+        self.board.raise_wanted();
+        self.record_change(place, RecordedState::Off, ChangeCause::Failure);
+    }
+
+    /// Whether the module at `dependent` requires the module at `place`, at any depth.
+    fn requires(&self, dependent: usize, place: usize) -> bool {
+        let mut stack = vec![dependent];
+        while let Some(at) = stack.pop() {
+            let Some(entry) = self.board.entries.get(at) else {
+                continue;
+            };
+            if entry.requires.contains(&place) {
+                return true;
+            }
+            stack.extend(entry.requires.iter().copied());
+        }
+        false
+    }
+
+    /// Drops every value prepared and not installed: the modules go back off.
+    fn drop_prepared(&mut self) {
+        for place in 0..self.modules.len() {
+            if matches!(self.modules[place].phase, Phase::Prepared(_)) {
+                self.modules[place].phase = Phase::Off;
+                self.modules[place].starting = false;
+                self.end_life(place, None);
+                self.ask(place, false);
+                if let Some(entry) = self.board.entries.get(place) {
+                    entry.set_byte(StateByte::Off);
+                }
+            }
+        }
+    }
+
+    /// Installs the module at `place`, prepared, in the world of `ctx`: what it registers is
+    /// kept; it is told of each of its sets with every field marked, and of the facts it reads
+    /// that changed since its preparation was posted; its flag set present, it is switched on
+    /// in the registry of the settings.
+    fn install_one(
+        &mut self,
+        place: usize,
+        ctx: &mut ServiceContext<'_>,
+        mut settings: Option<&mut SettingsService>,
+    ) -> Result<(), EngineError> {
+        let module = &mut self.modules[place];
+        let Phase::Prepared(prepared) = core::mem::replace(&mut module.phase, Phase::Off) else {
+            return Ok(());
+        };
+        let name = module.present.name;
+        let mut output = StartOutput::new();
+        let installed = match caught(|| prepared.install(ctx, &mut output)) {
+            Some(installed) => installed.and_then(|running| {
+                match undeclared_withheld(&module.declarations, &output) {
+                    // Never stopped: it has done nothing yet but its installation, which the
+                    // host undoes.
+                    Some(capability) => Err(capability_unknown(name, capability)),
+                    None => Ok(running),
+                }
+            }),
+            None => Err(EngineError::new(
+                codes::PANICKED,
+                t3dd_base::message!(
+                    "the installation of the module {module} panicked",
+                    module = name.0
+                ),
+            )),
+        };
+        let running = match installed {
+            Ok(running) => running,
+            Err(error) => {
+                let facts = settings
+                    .as_deref()
+                    .map(|service| service.registry().facts());
+                let _ = output.clear_left_over(ctx.world);
+                let failed = step_failed("install", name, &error);
+                t3dd_journal::journal!(
+                    warn,
+                    "module",
+                    "the installation of the module {} failed ({}): it stays off",
+                    name.0,
+                    error.code.as_str()
+                );
+                // The prepared value is gone; its life ends with the failure.
+                self.fail_start(place, ChangeCause::Failure, error.code, facts);
+                self.board.raise_wanted();
+                return Err(failed);
+            }
+        };
+        let module = &mut self.modules[place];
+        module.record = output;
+        module.presence.set_present();
+        module.phase = Phase::On(running);
+        module.starting = false;
+        if let Some(service) = settings.as_deref_mut() {
+            service.registry_mut().set_module_on(name, true);
+        }
+        let started = self
+            .board
+            .entries
+            .get(place)
+            .map_or(0, super::board::BoardEntry::take_start);
+        let cancelled_stop = self
+            .board
+            .entries
+            .get(place)
+            .filter(|entry| entry.stop_pending())
+            .map(super::board::BoardEntry::take_stop);
+        self.record_change(place, RecordedState::On, cause_of(started));
+        if let Some(stopped) = cancelled_stop {
+            self.say_stop_cancelled(place, stopped);
+        }
+        if let Some(service) = settings.as_deref() {
+            self.read_stop_wait(place, service.registry());
+        }
+        let facts = settings
+            .as_deref()
+            .map(|service| service.registry().facts());
+        let sets = self.modules[place].declarations.setting_sets().len();
+        for set_at in 0..sets {
+            let set = self.modules[place].declarations.setting_sets()[set_at];
+            let Ok(Some(copy)) = copy_of(ctx, set) else {
+                continue;
+            };
+            let every = FieldBits::all(set.settings.len());
+            let Phase::On(running) = &mut self.modules[place].phase else {
+                return Ok(());
+            };
+            if caught(|| running.settings_changed(set, &every, &*copy, ctx)).is_none() {
+                self.fail_running(place, ctx, facts, "settings_changed");
+                return Ok(());
+            }
+        }
+        if let Some(facts) = facts {
+            let changed = self.reads.changed(place, facts);
+            if !changed.is_empty()
+                && let Phase::On(running) = &mut self.modules[place].phase
+                && caught(|| running.facts_changed(changed, facts, ctx)).is_none()
+            {
+                self.fail_running(place, ctx, Some(facts), "facts_changed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads `module.thread_stop_grace_ms` in force in `registry`, before a life ends: the
+    /// value the launch gave counts as one a pass changed since, which `tell_set` reads too.
+    /// At a stop only, never at rest.
+    fn read_grace(&mut self, registry: &SettingsRegistry) {
+        if let Some(own) = registry
+            .current(ModuleStateSettings::DECL, None)
+            .and_then(|values| t3dd_reflect::value_as::<ModuleStateSettings>(values))
+        {
+            self.grace = millis(u64::from(own.thread_stop_grace_ms));
+        }
+    }
+
+    /// Reads, in `registry`, the time the threads of the module at `place` may take to end
+    /// after its stop: the setting it names by `stop_wait`, in milliseconds, its key found once.
+    fn read_stop_wait(&mut self, place: usize, registry: &SettingsRegistry) {
+        let module = &mut self.modules[place];
+        let Some(name) = module.declarations.stop_wait_setting() else {
+            return;
+        };
+        if module.stop_wait_key.is_none()
+            && let Lookup::Found { key, .. } = registry.decl_index().lookup(name)
+        {
+            module.stop_wait_key = Some(key);
+        }
+        if let Some(key) = module.stop_wait_key
+            && let Some(SettingValue::Unsigned(ms)) = registry.effective(key, Address::Common)
+        {
+            module.stop_wait = millis(*ms);
+        }
+    }
+
+    /// Stops the module at `place`: its flag set absent first, then its `stop`, then what it
+    /// left removed by the host and said, its life ended and its threads still running
+    /// watched. What a running module left, `None` for a module that was not running.
+    fn stop_one(
+        &mut self,
+        place: usize,
+        ctx: &mut ServiceContext<'_>,
+        settings: Option<&mut SettingsService>,
+        cause: ChangeCause,
+    ) -> Option<LeftOver> {
+        let module = &mut self.modules[place];
+        let name = module.present.name;
+        module.presence.set_absent();
+        let Phase::On(running) = core::mem::replace(&mut module.phase, Phase::Off) else {
+            return None;
+        };
+        let panicked = {
+            let mut stop = StopContext::new(ctx.track, ctx.world, &mut module.record);
+            caught(|| running.stop(&mut stop)).is_none()
+        };
+        if panicked {
+            t3dd_journal::journal!(
+                error,
+                "module",
+                "module.panicked: the stop of the module {} panicked: it counts as stopped",
+                name.0
+            );
+        }
+        let mut left = self.modules[place].record.clear_left_over(ctx.world);
+        match settings.as_deref() {
+            Some(service) => self.read_grace(service.registry()),
+            None => self.settings_owed = true,
+        }
+        let facts = settings
+            .as_deref()
+            .map(|service| service.registry().facts());
+        let closed = self.end_life(place, facts);
+        left.timers = left
+            .timers
+            .saturating_add(usize::try_from(closed.timers_disarmed).unwrap_or(usize::MAX));
+        if let Some(service) = settings {
+            service.registry_mut().set_module_on(name, false);
+        }
+        say_left_over(name, left);
+        if let Some(commands) = &self.commands {
+            crate::commands::say_left_over(commands, place, name, left);
+        }
+        let cause = if panicked {
+            ChangeCause::Failure
+        } else {
+            cause
+        };
+        self.record_change(place, RecordedState::Off, cause);
+        Some(left)
+    }
+}
+
+impl ModuleHost {
+    /// Fills `recipe` from the set wanted: its generation, the modules in it, the mode of
+    /// authority waited, the target of the launch, and the counts of passes read in `registry`
+    /// when it is given. Notes it as the last recipe built.
+    fn fill(&mut self, recipe: &mut GraphRecipe, registry: Option<&SettingsRegistry>) {
+        let generation = self.board.wanted_generation();
+        recipe.generation = generation;
+        for (place, included) in recipe.included.iter_mut().enumerate() {
+            *included = self.in_set(place);
+        }
+        recipe.authority = self.board.authority_waited();
+        if let Some(base) = &mut self.base {
+            if let Some(registry) = registry {
+                base.settings.counts.clear();
+                for (part, _) in self
+                    .parts
+                    .iter()
+                    .zip(&recipe.included)
+                    .filter(|(_, included)| **included)
+                {
+                    for system in &part.systems {
+                        let Ok(Some(key)) = system.decl.passes_setting(&base.settings.index) else {
+                            continue;
+                        };
+                        let known = base.settings.counts.iter().any(|(held, _)| *held == key);
+                        if !known && let Some(count) = count_of(registry, key) {
+                            base.settings.counts.push((key, count));
+                        }
+                    }
+                }
+            }
+            recipe.target.world = base.world;
+            recipe.target.types = Arc::clone(&base.types);
+            recipe.target.authority = base.authority;
+            recipe.target.settings.index = Arc::clone(&base.settings.index);
+            recipe.target.settings.counts.clear();
+            recipe
+                .target
+                .settings
+                .counts
+                .extend_from_slice(&base.settings.counts);
+        }
+        self.built = generation;
+        self.built_set.copy_from_slice(&recipe.included);
+        self.built_authority = recipe.authority;
+        self.recipe_due = false;
+        self.board
+            .counts
+            .recipe_generation
+            .store(generation, core::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the module at `place` is in the set wanted and shapes the graphs.
+    fn in_set(&self, place: usize) -> bool {
+        self.board
+            .entries
+            .get(place)
+            .is_some_and(super::board::BoardEntry::asked_on)
+            && self
+                .parts
+                .get(place)
+                .is_some_and(super::recipe::RecipePart::shapes_graphs)
+    }
+
+    /// Builds the recipe of the graphs of the set wanted when one is due — the generation
+    /// wanted beyond the last built, a mode of authority waited, a count of passes moved, the
+    /// types of the main world changed — and a recipe is home; when the set wanted is the set
+    /// in force (a switch undone), raises the generation in force instead. A unit of the share.
+    /// Whether the pass may go on.
+    fn build_recipe(
+        &mut self,
+        settings: Option<&SettingsService>,
+        share: &mut Share,
+        report: &mut ServeReport,
+    ) -> bool {
+        if self.base.is_none() {
+            return true;
+        }
+        let wanted = self.board.wanted_generation();
+        let authority = self.board.authority_waited();
+        if !(wanted > self.built || authority != self.built_authority || self.recipe_due) {
+            return true;
+        }
+        let same =
+            (0..self.modules.len()).all(|place| self.in_set(place) == self.in_force_set[place]);
+        if same && !self.recipe_due && authority == self.built_authority {
+            // Nothing the graphs hold changes: the graphs in force are those of this set.
+            self.built = wanted;
+            self.board.raise_in_force(wanted);
+            self.board.wake();
+            return true;
+        }
+        let began = self.clock.now();
+        if !share.may_go(began) {
+            return false;
+        }
+        let Some(mut recipe) = self.spare.take().or_else(|| self.board.recipe_back()) else {
+            // Both recipes are out: the one given back wakes node S3.
+            return true;
+        };
+        self.fill(&mut recipe, settings.map(SettingsService::registry));
+        if let Some(older) = self.board.post_recipe(recipe) {
+            self.spare = Some(older);
+        }
+        report.recipe_built = true;
+        if self.unit_done(began, "the modules", "recipe", share) {
+            report.overran += 1;
+        }
+        true
+    }
+
+    /// The offers the module at `place` takes, each with the place of its value when the
+    /// living life of the module that makes it offered it.
+    fn offers_to_take(&self, place: usize) -> Vec<OfferToTake> {
+        self.modules[place]
+            .declarations
+            .taken()
+            .iter()
+            .map(|&(from, name)| OfferToTake {
+                from,
+                name,
+                place: self.offer_place(from, name).cloned(),
+            })
+            .collect()
+    }
+
+    /// The place of the offer `name` of the module `from`, when its living life made it.
+    fn offer_place(&self, from: &str, name: &str) -> Option<&Arc<OfferPlace>> {
+        self.modules
+            .iter()
+            .find(|module| module.present.name.0 == from)?
+            .offered
+            .iter()
+            .find(|(offered, _)| *offered == name)
+            .map(|(_, place)| place)
+    }
+
+    /// Whether the preparation of the module at `place` waits for an offer it takes: the module
+    /// that makes it is not prepared yet, or a lease of an earlier life still holds the value.
+    fn offers_wait(&self, place: usize) -> bool {
+        self.modules[place]
+            .declarations
+            .taken()
+            .iter()
+            .any(|&(from, name)| {
+                let made = self
+                    .modules
+                    .iter()
+                    .find(|module| module.present.name.0 == from);
+                let ready = made.is_some_and(|module| {
+                    matches!(module.phase, Phase::Prepared(_) | Phase::On(_))
+                });
+                !ready || self.held_out(from, name)
+            })
+    }
+
+    /// Whether a lease of an earlier life holds the value of an offer the module at `place`
+    /// takes.
+    fn lease_held(&self, place: usize) -> bool {
+        self.modules[place]
+            .declarations
+            .taken()
+            .iter()
+            .any(|&(from, name)| self.held_out(from, name))
+    }
+
+    /// Whether the value of the offer `name` of `from` is out of its place.
+    fn held_out(&self, from: &str, name: &str) -> bool {
+        self.offer_place(from, name)
+            .is_some_and(|place| !place.is_home())
+    }
+
+    /// Ends the life of the module at `place`, after its stop or when its prepared value is
+    /// dropped, in this order: its handles refuse; the box of its facts is emptied under its
+    /// lock; what the life still holds of the scheduler is closed — its timers disarmed, its
+    /// threads not asked to stop asked —, and a watch of each thread still running waits in
+    /// the list of the host, which allocates nothing while the room suffices; its facts go
+    /// absent, from `facts` for the members of a family it gives. What was closed is given
+    /// back.
+    fn end_life(&mut self, place: usize, facts: Option<&FactSet>) -> OwnedReport {
+        let mut report = OwnedReport {
+            still_running: core::mem::take(&mut self.still_running),
+            ..OwnedReport::default()
+        };
+        report.still_running.clear();
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.end_life();
+        }
+        // The places of its offers go: a lease still out keeps its own, until it drops.
+        if let Some(module) = self.modules.get_mut(place) {
+            module.offered.clear();
+        }
+        if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {
+            let life = TaskOwner {
+                module: module.present.name,
+                instance: module.instance,
+            };
+            opener.close_owned(life, &mut report);
+        }
+        if !report.still_running.is_empty() {
+            let module = &self.modules[place];
+            let asked_at = self.clock.now();
+            let deadline = Nanos(
+                asked_at
+                    .0
+                    .saturating_add(module.stop_wait.0)
+                    .saturating_add(self.grace.0),
+            );
+            for watch in report.still_running.drain(..) {
+                self.waiting.push(Waiting {
+                    place,
+                    module: module.present.name,
+                    watch,
+                    asked_at,
+                    deadline,
+                });
+            }
+            self.board.counts.waiting_threads.store(
+                u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
+        self.still_running = core::mem::take(&mut report.still_running);
+        self.facts_absent(place, facts);
+        report
+    }
+
+    /// The facts the module at `place` gives go absent: each fact it declared, each name its
+    /// life published, and each member `facts` holds of a family it declared. Through the box
+    /// of the module, which the facade takes with the others.
+    fn facts_absent(&self, place: usize, facts: Option<&FactSet>) {
+        self.board.publish_absent(place, facts);
+    }
+
+    /// Says the switch-on of the module at `place`, by `invocation`, failed with `code`:
+    /// `module.start_failed`.
+    fn say_start_failed(&self, place: usize, invocation: u64, code: ErrorCode) {
+        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
+            crate::commands::say_start_failed(
+                commands,
+                place,
+                module.present.name,
+                invocation,
+                code,
+            );
+        }
+    }
+
+    /// Says the switch-off of the module at `place`, by `invocation`, was cancelled:
+    /// `module.stop_cancelled`.
+    fn say_stop_cancelled(&self, place: usize, invocation: u64) {
+        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
+            crate::commands::say_stop_cancelled(commands, place, module.present.name, invocation);
+        }
+    }
+
+    /// Says `state` of the module at `place` for `invocation` without a change recorded: the
+    /// end of a switch undone, the module as it was.
+    fn say_without_record(&self, place: usize, state: RecordedState, invocation: u64) {
+        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
+            let change = ModuleChange {
+                place: u32::try_from(place).unwrap_or(u32::MAX),
+                state,
+                cause: cause_of(invocation),
+                at: self.clock.now(),
+            };
+            crate::commands::say_change(commands, module.present.name, &change);
+        }
+    }
+}
+
+/// The count of passes of the setting `key` in `registry`, its common value.
+fn count_of(registry: &SettingsRegistry, key: t3dd_settings::SettingKey) -> Option<u32> {
+    match registry.effective(key, Address::Common) {
+        Some(SettingValue::Unsigned(count)) => u32::try_from(*count).ok(),
+        _ => None,
+    }
+}
+
+/// The first capability `output` withholds that `declared` does not give.
+fn undeclared_withheld(
+    declared: &ModuleDeclarations,
+    output: &StartOutput,
+) -> Option<&'static str> {
+    output
+        .withheld()
+        .iter()
+        .copied()
+        .find(|withheld| !declared.capabilities().contains(withheld))
+}
+
+/// The error of an installation of `module` that withholds `capability`, which it does not
+/// give.
+fn capability_unknown(module: ModuleName, capability: &str) -> EngineError {
+    EngineError::new(
+        crate::codes::CAPABILITY_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} withholds the capability {capability}, which it does not declare it gives",
+            module = module.0,
+            capability = capability;
+            hint = "declare the capability with ModuleDeclarations::capability"
+        ),
+    )
+}
+
+/// The cause of a change asked by `invocation`: a command, or the start of the host for none.
+fn cause_of(invocation: u64) -> ChangeCause {
+    if invocation == 0 {
+        ChangeCause::HostStart
+    } else {
+        ChangeCause::Command { invocation }
+    }
+}
+
+/// A copy of the values of `set` in the world of `ctx`; `None` when the world does not read it.
+fn copy_of(
+    ctx: &ServiceContext<'_>,
+    set: &'static t3dd_settings::SettingSetDecl,
+) -> Result<Option<Box<dyn t3dd_settings::SettingSetValue>>, t3dd_ecs::EcsError> {
+    let mut copy = None;
+    ctx.world
+        .with_settings(set, &mut |values, _| copy = Some(values.clone_set()))?;
+    Ok(copy)
+}
+
+/// Says in the journal what a module left after its stop, kind by kind.
+fn say_left_over(module: ModuleName, left: LeftOver) {
+    for (kind, count) in left.kinds() {
+        t3dd_journal::journal!(
+            warn,
+            "module",
+            "module.stop_left_over: the module {} left {} {} after its stop; the host removed them",
+            module.0,
+            count,
+            kind
+        );
+    }
+}
+
+/// The number of the life after `last`: `None` once it would reach `u32::MAX`, so that no
+/// number is ever given twice and a handle revoked never lives again. One comparison.
+fn next_life(last: u32) -> Option<u32> {
+    last.checked_add(1).filter(|&next| next < u32::MAX)
+}
+
+/// The error of a switch-on of `module` past the last number of a life.
+fn lives_exhausted(module: ModuleName) -> EngineError {
+    EngineError::new(
+        crate::codes::LIVES_EXHAUSTED,
+        t3dd_base::message!(
+            "the module {module} is not switched on: the host gave every number of a life it has",
+            module = module.0;
+            hint = "start the program again"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_life;
+
+    /// Each life takes the number after the last, rising; the one that would reach the last
+    /// number a life may have is refused, and stays refused: no number is given twice.
+    #[test]
+    fn a_life_number_is_never_reused() {
+        assert_eq!(next_life(0), Some(1));
+        assert_eq!(next_life(1), Some(2));
+        let last = u32::MAX - 1;
+        assert_eq!(next_life(last - 1), Some(last));
+        assert_eq!(next_life(last), None);
+        assert_eq!(next_life(u32::MAX), None);
+    }
+}

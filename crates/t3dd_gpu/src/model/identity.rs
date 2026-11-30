@@ -1,7 +1,7 @@
 //! Who an adapter is: its kind, its driver, the generation of API it speaks, its verdict
 //! against the floor, and the key the pipeline cache keeps (`DriverIdentity`).
 
-use t3dd_base::DisplayKey;
+use t3dd_base::{DisplayKey, read_unsigned_decimal};
 use t3dd_collections::NameId;
 
 use crate::model::capability::CapabilityProfile;
@@ -90,6 +90,21 @@ impl ApiFamily {
         Self::WebGpu,
     ];
 
+    /// The column the realizations of the target this crate is built for take: Metal on the
+    /// systems of Apple, Direct3D 12 on Windows, WebGPU on the web, Vulkan on every other
+    /// target. The target chooses the realizations a binary holds, so it chooses their column
+    /// too: no fact is read, and the reference backend simulates this column. A console's own
+    /// crate of module makes its reference backend on the column of consoles itself.
+    pub const PLATFORM: Self = if cfg!(target_vendor = "apple") {
+        Self::Metal
+    } else if cfg!(target_os = "windows") {
+        Self::D3d12
+    } else if cfg!(target_family = "wasm") {
+        Self::WebGpu
+    } else {
+        Self::Vulkan
+    };
+
     /// Its rank among the columns.
     pub(crate) const fn column(self) -> usize {
         self as usize
@@ -104,15 +119,6 @@ const _: () = {
         column += 1;
     }
 };
-
-/// Whether `digits` is a number in its one written form: digits alone, at least one, and no
-/// leading zero (`0` itself excepted). The rule of every number the engine reads from a text
-/// here: a version of the system, a rank or an identifier of an adapter.
-pub(crate) fn canonical_digits(digits: &str, is_digit: fn(&u8) -> bool) -> bool {
-    !digits.is_empty()
-        && digits.as_bytes().iter().all(is_digit)
-        && (digits.len() == 1 || !digits.starts_with('0'))
-}
 
 /// Fixed (format): the bits of each part of a packed system version, major, minor and patch,
 /// 16 bits each, in the order of comparison.
@@ -135,12 +141,8 @@ impl OsVersion {
     /// alone and without a leading zero, a missing part read as zero. `None` for any other
     /// text.
     pub fn parse(text: &str) -> Option<Self> {
-        let number = |part: &str| {
-            if !canonical_digits(part, u8::is_ascii_digit) {
-                return None;
-            }
-            part.parse().ok()
-        };
+        let number =
+            |part: &str| read_unsigned_decimal(part).and_then(|value| u16::try_from(value).ok());
         let mut parts = text.split('.');
         let major = number(parts.next()?)?;
         let minor = parts.next().map_or(Some(0), number)?;
@@ -221,6 +223,19 @@ pub struct GpuAdapterInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_platform_column_is_that_of_the_target() {
+        #[cfg(target_vendor = "apple")]
+        let expected = ApiFamily::Metal;
+        #[cfg(target_os = "windows")]
+        let expected = ApiFamily::D3d12;
+        #[cfg(target_family = "wasm")]
+        let expected = ApiFamily::WebGpu;
+        #[cfg(not(any(target_vendor = "apple", target_os = "windows", target_family = "wasm")))]
+        let expected = ApiFamily::Vulkan;
+        assert_eq!(ApiFamily::PLATFORM, expected);
+    }
 
     #[test]
     fn a_newer_system_packs_to_a_larger_number() {

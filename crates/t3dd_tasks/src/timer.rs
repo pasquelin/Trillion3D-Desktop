@@ -626,6 +626,33 @@ pub(crate) fn disarm_timer(shared: &Shared, handle: TimerHandle, poser: Option<u
     disarmed
 }
 
+/// Disarms every timer armed of the module `module` (`TaskOpener::close_owned`): how many it
+/// disarmed. Off the frame: one walk of the cases, atomic reads; the case of
+/// `wake_service_at` belongs to no module.
+pub(crate) fn close_owned_timers(shared: &Shared, module: ModuleName) -> u32 {
+    let table = &shared.timers;
+    let mut disarmed = 0_u32;
+    for case in table.armable() {
+        let now = case.words.word.load(Ordering::Acquire);
+        if !matches!(phase_of(now), SETTING | ARMED | FIRING | REARMED | RETIMING) {
+            continue;
+        }
+        // The entry read after the word: a case freed and taken again meanwhile has another
+        // generation, which the disarm refuses.
+        let Some(entry) = copy_cell(&case.entry) else {
+            continue;
+        };
+        if entry.module == module && case.words.disarm(generation_of(now)) {
+            disarmed = disarmed.saturating_add(1);
+        }
+    }
+    if disarmed > 0 {
+        table_changed::<Hardware>(&table.version);
+        settle(shared, None);
+    }
+    disarmed
+}
+
 /// Changes the period of the timer of `handle`, from its next due on
 /// (`Scheduler::retime_timer`, `TaskContext::retime_timer`). A period of zero is refused
 /// (amendment 24 point 6).

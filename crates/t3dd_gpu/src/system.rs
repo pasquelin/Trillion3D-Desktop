@@ -6,7 +6,7 @@ use core::any::Any;
 use core::cmp::Reverse;
 use core::fmt;
 
-use t3dd_base::DisplayKey;
+use t3dd_base::{DisplayKey, read_unsigned_decimal};
 
 use crate::backend::{DeviceOptions, GpuBackend};
 use crate::device::GpuDevice;
@@ -14,7 +14,7 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::{ASKED_ID, ASKED_RANK, AdapterAsked, AdapterId};
 use crate::model::identity::{
-    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion, canonical_digits,
+    AdapterKind, DriverIdentity, FloorVerdict, GpuAdapterInfo, OsVersion,
 };
 use crate::settings::base::ADAPTER_CHOICE_AUTO;
 
@@ -77,14 +77,21 @@ impl AdapterChoice {
             return Some(Self::Auto);
         }
         if let Some(digits) = text.strip_prefix(ASKED_RANK) {
-            if !canonical_digits(digits, u8::is_ascii_digit) || digits.len() > RANK_DIGITS {
+            if digits.len() > RANK_DIGITS {
                 return None;
             }
-            return digits.parse().ok().map(Self::Rank);
+            return read_unsigned_decimal(digits)
+                .and_then(|rank| u32::try_from(rank).ok())
+                .map(Self::Rank);
         }
+        // Lowercase hexadecimal digits alone, at least one, without a leading zero: the one
+        // text of each identifier, as the canonical decimals of the engine.
         let digits = text.strip_prefix(ASKED_ID)?;
         let lower_hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
-        if !canonical_digits(digits, lower_hex) {
+        if digits.is_empty()
+            || !digits.as_bytes().iter().all(lower_hex)
+            || matches!(digits.as_bytes(), [b'0', _, ..])
+        {
             return None;
         }
         u64::from_str_radix(digits, ID_RADIX)
@@ -439,18 +446,17 @@ mod tests {
         let mut drives = plain(3, AdapterKind::Discrete);
         drives.displays = Box::new([DisplayKey(8)]);
         let other = plain(4, AdapterKind::Discrete);
+        // The window's adapter is integrated: the high performance one is taken instead.
+        let one_card = system(
+            vec![integrated.clone(), software.clone(), drives.clone()],
+            None,
+        );
+        assert_eq!(
+            one_card.choose(AdapterChoice::Auto, false, Some(DisplayKey(7))),
+            Ok(AdapterId(3))
+        );
+        // Two high performance ones: the one that drives the window, though listed after.
         let system = system(vec![integrated, software.clone(), other, drives], None);
-        // The window's adapter is integrated: a high performance one is taken instead, and of
-        // the two equals the one listed first.
-        assert_eq!(
-            system.choose(AdapterChoice::Auto, false, Some(DisplayKey(7))),
-            Ok(AdapterId(4))
-        );
-        assert_eq!(
-            system.choose(AdapterChoice::Auto, false, None),
-            Ok(AdapterId(4))
-        );
-        // Two high performance ones: the one that drives the window.
         assert_eq!(
             system.choose(AdapterChoice::Auto, false, Some(DisplayKey(8))),
             Ok(AdapterId(3))
@@ -478,6 +484,44 @@ mod tests {
             Err(GpuError::AdapterNotFound {
                 asked: AdapterAsked::Rank(1)
             })
+        );
+    }
+
+    #[test]
+    fn auto_takes_the_lowest_rank_on_a_tie() {
+        let mut integrated = plain(1, AdapterKind::Integrated);
+        integrated.displays = Box::new([DisplayKey(7)]);
+        // Two cards of their own, the higher identifier listed first: the rank decides, never
+        // the identifier.
+        let system = system(
+            vec![
+                integrated,
+                plain(9, AdapterKind::Discrete),
+                plain(4, AdapterKind::Discrete),
+            ],
+            None,
+        );
+        // No display given.
+        assert_eq!(
+            system.choose(AdapterChoice::Auto, false, None),
+            Ok(AdapterId(9))
+        );
+        // A display that neither card drives.
+        assert_eq!(
+            system.choose(AdapterChoice::Auto, false, Some(DisplayKey(7))),
+            Ok(AdapterId(9))
+        );
+        // Two adapters on the processor's chip: the first listed.
+        let shared = self::system(
+            vec![
+                plain(6, AdapterKind::Integrated),
+                plain(2, AdapterKind::Integrated),
+            ],
+            None,
+        );
+        assert_eq!(
+            shared.choose(AdapterChoice::Auto, false, None),
+            Ok(AdapterId(6))
         );
     }
 

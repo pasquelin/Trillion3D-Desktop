@@ -7,6 +7,7 @@
 use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
+use t3dd_collections::NameError;
 
 use crate::model::handles::{AdapterAsked, AdapterId};
 
@@ -104,6 +105,18 @@ pub mod codes {
         /// `gpu.retire.capacity`.
         pub RETIRE_FULL = "gpu.retire_full"
     );
+    t3dd_base::error_code!(
+        /// The realization `gpu.backend` names is not in this binary, or the binary holds no
+        /// realization for `auto`. What to do: `auto`, or a binary of that realization's
+        /// platform.
+        pub BACKEND_ABSENT = "gpu.backend_absent"
+    );
+    t3dd_base::error_code!(
+        /// A name of the layer (an adapter's, an extension's) the table of interned names
+        /// refused; the API refused nothing. What to do: read the code of the table it carries
+        /// (`name.table_full`, `name.too_long`); for a name too long, raise `name.max_bytes`.
+        pub NAME_REFUSED = "gpu.name_refused"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -124,6 +137,8 @@ pub mod codes {
         &UPLOAD_FULL,
         &REGION_SUBMITTED,
         &RETIRE_FULL,
+        &BACKEND_ABSENT,
+        &NAME_REFUSED,
     ];
 }
 
@@ -230,6 +245,18 @@ pub enum GpuError {
         /// What was asked of it.
         what: &'static str,
     },
+    /// `gpu.backend_absent`: the realization asked is not in this binary.
+    BackendAbsent {
+        /// The value of `gpu.backend` that named it.
+        asked: &'static str,
+    },
+    /// `gpu.name_refused`: the table of interned names refused a name of the layer.
+    NameRefused {
+        /// What could not be named.
+        what: &'static str,
+        /// Why the table refused it.
+        error: NameError,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -253,6 +280,8 @@ impl HasErrorCode for GpuError {
             Self::RegionSubmitted => codes::REGION_SUBMITTED,
             Self::RetireFull { .. } => codes::RETIRE_FULL,
             Self::ProcessTableFull { code, .. } => *code,
+            Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
+            Self::NameRefused { .. } => codes::NAME_REFUSED,
         }
     }
 }
@@ -327,6 +356,15 @@ impl fmt::Display for GpuError {
             Self::ProcessTableFull { what, .. } => {
                 write!(f, "{code}: a table of the process is full: {what}")
             }
+            Self::BackendAbsent { asked } => write!(
+                f,
+                "{code}: the realization {asked} is not in this binary; choose auto, or a binary of its platform"
+            ),
+            Self::NameRefused { what, error } => write!(
+                f,
+                "{code}: {what} could not be named ({}: {error})",
+                error.code()
+            ),
         }
     }
 }
@@ -380,6 +418,11 @@ mod tests {
             GpuError::UploadFull { asked: 2, left: 1 },
             GpuError::RegionSubmitted,
             GpuError::RetireFull { capacity: 1_024 },
+            GpuError::BackendAbsent { asked: "metal" },
+            GpuError::NameRefused {
+                what: "the name of an adapter",
+                error: NameError::TableFull,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

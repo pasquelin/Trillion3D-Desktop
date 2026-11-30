@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, MonotonicClock};
+use t3dd_base::{HasErrorCode, ModuleName, MonotonicClock};
 use t3dd_command::Registry;
 use t3dd_tasks::{
-    CompiledGraph, ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler,
+    CompiledGraph, ExclusiveTask, GraphCompiler, GraphSpec, NodeKind, NodeOrigin, NodeSpec,
+    Scheduler,
 };
 
 use super::ServiceGraph;
@@ -38,15 +39,38 @@ struct MainService {
     clock: MonotonicClock,
 }
 
+/// Where a node a crate above the frame adds goes in the graph of service.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ServicePlace {
+    /// After the hook of the service lot (at the head, out of the main track) and before node
+    /// S5, the trim: the nodes of this place by their rank, the lowest first, then in the order
+    /// they were added at an equal rank.
+    BeforeTrim(u8),
+    /// After node S5 and before node S6, in the order they were added.
+    AfterTrim,
+}
+
+/// A node added to the template by a crate above the frame.
+struct AddedNode {
+    place: ServicePlace,
+    name: &'static str,
+    owner: ModuleName,
+    task: Box<dyn ExclusiveTask>,
+}
+
 /// The template of the graph of service of a track.
 pub struct ServiceTemplate {
     main: Option<MainService>,
+    added: Vec<AddedNode>,
 }
 
 impl ServiceTemplate {
     /// The graph of service of a track that is not the main one: no node of the settings.
     pub fn track() -> Self {
-        Self { main: None }
+        Self {
+            main: None,
+            added: Vec::new(),
+        }
     }
 
     /// The graph of service of the main track, whose lot carries the settings service and the
@@ -55,12 +79,50 @@ impl ServiceTemplate {
     pub fn main(commands: Arc<Registry>, clock: MonotonicClock) -> Self {
         Self {
             main: Some(MainService { commands, clock }),
+            added: Vec::new(),
         }
+    }
+
+    /// Whether it is the template of the graph of service of the main track.
+    pub fn is_main(&self) -> bool {
+        self.main.is_some()
+    }
+
+    /// The same template, with the exclusive node `task`, named `name`, of `owner`, at `place`:
+    /// each after the one before it, of origin `Template`, without a flag of presence. A
+    /// template without an added node costs nothing more; each node added costs one call per
+    /// lot.
+    #[must_use]
+    pub fn with_node(
+        mut self,
+        place: ServicePlace,
+        name: &'static str,
+        owner: ModuleName,
+        task: Box<dyn ExclusiveTask>,
+    ) -> Self {
+        self.added.push(AddedNode {
+            place,
+            name,
+            owner,
+            task,
+        });
+        self
     }
 
     /// The nodes of the graph, in their order.
     pub fn assemble(self) -> GraphSpec {
         let mut spec = GraphSpec::new(SERVICE_GRAPH_NAME, Vec::new());
+        let mut added = self.added;
+        // A stable sort: at an equal rank, the order of the calls.
+        added.sort_by_key(|node| match node.place {
+            ServicePlace::BeforeTrim(rank) => (0, rank),
+            ServicePlace::AfterTrim => (1, 0),
+        });
+        let after_trim = added
+            .iter()
+            .position(|node| node.place == ServicePlace::AfterTrim)
+            .unwrap_or(added.len());
+        let after = added.split_off(after_trim);
         if let Some(main) = self.main {
             push_after(
                 &mut spec,
@@ -84,7 +146,13 @@ impl ServiceTemplate {
                 Box::new(ServiceHookNode { clock: main.clock }),
             );
         }
+        for node in added {
+            push_node(&mut spec, node.name, node.owner, node.task);
+        }
         push_after(&mut spec, TRIM_NODE, Box::new(ServiceTrim));
+        for node in after {
+            push_node(&mut spec, node.name, node.owner, node.task);
+        }
         push_after(&mut spec, END_NODE, Box::new(ServiceEnd));
         spec
     }
@@ -96,8 +164,17 @@ impl ServiceTemplate {
     ///
     /// The scheduler refused the graph.
     pub fn compile(self, scheduler: &Scheduler) -> Result<CompiledService, FrameError> {
+        self.compile_with(&scheduler.graph_compiler())
+    }
+
+    /// The graph compiled as `compile` does, by `compiler`, without the scheduler in hand.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused the graph.
+    pub fn compile_with(self, compiler: &GraphCompiler) -> Result<CompiledService, FrameError> {
         let main = self.main.is_some();
-        let graph = scheduler
+        let graph = compiler
             .compile_graph(self.assemble())
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
         Ok(CompiledService { graph, main })
@@ -154,7 +231,17 @@ impl CompiledService {
 
 /// Appends an exclusive node of the template, after the node before it.
 fn push_after(spec: &mut GraphSpec, name: &'static str, task: Box<dyn ExclusiveTask>) {
-    let mut node = NodeSpec::new(name, FRAME_MODULE, NodeKind::Exclusive(task));
+    push_node(spec, name, FRAME_MODULE, task);
+}
+
+/// Appends the exclusive node `task` of `owner`, after the node before it.
+fn push_node(
+    spec: &mut GraphSpec,
+    name: &'static str,
+    owner: ModuleName,
+    task: Box<dyn ExclusiveTask>,
+) {
+    let mut node = NodeSpec::new(name, owner, NodeKind::Exclusive(task));
     node.origin = NodeOrigin::Template;
     spec.nodes.push(node);
 }

@@ -524,7 +524,7 @@ fn annotate(
     // whose module gives its default says the constant that gives it, whose documentation
     // says why: the reason of the declaration is not that of this value.
     let (origin, kind) = match index.key_default(key) {
-        Some(given) => (String::from(given.text), KEY_DEFAULT_ORIGIN_KIND),
+        Some(given) => (String::from(given.text), key_default_kind(given.text)),
         None => (origin_phrase(decl.origin), origin_kind(decl.origin)),
     };
     map.insert("x-t3dd-default-origin".to_owned(), Value::from(origin));
@@ -607,6 +607,23 @@ fn annotate(
 
 /// The kind of the origin of the default a module gives a key: a constant of that module.
 const KEY_DEFAULT_ORIGIN_KIND: &str = "constant";
+
+/// The kind of the origin of a default a module gives a key from its manifest.
+const MANIFEST_ORIGIN_KIND: &str = "manifest";
+
+/// Fixed (format): how the text of a default given by the manifest of a module begins
+/// (`manifest: initial-state`): no constant gives it.
+pub(crate) const MANIFEST_ORIGIN_PREFIX: &str = "manifest:";
+
+/// The kind of the origin of the default of a key whose text is `text`: the manifest of its
+/// module, or one of its constants.
+fn key_default_kind(text: &str) -> &'static str {
+    if text.starts_with(MANIFEST_ORIGIN_PREFIX) {
+        MANIFEST_ORIGIN_KIND
+    } else {
+        KEY_DEFAULT_ORIGIN_KIND
+    }
+}
 
 /// The kind of the origin of a default, as a declaration writes it.
 fn origin_kind(origin: DefaultOrigin) -> &'static str {

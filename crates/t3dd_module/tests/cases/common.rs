@@ -1,0 +1,689 @@
+//! What the tests of the host of the modules share: a scheduler, a world, the frozen registry
+//! of the commands, and witness modules that write what they do in a log.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::{
+    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
+    NanoDuration, SessionSeed, TrackId,
+};
+use t3dd_collections::ContentHash;
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues,
+    EVENT_PAYLOAD_WORDS, Envelope, EventSorter, Grants, HostFacts, Registry, RegistryBuilder,
+    ShippedOutput, SourceId, Status, TopicId,
+};
+use t3dd_ecs::AuthorityCheck;
+use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
+use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
+use t3dd_module::{
+    HeldResource, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
+    ModuleHostValues, PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule,
+    ServeLent, ServeReport, ServiceContext, StartOutput, StopContext,
+};
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{
+    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingTarget,
+    SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
+};
+use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, ThreadProvider};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+/// What a test gives back: a failure is said by its message.
+pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
+/// it: a slow machine does not change the result.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
+pub fn until(mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > WAIT_LIMIT {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
+/// Fixed (structure): the drains a search of the journal waits for, the second started once
+/// the first ended, past any record written before the search.
+const DRAINS_BEFORE_SEARCH: u32 = 2;
+
+/// The count of the records of the journal that hold a text.
+struct TextSearch<'a> {
+    text: &'a str,
+    found: usize,
+}
+
+impl t3dd_journal::JournalSink for TextSearch<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.found += 1;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// The records of the channel `module` of the journal numbered past `after` that hold `text`,
+/// once every record written before this call is in its history: waits for drains that found
+/// no other at work, never for a time.
+pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
+    let started = Instant::now();
+    let mut drained = 0;
+    while drained < DRAINS_BEFORE_SEARCH {
+        if started.elapsed() > WAIT_LIMIT {
+            return Err("the journal was never drained".into());
+        }
+        if t3dd_journal::drain().busy {
+            std::thread::yield_now();
+        } else {
+            drained += 1;
+        }
+    }
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some("module"),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut search = TextSearch { text, found: 0 };
+    let _ = t3dd_journal::read_after(after, &filter, &mut search);
+    Ok(search.found)
+}
+
+/// A step of a witness, as its log holds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Prepare,
+    Install,
+    Trim,
+    Stop,
+}
+
+/// The log of a set of witnesses: what each did, in order, and the seed of the lengths of
+/// their preparations.
+pub struct Log {
+    events: Mutex<Vec<(Step, &'static str)>>,
+    seed: AtomicU64,
+}
+
+impl Log {
+    /// An empty log.
+    pub const fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+            seed: AtomicU64::new(0),
+        }
+    }
+
+    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str)>> {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes `step` of `name`.
+    pub fn write(&self, step: Step, name: &'static str) {
+        self.events().push((step, name));
+    }
+
+    /// The names that did `step`, in order.
+    pub fn of(&self, step: Step) -> Vec<&'static str> {
+        self.events()
+            .iter()
+            .filter(|(done, _)| *done == step)
+            .map(|(_, name)| *name)
+            .collect()
+    }
+
+    /// Empties the log and sets the seed of the lengths of the next preparations.
+    pub fn restart(&self, seed: u64) {
+        self.events().clear();
+        self.seed.store(seed, Ordering::Relaxed);
+    }
+}
+
+/// What a witness does wrong, on purpose.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// Nothing.
+    None,
+    /// Its preparation fails.
+    Prepare,
+    /// Its preparation panics.
+    PreparePanics,
+    /// Its installation fails.
+    Install,
+    /// Its stop gives nothing back.
+    Leaves,
+}
+
+/// A module of the tests: it writes each of its steps in its log; its preparation lasts a
+/// length drawn from the seed of the log; it declares one system, and its installation
+/// registers one resource. The same value is its definition, its prepared value and its running module.
+#[derive(Clone, Copy)]
+pub struct Witness {
+    pub name: &'static str,
+    pub log: &'static Log,
+    pub fault: Fault,
+    /// How the resource its installation registers is taken out of the world.
+    pub remove: fn(&mut World) -> bool,
+    /// Whether it declares its system, which shapes the graphs of the step.
+    pub shapes_graphs: bool,
+}
+
+/// A witness `name` writing in `log`, without fault, whose resource holds nothing.
+pub const fn witness(name: &'static str, log: &'static Log) -> Witness {
+    Witness {
+        name,
+        log,
+        fault: Fault::None,
+        remove: remove_nothing,
+        shapes_graphs: true,
+    }
+}
+
+/// The system every witness registers.
+pub static WITNESS_SYSTEM: SystemDecl = SystemDecl {
+    name: "witness.system",
+    module: "witness",
+    build: never_built,
+    exclusive: false,
+    always: false,
+    order: &[],
+    phase: None,
+    classes: t3dd_ecs::SystemClasses {
+        predicted: false,
+        cosmetic: false,
+        derived: false,
+    },
+    family: None,
+    touches: None,
+    destroys_with: None,
+    passes: None,
+};
+
+fn never_built(
+    _setup: &t3dd_ecs::SystemSetup<'_>,
+) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
+    Err(t3dd_ecs::EcsError::Busy)
+}
+
+/// The removal of the resource of a witness whose removals are not counted: it holds nothing
+/// in the world of the tests.
+pub fn remove_nothing(_world: &mut World) -> bool {
+    true
+}
+
+/// The error of a witness made to fail.
+fn witness_failure() -> EngineError {
+    t3dd_base::error_code!(FAILED = "witness.failed");
+    EngineError::new(FAILED, t3dd_base::message!("the witness fails on purpose"))
+}
+
+impl ModuleDefinition for Witness {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.journal_channel(self.name, t3dd_journal::JournalLevel::Info);
+        if self.shapes_graphs {
+            declared.system(&WITNESS_SYSTEM);
+        }
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        // A length drawn from the seed and the name: the order the preparations end in changes
+        // from one launch to the next.
+        let seed = self.log.seed.load(Ordering::Relaxed);
+        let mut draw = seed ^ self.name.len() as u64 ^ u64::from(self.name.as_bytes()[0]);
+        let mut turns = 0;
+        for _ in 0..(seed % 7) * 1_000 + (draw % 5_000) {
+            draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            turns ^= draw;
+        }
+        core::hint::black_box(turns);
+        self.log.write(Step::Prepare, self.name);
+        if self.fault == Fault::Prepare {
+            return Err(witness_failure());
+        }
+        assert!(
+            self.fault != Fault::PreparePanics,
+            "the witness panics on purpose"
+        );
+        Ok(Box::new(*self))
+    }
+}
+
+impl PreparedModule for Witness {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        self.log.write(Step::Install, self.name);
+        output.resource(HeldResource {
+            name: self.name,
+            remove: self.remove,
+        });
+        if self.fault == Fault::Install {
+            return Err(witness_failure());
+        }
+        Ok(self)
+    }
+}
+
+impl RunningModule for Witness {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+        self.log.write(Step::Trim, self.name);
+    }
+
+    fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
+        self.log.write(Step::Stop, self.name);
+        if self.fault != Fault::Leaves {
+            context.remove_resource(self.name);
+        }
+    }
+}
+
+/// The entry of the generated list for `module`, requiring `requires`.
+pub const fn present(
+    name: &'static str,
+    requires: &'static [&'static str],
+    module: &'static dyn ModuleDefinition,
+) -> PresentModule {
+    PresentModule {
+        name: ModuleName(name),
+        extra_domains: &[],
+        requires,
+        hosts: HostSet::of(&[HostKind::Game]),
+        switch_needs_admin: false,
+        needs: &[],
+        initial_state: InitialState {
+            development: true,
+            shipped: true,
+        },
+        module,
+        reloadable: false,
+        fingerprint: LoadFingerprint {
+            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+        },
+    }
+}
+
+/// The directory of the tests: no module beyond those present.
+pub static DIRECTORY: &[KnownModule] = &[];
+
+/// The values of the host of the tests.
+pub fn values() -> ModuleHostValues {
+    ModuleHostValues {
+        history_records: NonZeroUsize::MIN.saturating_add(255),
+        install_budget_fraction: 0.25,
+        prepare_warn: NanoDuration(100_000_000),
+        max_dedicated_threads: 8,
+    }
+}
+
+/// A scheduler of two workers of frame and one of service, on a machine given rather than
+/// read.
+pub fn scheduler() -> Outcome<Scheduler> {
+    scheduler_with(Box::new(NativeThreads))
+}
+
+/// The scheduler of `scheduler`, its threads started by `provider`.
+pub fn scheduler_with(provider: Box<dyn ThreadProvider>) -> Outcome<Scheduler> {
+    let description = TopologyDescription::of_levels(
+        vec![LevelDescription::cores("Performance", 4)],
+        128,
+        16_384,
+    );
+    let topology = CpuTopology::from_description(&description)?;
+    let config = SchedulerConfig {
+        frame_workers: Count::Set(2),
+        service_workers: Count::Set(1),
+        max_participants: Count::Set(4),
+        stack_bytes_frame: 256 << 10,
+        stack_bytes_service: 256 << 10,
+        arena_initial_bytes: Some(64 << 10),
+        ..SchedulerConfig::default()
+    };
+    Ok(Scheduler::start_with(&config, &topology, provider)?)
+}
+
+/// An empty world.
+pub fn world() -> Outcome<World> {
+    let types = TypeRegistry::new().freeze()?;
+    let rules = EcsRules::with_rules(EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    });
+    Ok(World::new(&types, &rules)?)
+}
+
+/// The settings of the registries of the commands of the tests.
+pub fn command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, 1 << 30)
+}
+
+/// The host the registries of the commands of the tests serve.
+pub fn host_facts() -> HostFacts {
+    HostFacts {
+        kind: HostKind::Game,
+        profile: HostProfile::Development,
+        output: ShippedOutput::Development,
+        capabilities: Capabilities::NONE,
+        caller_may_wait: true,
+        session_seed: SessionSeed(0x5e),
+        steps_per_second: 120,
+        project_fingerprint: 0x5e7,
+    }
+}
+
+/// The frozen registry of the commands of the tests: no command.
+pub fn commands() -> Outcome<Arc<Registry>> {
+    let settings = command_settings();
+    Ok(Arc::new(
+        RegistryBuilder::new(DIRECTORY, &settings, host_facts()).freeze()?,
+    ))
+}
+
+/// A host of `present`, declared and prepared on `scheduler`: every module asked on under
+/// `all_on`, none otherwise.
+pub fn prepared_host(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+) -> Result<ModuleHost, EngineError> {
+    prepared_host_on(
+        present,
+        all_on,
+        scheduler,
+        commands,
+        MonotonicClock::start(),
+    )
+}
+
+/// The host of `prepared_host`, on the clock of the engine `clock`.
+pub fn prepared_host_on(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<ModuleHost, EngineError> {
+    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| all_on,
+        &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default(), clock),
+        &mut |_| {},
+    )?;
+    host.attach_commands(Arc::clone(commands));
+    Ok(host)
+}
+
+/// A host of `present` whose board is published with a registry of the commands that holds the
+/// set `module.*`, so that its events are said: declared, prepared on `scheduler` — every module
+/// asked on under `all_on`, none otherwise —, the registry attached.
+pub fn said_host(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+) -> Outcome<(ModuleHost, Arc<Registry>)> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let commands = Arc::new(builder.freeze()?);
+    host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| all_on,
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+        &mut |_| {},
+    )?;
+    host.attach_commands(Arc::clone(&commands));
+    Ok((host, commands))
+}
+
+/// Fixed (structure): the events a test reads at most at once, far more than any test says.
+const EVENTS_READ_AT_MOST: usize = 64;
+
+/// The events of some topics of a registry, heard from the moment of `Heard::of`.
+pub struct Heard {
+    topics: Vec<TopicId>,
+    sorter: EventSorter,
+}
+
+impl Heard {
+    /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
+    pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
+        let topics = names
+            .iter()
+            .map(|name| {
+                commands
+                    .topic(name)
+                    .ok_or_else(|| format!("no topic {name}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        commands
+            .subscribe(SourceId::live(1), &topics)
+            .ok_or("the subscription was refused")?;
+        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        Ok(Self { topics, sorter })
+    }
+
+    /// Every event heard so far, in order: the rank of its topic among the names heard, and
+    /// its words.
+    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
+        commands.sort_events(&mut self.sorter);
+        commands
+            .read_events(&self.topics, 0, EVENTS_READ_AT_MOST)
+            .events
+            .iter()
+            .filter_map(|event| {
+                let rank = self
+                    .topics
+                    .iter()
+                    .position(|topic| topic.0 == event.topic)?;
+                Some((rank, event.payload))
+            })
+            .collect()
+    }
+}
+
+/// Makes `request` as a person granted every class; the envelope, at once.
+pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
+    let mut source = CallSource::new(
+        1,
+        CallOrigin::Local,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Person, 0),
+        true,
+    );
+    let name = request.name.to_owned();
+    registry
+        .call(&mut source, request)
+        .ready()
+        .ok_or_else(|| format!("{name} answers at once").into())
+}
+
+/// The result of `name` called with `args`, read as `T`.
+pub fn result<T: t3dd_reflect::Reflect + Clone>(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Outcome<T> {
+    let envelope = call(registry, CallRequest::json(name, args))?;
+    if envelope.status != Status::Done {
+        return Err(format!("{name}: {:?}", envelope.error).into());
+    }
+    envelope
+        .result_as::<T>()
+        .cloned()
+        .ok_or_else(|| format!("{name} answers its result").into())
+}
+
+/// The first eight bytes of the hash of `text`, as an event carries a name or a code.
+pub fn head_of(text: &str) -> u64 {
+    let hash = ContentHash::of(text.as_bytes());
+    let mut head = [0_u8; size_of::<u64>()];
+    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
+    u64::from_le_bytes(head)
+}
+
+/// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
+/// the graphs of the generation wanted said in force, then the host served with no settings
+/// service and no budget.
+pub fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+    serve_lent(
+        host,
+        ctx,
+        ServeLent {
+            settings: None,
+            budget: None,
+        },
+    )
+}
+
+/// A service point of the tests lent `lent`: the graphs of the generation wanted said in
+/// force, then the host served.
+pub fn serve_lent(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    lent: ServeLent<'_>,
+) -> ServeReport {
+    let wanted = host.board().wanted_generation();
+    host.graphs_in_force(wanted);
+    host.serve(ctx, lent)
+}
+
+/// A service point of the tests lent the settings service `service`, without a budget.
+pub fn serve_with(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+) -> ServeReport {
+    serve_lent(
+        host,
+        ctx,
+        ServeLent {
+            settings: Some(service),
+            budget: None,
+        },
+    )
+}
+
+/// Fixed (structure): the number of the source of calls the settings service of the tests
+/// keeps for its saves, which no test makes.
+const SAVES_SOURCE: u32 = 7;
+
+/// The settings service of the tests: a registry of the sets `sets`, each declared by its
+/// module, of the keys of its keyed sets `keys`, of the facts `facts` and of the values `given`
+/// on the command line, frozen.
+pub fn settings_service(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    keys: &[(&'static str, &[DeclaredKey])],
+    facts: FactSet,
+    given: &[CommandLineSetting],
+) -> Outcome<SettingsService> {
+    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    // The keys first: a keyed set is refused before its keys.
+    for &(name, declared) in keys {
+        builder.declare_keys(name, declared);
+    }
+    for &(module, set) in sets {
+        builder.add_set(ModuleName(module), set)?;
+    }
+    builder.add_facts(facts);
+    builder.add_command_line(given);
+    let (registry, _) = builder.freeze()?;
+    let compiler = registry.profile_compiler();
+    Ok(SettingsService::new(
+        registry,
+        compiler,
+        CallSource::interface(SAVES_SOURCE).id(),
+    ))
+}
+
+/// Fixed (structure): the invocation of the writes of the tests, which no command makes.
+const WRITE_INVOCATION: u64 = 1;
+
+/// Writes `value` to the setting `name` from the session in a pass of `service`, then closes
+/// the pass: what node S3 takes next is the set it changed.
+pub fn write_setting(
+    service: &mut SettingsService,
+    commands: &Registry,
+    name: &str,
+    value: SettingValue,
+) {
+    service.apply(
+        WRITE_INVOCATION,
+        SettingsEntry::Write(WriteRequest {
+            target: SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(value),
+            source: Source::Session,
+            dry_run: false,
+        }),
+    );
+    service.close_pass(commands);
+}
+
+/// Puts the facts `facts` in the registry of `service` in a pass, then closes it.
+pub fn put_facts(service: &mut SettingsService, commands: &Registry, facts: FactSet) {
+    service.apply(WRITE_INVOCATION, SettingsEntry::Facts(facts));
+    service.close_pass(commands);
+}
+
+/// The owned target of the recipes of a host for the world `world`, of no setting of passes:
+/// what the facade gives at the launch.
+pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
+    Ok(OwnedStepTarget {
+        world: world.id(),
+        types: Arc::new(TypeRegistry::new().freeze()?),
+        authority: AuthorityCheck::Off,
+        settings: OwnedStepSettings {
+            index: Arc::new(DeclIndex::default()),
+            counts: Vec::new(),
+        },
+    })
+}
+
+/// The modules of the launch installed by the first service point, once the graphs of their
+/// generation are in force: an installation that failed is the error.
+pub fn install_launch(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+) -> Result<(), EngineError> {
+    let report = serve(host, ctx);
+    if report.failed == 0 {
+        Ok(())
+    } else {
+        Err(EngineError::new(
+            t3dd_module::codes::STEP_FAILED,
+            t3dd_base::message!("an installation of the launch failed"),
+        ))
+    }
+}
+
+/// The track of the tests.
+pub const TRACK: TrackId = TrackId::from_raw(0);

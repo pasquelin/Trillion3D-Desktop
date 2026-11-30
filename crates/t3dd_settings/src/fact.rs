@@ -189,9 +189,54 @@ impl FactSet {
         self.entries.is_empty()
     }
 
+    /// The facts of the family `pattern` (`gpu.*`), in the order of their names: the names of a
+    /// family are next to one another in the set, and its range is found by a binary search, so
+    /// that reading a family costs its members, not every fact. A name that is not a family
+    /// gives the fact of that name, when the set holds it.
+    pub fn members(&self, pattern: &'static str) -> FactMembers<'_> {
+        let (prefix, exact) = match pattern.strip_suffix('*') {
+            Some(prefix) => (prefix, false),
+            None => (pattern, true),
+        };
+        let start = self.entries.partition_point(|(held, _)| &**held < prefix);
+        FactMembers {
+            rest: self.entries.get(start..).unwrap_or_default().iter(),
+            prefix,
+            exact,
+        }
+    }
+
     fn position(&self, name: &str) -> Result<usize, usize> {
         self.entries
             .binary_search_by(|(held, _)| (**held).cmp(name))
+    }
+}
+
+/// The facts of one family of a set, in the order of their names (`FactSet::members`).
+#[derive(Clone, Debug)]
+pub struct FactMembers<'a> {
+    rest: core::slice::Iter<'a, (Box<str>, FactValue)>,
+    prefix: &'static str,
+    exact: bool,
+}
+
+impl<'a> Iterator for FactMembers<'a> {
+    type Item = (&'a str, &'a FactValue);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (name, value) = self.rest.next()?;
+        let member = if self.exact {
+            &**name == self.prefix
+        } else {
+            name.len() > self.prefix.len() && name.starts_with(self.prefix)
+        };
+        if member {
+            Some((&**name, value))
+        } else {
+            // Past the range: nothing after it belongs to the family.
+            self.rest = Default::default();
+            None
+        }
     }
 }
 
@@ -327,6 +372,30 @@ pub mod fact_names {
     pub const HOST_CALLER_MAY_WAIT: &str = "host.caller_may_wait";
     /// `device.class`: the class of the device.
     pub const DEVICE_CLASS: &str = "device.class";
+    /// `gpu.adapter_count`: the adapters the module `gpu` may open.
+    pub const GPU_ADAPTER_COUNT: &str = "gpu.adapter_count";
+    /// `gpu.unified_memory`: whether the memory of the adapter open is the processor's.
+    pub const GPU_UNIFIED_MEMORY: &str = "gpu.unified_memory";
+    /// `gpu.memory.device_bytes`: the memory of the adapter open.
+    pub const GPU_MEMORY_DEVICE_BYTES: &str = "gpu.memory.device_bytes";
+    /// `gpu.memory.budget_bytes`: the resident budget the system gives the device.
+    pub const GPU_MEMORY_BUDGET_BYTES: &str = "gpu.memory.budget_bytes";
+    /// `gpu.tile_based`: whether the adapter open renders by tiles.
+    pub const GPU_TILE_BASED: &str = "gpu.tile_based";
+    /// `gpu.render_pass_tier`: the tier of the render passes, under Direct3D 12 only.
+    pub const GPU_RENDER_PASS_TIER: &str = "gpu.render_pass_tier";
+    /// `gpu.api`: the generation of API the device speaks.
+    pub const GPU_API: &str = "gpu.api";
+    /// `gpu.family`: the family of the adapter open.
+    pub const GPU_FAMILY: &str = "gpu.family";
+    /// `gpu.queue.async_native`: whether the asynchronous compute takes its native path.
+    pub const GPU_QUEUE_ASYNC_NATIVE: &str = "gpu.queue.async_native";
+    /// `gpu.indirect_level`: the highest level of driving by the GPU in use.
+    pub const GPU_INDIRECT_LEVEL: &str = "gpu.indirect_level";
+    /// `gpu.mesh`: whether the mesh shaders take their native path.
+    pub const GPU_MESH: &str = "gpu.mesh";
+    /// `gpu.rays`: whether the rays take their native path.
+    pub const GPU_RAYS: &str = "gpu.rays";
 }
 
 /// The facts of P1 (`docs/design/reglages.md` §3.6, §3.18, §3.4): the table a design
@@ -453,6 +522,38 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     known(fact_names::DEVICE_CLASS, "facade", false, Means::Neutral),
     known("platform.a11y.*", "facade", true, Means::Neutral),
     known("audio.device.*", "audio", true, Means::Neutral),
+    known(fact_names::GPU_ADAPTER_COUNT, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_UNIFIED_MEMORY, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_MEMORY_DEVICE_BYTES,
+        "gpu",
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::GPU_MEMORY_BUDGET_BYTES,
+        "gpu",
+        true,
+        Means::MoreIsMore,
+    ),
+    known(fact_names::GPU_TILE_BASED, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_RENDER_PASS_TIER,
+        "gpu",
+        true,
+        Means::Neutral,
+    ),
+    known(fact_names::GPU_API, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_FAMILY, "gpu", true, Means::Neutral),
+    known(
+        fact_names::GPU_QUEUE_ASYNC_NATIVE,
+        "gpu",
+        true,
+        Means::Neutral,
+    ),
+    known(fact_names::GPU_INDIRECT_LEVEL, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_MESH, "gpu", true, Means::Neutral),
+    known(fact_names::GPU_RAYS, "gpu", true, Means::Neutral),
 ];
 
 const fn known(
@@ -478,15 +579,26 @@ const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
     }
 }
 
-/// What the engine knows of the fact `name`.
-pub(crate) fn known_fact(name: &str) -> Option<&'static KnownFact> {
-    KNOWN_FACTS
-        .iter()
-        .find(|fact| name_matches(fact.name, name))
+/// What the engine knows of the fact `name`: the line of that exact name first, else the
+/// family whose prefix is the longest. The one rule of the names of the facts and of their
+/// families, which the modules read too. Two walks of a static table, off the frame.
+pub fn known_fact(name: &str) -> Option<&'static KnownFact> {
+    known_in(KNOWN_FACTS, name)
+}
+
+/// The line of `table` that knows `name`: its exact name first, else the family of the longest
+/// prefix.
+fn known_in(table: &'static [KnownFact], name: &str) -> Option<&'static KnownFact> {
+    table.iter().find(|fact| fact.name == name).or_else(|| {
+        table
+            .iter()
+            .filter(|fact| fact.name.ends_with(".*") && name_matches(fact.name, name))
+            .max_by_key(|fact| fact.name.len())
+    })
 }
 
 /// Whether `name` is `pattern`, or falls under the family `pattern` (`gpu.*`).
-pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
+pub fn name_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix(".*") {
         Some(prefix) => name
             .strip_prefix(prefix)
@@ -644,6 +756,7 @@ mod tests {
     #[test]
     fn families_match_their_members_only() {
         assert!(name_matches("gpu.*", "gpu.memory_bytes"));
+        assert!(!name_matches("platform.a11y.*", "platform.a11y"));
         assert!(!name_matches("gpu.*", "gpu"));
         assert!(!name_matches("gpu.*", "gpux.memory"));
         assert!(known_fact("platform.a11y.text_scale").is_some());
@@ -665,5 +778,65 @@ mod tests {
         assert!(Means::TrueIsFewer.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
         assert!(!Means::Neutral.gives_back(&FactValue::Bool(true), &FactValue::Bool(false)));
         assert_eq!(available_units(&[level("p", 2, 8), level("e", 4, 4)]), 6);
+    }
+
+    /// The facts of the tests: a family of one provider, and an exact name under it of another.
+    static TABLE: &[KnownFact] = &[
+        known("test.reader.*", "facade", true, Means::Neutral),
+        known("test.reader.screen", "window", true, Means::Neutral),
+        known("test.*", "base", true, Means::Neutral),
+    ];
+
+    /// The line of an exact name wins over the family it falls under; a name of the family is
+    /// the family's, and a family nested in another wins over it by its longer prefix.
+    #[test]
+    fn an_exact_fact_wins_over_its_family() {
+        let provider = |name: &str| known_in(TABLE, name).map(|fact| fact.provider);
+        assert_eq!(provider("test.reader.screen"), Some("window"));
+        assert_eq!(provider("test.reader.braille"), Some("facade"));
+        assert_eq!(provider("test.other"), Some("base"));
+        assert_eq!(provider("elsewhere"), None);
+    }
+
+    /// The members of a family are its range in the set, in order, and nothing around it: a
+    /// name that only shares the beginning, the name of the family itself, the facts after.
+    #[test]
+    fn family_members_are_its_range() {
+        let facts = FactSet::new()
+            .with("gpu", FactValue::Unsigned(1))
+            .with("gpu.memory", FactValue::Unsigned(2))
+            .with("gpu.name", FactValue::Unsigned(3))
+            .with("gpux.memory", FactValue::Unsigned(4))
+            .with("os", FactValue::Unsigned(5));
+        let names: Vec<&str> = facts.members("gpu.*").map(|(name, _)| name).collect();
+        assert_eq!(names, ["gpu.memory", "gpu.name"]);
+        let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
+        assert_eq!(exact, ["os"]);
+        assert_eq!(facts.members("audio.*").count(), 0);
+    }
+
+    /// Each fact of the module `gpu` has its own line, the module its provider: the budget,
+    /// the one whose growth waits, moves the means; none names a machine.
+    #[test]
+    fn every_gpu_fact_has_its_own_line() {
+        let gpu: Vec<&KnownFact> = KNOWN_FACTS
+            .iter()
+            .filter(|fact| name_matches("gpu.*", fact.name))
+            .collect();
+        assert_eq!(gpu.len(), 12);
+        for fact in gpu {
+            assert_eq!(
+                known_fact(fact.name).map(|known| known.name),
+                Some(fact.name)
+            );
+            assert_eq!(fact.provider, "gpu", "{}", fact.name);
+            assert!(fact.changes && !fact.names_machine, "{}", fact.name);
+            let means = if fact.name == fact_names::GPU_MEMORY_BUDGET_BYTES {
+                Means::MoreIsMore
+            } else {
+                Means::Neutral
+            };
+            assert_eq!(fact.means, means, "{}", fact.name);
+        }
     }
 }

@@ -1,0 +1,170 @@
+//! The recipe of the graphs of the main track (`docs/design/core.md` §3.7): what a work of the
+//! background compiles, without the host and without the scheduler in hand — the generation
+//! of the set of modules, which modules are in it, their systems and families with their flags
+//! of presence, the two nodes of the modules, and the owned target of the step graph.
+//!
+//! Node S3 builds it, from the set wanted, never from a graph compiled elsewhere, so that the
+//! systems of the modules and S3 itself never fall out of a recompilation. Two recipes are made
+//! with the target the facade gives at the launch: one goes out to the facade, comes back once
+//! compiled (`ModuleBoard::give_recipe_back`), and node S3 fills it again — two atomic
+//! increments of the shared target and a walk of the modules, no allocation once the counts of
+//! passes have their room.
+
+use std::sync::Arc;
+
+use t3dd_base::{ModuleName, MonotonicClock, TrackId};
+use t3dd_ecs::AuthorityCheck;
+use t3dd_frame::conductor::TrackHook;
+use t3dd_frame::family::{Families, SystemFamily};
+use t3dd_frame::service::{CompiledTrackGraphs, ServicePlace, ServiceTemplate};
+use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepSystem, StepTarget, StepTemplate};
+use t3dd_frame::track::FrameError;
+use t3dd_tasks::GraphCompiler;
+
+use super::board::ModuleBoard;
+use crate::service::{ModuleServiceNode, ModuleTrimNode};
+
+/// Fixed (format): the owner of the nodes of the modules in the graph of service.
+pub(crate) const NODES_OWNER: ModuleName = ModuleName("module");
+/// Fixed (format): the name of node S3, the modules.
+const SERVICE_NODE: &str = "module.service";
+/// Fixed (format): the name of the trim of the modules, the exclusive part of node S5.
+const TRIM_NODE: &str = "module.trim";
+/// Fixed (structure): the rank of node S3 among the nodes before the trim: the first of them.
+const SERVICE_NODE_RANK: u8 = 0;
+
+/// What one module brings to a recipe: its systems, each with the flag of presence of its
+/// module, and its families. Made once, at the declaration of the host.
+#[derive(Clone)]
+pub(crate) struct RecipePart {
+    pub(crate) systems: Vec<StepSystem>,
+    pub(crate) families: Vec<SystemFamily>,
+}
+
+impl RecipePart {
+    /// Whether the module changes the graphs when it comes or goes.
+    pub(crate) fn shapes_graphs(&self) -> bool {
+        !self.systems.is_empty() || !self.families.is_empty()
+    }
+}
+
+/// The recipe of the graphs of the main track for one generation of the set of modules.
+pub struct GraphRecipe {
+    pub(crate) generation: u64,
+    /// Whether each module present, in the order of the start, is in the set compiled.
+    pub(crate) included: Vec<bool>,
+    pub(crate) parts: Arc<[RecipePart]>,
+    /// The mode of authority the main world waits for, when the recipe is built for it.
+    pub(crate) authority: Option<AuthorityCheck>,
+    pub(crate) target: OwnedStepTarget,
+    board: Arc<ModuleBoard>,
+    clock: MonotonicClock,
+}
+
+impl GraphRecipe {
+    /// An empty recipe over `parts`, for `target`, whose nodes of the modules read `board`.
+    pub(crate) fn new(
+        parts: Arc<[RecipePart]>,
+        target: OwnedStepTarget,
+        board: Arc<ModuleBoard>,
+        clock: MonotonicClock,
+    ) -> Self {
+        Self {
+            generation: 0,
+            included: vec![false; parts.len()],
+            parts,
+            authority: None,
+            target,
+            board,
+            clock,
+        }
+    }
+
+    /// The generation of the set of modules it compiles.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The mode of authority it is built for, when the main world waits for one: the graphs it
+    /// compiles carry it.
+    pub fn authority(&self) -> Option<AuthorityCheck> {
+        self.authority
+    }
+
+    /// Compiles the graphs of the main track, off the frame, by `compiler`: the graph of its
+    /// steps, assembled from `step` with the families and the systems of the modules in the set
+    /// (the modules in the order of the start, the systems of each in the order of their
+    /// declaration), for the owned target; and its graph of service from `service`, with node
+    /// S3 first before the trim, and the trim of the modules after the trim of the frame when a
+    /// module is present. The recipe is only borrowed: the facade gives it back once the result
+    /// is posted. The hook of the track, when one is given, judges the graph of steps first.
+    ///
+    /// # Errors
+    ///
+    /// A family refused, the template refused the systems, the hook or the scheduler refused a
+    /// graph.
+    pub fn compile(
+        &self,
+        compiler: &GraphCompiler,
+        step: StepTemplate,
+        service: ServiceTemplate,
+        hook: Option<(TrackId, &mut dyn TrackHook)>,
+    ) -> Result<CompiledTrackGraphs, FrameError> {
+        let mut families = Families::new();
+        let mut systems = Vec::new();
+        for (part, _) in self
+            .parts
+            .iter()
+            .zip(&self.included)
+            .filter(|(_, included)| **included)
+        {
+            for family in &part.families {
+                families.declare(family.clone())?;
+            }
+            systems.extend(part.systems.iter().cloned());
+        }
+        let counts = |key| self.target.settings.count(key);
+        let target = StepTarget {
+            world: self.target.world,
+            types: &self.target.types,
+            authority: self.authority.unwrap_or(self.target.authority),
+            settings: Some(StepSettings {
+                index: &self.target.settings.index,
+                count: &counts,
+            }),
+        };
+        let step = step
+            .with_families(families)
+            .assemble(&target, &systems)?
+            .compile_with(compiler, hook)?;
+        let mut service = service.with_node(
+            ServicePlace::BeforeTrim(SERVICE_NODE_RANK),
+            SERVICE_NODE,
+            NODES_OWNER,
+            Box::new(ModuleServiceNode::new(Arc::clone(&self.board))),
+        );
+        if !self.parts.is_empty() {
+            service = service.with_node(
+                ServicePlace::AfterTrim,
+                TRIM_NODE,
+                NODES_OWNER,
+                Box::new(ModuleTrimNode::new(self.clock)),
+            );
+        }
+        Ok(CompiledTrackGraphs {
+            step: Some(step),
+            service: Some(service.compile_with(compiler)?),
+            authority: self.authority,
+        })
+    }
+}
+
+impl core::fmt::Debug for GraphRecipe {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GraphRecipe")
+            .field("generation", &self.generation)
+            .field("included", &self.included)
+            .field("authority", &self.authority)
+            .finish_non_exhaustive()
+    }
+}

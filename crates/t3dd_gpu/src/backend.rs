@@ -14,7 +14,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
 use crate::model::path::PathForces;
-use crate::settings::base::{MetalApi, VulkanBinding};
+use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
 use crate::settings::memory::ObjectOptions;
 
 pub use objects::{
@@ -50,6 +50,21 @@ pub struct DeviceOptions {
     pub runtime: Option<RuntimeConstraints>,
     /// The sizes of its memory, its tables and its queue of retirements.
     pub objects: ObjectOptions,
+}
+
+/// What a realization reads before it lists any adapter: one field per part of the layer that
+/// needs one, each with its default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BackendOptions {}
+
+/// A realization the module may make its system on: which value of `gpu.backend` names it, and
+/// how it is made. A plain function, called off the frame when the module is prepared.
+#[derive(Clone, Copy, Debug)]
+pub struct Realization {
+    /// The value of `gpu.backend` that names it.
+    pub backend: BackendChoice,
+    /// Makes its backend.
+    pub make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
 }
 
 /// The system's side of a backend: lists the adapters and opens devices. Called at start,

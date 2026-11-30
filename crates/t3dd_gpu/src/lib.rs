@@ -16,15 +16,20 @@
 //! - **The base settings** (`GpuSettings` and the sets of `gpu.adapter`, `gpu.metal`,
 //!   `gpu.vulkan`, `gpu.queue`, `gpu.tile`, `gpu.mesh`, `gpu.rays`, `gpu.indirect`,
 //!   `gpu.path`) and what they force on the table of paths (`PathSettingValues`).
-//! - **The reference backend** (option `reference-backend`): on the processor, for the tests.
+//! - **The module `gpu`** (`GpuModule`, made once by the crate of the module with the
+//!   realizations of its platform, `Realization`): it declares, prepares off the frame, says
+//!   itself blocked by its name when no adapter suits, installs the state its commands read,
+//!   publishes the facts `gpu.*`, serves what its commands ask and stops.
+//! - **The commands** `gpu.status`, `gpu.adapter.list`, `gpu.adapter.reread`,
+//!   `gpu.capability.list`, `gpu.capability.get`, which the module declares itself.
+//! - **The reference backend** (option `reference-backend`): on the processor, for the tests
+//!   and the integration on a machine without a graphics card (`gpu.backend = reference`).
 
 mod backend;
 mod binding;
-mod commands {
-    pub(crate) mod memory;
-    pub(crate) mod queue;
-}
+mod commands;
 mod device;
+mod facts;
 mod memory {
     pub(crate) mod budget;
     pub(crate) mod heap;
@@ -40,6 +45,7 @@ mod model {
     pub(crate) mod identity;
     pub(crate) mod path;
 }
+mod module;
 mod queue;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
@@ -51,9 +57,9 @@ mod settings {
 mod system;
 
 pub use backend::{
-    CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend, MemoryReading,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, RegionOutcome,
-    ResourceDesc, RuntimeConstraints,
+    BackendOptions, CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend,
+    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
+    Realization, RegionOutcome, ResourceDesc, RuntimeConstraints,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -83,6 +89,7 @@ pub use model::identity::{
 pub use model::path::{
     BlockReason, Link, LinkSet, PathForces, PathId, PathRow, PathState, Technique,
 };
+pub use module::GpuModule;
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
 pub use retire::ServiceReport;

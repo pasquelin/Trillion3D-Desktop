@@ -1,0 +1,150 @@
+//! The nodes of the modules in the service lot of the main track (`docs/design/frame.md` §3.8;
+//! `docs/design/core.md` §3.7), which the recipe of the graphs places (`GraphRecipe::compile`).
+//!
+//! - **Node S3, the modules**: exclusive, it reaches the lot in `&mut`; the host of the modules
+//!   travels in the load of the facade (`ServiceBundle::load`), lent to every lot of the main
+//!   track, and node S3 serves it (`ModuleHost::serve`) with the world of the track, the
+//!   settings service and the budget of the lot. In a lot that came without the host, it
+//!   still takes the sets that changed, so that no pass piles up, notes that they are to be
+//!   told, and says it in the journal (`module.host_not_lent`).
+//! - **The trim of the modules, the exclusive part of S5**: when the demand of the lot carries
+//!   the trim, each module running and present gives back what it keeps, from where the last
+//!   trim stopped; a module stopped by node S3 of the same lot is skipped.
+//!
+//! A lot of the main track pays, at node S3, the test of an `Option`, one downcast, and what
+//! `ModuleHost::serve` pays at rest; at the trim, the test of the demand.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::MonotonicClock;
+use t3dd_frame::conductor::{ServiceBundle, ServiceDemand, TrackLot};
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
+
+use crate::contract::ServiceContext;
+use crate::host::{ModuleBoard, ModuleHost, ServeLent};
+
+t3dd_base::error_code!(
+    /// A node of the modules received an input that is not the lot of a track.
+    pub NOT_A_TRACK_LOT = "module.not_a_track_lot"
+);
+
+/// The lot of a track, from the input of a run.
+fn lot_of(input: &mut dyn RunInput) -> Result<&mut TrackLot, TaskFault> {
+    input
+        .as_any_mut()
+        .downcast_mut::<TrackLot>()
+        .ok_or(TaskFault {
+            code: NOT_A_TRACK_LOT,
+        })
+}
+
+/// The host of the modules the facade lends the lot, if it lends it.
+fn host_of(bundle: &mut Option<ServiceBundle>) -> Option<&mut ModuleHost> {
+    bundle.as_mut()?.load.as_mut()?.downcast_mut::<ModuleHost>()
+}
+
+/// Node S3 of the service lot: the modules. It holds the board of its host, so that a lot
+/// that came without the host loses no set changed.
+#[derive(Debug)]
+pub struct ModuleServiceNode {
+    board: Arc<ModuleBoard>,
+}
+
+impl ModuleServiceNode {
+    /// The node of the host whose board is `board`.
+    pub fn new(board: Arc<ModuleBoard>) -> Self {
+        Self { board }
+    }
+}
+
+impl ExclusiveTask for ModuleServiceNode {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let lot = lot_of(input)?;
+        let track = lot.track();
+        let TrackLot { world, service, .. } = lot;
+        let main = service.main.as_deref_mut();
+        let Some(host) = host_of(&mut service.bundle) else {
+            // Off the steady state: a fault of the facade, said and counted.
+            let counts = &self.board.counts;
+            counts.not_lent.fetch_add(1, Ordering::Relaxed);
+            if let Some(settings) = main.and_then(|load| load.settings.as_deref_mut())
+                && !settings.take_changed_sets().is_empty()
+            {
+                counts.settings_missed.store(true, Ordering::Release);
+                counts.missed_lots.fetch_add(1, Ordering::Relaxed);
+            }
+            t3dd_journal::journal!(
+                error,
+                "module",
+                "module.host_not_lent: a lot of the main track {} came without the host of the modules; the sets that changed are told at the first lot that lends it",
+                track.to_raw()
+            );
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        let budget = main.as_ref().map(|load| load.budget);
+        let settings = main.and_then(|load| load.settings.as_deref_mut());
+        host.serve(
+            &mut ServiceContext { track, world },
+            ServeLent { settings, budget },
+        );
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The exclusive part of node S5 for the modules: their trim, when the demand of the lot
+/// carries it.
+pub struct ModuleTrimNode {
+    clock: MonotonicClock,
+}
+
+impl ModuleTrimNode {
+    /// The node, with the clock of the engine its journal line is dated by.
+    pub fn new(clock: MonotonicClock) -> Self {
+        Self { clock }
+    }
+}
+
+impl ExclusiveTask for ModuleTrimNode {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let lot = lot_of(input)?;
+        let asked = lot
+            .service
+            .bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM));
+        if !asked {
+            return Ok(ExclusiveOutcome::Continue);
+        }
+        let end = lot.service.main.as_deref().map(|load| load.budget.end());
+        let Some(host) = host_of(&mut lot.service.bundle) else {
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        // Off the steady state: the report allocates.
+        let started = self.clock.now();
+        let mut report = TrimReport::new();
+        let finished = host.trim(TrimScope::All, &mut report, end);
+        t3dd_journal::journal!(
+            info,
+            "module",
+            "the trim of the modules gave back {} bytes in {} ns{}",
+            report.total_bytes(),
+            self.clock.now().saturating_since(started).0,
+            if finished {
+                ""
+            } else {
+                "; it goes on at the next lot"
+            }
+        );
+        Ok(ExclusiveOutcome::Continue)
+    }
+}

@@ -1846,11 +1846,18 @@ version = "0.0.0"
 name = "t3dd_gpu"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_journal",
+ "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]
@@ -1860,6 +1867,14 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_gpu_metal"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_gpu_module"
+version = "0.0.0"
+dependencies = [
+ "t3dd_gpu",
+ "t3dd_module",
+]
 
 [[package]]
 name = "t3dd_gpu_vulkan"
@@ -1947,6 +1962,24 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-ui-kit",
  "raw-window-handle",
+]
+
+[[package]]
+name = "t3dd_module"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_frame",
+ "t3dd_journal",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]

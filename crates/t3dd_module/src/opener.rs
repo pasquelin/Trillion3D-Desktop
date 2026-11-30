@@ -1,0 +1,309 @@
+//! What a module opens of the scheduler, and from where (`docs/design/core.md` §3.7, §4): one
+//! handle, given at its preparation, that the module clones and keeps — in its prepared value,
+//! in its running state, on its own threads. It opens anywhere out of a step: in its
+//! preparation, at its installation, at node S3, on its own threads.
+//!
+//! The handle is `Send` but not `Sync`: what the world holds — a resource, a component, an
+//! event — must be `Sync`, so no step can hold it, and a step pays nothing for this rule. The
+//! compiler refuses a handle placed straight in the world (`opener_cannot_be_held_by_the_world`):
+//!
+//! ```compile_fail,E0277
+//! // A resource that holds the handle.
+//! #[derive(t3dd_reflect::Reflect, t3dd_ecs::Resource)]
+//! #[reflect(name = "test.kept_opener")]
+//! struct Kept {
+//!     #[reflect(skip)]
+//!     opener: Option<t3dd_module::ModuleOpener>,
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! // A component that holds the handle.
+//! #[derive(t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "test.kept_opener")]
+//! #[component(no_same_bits)]
+//! struct Kept {
+//!     #[reflect(skip)]
+//!     opener: Option<t3dd_module::ModuleOpener>,
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! // An event that holds the handle.
+//! #[derive(t3dd_reflect::Reflect, t3dd_ecs::Event)]
+//! #[reflect(name = "test.kept_opener")]
+//! struct Kept {
+//!     #[reflect(skip)]
+//!     opener: Option<t3dd_module::ModuleOpener>,
+//! }
+//! ```
+//!
+//! What makes a `Send` value shareable — a lock, a queue, a static, a variable of a thread —
+//! escapes the compiler: a module never keeps its handle there for a system to read.
+//!
+//! Every thread and every timer it opens carries the name of the module in the tables of the
+//! scheduler: after the stop of the module, or when its prepared value is dropped, the host
+//! closes what it still holds there. A lane closes when the value that holds it drops; a task
+//! of fixed payload runs once and ends: neither is followed.
+//!
+//! The handle is given to one life of the module, and dies with it. Each opening reads that
+//! life before it opens: a life that ended opens nothing (`task.owner_revoked`). A thread, a
+//! timer or a lane reads it once more after it opened: one opened while the life ended — the
+//! host revoked it, then closed what it found — is closed again by the handle itself, its
+//! thread asked to stop, its timer disarmed, its lane dropped, and the opening refused. An
+//! ordinary opening pays these two atomic loads; a timer, one fence more between its arming
+//! and the second load, which the end of a life pairs with: the walk of the timers by the host
+//! and the arming of the handle cannot both miss each other.
+
+use core::cell::Cell;
+use core::marker::PhantomData;
+use core::sync::atomic::{Ordering, fence};
+use std::sync::Arc;
+
+use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_tasks::{
+    Band, DedicatedContext, DedicatedSpec, DedicatedThread, Lane, LaneSpec, TaskError, TaskKind,
+    TaskOpener, TaskOwner, TaskPayload, TimerHandle, TimerSpec,
+};
+
+use crate::host::ModuleBoard;
+
+/// What a module opens of the scheduler, under its own name. Clonable and `Send`, never
+/// `Sync`: the module keeps a clone in its prepared value, its running state or one of its
+/// threads, never in the world.
+#[derive(Clone)]
+pub struct ModuleOpener {
+    opener: TaskOpener,
+    /// The module, and the life of it the handle was given to.
+    life: TaskOwner,
+    /// The board of the host, and the place of the module on it: where its service is asked.
+    board: Arc<ModuleBoard>,
+    place: usize,
+    /// Takes `Sync` away, and nothing else: no step can hold the handle.
+    not_shared: PhantomData<Cell<()>>,
+}
+
+impl ModuleOpener {
+    /// The handle of the life `life` of the module at `place` on `board`, over `opener`.
+    pub(crate) fn new(
+        opener: TaskOpener,
+        life: TaskOwner,
+        board: Arc<ModuleBoard>,
+        place: usize,
+    ) -> Self {
+        Self {
+            opener,
+            life,
+            board,
+            place,
+            not_shared: PhantomData,
+        }
+    }
+
+    /// Asks the service of the module: running, node S3 calls its `serve` at the next service
+    /// lot of the main track; blocked, its preparation is posted again. From any thread of the
+    /// module or from node S3; nothing once its life ended. A request made while it prepares is
+    /// kept. A module that asks at each image pays a service lot at each image.
+    pub fn request_service(&self) {
+        self.board.request_service(self.place, self.life.instance);
+    }
+
+    /// The board of the host, weakly: what the place of an offer tells when its value comes
+    /// back.
+    pub(crate) fn board(&self) -> std::sync::Weak<ModuleBoard> {
+        Arc::downgrade(&self.board)
+    }
+
+    /// A handle that only asks the service of this life of the module, `Sync`, which the state
+    /// of the module in the world may hold for its commands.
+    pub fn service_requester(&self) -> ServiceRequester {
+        ServiceRequester {
+            board: Arc::clone(&self.board),
+            place: self.place,
+            instance: self.life.instance,
+        }
+    }
+
+    /// The module it opens for.
+    pub fn module(&self) -> ModuleName {
+        self.life.module
+    }
+
+    /// Whether the life the handle was given to still lives: one atomic load.
+    fn lives(&self) -> bool {
+        self.board
+            .entries
+            .get(self.place)
+            .is_some_and(|entry| entry.lives(self.life.instance))
+    }
+
+    /// Opens by `open` for a life that lives; reads the life again once opened, and, should it
+    /// have ended meanwhile, gives what it opened to `close` and refuses.
+    fn open_for_life<T>(
+        &self,
+        open: impl FnOnce() -> Result<T, TaskError>,
+        close: impl FnOnce(T),
+    ) -> Result<T, TaskError> {
+        if !self.lives() {
+            return Err(TaskError::OwnerRevoked);
+        }
+        let opened = open()?;
+        if self.lives() {
+            Ok(opened)
+        } else {
+            close(opened);
+            Err(TaskError::OwnerRevoked)
+        }
+    }
+
+    /// Opens a lane: it allocates its queue; the lane closes when it drops.
+    ///
+    /// # Errors
+    ///
+    /// `task.owner_revoked` once the life of the handle ended; `task.lane_table_full`,
+    /// `task.stopping`.
+    pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
+        self.open_for_life(|| self.opener.open_lane(spec), drop)
+    }
+
+    /// Starts a dedicated thread, listed under the module and its life: after its stop, the
+    /// host asks it to stop if the module did not.
+    ///
+    /// # Errors
+    ///
+    /// `task.owner_revoked` once the life of the handle ended; `task.too_many_threads` past
+    /// `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    pub fn spawn_dedicated(
+        &self,
+        spec: DedicatedSpec,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        self.open_for_life(
+            || self.opener.spawn_dedicated_for(self.life, spec, body),
+            |thread| thread.request_stop(),
+        )
+    }
+
+    /// Starts one of several dedicated threads of the same spec — one per window, per output,
+    /// per device —, as `spawn_dedicated`: the list shows it as `<name>-<index>`, and its body
+    /// reads its index (`DedicatedContext::index`).
+    ///
+    /// # Errors
+    ///
+    /// As `spawn_dedicated`.
+    pub fn spawn_dedicated_indexed(
+        &self,
+        spec: DedicatedSpec,
+        index: u32,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        self.open_for_life(
+            || {
+                self.opener
+                    .spawn_dedicated_indexed_for(self.life, spec, index, body)
+            },
+            |thread| thread.request_stop(),
+        )
+    }
+
+    /// The threads of the earlier lives of the module still running: a read, off a step, of
+    /// the list of the threads under its lock.
+    pub fn earlier_threads_alive(&self) -> u32 {
+        self.opener
+            .threads_alive(self.life.module, self.life.instance)
+    }
+
+    /// Arms a timer under the name of the module, whatever `spec.module` says: after its stop,
+    /// the host disarms it if the module did not.
+    ///
+    /// # Errors
+    ///
+    /// `task.owner_revoked` once the life of the handle ended; `task.timer_table_full`,
+    /// `task.timer_period_invalid`, `task.stopping`.
+    pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
+        self.open_for_life(
+            || {
+                let armed = self.opener.arm_timer(TimerSpec {
+                    module: self.life.module,
+                    ..spec
+                });
+                // Pairs with the fence of the end of a life: either the walk of the timers by
+                // the host sees this one, or the second read below sees the life ended.
+                fence(Ordering::SeqCst);
+                armed
+            },
+            |timer| {
+                self.opener.disarm_timer(timer);
+            },
+        )
+    }
+
+    /// Changes the period of a timer, from its next due on. Whether it is armed; a period of
+    /// zero is refused.
+    pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
+        self.opener.retime_timer(timer, period)
+    }
+
+    /// Disarms a timer: after the return no departure begins; one that runs ends. Whether it
+    /// was armed.
+    pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
+        self.opener.disarm_timer(timer)
+    }
+
+    /// Posts a task of fixed payload, on the global shelf of `band`: it runs once, and never
+    /// supposes its module still running. The life is read before it is posted only: a task
+    /// posted runs, its module living or not.
+    ///
+    /// # Errors
+    ///
+    /// `task.owner_revoked` once the life of the handle ended; `task.pool_full`,
+    /// `task.queue_full`, `task.stopping`.
+    pub fn spawn_fixed(
+        &self,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+        band: Band,
+    ) -> Result<(), TaskError> {
+        if !self.lives() {
+            return Err(TaskError::OwnerRevoked);
+        }
+        self.opener.spawn_fixed(kind, payload, band)
+    }
+}
+
+/// What asks the service of one life of a module, and nothing else: it opens nothing and
+/// publishes nothing, so it may be shared — `Clone`, `Send` and `Sync` — and held by the state of
+/// the module in the world, where its commands reach it.
+#[derive(Clone)]
+pub struct ServiceRequester {
+    board: Arc<ModuleBoard>,
+    place: usize,
+    instance: u32,
+}
+
+impl ServiceRequester {
+    /// Asks the service of the module, as `ModuleOpener::request_service`: nothing, without
+    /// error, once the life it was made for ended. Anywhere, a step included: one atomic load,
+    /// two atomic ors, and a wake only when no work was asked yet.
+    pub fn request(&self) {
+        self.board.request_service(self.place, self.instance);
+    }
+}
+
+impl core::fmt::Debug for ServiceRequester {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ServiceRequester")
+            .field("place", &self.place)
+            .field("instance", &self.instance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl core::fmt::Debug for ModuleOpener {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ModuleOpener")
+            .field("module", &self.life.module)
+            .field("instance", &self.life.instance)
+            .finish_non_exhaustive()
+    }
+}
