@@ -524,6 +524,13 @@ pub fn arm_idle_wake() {
     arm(&IDLE_WAKE);
 }
 
+/// Whether the wake is armed: the loop rests, and no wake of this rest is on its way, since a
+/// writer that takes it lowers it. One relaxed load of the word of state, for a reader that
+/// tells a loop at rest from one woken and not yet running.
+pub fn idle_wake_armed() -> bool {
+    IDLE_WAKE.load_word(Ordering::Relaxed) & WAKE_ARMED != 0
+}
+
 /// Wakes the idle loop if it is armed: the writer, request or ending thread that takes the
 /// armed mark wakes it, or leaves it to the writer that holds the waker.
 pub(crate) fn wake_idle_loop() {

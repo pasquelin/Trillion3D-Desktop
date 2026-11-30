@@ -143,6 +143,12 @@ impl Wake for JournalWaker {
 /// journal is one.
 static DRAIN_POSTED: AtomicBool = AtomicBool::new(false);
 
+/// Whether a drain of the journal is posted and not ended: one relaxed load, for a reader that
+/// tells a loop at rest from one whose drain is still on its way.
+pub fn journal_drain_on_its_way() -> bool {
+    DRAIN_POSTED.load(Ordering::Relaxed)
+}
+
 /// Forgets a drain posted by a host of the process before this one: queued to a scheduler
 /// that stopped, it never runs. At worst, with another host still running, two drains are
 /// posted, and the second returns at once.
