@@ -10,15 +10,18 @@ use super::common::{
     Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, launch_target,
     prepared_host, present, said_host, scheduler, serve, until, witness, world,
 };
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_command::{JobPriority, JobStep};
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, codes,
 };
-use t3dd_tasks::{JobTraits, SteppedJob, TaskContext};
+use t3dd_tasks::{
+    ExclusiveOutcome, ExclusiveTask, JobTraits, RunInput, Scheduler, SteppedJob, TaskContext,
+    TaskFault,
+};
 
 static FAILING_LOG: Log = Log::new();
 static FAILING: Witness = Witness {
@@ -451,9 +454,63 @@ static MAIN_ONLY: Witness = Witness {
 };
 static P_MAIN_ONLY: PresentModule = present("main_only", &[], &MAIN_ONLY);
 
+/// A node of the tests that the template of service carries before the trim, at a later rank
+/// than node S3.
+struct Later;
+
+impl ExclusiveTask for Later {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// Fixed (format): the name of the node of the tests before the trim, and the names of the
+/// nodes of the modules and of the trim of the frame, as the graphs of service carry them.
+const LATER_NODE: &str = "test.later";
+const SERVICE_NODE: &str = "module.service";
+const MODULE_TRIM_NODE: &str = "module.trim";
+const FRAME_TRIM_NODE: &str = "frame.service.trim";
+/// The rank of the node of the tests before the trim: past the first.
+const LATER_RANK: u8 = 1;
+
+/// The template of service of the main track, with the node of the tests before the trim.
+fn main_with_later(
+    commands: &Arc<t3dd_command::Registry>,
+    clock: MonotonicClock,
+) -> ServiceTemplate {
+    ServiceTemplate::main(Arc::clone(commands), clock).with_node(
+        ServicePlace::BeforeTrim(LATER_RANK),
+        LATER_NODE,
+        ModuleName("test"),
+        Box::new(Later),
+    )
+}
+
+/// The names of the nodes of the graph of service `compiled`, in their ranks, as the scheduler
+/// installs it.
+fn installed_names(scheduler: &Scheduler, compiled: CompiledService) -> Outcome<Vec<&'static str>> {
+    let bound = compiled.bind().map_err(|refused| refused.error)?.graph;
+    let slot = scheduler.reserve_graph_slot()?;
+    scheduler
+        .install_graph(slot, bound)
+        .map_err(|refused| refused.error)?;
+    let names = scheduler
+        .graph_nodes(slot)?
+        .iter()
+        .map(|node| node.name)
+        .collect();
+    scheduler.release_graph_slot(slot)?;
+    Ok(names)
+}
+
 /// The nodes of the modules live in the graph of service of the main track only: the recipe
-/// compiles on its template (`graph_recipe_compiles_without_the_host` counts the nodes it
-/// adds), and refuses the template of another track.
+/// compiles on its template — node S3 the first of the nodes before the trim, ahead of a node
+/// of a later rank, and the trim of the modules right after the trim of the frame, the nodes of
+/// the template in their order — and refuses the template of another track.
 #[test]
 fn module_nodes_only_in_the_main_service_graph() -> Outcome {
     let scheduler = scheduler()?;
@@ -463,13 +520,35 @@ fn module_nodes_only_in_the_main_service_graph() -> Outcome {
     let world = world()?;
     let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
     let compiler = scheduler.graph_compiler();
-    let main = recipe.compile(
-        &compiler,
-        StepTemplate::ordinary(),
-        ServiceTemplate::main(Arc::clone(&commands), clock),
-        None,
+    let alone = installed_names(
+        &scheduler,
+        main_with_later(&commands, clock).compile_with(&compiler)?,
+    )?;
+    let main = recipe
+        .compile(
+            &compiler,
+            StepTemplate::ordinary(),
+            main_with_later(&commands, clock),
+            None,
+        )?
+        .service
+        .ok_or("the graph of service")?;
+    let names = installed_names(&scheduler, main)?;
+    let at = |name| names.iter().position(|held| *held == name);
+    let (service, later) = (at(SERVICE_NODE), at(LATER_NODE));
+    assert!(service.is_some() && later.is_some(), "{names:?}");
+    assert_eq!(service.map(|at| at + 1), later, "{names:?}");
+    assert_eq!(
+        at(FRAME_TRIM_NODE).map(|at| at + 1),
+        at(MODULE_TRIM_NODE),
+        "{names:?}"
     );
-    assert!(main.is_ok(), "{:?}", main.err());
+    let frame: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| ![SERVICE_NODE, MODULE_TRIM_NODE].contains(name))
+        .collect();
+    assert_eq!(frame, alone);
     let other = recipe
         .compile(
             &compiler,
