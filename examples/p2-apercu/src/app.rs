@@ -4525,6 +4525,8 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
         Key::Named(NamedKey::ArrowDown) => widgets::Key::Down,
         Key::Named(NamedKey::Home) => widgets::Key::Home,
         Key::Named(NamedKey::End) => widgets::Key::End,
+        Key::Named(NamedKey::PageUp) => widgets::Key::PageUp,
+        Key::Named(NamedKey::PageDown) => widgets::Key::PageDown,
         Key::Character(text) if mods.command => widgets::Key::Letter(text.chars().next()?),
         _ => return None,
     })
