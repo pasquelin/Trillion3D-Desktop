@@ -4494,6 +4494,54 @@ mod tests {
         }
     }
 
+    /// `metal4_parts_reopen_only_after_their_commit_feedback` (§3.10, P38): under Metal 4, two
+    /// pools of one queue, a batch of each, the first held on the GPU, both sent by one
+    /// submission. The test sets the value of that submission on the queue's event from the
+    /// processor while the GPU is held: the value is reached, the feedback has not come, so
+    /// neither pool is free nor opens. The GPU let go, both become free and reopen their own
+    /// parts, the second by the mark of the first, whose options the commit took.
+    #[test]
+    fn metal4_parts_reopen_only_after_their_commit_feedback() {
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pools = [
+            device.create_pool(queue).must(),
+            device.create_pool(queue).must(),
+        ];
+        let [first, second] = &mut pools;
+        let mut batches = vec![
+            device.open_batch(first, BatchKind::Frame).must(),
+            device.open_batch(second, BatchKind::Frame).must(),
+        ];
+        let held = batches[0].hold_on_gpu(device);
+        let mut spent = Vec::with_capacity(batches.len());
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        for (pool, done) in pools.iter_mut().zip(spent) {
+            pool.recycle(done).must();
+        }
+        // The value reached on the queue's event, as by the GPU; the GPU still held.
+        device.events().event(queue).must().setSignaledValue(value);
+        assert!(device.completed(queue) >= value);
+        for pool in &mut pools {
+            assert!(!pool.is_free(), "free before the feedback of its commit");
+            assert_eq!(
+                device.open_batch(pool, BatchKind::Frame).err(),
+                Some(BridgeError::PoolBusy)
+            );
+        }
+        held.setSignaledValue(1);
+        for pool in &mut pools {
+            spin_until("the feedback never came", || pool.is_free());
+            let batch = device.open_batch(pool, BatchKind::Frame).must();
+            assert_eq!(pool.sets_made(), 1, "its own parts, reopened");
+            pool.discard(batch).must();
+        }
+        assert_eq!(device.timelines().feedback_counts(queue), (1, 1));
+    }
+
     /// `single_commit_per_submission` (F18, §3.11): under Metal 4, the batches of a submission
     /// that presents nothing go to the queue by one commit, more batches than one worker holds;
     /// the value the submission signals is reached.
