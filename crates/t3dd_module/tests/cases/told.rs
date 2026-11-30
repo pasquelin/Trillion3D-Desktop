@@ -18,7 +18,8 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
+    StopContext,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -465,7 +466,7 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
 }
 
 /// A module that reads the fact read and the family, and counts what it is told without an
-/// allocation of its own.
+/// allocation of its own: declared, prepared, then running.
 struct QuietReader {
     told: &'static AtomicUsize,
 }
@@ -482,16 +483,11 @@ impl ModuleDefinition for QuietReader {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(QuietReading { told: self.told }))
+        Ok(Box::new(QuietReader { told: self.told }))
     }
 }
 
-/// A quiet reader prepared, then running.
-struct QuietReading {
-    told: &'static AtomicUsize,
-}
-
-impl PreparedModule for QuietReading {
+impl PreparedModule for QuietReader {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
@@ -501,7 +497,7 @@ impl PreparedModule for QuietReading {
     }
 }
 
-impl RunningModule for QuietReading {
+impl RunningModule for QuietReader {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn facts_changed(
@@ -542,7 +538,7 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
     for (what, facts) in changes {
         put_facts(&mut service, &commands, facts);
         let told = QUIET_TOLD.load(Ordering::Relaxed);
-        let mut report = t3dd_module::ServeReport::default();
+        let mut report = ServeReport::default();
         let counted = allocation_counter::measure(|| {
             report = serve_with(&mut host, &mut ctx, &mut service);
         });

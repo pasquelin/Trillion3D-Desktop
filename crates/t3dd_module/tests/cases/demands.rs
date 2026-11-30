@@ -7,9 +7,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Fault, Heard, Inert, Log, Outcome, TRACK, Witness, ask, behind, commands, head_of,
-    history, launch_target, prepared_host, present, said_host, scheduler,
-    scheduler_refusing_preparations, serve, until, values, witness, world,
+    CAUSE_COMMAND, DIRECTORY, Fault, Heard, Inert, Log, Outcome, Step, TRACK, UNCHANGED, Witness,
+    ask, behind, commands, head_of, history, launch_target, prepared_host, present, said_host,
+    scheduler, scheduler_refusing_preparations, serve, serve_until, until, values, witness, world,
 };
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
@@ -125,11 +125,6 @@ static CROSSED: Gated = Gated {
 };
 static P_CROSSED: PresentModule = present("crossed", &[], &CROSSED);
 
-/// The kind of the cause « command » in the fifth word of an event of a change, and the bit
-/// that says the state did not change.
-const CAUSE_COMMAND: u64 = 1;
-const UNCHANGED: u64 = 1 << 8;
-
 /// The invocations that ask the crossed module on, then off.
 const CROSSED_ON: u64 = 32;
 const CROSSED_OFF: u64 = 33;
@@ -162,43 +157,20 @@ fn disable_during_preparation_says_both() -> Outcome {
         serve(&mut host, &mut ctx);
         !host.board().pending()
     }));
-    assert_eq!(heard.said(&commands).len(), 2);
     assert_eq!(host.board().state_of("crossed"), Some(ModuleState::Off));
     let head = head_of("crossed");
+    let cancelled = head_of(codes::START_CANCELLED.as_str());
     // Two topics: the sorter of the events does not order them between each other.
-    let mut said: Vec<(usize, [u64; 4])> = heard
-        .said(&commands)
-        .iter()
-        .map(|(topic, said)| (*topic, [said[0], said[1], said[2], said[3]]))
-        .collect();
+    let mut said = heard.said(&commands);
     said.sort_unstable_by_key(|(topic, _)| *topic);
+    // Exactly one failure and one stop.
     let [(0, failed), (1, stopped)] = said.as_slice() else {
         return Err(format!("a failure and a stop: {said:?}").into());
     };
-    assert_eq!(
-        failed,
-        &[
-            0,
-            head,
-            CROSSED_ON,
-            head_of(codes::START_CANCELLED.as_str())
-        ]
-    );
+    assert_eq!(failed[..4], [0, head, CROSSED_ON, cancelled]);
     assert_eq!(stopped[..3], [0, head, CROSSED_OFF]);
-    let words = heard
-        .said(&commands)
-        .iter()
-        .find(|(topic, _)| *topic == 1)
-        .map(|(_, words)| [words[4], words[5]])
-        .ok_or("the stop")?;
     // A command, the state unchanged: it had not run; the code of the switch-on cancelled.
-    assert_eq!(
-        words,
-        [
-            CAUSE_COMMAND | UNCHANGED,
-            head_of(codes::START_CANCELLED.as_str())
-        ]
-    );
+    assert_eq!(stopped[4..6], [CAUSE_COMMAND | UNCHANGED, cancelled]);
     assert_eq!(CROSSED_GATE.prepared(), 1);
     scheduler.stop();
     Ok(())
@@ -226,10 +198,7 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
     serve(&mut host, &mut ctx);
     assert!(until(|| NEXT_GATE.prepared() == 1));
     NEXT_GATE.open();
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("next_service") == Some(ModuleState::On)
-    }));
+    assert!(serve_until(&mut host, &mut ctx, "next_service", ModuleState::On));
     scheduler.stop();
     Ok(())
 }
@@ -299,11 +268,7 @@ fn a_preparation_refused_at_the_launch_leaves_its_module_off() -> Outcome {
         host.board().state_of("refused_launch"),
         Some(ModuleState::Off)
     );
-    assert!(
-        REFUSED_LAUNCH_LOG
-            .of(super::common::Step::Prepare)
-            .is_empty()
-    );
+    assert!(REFUSED_LAUNCH_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
     Ok(())
 }
@@ -484,10 +449,7 @@ fn an_undone_request_ends_its_waits() -> Outcome {
         world: &mut world,
     };
     ask(&host, "undone_on", true, 71)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("undone_on") == Some(ModuleState::On)
-    }));
+    assert!(serve_until(&mut host, &mut ctx, "undone_on", ModuleState::On));
     let mut heard = Heard::of(&commands, &["module.started", "module.stopped"])?;
     ask(&host, "undone_on", false, 72)?;
     ask(&host, "undone_on", true, 73)?;

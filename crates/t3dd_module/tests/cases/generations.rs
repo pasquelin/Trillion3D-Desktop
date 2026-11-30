@@ -5,11 +5,12 @@
 //! a switch undone before node S3 restores the state.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Inert, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
-    board_registry, commands, journal_lines_after, launch_target, prepared_host, present, result,
-    scheduler, until, values, witness, world,
+    DIRECTORY, Inert, Log, Outcome, SERVICE_POINTS_AT_REST, Step, TRACK, WITNESS_SYSTEM, Witness,
+    ask, behind, board_registry, commands, journal_lines_after, launch_target, prepared_host,
+    present, result, scheduler, until, values, witness, world,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_ecs::AuthorityCheck;
@@ -94,10 +95,7 @@ fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     ask(&host, "late", true, 6)?;
     // The graphs of its generation are in force before its preparation is even posted.
     host.graphs_in_force(host.board().wanted_generation());
-    assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
-        host.board().state_of("late") == Some(ModuleState::On)
-    }));
+    assert!(serve_only_until_on(&mut host, &mut ctx, "late"));
     assert_eq!(LATE_LOG.of(Step::Install), ["late"]);
     scheduler.stop();
     Ok(())
@@ -276,9 +274,6 @@ fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
     Ok(())
 }
 
-/// The service points the tests of the rest serve, each looked at.
-const SERVICE_POINTS_AT_REST: usize = 100;
-
 static PATIENT_LOG: Log = Log::new();
 static PATIENT: Witness = witness("patient", &PATIENT_LOG);
 static P_PATIENT: PresentModule = present("patient", &[], &PATIENT);
@@ -380,7 +375,7 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
             host.board().give_recipe_back(compiled);
         }
         // The types of the main world changed: a recipe is due.
-        host.types_changed(std::sync::Arc::clone(&target.types));
+        host.types_changed(Arc::clone(&target.types));
         let mut report = ServeReport::default();
         let counted = allocation_counter::measure(|| {
             report = serve_only(&mut host, &mut ctx);
@@ -614,7 +609,7 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
         !serve_only(&mut host, &mut ctx).recipe_built,
         "nothing more is due"
     );
-    host.types_changed(std::sync::Arc::clone(&target.types));
+    host.types_changed(Arc::clone(&target.types));
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let next = host.board().take_recipe().ok_or("the next recipe")?;
     assert_eq!(next.authority(), None);
@@ -681,13 +676,13 @@ fn two_recipes_given_back_are_both_kept() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
-    host.types_changed(std::sync::Arc::clone(&target.types));
+    host.types_changed(Arc::clone(&target.types));
     assert!(serve_only(&mut host, &mut ctx).recipe_built);
     let spare = host.board().take_recipe().ok_or("the spare recipe")?;
     host.board().give_recipe_back(launch);
     host.board().give_recipe_back(spare);
     for round in ["the first given back", "the second given back"] {
-        host.types_changed(std::sync::Arc::clone(&target.types));
+        host.types_changed(Arc::clone(&target.types));
         assert!(serve_only(&mut host, &mut ctx).recipe_built, "{round}");
         host.board().take_recipe().ok_or(round)?;
     }

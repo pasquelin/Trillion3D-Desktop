@@ -295,6 +295,9 @@ static SKIP_ON: Witness = witness("skip_on", &SKIP_LOG);
 static P_SKIP_OFF: PresentModule = present("skip_off", &[], &SKIP_OFF);
 static P_SKIP_ON: PresentModule = present("skip_on", &[], &SKIP_ON);
 
+/// The invocation that asks the first module off.
+const SKIP_OFF_INVOCATION: u64 = 41;
+
 /// A trim whose lot ended passes a module off without a look at the clock: the module running
 /// after it is trimmed, and the trim, finished, says nothing left.
 #[test]
@@ -308,7 +311,7 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    ask_off(&host, &["skip_off"], SKIP_OFF_INVOCATION)?;
+    ask(&host, "skip_off", false, SKIP_OFF_INVOCATION)?;
     assert_eq!(serve(&mut host, &mut ctx).stopped, 1);
     let mut report = TrimReport::new();
     assert!(host.trim(TrimScope::All, &mut report, Some(SPENT_LOT.end())));
@@ -317,6 +320,3 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     scheduler.stop();
     Ok(())
 }
-
-/// The invocation that asks the first module off.
-const SKIP_OFF_INVOCATION: u64 = 41;
