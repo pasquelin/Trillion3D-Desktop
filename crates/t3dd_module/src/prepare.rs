@@ -16,6 +16,58 @@
 //!     context.task()
 //! }
 //! ```
+//!
+//! A preparation enlists the priming task of its module through its context
+//! (`PrepareContext::enlist_priming`), borrowed for the time of `prepare` only: kept nowhere,
+//! it is never reached from node S3 nor from a step, so no enlistment happens inside a batch,
+//! and the compiler alone holds that rule. The module keeps the `Priming` in its prepared value,
+//! then in its running state: it falls with the module, and nothing of it goes to the register
+//! of the stop (`priming_context_cannot_be_kept`):
+//!
+//! ```compile_fail,E0521
+//! use t3dd_base::EngineError;
+//! use t3dd_module::{ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule};
+//!
+//! // A module whose preparation sends its context away, to enlist after `prepare` returned.
+//! struct Keeper;
+//!
+//! impl ModuleDefinition for Keeper {
+//!     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+//!         Ok(ModuleDeclarations::new())
+//!     }
+//!
+//!     fn prepare(
+//!         &self,
+//!         context: &mut PrepareContext<'_>,
+//!     ) -> Result<Box<dyn PreparedModule>, EngineError> {
+//!         let (send, _receive) =
+//!             std::sync::mpsc::channel::<&'static mut PrepareContext<'static>>();
+//!         let _ = send.send(context);
+//!         Err(EngineError::new(
+//!             t3dd_module::codes::STEP_FAILED,
+//!             t3dd_base::message!("kept its context"),
+//!         ))
+//!     }
+//! }
+//! ```
+//!
+//! Nor can it keep a copy of the context:
+//!
+//! ```compile_fail,E0599
+//! // A preparation that clones its context.
+//! fn copy(context: &t3dd_module::PrepareContext<'_>) {
+//!     let _kept = t3dd_module::PrepareContext::clone(context);
+//! }
+//! ```
+//!
+//! Nor enlist through the handle it keeps, which reaches the scheduler only inside the crate:
+//!
+//! ```compile_fail,E0624
+//! // A module that reaches the opener of the scheduler beneath its handle.
+//! fn beneath(context: &t3dd_module::PrepareContext<'_>) {
+//!     let _tasks = context.opener().tasks();
+//! }
+//! ```
 
 use core::any::Any;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -450,4 +502,28 @@ fn offer_error(
             hint = "declare offers with ModuleDeclarations::offers and takes; a module takes an offer of a module it requires, once"
         ),
     )
+}
+
+impl PrepareContext<'_> {
+    /// Enlists the priming task `kind`, with `payload`, under the module prepared (§3.7,
+    /// §3.11): played once on each thread that runs tasks, off the image. The module keeps the
+    /// `Priming` in its prepared value, then in its running state: dropped with it, it is
+    /// withdrawn. It waits for no thread to play it, only for another enlistment under way, a
+    /// few writes.
+    ///
+    /// # Errors
+    ///
+    /// `task.priming_table_full` when every case of `task.priming.max_entries` is taken, or
+    /// that setting is 0; `task.stopping`.
+    pub fn enlist_priming(
+        &mut self,
+        kind: &'static t3dd_tasks::PrimingKind,
+        payload: t3dd_tasks::TaskPayload,
+    ) -> Result<t3dd_tasks::Priming, t3dd_tasks::TaskError> {
+        self.opener.tasks().enlist_priming(t3dd_tasks::PrimingSpec {
+            kind,
+            payload,
+            module: self.module,
+        })
+    }
 }
