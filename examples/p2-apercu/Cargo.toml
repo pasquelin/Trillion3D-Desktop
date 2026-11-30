@@ -24,9 +24,9 @@ muda = { version = "=0.21.2", default-features = false }
 # The alerts and the boxes to open and save a file of the system (MIT; on macOS through `objc2`,
 # which `winit` already takes): a question that loses work, a file to choose, are the system's.
 rfd = { version = "=0.18.0", default-features = false }
-# The regional formats of the system (the sign of the decimals of a number), read once at the
-# opening (MIT; already taken by `winit` and `rfd`, these features with it).
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSLocale", "NSString"] }
+# The regional formats of the system (the sign of the decimals of a number) and when the bars of
+# scrolling show, read once at the opening (MIT; already taken by `winit` and `rfd`).
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSLocale", "NSString", "NSUserDefaults"] }
 # The world of the swarm: the engine's ECS, the reflection its components carry, the rate and the
 # steps of a track, and the memory facts of the machine its rules read.
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }

@@ -1148,6 +1148,43 @@ fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into
 }
 
 #[test]
+fn a_sash_shows_nothing_held_or_dragged_and_the_accent_only_with_the_focus_of_the_keys() {
+    let look = Look::chart(1.0);
+    let spec = SashSpec {
+        axis: SashAxis::Columns,
+        span: (0, 1000),
+        least: (200, 300),
+    };
+    let rect = Rect::new(397, 0, 6, 60);
+    let mut sash = Sash::default();
+    sash.event(
+        Event::Down((400.0, 30.0), NONE),
+        &look,
+        (rect, &spec),
+        400.0,
+    );
+    sash.event(
+        Event::Move((420.0, 30.0), NONE),
+        &look,
+        (rect, &spec),
+        400.0,
+    );
+    let drawn = |sash: &Sash| {
+        let mut canvas = canvas(420, 60);
+        canvas.fill(0, 0, 420, 60, look.chassis);
+        sash.draw(&mut canvas, &look, rect);
+        canvas.pixel(400, 30)
+    };
+    assert_eq!(
+        drawn(&sash),
+        Some(look.chassis),
+        "dragged: the gutter alone"
+    );
+    sash.focused = true;
+    assert_eq!(drawn(&sash), Some(look.accent));
+}
+
+#[test]
 fn a_sash_moves_within_the_least_sizes_and_steps_by_the_keys_when_focused() {
     let look = Look::chart(1.0);
     let spec = SashSpec {

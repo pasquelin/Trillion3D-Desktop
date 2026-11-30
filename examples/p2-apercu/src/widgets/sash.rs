@@ -1,7 +1,7 @@
 //! The handle between two panels: the gutter between them, dragged to move the boundary, never
 //! leaving either panel smaller than its least size (a setting of the caller); the arrows move it
-//! by a step when it has the focus. Clear at rest, filled with the accent while dragged or when it
-//! has the focus from the keyboard.
+//! by a step when it has the focus. Clear at rest, under the pointer and dragged; filled with the
+//! accent when it has the focus from the keyboard.
 
 use super::{Cursor, Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
@@ -99,9 +99,10 @@ impl Sash {
         }
     }
 
-    /// Draws the handle at `rect`: filled with the accent while dragged or focused.
+    /// Draws the handle at `rect`: filled with the accent while it has the focus from the
+    /// keyboard; nothing under the pointer, pressed or dragged (the zones following say it).
     pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect) {
-        if self.grab.is_some() || self.focused {
+        if self.focused {
             canvas.fill(rect.x, rect.y, rect.w, rect.h, look.accent);
         }
     }

@@ -340,6 +340,10 @@ struct Running {
     over_documents: Option<Hit>,
     /// The line of a vector the pointer was over, by its place.
     over_vector: Option<u8>,
+    /// The origin of the clock the controls read (a bar of scrolling hides a moment after a
+    /// scroll), and when the bars shown by a scroll are due to hide, if any are.
+    started: Instant,
+    bars_due: Option<Instant>,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
@@ -479,6 +483,7 @@ impl Running {
         let scale = self.scale();
         let mut look = widgets::Look::chart(scale);
         look.decimal = labels::decimal_sign();
+        look.scroll_shown = input::scroll_bars_shown();
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
         look
@@ -1744,6 +1749,19 @@ impl Running {
     /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
     /// of the application do; what was typed in a field stays.
     fn leave(&mut self) {
+        // A drag under way ends there, the button's release may never come: a handle lets go
+        // where it is, an axis dragged puts its entity back, a control held is let go.
+        match self.drag.take() {
+            Some(Drag::Edge(edge)) => self.give_sash(edge, widgets::Event::FocusLost),
+            Some(Drag::Axis { entity, from, .. }) => {
+                self.call(Action::Place(entity, from), Source::Mouse);
+            }
+            Some(Drag::Camera(_)) | None => {}
+        }
+        self.pressed_at = None;
+        if std::mem::take(&mut self.button_down) && self.focus.is_some() {
+            self.give_focused(widgets::Event::FocusLost);
+        }
         match self.surface.owner() {
             Some(Owner::Settings) => {
                 self.give_settings(widgets::Event::FocusLost);
@@ -1752,7 +1770,7 @@ impl Running {
                 self.give_focused(widgets::Event::FocusLost);
                 self.focus = None;
             }
-            None => return,
+            None => {}
         }
         self.layer_stale = true;
         self.woken = true;
@@ -2611,6 +2629,40 @@ impl Running {
         Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
     }
 
+    /// The time that passed, as the controls read it: the milliseconds since the opening.
+    fn tick(&self) -> widgets::Event<'static> {
+        widgets::Event::Tick(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// A view scrolled: where the bars show only while scrolling, they are due to hide a moment
+    /// after, when the clock is given to them again ([`Self::hide_bars`]).
+    fn scrolled(&mut self) {
+        let look = self.inputs.look;
+        if look.scroll_shown == widgets::ScrollShown::WhileScrolling {
+            self.bars_due = Some(Instant::now() + Duration::from_millis(look.scroll_linger));
+        }
+    }
+
+    /// When the bars shown by a scroll are due: the clock is given to every control whose bar
+    /// may show (the panel of things to place, the window of settings, the other windows), which
+    /// are drawn again.
+    fn hide_bars(&mut self, now: Instant) {
+        if self.bars_due.is_none_or(|due| due > now) {
+            return;
+        }
+        self.bars_due = None;
+        let tick = self.tick();
+        self.give_shelves(tick);
+        if self.config.is_some() {
+            self.give_settings(tick);
+        }
+        for index in 0..self.windows.len() {
+            self.give_window(index, tick);
+        }
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
     /// Whether the axis `axis` of the position of `entity` is held: nothing moves it.
     fn axis_held(&self, entity: EntityHandle, axis: usize) -> bool {
         self.inputs
@@ -3157,6 +3209,8 @@ impl App {
             over_browser: false,
             over_documents: None,
             over_vector: None,
+            started: Instant::now(),
+            bars_due: None,
             tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
@@ -3636,10 +3690,13 @@ impl App {
             }
         } else if running.ui.at(cursor) == Some(Hit::Shelves) {
             let down = -lines * running.inputs.look.control as f32;
+            // The clock first: the bar shows from now.
+            running.give_shelves(running.tick());
             running.give_shelves(widgets::Event::Wheel(
                 (cursor.0 as f32, cursor.1 as f32),
                 down,
             ));
+            running.scrolled();
         } else if running
             .zones
             .tree
@@ -3870,7 +3927,10 @@ impl App {
                         }
                         MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
                     };
+                    // The clock first: the bar shows from now.
+                    running.give_settings(running.tick());
                     running.give_settings(widgets::Event::Wheel(point, down));
+                    running.scrolled();
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -4069,7 +4129,10 @@ impl App {
                         }
                         MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
                     };
+                    // The clock first: the bar shows from now.
+                    running.give_window(index, running.tick());
                     running.give_window(index, widgets::Event::Wheel(point, down));
+                    running.scrolled();
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -5490,6 +5553,15 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         let wake = self.self_test_turn(event_loop, now);
+        // The bars shown by a scroll hide when due; the loop wakes for it.
+        let bars = self.running.as_mut().and_then(|running| {
+            running.hide_bars(now);
+            running.bars_due
+        });
+        let wake = match (wake, bars) {
+            (Some(wake), Some(bars)) => Some(wake.min(bars)),
+            (wake, bars) => wake.or(bars),
+        };
         self.open_named();
         // `--spin`: the camera turns at every image, as a drag would turn it.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
