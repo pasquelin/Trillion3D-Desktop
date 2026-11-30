@@ -12,7 +12,9 @@ use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::{Component, EcsError, EcsRules, EntityHandle, ReflectedValues, TypeRegistry, World};
+use t3dd_ecs::{
+    Component, EcsError, EcsRules, EntityHandle, ReflectedValues, SameBits, TypeRegistry, World,
+};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{PublishTarget, PublishedCopies, SettingValue, SettingsVersion};
 use t3dd_tasks::{GraphSlot, PlanInput, RunInput, RunOutcome, VersionBase};
@@ -129,20 +131,30 @@ fn blocks_of(world: &World) -> Outcome<u32> {
 /// Moves `entities` of `world` by `metres` on the first axis, out of a step: a write of the
 /// game between two lots.
 fn shift(world: &mut World, entities: &BTreeSet<EntityHandle>, metres: f64) -> Outcome {
-    let mut query = QueryState::<&mut Placement>::new(world.types())?;
+    shift_in::<Placement>(world, entities, metres, |placement| &mut placement.position)
+}
+
+/// Moves `entities` of `world` by `metres` on the first axis of the position `position` reads
+/// in their `T`, out of a step.
+fn shift_in<T: Component + SameBits + Copy>(
+    world: &mut World,
+    entities: &BTreeSet<EntityHandle>,
+    metres: f64,
+    position: fn(&mut T) -> &mut WorldPosition,
+) -> Outcome {
+    let mut query = QueryState::<&mut T>::new(world.types())?;
     let since = world.version();
     world.query(&mut query, since)?.for_each_chunk(|view| {
         let rows = view.entities();
-        let mut placements = view.split();
+        let mut values = view.split();
         for (at, entity) in rows.iter().enumerate() {
             if entities.contains(entity)
-                && let Some(mut row) = placements.row_mut(at)
+                && let Some(mut row) = values.row_mut(at)
             {
-                let [x, y, z] = row.position.to_array();
-                let moved = Placement {
-                    position: WorldPosition::from_array([x + metres, y, z]),
-                    ..*row
-                };
+                let mut moved = *row;
+                let held = position(&mut moved);
+                let [x, y, z] = held.to_array();
+                *held = WorldPosition::from_array([x + metres, y, z]);
                 row.set_if_changed(moved);
             }
         }
@@ -734,7 +746,14 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     assert_eq!(fault(node.run_parts(0..1)), busy);
     // Said once: the task that gave it lowered the flag.
     assert!(!node.refused.load(Ordering::Relaxed));
-    assert_ne!(fault(node.run_parts(0..1)), busy);
+    // Then all goes well: a sound plan, and its one task gives no fault.
+    let mut sound: Outcome<(u32, Option<t3dd_base::ErrorCode>)> =
+        Err("the step was not played".into());
+    one_step(&mut world, 1, |_, boundary| {
+        let parts = node.plan_at(WorldVersion(boundary.0 + 1)).blocks;
+        sound = Ok((parts, fault(node.run_parts(0..parts))));
+    })?;
+    assert_eq!(sound?, (1, None));
     Ok(())
 }
 
@@ -807,6 +826,89 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     assert!(slot.steps().all(|step| step.complete));
+    Ok(())
+}
+
+#[test]
+fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
+    use crate::ring::FrameSlot;
+    use t3dd_ecs::change::VersionRange;
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let jumper = spawn(&mut world, placed(300.0, [1.0; 3], 0.0), None, false, false)?;
+    let jumpers = BTreeSet::from([jumper]);
+    let (node, feed) = bound_node(&world, 1)?;
+    // Node 9 plays in the step `tick`; its step fails before node 10 when `handed` is none;
+    // otherwise the node 10 of the step `later` versions on runs next, its own when `later` is
+    // 0: the record of the jumper in the slot it fills, if any. No propagation runs in these
+    // steps: the test writes the global placement itself.
+    let publish =
+        |world: &mut World, tick: u64, handed: Option<u64>| -> Outcome<Option<TransformRecord>> {
+            let mut planned: Outcome<u64> = Err("the step was not played".into());
+            one_step(world, tick, |_, boundary| {
+                let version = boundary.0 + 1;
+                let parts = node.plan_at(WorldVersion(version)).blocks;
+                planned = match node.run_parts(0..parts) {
+                    Ok(()) => Ok(version),
+                    Err(fault) => Err(format!("{:?}", fault.code).into()),
+                };
+            })?;
+            let version = planned?;
+            let Some(later) = handed else {
+                return Ok(None);
+            };
+            let mut slot = FrameSlot::new(TRACK, 4);
+            let step = VersionRange {
+                start: WorldVersion(version + later),
+                end: WorldVersion(version + later + 2),
+            };
+            let _ = feed.hand_over(Some(&mut slot), Some(step))?;
+            slot.close_tick(crate::clock::SimClock::default())
+                .map_err(|_| "the index of the slot")?;
+            let index = jumper.raw().index();
+            Ok(slot
+                .steps()
+                .flat_map(|step| {
+                    step.transforms
+                        .iter()
+                        .flat_map(|lane| lane.iter().copied())
+                        .collect::<Vec<_>>()
+                })
+                .find(|record| record.instance == index))
+        };
+    let jump = |world: &mut World| -> Outcome {
+        world.mark_jump_now(jumper)?;
+        shift_in::<GlobalPlacement>(world, &jumpers, 50.0, |global| &mut global.position)
+    };
+    let teleports = |record: Option<TransformRecord>| -> Outcome<bool> {
+        Ok(record
+            .ok_or("the record of the jumper")?
+            .has(flags::TELEPORT))
+    };
+    // The run opened: the jumper published once, without a jump.
+    assert!(!teleports(publish(&mut world, 1, Some(0))?)?);
+    // A jump, whose step fails after node 9: the walk cleared its bit.
+    jump(&mut world)?;
+    assert_eq!(publish(&mut world, 2, None)?, None);
+    assert!(!world.jumped(jumper)?);
+    // The next step publishes the jumper again, its jump with it: it never slides.
+    assert!(teleports(publish(&mut world, 3, Some(0))?)?);
+    // Moved after: no jump carried anymore.
+    shift_in::<GlobalPlacement>(&mut world, &jumpers, 1.0, |global| &mut global.position)?;
+    assert!(!teleports(publish(&mut world, 4, Some(0))?)?);
+    // A jump whose round the node 10 of a later step throws: carried as well.
+    jump(&mut world)?;
+    assert_eq!(publish(&mut world, 5, Some(10))?, None);
+    assert!(teleports(publish(&mut world, 6, Some(0))?)?);
+    // Two steps fail in a row: the jump of the first is kept through the second.
+    jump(&mut world)?;
+    assert_eq!(publish(&mut world, 7, None)?, None);
+    assert_eq!(publish(&mut world, 8, None)?, None);
+    assert!(teleports(publish(&mut world, 9, Some(0))?)?);
+    // A move without a jump, whose step fails: the jumps handed over are not carried again.
+    shift_in::<GlobalPlacement>(&mut world, &jumpers, 1.0, |global| &mut global.position)?;
+    assert_eq!(publish(&mut world, 10, None)?, None);
+    assert!(!teleports(publish(&mut world, 11, Some(0))?)?);
     Ok(())
 }
 
