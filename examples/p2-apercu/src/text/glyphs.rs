@@ -23,7 +23,7 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 pub(super) const SUBPIXEL_STEPS: usize = 4;
 
 /// Fixed (format): the coordinates of variation of a font read at most.
-const MAX_COORDS: usize = 16;
+pub(super) const MAX_COORDS: usize = 16;
 
 /// A glyph to draw: its font, glyph, size, variation and quarter of a pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

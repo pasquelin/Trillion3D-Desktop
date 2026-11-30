@@ -557,3 +557,45 @@ fn the_sheet_of_the_fifteen_languages() {
         panic!("{error}");
     }
 }
+
+#[test]
+fn a_thousand_readouts_that_change_draw_without_allocating() {
+    use std::fmt::Write;
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    let mut canvas = canvas(400, 60, BLACK);
+    let value = |index: u32, style: Style| {
+        let mut written = crate::widgets::Small::new();
+        let number = f64::from(index) * 1.37 - 300.0;
+        let written_ok = match style {
+            Style::Figures => write!(written, "{index} FPS · {:.1} Mio", number.abs()),
+            Style::Readout => write!(written, "X {number:.2} · Y {:.2} m", -number),
+            _ => write!(written, "{number:.2}"),
+        };
+        assert!(written_ok.is_ok());
+        written
+    };
+    for style in [Style::Figures, Style::Readout, Style::Mini, Style::Value] {
+        // Warmed: the characters of the readouts are held, their glyphs at every quarter.
+        for index in 0..64 {
+            let shown = value(index, style);
+            text.draw(
+                &mut canvas,
+                (4 + i64::from(index % 4), 4),
+                style,
+                WHITE,
+                shown.as_str(),
+            );
+        }
+        let counted = allocation_counter::measure(|| {
+            for index in 1000..2000 {
+                let shown = value(index, style);
+                let x = 4 + i64::from(index % 4);
+                text.draw(&mut canvas, (x, 4), style, WHITE, shown.as_str());
+                assert!(text.width(style, shown.as_str()) > 0);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{style:?}: {counted:?}");
+    }
+}

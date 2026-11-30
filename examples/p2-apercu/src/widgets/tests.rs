@@ -1064,3 +1064,31 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
     let counted = allocation_counter::measure(|| play(&mut field, &mut canvas));
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
+
+#[test]
+fn a_number_dragged_over_a_thousand_values_draws_without_allocating() {
+    let look = Look::chart(2.0);
+    let text = text(2.0);
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(10, 10, 240, look.control);
+    let mut canvas = Canvas::with_capacity(300 * 80);
+    canvas.resize(300, 80);
+    let mut field = NumberField::new(0.0);
+    field.draw(&mut canvas, &text, &look, &spec, rect);
+    field.event(Event::Down((40.0, 20.0), NONE), rect, &spec, &look, &text);
+    // Warmed: the first steps draw the digits at their quarters of a pixel.
+    for step in 0..64 {
+        let x = 44.0 + step as f32;
+        field.event(Event::Move((x, 20.0), NONE), rect, &spec, &look, &text);
+        field.draw(&mut canvas, &text, &look, &spec, rect);
+    }
+    let counted = allocation_counter::measure(|| {
+        for step in 64..1064 {
+            let x = 44.0 + step as f32 * 0.5;
+            field.event(Event::Move((x, 20.0), SHIFT), rect, &spec, &look, &text);
+            field.draw(&mut canvas, &text, &look, &spec, rect);
+        }
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert!(field.value() > 1.0);
+}
