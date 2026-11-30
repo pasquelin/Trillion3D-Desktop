@@ -229,7 +229,7 @@ impl Rows {
 
     /// The offset brought within the content.
     pub(crate) fn within(&self) -> i64 {
-        self.offset.clamp(0, (self.content() - self.view.h).max(0))
+        bounded(self.offset, self.content(), self.view.h)
     }
 
     /// The offset that brings the line `index` wholly into view, moving as little as it can.
@@ -243,5 +243,47 @@ impl Rows {
             self.offset
         };
         Self { offset, ..*self }.within()
+    }
+}
+
+/// `offset` brought within `content` pixels shown in a view `height` high.
+pub(crate) fn bounded(offset: i64, content: i64, height: i64) -> i64 {
+    offset.clamp(0, content.saturating_sub(height).max(0))
+}
+
+/// A view that keeps its own place: the pixels it is scrolled down and its bar, written once for
+/// every list that scrolls by itself (a tree, a panel of things to add, a list that floats).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Scroller {
+    /// The pixels it is scrolled down.
+    pub(crate) offset: i64,
+    /// Its bar.
+    bar: ScrollBar,
+}
+
+impl Scroller {
+    /// Takes `event` for the view at `view` showing `content` pixels: whether the bar took it (the
+    /// wheel scrolled it, its thumb moved or is held), when what lies under it must not.
+    pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        view: Rect,
+        content: i64,
+    ) -> bool {
+        self.offset = bounded(self.offset, content, view.h);
+        let place = (content as f64, self.offset as f64);
+        if let Intent::Scrolled(place) = self.bar.event(event, look, view, place) {
+            self.offset = place.round() as i64;
+            return true;
+        }
+        self.bar.holds()
+    }
+
+    /// Draws the bar of the view at `view` showing `content` pixels, over it.
+    pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, view: Rect, content: i64) {
+        let offset = bounded(self.offset, content, view.h);
+        self.bar
+            .draw(canvas, look, view, (content as f64, offset as f64));
     }
 }

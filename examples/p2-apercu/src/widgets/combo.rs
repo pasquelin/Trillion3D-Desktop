@@ -18,11 +18,17 @@ pub(crate) struct Found<'a> {
     pub(crate) query: &'a str,
 }
 
+/// Whether `query` searches anything: words that are not all spaces. Without them, every name is
+/// held, and a list need not read its names to know it.
+pub(super) fn searches(query: &str) -> bool {
+    !query.trim().is_empty()
+}
+
 /// Whether `name` holds the words of `query` (letters of either case alike); an empty query is
 /// held by every name.
 pub(super) fn holds(name: &str, query: &str) -> bool {
     let query = query.trim();
-    query.is_empty()
+    !searches(query)
         || name
             .char_indices()
             .any(|(at, _)| starts_alike(&name[at..], query))
@@ -36,6 +42,9 @@ impl Found<'_> {
 
     /// The index among all the lines of the line found at `index`.
     pub(crate) fn source(&self, index: usize) -> Option<usize> {
+        if !searches(self.query) {
+            return (index < self.all.len()).then_some(index);
+        }
         self.all
             .iter()
             .enumerate()
@@ -47,6 +56,9 @@ impl Found<'_> {
 
 impl Lines for Found<'_> {
     fn count(&self) -> usize {
+        if !searches(self.query) {
+            return self.all.len();
+        }
         self.all.iter().filter(|name| self.holds(name)).count()
     }
 

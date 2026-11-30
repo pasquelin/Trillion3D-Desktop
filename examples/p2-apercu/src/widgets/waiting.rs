@@ -52,7 +52,7 @@ impl Waiting {
     /// is faded over the panel.
     pub(crate) fn draw(canvas: &mut Canvas, look: &Look, rect: Rect, waiting: bool) {
         if waiting {
-            paint::veil(canvas, rect, look.panel, u8::MAX - look.disabled_opacity);
+            paint::grey(canvas, look, rect, look.panel);
         }
     }
 }
