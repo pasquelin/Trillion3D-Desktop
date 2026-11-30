@@ -15,7 +15,8 @@ pub mod flags {
     pub const TELEPORT: u32 = 1 << 0;
     /// Fixed (format): its placement is sheared: the record holds the nearest decomposition, counted.
     pub const SHEARED: u32 = 1 << 1;
-    /// Fixed (format): the entity is published for the first time.
+    /// Fixed (format): reserved; the publication never sets it: a record of an instance the
+    /// consumer does not hold is an entry.
     pub const APPEARED: u32 = 1 << 2;
     /// Fixed (format): the entity is gone, or lost its placement: the consumer forgets it.
     pub const VANISHED: u32 = 1 << 3;
