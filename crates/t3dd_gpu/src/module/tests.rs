@@ -759,26 +759,57 @@ fn lists_nothing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
 /// binary running at once, is written by no other module.
 static LISTS_NONE: GpuModule = GpuModule::new(&[realization(lists_nothing)], None);
 
+/// The listings of the backend of `emptied`.
+static EMPTIED_LISTED: AtomicUsize = AtomicUsize::new(0);
+
+/// A system kept by a blocked preparation, whose first listing finds an adapter under the
+/// floor and every later one nothing: the adapter was taken out.
+fn emptied() -> Outcome<Kept> {
+    let backend = Changing {
+        inner: ReferenceBackend::new(Vec::new()),
+        listed: &EMPTIED_LISTED,
+        list: |rank, inner| {
+            if rank == 0 {
+                return Ok(vec![adapter(0x2a, AdapterKind::Discrete, BELOW)]);
+            }
+            inner.adapters()
+        },
+    };
+    let mut kept = Kept::default();
+    kept.put(
+        BackendChoice::Vulkan,
+        GpuSystem::new(Box::new(backend), None)?,
+    );
+    Ok(kept)
+}
+
 #[test]
 fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
     let values = Values::default();
-    // Its backend made, the realization lists nothing: the module is blocked, having listed
-    // nothing, and says so in its journal, as one whose backend is not made.
-    let before = t3dd_journal::newest_sequence();
-    let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, Kept::default())
-    else {
-        return Err("a realization that lists nothing blocks the module".into());
-    };
-    assert_eq!(
-        reason,
-        GpuError::NoUsableAdapter {
-            listed: 0,
-            below_floor: 0,
-            software_refused: 0,
-        }
-    );
+    // Its backend made, or its system kept and read again, the realization lists nothing: the
+    // module is blocked, having listed nothing, and says so once in its journal, as one whose
+    // backend is not made.
     let said = format!("the realization vulkan lists no adapter: {NONE_LISTED}");
-    assert_eq!(journal_lines_after(before, GPU_CHANNEL, &said)?, 1);
+    for (case, kept) in [("made", Kept::default()), ("kept", emptied()?)] {
+        let before = t3dd_journal::newest_sequence();
+        let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, kept) else {
+            return Err(format!("{case}: a realization that lists nothing blocks").into());
+        };
+        assert_eq!(
+            reason,
+            GpuError::NoUsableAdapter {
+                listed: 0,
+                below_floor: 0,
+                software_refused: 0,
+            },
+            "{case}"
+        );
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, &said)?,
+            1,
+            "{case}"
+        );
+    }
     Ok(())
 }
 
