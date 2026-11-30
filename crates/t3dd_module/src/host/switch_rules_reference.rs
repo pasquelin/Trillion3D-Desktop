@@ -321,10 +321,16 @@ impl Reference {
     }
 
     /// Rule 6: `module` ended — stopped, or, `unstarted`, without having run: switch-offs said
-    /// done, switch-ons said failed with the end kept or a cancellation.
+    /// done when it ran, unchanged when it never did; switch-ons said failed with the end kept
+    /// or a cancellation.
     fn ended(&mut self, module: usize, unstarted: bool) {
         let code = self.kept[module].take().unwrap_or(CODES.start_cancelled);
-        self.answer_waiting(module, Direction::Off, (SwitchDecision::Done, 0, unstarted));
+        let off = if unstarted {
+            (SwitchDecision::Unchanged, 0, true)
+        } else {
+            (SwitchDecision::Done, 0, false)
+        };
+        self.answer_waiting(module, Direction::Off, off);
         self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
     }
 

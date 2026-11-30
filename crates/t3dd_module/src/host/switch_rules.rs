@@ -314,6 +314,8 @@ pub(crate) enum RuleFault {
     CascadeWithoutAdmin,
     /// RF16: the bound counts the requests of both senses.
     BoundBothSenses,
+    /// RF23: a switch-off of a module that never ran, answered at its end, is said done.
+    OffOfUnstartedSaidDone,
 }
 
 /// The decider.
@@ -1013,9 +1015,19 @@ impl SwitchRules {
             };
             let (kind, next) = (decision.kind, decision.next);
             let head = if kind.sense() == Direction::Off {
-                OutcomeHead {
-                    unchanged: unstarted,
-                    ..self.done(kind, cause)
+                // A module that never ran is off as it was: one form, whenever it comes.
+                if unstarted {
+                    fault!(
+                        self,
+                        OffOfUnstartedSaidDone,
+                        OutcomeHead {
+                            unchanged: true,
+                            ..self.done(kind, cause)
+                        },
+                        self.unchanged(kind, cause)
+                    )
+                } else {
+                    self.done(kind, cause)
                 }
             } else {
                 OutcomeHead {
@@ -1483,7 +1495,7 @@ mod tests {
     use super::{Effects, Ending, HostEvent, RuleFault, RulePhase, SwitchRules};
     use crate::host::board::StateByte;
     use crate::host::history::ChangeCause;
-    use crate::host::switch_outcomes::{SwitchDecision, SwitchKind, SwitchRequest};
+    use crate::host::switch_outcomes::{Direction, SwitchDecision, SwitchKind, SwitchRequest};
 
     /// The bound of the requests of one sense per module in the batteries: the lowest of the
     /// setting, so that rule (iv) plays in the suites.
@@ -1710,6 +1722,34 @@ mod tests {
         );
     }
 
+    /// A switch-off of a module that never ran is `unchanged` whenever it comes: on then off
+    /// before the pass, by the rule (vi); on, a pass, then off while it prepares, at the end of
+    /// its preparation — never `done`, which is only for a module that ran.
+    #[test]
+    fn a_switch_off_of_a_module_that_never_ran_is_unchanged_at_any_moment() {
+        let (mut rules, mut out) = one_module();
+        rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
+        rules.apply(1, 2, word(SwitchKind::Disable), &mut out);
+        let before: Vec<(u64, SwitchDecision, bool)> = out
+            .answers
+            .iter()
+            .filter(|it| it.head.kind.sense() == Direction::Off)
+            .map(|it| (it.invocation, it.head.decision, it.head.unchanged))
+            .collect();
+        assert_eq!(before, [(2, SwitchDecision::Unchanged, true)]);
+        rules.apply(0, 3, word(SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::PreparationPosted(0), &mut out);
+        rules.apply(1, 4, word(SwitchKind::Disable), &mut out);
+        rules.event(HostEvent::PreparationEnded(0), &mut out);
+        let after: Vec<(u64, SwitchDecision, bool)> = out
+            .answers
+            .iter()
+            .filter(|it| it.head.kind.sense() == Direction::Off)
+            .map(|it| (it.invocation, it.head.decision, it.head.unchanged))
+            .collect();
+        assert_eq!(after, [(4, SwitchDecision::Unchanged, true)]);
+    }
+
     /// The drop of the host answers the list of each module: a switch-on refused
     /// `module.host_stopped`; a request taken once the host stopped is refused alike.
     #[test]
@@ -1907,5 +1947,12 @@ mod tests {
     fn a_bound_counting_both_senses_is_found() {
         let host = two_modules(Some(RuleFault::BoundBothSenses));
         suite(host, &[on(0), Letter::Pass, off(0), off(0), on(0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "each answer is that of the reference")]
+    fn a_switch_off_of_a_module_that_never_ran_said_done_is_found() {
+        let host = two_modules(Some(RuleFault::OffOfUnstartedSaidDone));
+        suite(host, &[on(0), Letter::Pass, off(0)]);
     }
 }

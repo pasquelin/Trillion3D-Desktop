@@ -94,11 +94,12 @@ have finished). Everything else is decided by the host and comes with the answer
 
 A switch undone by the next one — on then off, or off then on — leaves the module as it was:
 the first is said `module.start_failed` with `module.start_cancelled`, or `module.stop_cancelled`,
-and the second is answered `done`, or `unchanged` when the host decides it before anything of
-the first began; either way the state did not change, which its event says by its bit 8. Two
-switch-ons of a module that is starting both end when it is installed, the second naming no
-module; the same for two switch-offs. Every
-switch-on that fails — its preparation, its installation, its graphs, a module it requires — is
+and the second is answered `unchanged`, which its event says by its bit 8. Switching a module
+on then off before it ever ran: the switch-off is answered `unchanged`, the module never ran,
+whenever it comes — before its preparation starts or while it prepares. `done` is only for a
+module that ran and stopped. Two switch-ons of a module that is starting both end when it is
+installed, the second naming no module; the same for two switch-offs of a module that runs,
+and two switch-offs of a module that never ran are both `unchanged`. Every switch-on that fails — its preparation, its installation, its graphs, a module it requires — is
 said by `module.start_failed`, with the number of the command that asked it (0 at the launch)
 and its code; the modules that require it go off with it (`module.requirement_failed`).
 
@@ -106,7 +107,7 @@ and its code; the modules that require it go off with it (`module.requirement_fa
 the request is deposited, with the number of their invocation (`invocation`): the end is read
 by `module.get_switch_outcome {invocation}`, which says `not_applied` while the host has not
 taken the request, `waiting` with the module it waits on, then the answer — `done`, `unchanged`
-or `failed`, with the code (and its message for `module.required`, `module.blocked`,
+(nothing to do, or a switch-off of a module that never ran) or `failed`, with the code (and its message for `module.required`, `module.blocked`,
 `command.permission_denied` and `module.switches_busy`), the modules switched in order with the
 state of each, the modules that require it for `module.required`, the capability and the reason for
 `module.blocked`, the module that needs `admin` —, or `not_found` with the records lost once
@@ -120,7 +121,8 @@ be named by it and not by the answer, which the host decides on what each module
 
 **The stop of the host.** The host closes its queue, applies every request already deposited,
 then stops every module, in the reverse order of the start; every request waiting gets its
-answer: a switch-off is done, a switch-on is cancelled. A switch deposited before the host
+answer: a switch-off is done (`unchanged` for a module that never ran), a switch-on is
+cancelled. A switch deposited before the host
 takes its queue for the last time is applied, then ended by the stop (`module.start_failed`
 with `module.start_cancelled`); one deposited after is refused `module.host_stopped`, even a
 switch-off of a module that ends off anyway. A host
