@@ -32,11 +32,13 @@ Options:
   --pattern <name>   the pattern at the opening: card (default) or field
   --entities <n>     the entities of the world at the opening (default 400; keys + and - change
                      them by ten times)
-  --self-test        resize, minimize, hide the window by itself, check every image, then close
-                     (exit code 0 if every check passed)
+  --self-test        resize, minimize, hide the window by itself, click every button of the
+                     panel, check every image, then close (exit code 0 if every check passed)
   --help             print this help
 
-In the window: Escape or Cmd+Q closes it, Space changes the pattern, a click leaves a mark.";
+In the window, a panel of buttons on the right; each says its key. Escape or Cmd+Q closes, Space
+changes the pattern, + and - change the entities, P pauses the world, H hides or shows the panel,
+a click on the image leaves a mark. The band at the bottom says the last command and its answer.";
 
 /// What the preview runs with.
 #[derive(Debug, Clone)]

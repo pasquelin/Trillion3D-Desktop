@@ -10,16 +10,38 @@ cargo run --release -p p2-apercu
 cargo run --release -p p2-apercu -- --seconds 5 --snapshot /path/to/image.bmp
 ```
 
-`--help` lists the arguments. The keys:
+`--help` lists the arguments.
 
-| Key | What it does |
-|---|---|
-| Escape, Cmd+Q, the close button | closes the window |
-| Space | the next pattern (the test card, or a field of colors under a grid of single-pixel lines) |
-| `+` (or `=`), the `+` of the keypad, the up arrow | ten times the entities of the world, up to 4 000 000 |
-| `-`, the `-` of the keypad, the down arrow | a tenth of the entities, down to 400 |
-| P | stops the world, or starts it again |
-| a click | leaves a mark where the mouse is |
+On the right of the image, a **panel of commands**. Its section of state repeats the figures of
+the banner, from the same values (the graphics adapter, the generation of Metal, the size, the
+images per second, the mean and the worst time of an image, the entities, what the step of the
+world and the drawing of its squares cost, and what the panel itself costs). Its buttons each say
+what they do and the key that does the same. A button under the mouse turns lighter, a button held
+down turns blue, and its command plays when the mouse button is released over it; released off
+it, nothing plays. A click on the panel leaves no mark, and the cross of the mouse is not drawn
+over it. The panel follows the size and the density of the image; in a window too small for it,
+it hides by itself. The swarm, the graph and the cross keep to the part of the image it leaves.
+
+Every action is a **command with a name**, in one table (`src/command.rs`) that feeds the keys,
+the buttons and the band at the bottom of the image. The band says the last command played, what
+played it (a key or a button) and its answer: `ok`, or why it was refused.
+
+| Command | Button | Keys |
+|---|---|---|
+| `preview.world.pause` | pause the world (resume the world, when paused) | P |
+| `preview.world.grow` | 10× more entities, up to 4 000 000 | `+` (or `=`), the `+` of the keypad, the up arrow |
+| `preview.world.shrink` | 10× fewer entities, down to 400 | `-`, the `-` of the keypad, the down arrow |
+| `preview.pattern.next` | next pattern (the test card, or a field of colors under a grid of single-pixel lines) | Space |
+| `preview.panel.toggle` | hide the panel (H shows it again) | H |
+| `preview.app.quit` | quit | Escape, Cmd+Q |
+
+The close button of the window closes it too, and a click on the image leaves a mark where the
+mouse is. The table is the preview's own: the engine's registry of commands is not wired here.
+
+The panel and the band are painted in the layer the image is copied from at each image (the layer
+of the pattern), again only when something in them changes (their texts twice a second, a button
+under the mouse or held): an image costs them almost nothing (about 0.01 to 0.02 ms on the
+machine of measure).
 
 A world of other entities is made on a thread of its own, while the images go on; it takes the
 place of the one before once ready, and the one before ends on a thread of its own too. The banner
@@ -48,7 +70,13 @@ and the mean time of an image, written twice a second.
 `--self-test` tries by itself what a person would do by hand, without any permission of the
 system: through the window library, it resizes its own window (smaller, larger, odd in points, very
 small, back to the start, three rounds), minimizes and restores it, hides and shows it, then comes
-back to its starting size. Every image presented is checked: the image composed, the images of
+back to its starting size. Then, through the very functions the events of the mouse and the keys
+call, with positions and clicks given, it points at a button (seen lighter, no cross over it),
+holds it (seen blue), releases it (the world paused), and clicks every button in turn: the world
+started again, ten times the entities and back, a refusal at the fewest, the next pattern and
+back, the panel hidden then shown again by H; a button held and released off it does nothing; the
+band says each command and its answer; at last it clicks the button that quits. At every size
+the panel stays inside the image, above the band, its buttons apart. Every image presented is checked: the image composed, the images of
 the surface and the window have one size; a size asked is reached in time and held for 30
 images; the surface does not refuse more than three images in a row; nothing is presented while
 the window is hidden, and the loop sleeps meanwhile; the images come back once it shows. Any
@@ -65,7 +93,9 @@ read, from `t3dd_alloc`), and the bridge to Metal,
 which opens the device (on Metal 3: under Metal 4 the bridge has a known fault being corrected
 elsewhere), attaches the surface to the window, takes the upload of each image, copies it into the
 image of the surface and presents it. What is not: the image itself, drawn on the processor, since
-the bridge has no shader nor render pipeline yet.
+the bridge has no shader nor render pipeline yet; the panel, its buttons and the band, the
+preview's own (the engine has no interface nor rendering of text yet); and the table of commands,
+local to the preview, in place of the engine's registry of commands.
 
 Its values are named constants at the head of its files, or arguments of its command line: as a
 preview, it does not go through the registry of settings of the engine.
