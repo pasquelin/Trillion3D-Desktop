@@ -13,26 +13,36 @@
 //! selection.
 
 mod button;
+mod color;
 mod edit;
 mod field;
+mod menu;
 mod number;
 mod paint;
+mod property;
 mod scroll;
 mod section;
 mod select;
 mod slider;
 mod tick;
 mod tooltip;
+mod vector;
 
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
+pub(crate) use color::ColorField;
 pub(crate) use field::{FieldKind, TextField};
+pub(crate) use menu::{Menu, MenuEntry, MenuItem};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
+pub(crate) use property::{
+    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_readout,
+};
 pub(crate) use scroll::ScrollBar;
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
+pub(crate) use vector::{VectorField, VectorIntent};
 
 use crate::canvas::{Pixel, rgb};
 use crate::text::Style;
@@ -116,6 +126,8 @@ pub(crate) enum Key {
     Space,
     /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is text given.
     Letter(char),
+    /// Rename what is chosen (F2 on most systems, Return in the file browser of a Mac).
+    Rename,
 }
 
 /// An event, in pixels of the canvas.
@@ -127,6 +139,9 @@ pub(crate) enum Event<'a> {
     Move((f32, f32), Mods),
     /// The main button of the pointer went up at a point.
     Up((f32, f32), Mods),
+    /// The second button of the pointer (or a press with Control on a Mac) went down at a point:
+    /// a context menu.
+    Secondary((f32, f32), Mods),
     /// The wheel turned, in pixels down.
     Wheel((f32, f32), f32),
     /// A key went down (to the control that has the focus).
@@ -168,6 +183,8 @@ pub(crate) enum Intent {
     Closed,
     /// A choice of a list, by its index.
     Chosen(usize),
+    /// A choice of a submenu: the index of the submenu in its menu, and of the line in it.
+    ChosenIn(usize, usize),
     /// A switch or a box turned on or off.
     Toggled(bool),
     /// A button was pressed.
@@ -187,6 +204,10 @@ pub(crate) enum Cursor {
     Text,
     /// The double arrow of a value that drags left and right.
     ResizeHorizontal,
+    /// The bar between two columns that moves left and right.
+    ColumnResize,
+    /// The bar between two rows that moves up and down.
+    RowResize,
     /// Not allowed.
     NotAllowed,
 }
@@ -295,10 +316,54 @@ pub(crate) struct Look {
     pub(crate) menu_style: Style,
     /// The style of the title of a section.
     pub(crate) section_style: Style,
+    /// The accent written as text: a link.
+    pub(crate) accent_ink: Pixel,
+    /// A refusal, an error.
+    pub(crate) danger: Pixel,
+    /// A warning, a document not saved.
+    pub(crate) warning: Pixel,
+    /// A success.
+    pub(crate) success: Pixel,
+    /// The colors of the axes x, y and z.
+    pub(crate) axes: [Pixel; 3],
+    /// The shadow of a bar of tools, its alpha its opacity, and its blur and drop.
+    pub(crate) furniture_shadow: (Pixel, i64, i64),
+    /// The space at the start of a band of tabs, and between two panels.
+    pub(crate) gutter: i64,
+    /// The height of the band of the tabs of documents.
+    pub(crate) tab_band: i64,
+    /// The space around a tab, down and across.
+    pub(crate) tab_margin: (i64, i64),
+    /// The space inside a tab, across.
+    pub(crate) tab_padding: i64,
+    /// The diameter of the button that closes a tab.
+    pub(crate) tab_close: i64,
+    /// One step of indent of a tree.
+    pub(crate) indent: i64,
+    /// The share of a line of property its name takes, in thousandths, and the most it takes.
+    pub(crate) label_share: (i64, i64),
+    /// The buttons the end of a line of property keeps room for.
+    pub(crate) line_actions: i64,
+    /// The width of a readout at the end of a line.
+    pub(crate) readout_width: i64,
+    /// The width of the swatch of a color, and the space inside it.
+    pub(crate) swatch: (i64, i64),
+    /// The height of a bar of progress, and its width in an empty panel.
+    pub(crate) progress: (i64, i64),
+    /// The glyph of an empty panel, and its opacity out of 255.
+    pub(crate) empty_glyph: (i64, u8),
+    /// The widest a sentence of an empty panel runs.
+    pub(crate) empty_width: i64,
+    /// The pixels the keys move a bar between two panels.
+    pub(crate) sash_step: i64,
+    /// The milliseconds of one turn of a spinner.
+    pub(crate) spinner_period: u64,
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
 const FLOAT_SHADOW: Pixel = [0, 0, 0, 140];
+/// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
+const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the accent under the pointer, as the chart gives it.
 const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
 /// Default (setting): the opacity of what cannot be played, 40 %.
@@ -359,6 +424,27 @@ impl Look {
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,
+            accent_ink: rgb(0x61, 0x93, 0xf3),
+            danger: theme::DANGER,
+            warning: rgb(0xe0, 0xa3, 0x50),
+            success: theme::SUCCESS,
+            axes: [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z],
+            furniture_shadow: (FURNITURE_SHADOW, px(2.0), px(1.0)),
+            gutter: px(theme::GUTTER),
+            tab_band: px(40.0),
+            tab_margin: (px(6.0), px(2.0)),
+            tab_padding: px(4.0),
+            tab_close: px(18.0),
+            indent: px(12.0),
+            label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
+            line_actions: 2,
+            readout_width: px(56.0),
+            swatch: (px(32.0), px(2.0)),
+            progress: (px(4.0), px(160.0)),
+            empty_glyph: (px(32.0), 102),
+            empty_width: px(224.0),
+            sash_step: px(8.0),
+            spinner_period: 900,
         }
     }
 
@@ -420,5 +506,7 @@ impl std::fmt::Debug for Small {
     }
 }
 
+#[cfg(test)]
+mod chart_tests;
 #[cfg(test)]
 mod tests;
