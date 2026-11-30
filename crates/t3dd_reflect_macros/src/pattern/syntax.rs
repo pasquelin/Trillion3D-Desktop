@@ -5,11 +5,16 @@
 use std::num::IntErrorKind;
 
 use super::PatternError;
+use super::tables::PATTERN_PROGRAM_CAPACITY_MAX;
 
-/// Fixed (structure): the most instructions a loop or an alternative of a program spans: a
-/// jump is relative, on 16 signed bits.
+// A jump goes from one instruction of a program to another, so it spans at most the room of a
+// program: the most the build setting admits stays within a relative jump of 16 signed bits,
+// and raising it past that stops the compilation here rather than opening a refusal.
 // Widening cast: exact.
-pub(crate) const PATTERN_LOOP_MOST: u64 = i16::MAX as u64;
+const _: () = assert!(
+    PATTERN_PROGRAM_CAPACITY_MAX <= i16::MAX as u64,
+    "the most instructions of a program pass what a relative jump of 16 bits reaches"
+);
 
 /// Fixed (structure): the most intervals the classes of a pattern hold together: an interval
 /// is reached by an index of 16 bits.
@@ -112,11 +117,13 @@ impl Program {
     }
 }
 
-/// A relative jump from `from` to `to`.
+/// A relative jump from `from` to `to`, two instructions of one program: it spans no more than
+/// the room of the program, which the assertion above keeps within 16 signed bits. Refused as a
+/// program too big should it ever not fit, never a panic.
 fn offset(from: usize, to: usize) -> Result<i16, PatternError> {
-    let from = i32::try_from(from).map_err(|_| PatternError::Span)?;
-    let to = i32::try_from(to).map_err(|_| PatternError::Span)?;
-    i16::try_from(to - from).map_err(|_| PatternError::Span)
+    let from = i32::try_from(from).map_err(|_| PatternError::Program)?;
+    let to = i32::try_from(to).map_err(|_| PatternError::Program)?;
+    i16::try_from(to - from).map_err(|_| PatternError::Program)
 }
 
 /// A group open while the pattern is read, or the pattern itself: where its alternatives start

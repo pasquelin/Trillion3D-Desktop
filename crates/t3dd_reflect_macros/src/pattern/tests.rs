@@ -5,7 +5,7 @@
 use t3dd_base::{BuildSetting, BuildSettingFault, BuildSettingRefusal};
 
 use super::automaton::{Tables, tables};
-use super::syntax::{Inst, PATTERN_INTERVALS_MOST, PATTERN_LOOP_MOST, Program, Shorthand, compile};
+use super::syntax::{Inst, PATTERN_INTERVALS_MOST, Program, Shorthand, compile};
 use super::tables::{
     DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,
     PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST, PROGRAM_CAPACITY_SETTING, search,
@@ -429,6 +429,17 @@ fn a_pattern_fills_its_program_capacity() {
 }
 
 #[test]
+fn a_jump_past_sixteen_bits_is_refused_as_a_program_too_big() {
+    // Room past any value of the build setting, which no build gives: a loop whose jump back
+    // spans more than 16 signed bits reach is refused as a program too big, never a panic.
+    let past = i32::from(i16::MAX) + 1;
+    assert_eq!(
+        compile(&format!("(?:a{{{past}}})*"), usize::MAX).err(),
+        Some(PatternError::Program)
+    );
+}
+
+#[test]
 fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
     // An `a` some characters before the end of the text: even minimal, the automaton remembers
     // each of the last characters, twice as many states for each one more.
@@ -440,9 +451,10 @@ fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
 
 #[test]
 fn each_refusal_says_what_to_write() -> Result<(), String> {
-    // Room past any value of the build setting: the limits no setting moves, a loop longer
-    // than a relative jump reaches among them, which the room of a build always meets first.
-    let capacity = usize::MAX;
+    // The room of the build setting at its most, whatever its value in this build: the limits
+    // no setting moves.
+    let capacity =
+        usize::try_from(PATTERN_PROGRAM_CAPACITY_MAX).map_err(|error| error.to_string())?;
     let said = |pattern: &str| match compiled(pattern, capacity) {
         Ok(_) => Err(format!("`{pattern}` was admitted")),
         Err(error) => Ok(refusal(error, "this pattern")),
@@ -469,16 +481,6 @@ fn each_refusal_says_what_to_write() -> Result<(), String> {
         "anchor it at its start with `^`, or write fewer counted repetitions",
     )?;
     assert!(compiled("^a[ab]{16}", capacity).is_ok());
-    // A loop that spans more instructions than a relative jump reaches.
-    let span = said(&format!("(?:a{{{}}})*", PATTERN_LOOP_MOST + 1))?;
-    holds(
-        &span,
-        &format!(
-            "this pattern has a loop or an alternative of more than {PATTERN_LOOP_MOST} \
-             instructions"
-        ),
-    )?;
-    holds(&span, "write fewer repetitions inside it")?;
     // More intervals in its classes than an index reaches.
     let intervals = said(&format!("[{}]", "a".repeat(PATTERN_INTERVALS_MOST + 1)))?;
     holds(

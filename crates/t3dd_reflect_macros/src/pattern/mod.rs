@@ -21,7 +21,7 @@ use quote::quote;
 use syn::{Ident, LitByteStr, LitStr};
 
 use self::automaton::{Tables, tables};
-use self::syntax::{PATTERN_INTERVALS_MOST, PATTERN_LOOP_MOST, compile};
+use self::syntax::{PATTERN_INTERVALS_MOST, compile};
 use self::tables::{
     PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_TABLE_ENTRIES_MOST,
     PROGRAM_CAPACITY_SETTING,
@@ -35,8 +35,6 @@ enum PatternError {
     /// More instructions, once its repetitions are unrolled, than the build setting
     /// `reflect.pattern.program_capacity` holds.
     Program,
-    /// A loop or an alternative that spans more instructions than a relative jump reaches.
-    Span,
     /// More intervals in its classes than an index of 16 bits reaches.
     Intervals,
     /// An automaton whose table passes `PATTERN_TABLE_ENTRIES_MOST` entries.
@@ -59,11 +57,6 @@ fn refusal(error: PatternError, subject: &str) -> String {
              `{{n,}}` `{{n,m}}`, greedy or lazy, nothing else"
         ),
         PatternError::Program => program_refusal(subject, PROGRAM_CAPACITY_SETTING.value()),
-        PatternError::Span => format!(
-            "{subject} has a loop or an alternative of more than {PATTERN_LOOP_MOST} instructions \
-             once its repetitions are unrolled, whatever the build settings: write fewer \
-             repetitions inside it"
-        ),
         PatternError::Intervals => format!(
             "{subject} holds more than {PATTERN_INTERVALS_MOST} intervals in its classes, \
              whatever the build settings: write its classes with fewer characters and ranges"
