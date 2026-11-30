@@ -169,6 +169,10 @@ impl GpuDevice {
         out: &mut Vec<ResourceEntry>,
     ) -> Option<u64> {
         out.clear();
+        if limit == 0 {
+            // A page of nothing would give its own cursor back, without end.
+            return None;
+        }
         let first = usize::try_from(cursor >> CURSOR_SORT_SHIFT).unwrap_or(usize::MAX);
         let mut index = u32::try_from(cursor & u64::from(u32::MAX)).unwrap_or(0);
         for (rank, walked) in ResourceSort::ALL.into_iter().enumerate().skip(first) {

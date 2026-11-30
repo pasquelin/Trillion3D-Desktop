@@ -886,6 +886,102 @@ fn a_view_destroyed_twice_never_reaches_the_next_owner() {
 }
 
 #[test]
+fn a_service_point_asked_meanwhile_says_what_waits() {
+    let device = device(&DeviceOptions::default());
+    let main = device.queues().native(QueueRole::Main);
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    reference(&device).simulate_submission(main);
+    device
+        .destroy(DeviceObject::Buffer(buffer))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.serve_objects().waiting, 1);
+    // While another service point runs, the last count known, never a zero.
+    let running = device
+        .objects
+        .held
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let report = device.serve_objects();
+    drop(running);
+    assert_eq!((report.released, report.waiting), (0, 1));
+}
+
+#[test]
+fn the_list_of_resources_pages_and_filters() {
+    let device = device(&DeviceOptions::default());
+    let other = declare_account("test.gpu.other").unwrap_or_else(|_| panic!("an account"));
+    let mine: Vec<_> = (0..5)
+        .map(|_| {
+            device
+                .create_buffer(&buffer_desc(256), None)
+                .unwrap_or_else(|error| panic!("a buffer: {error}"))
+        })
+        .collect();
+    let theirs = BufferDesc {
+        account: other,
+        ..buffer_desc(256)
+    };
+    device
+        .create_buffer(&theirs, None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    let mut cursor = Some(0);
+    while let Some(from) = cursor {
+        cursor = device.resource_list(
+            Some(crate::commands::memory::ResourceSort::Buffer),
+            Some(buffer_desc(1).account),
+            from,
+            2,
+            &mut out,
+        );
+        assert!(out.len() <= 2);
+        seen.extend(out.iter().map(|entry| entry.object));
+    }
+    let expected: Vec<_> = mine
+        .iter()
+        .map(|&buffer| DeviceObject::Buffer(buffer))
+        .collect();
+    assert_eq!(
+        seen, expected,
+        "every buffer of the account, once, in order"
+    );
+    // A page of nothing gives no cursor, so that no caller loops.
+    assert_eq!(device.resource_list(None, None, 0, 0, &mut out), None);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_buffer_of_ranges_sends_each_byte_once() {
+    let device = device(&DeviceOptions::default());
+    assert!(matches!(
+        device.create_range_buffer(&buffer_desc(4_096), 0),
+        Err(GpuError::InvalidDescription { .. })
+    ));
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(4_096), 4)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range = ranges
+        .take_range(64, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    ranges.send(&mut |_, _| {});
+    // Two spans apart, then one that joins them: one span, sent once.
+    for (offset, bytes) in [(0, [1_u8; 4]), (20, [2; 4]), (2, [3; 4])] {
+        ranges
+            .write(range, offset, &bytes)
+            .unwrap_or_else(|error| panic!("written: {error}"));
+    }
+    ranges
+        .write(range, 6, &[4; 16])
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    let mut sent = Vec::new();
+    ranges.send(&mut |offset, bytes| sent.push((offset, bytes.len())));
+    assert_eq!(sent, vec![(range.offset(), 24)]);
+}
+
+#[test]
 fn folded_queue_keeps_semantics() {
     use crate::queue::QueueService;
     use crate::queue::timeline::TimelinePoint;

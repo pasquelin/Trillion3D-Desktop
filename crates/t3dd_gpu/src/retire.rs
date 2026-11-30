@@ -245,11 +245,14 @@ impl<I: Copy> ObjectSlots<I> {
             }
             infos[slot] = Some(info);
         }
+        // Relaxed: the native slot and the device are published by the release store of the
+        // word below, and read after an acquire load of it.
         self.device.store(native.device(), Ordering::Relaxed);
         self.natives[slot].store(
             u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
             Ordering::Relaxed,
         );
+        // Relaxed: the slot is this thread's alone since its take from the free queue.
         let generation = generation_of(self.words[slot].load(Ordering::Relaxed));
         // Release: whoever reads the word live (acquire) sees the native slot and the
         // information written above.
@@ -262,6 +265,8 @@ impl<I: Copy> ObjectSlots<I> {
 
     /// The native slot of the slot `slot`.
     fn native(&self, slot: usize) -> NativeSlot {
+        // Relaxed: read after an acquire load of the word of the slot, which its publication
+        // wrote last (release).
         let packed = self.natives[slot].load(Ordering::Relaxed);
         NativeSlot::new(
             u32::try_from(packed & u64::from(u32::MAX)).unwrap_or(0),
@@ -524,6 +529,9 @@ pub(crate) struct DeviceObjects {
     places: AtomicU32,
     /// The buffers and textures parked on their views: `retire.waiting_on_views`.
     waiting_on_views: AtomicU32,
+    /// The requests still waiting at the end of the last service point: what a service point
+    /// asked while another runs answers.
+    last_waiting: AtomicU32,
     /// The request at the head that waits; its lock is held for a whole service point, one at
     /// a time.
     held: Mutex<Option<Retired>>,
@@ -568,6 +576,7 @@ impl DeviceObjects {
             aside: BoundedQueue::new(requests),
             places: AtomicU32::new(0),
             waiting_on_views: AtomicU32::new(0),
+            last_waiting: AtomicU32::new(0),
             held: Mutex::new(None),
             sizes,
         })
@@ -575,6 +584,7 @@ impl DeviceObjects {
 
     /// From this size on, a resource has an allocation of its own.
     pub(crate) fn dedicated_min_bytes(&self) -> u64 {
+        // Relaxed: a value of a setting, read alone; it orders nothing.
         self.dedicated_min.load(Ordering::Relaxed)
     }
 
@@ -590,6 +600,8 @@ impl DeviceObjects {
         };
         if returned {
             if kind != RetiredKind::Heap {
+                // Relaxed: a count shown; it came in before the parking whose exchange this
+                // departure followed, so it never goes under zero.
                 self.waiting_on_views.fetch_sub(1, Ordering::Relaxed);
             }
             // It kept its place: the queue holds every place, it never refuses.
@@ -610,6 +622,7 @@ impl GpuDevice {
     /// The buffers and textures retiring that wait on their views, at no cost per service
     /// point: `retire.waiting_on_views` of `gpu.status`. One atomic load.
     pub fn waiting_on_views(&self) -> u32 {
+        // Relaxed: a count shown, never a proof.
         self.objects.waiting_on_views.load(Ordering::Relaxed)
     }
 
@@ -622,6 +635,7 @@ impl GpuDevice {
     /// a block.
     pub fn set_dedicated_min_bytes(&self, value: Option<u64>) {
         let objects = &self.objects;
+        // Relaxed: a value of a setting, read alone by the next creation.
         objects.dedicated_min.store(
             dedicated_min_rule(value, objects.sizes.block_bytes),
             Ordering::Relaxed,
@@ -669,6 +683,7 @@ impl GpuDevice {
         let native = match marked {
             Ok(native) => native,
             Err(error) => {
+                // As its take: acquire and release order the place between the threads.
                 objects.places.fetch_sub(1, Ordering::AcqRel);
                 return Err(error);
             }
@@ -688,7 +703,13 @@ impl GpuDevice {
         let mut held = match objects.held.try_lock() {
             Ok(held) => held,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return ServiceReport::default(),
+            Err(TryLockError::WouldBlock) => {
+                // Another service point runs: it says what waits; until then, the last known.
+                return ServiceReport {
+                    waiting: objects.last_waiting.load(Ordering::Relaxed),
+                    ..ServiceReport::default()
+                };
+            }
         };
         let backend = self.backend_ref();
         backend.service();
@@ -733,6 +754,10 @@ impl GpuDevice {
         }
         let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
         report.waiting = u32::try_from(waiting).unwrap_or(u32::MAX);
+        // Relaxed: a count shown, never a proof of anything.
+        objects
+            .last_waiting
+            .store(report.waiting, Ordering::Relaxed);
         report
     }
 
@@ -756,6 +781,7 @@ impl GpuDevice {
             // Counted before it parks, so that the departure of its last view, which counts it
             // out, always comes after.
             if resource {
+                // Relaxed: a count shown; its departure follows the exchange of the parking.
                 objects.waiting_on_views.fetch_add(1, Ordering::Relaxed);
             }
             let parked = match request.kind {

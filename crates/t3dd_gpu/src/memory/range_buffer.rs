@@ -69,6 +69,11 @@ impl GpuDevice {
         desc: &BufferDesc,
         ranges: u32,
     ) -> Result<RangeBuffer, GpuError> {
+        if ranges == 0 {
+            return Err(GpuError::InvalidDescription {
+                reason: "a buffer of ranges holds at least one range",
+            });
+        }
         if desc.kind != MemoryKind::Device || !desc.usage.contains(BufferUsage::COPY_DESTINATION) {
             return Err(GpuError::InvalidDescription {
                 reason: "a buffer of ranges is of device memory, written by copies",
@@ -157,15 +162,24 @@ impl RangeBuffer {
 
     /// Marks `span` to send, merged with a span it touches.
     fn mark(&mut self, span: Span) {
-        if let Some(held) = self
-            .changed
-            .iter_mut()
-            .find(|held| held.start <= span.end && span.start <= held.end)
-        {
-            held.start = held.start.min(span.start);
-            held.end = held.end.max(span.end);
-            return;
+        // A span merges with every span it touches, the merged one with every other it then
+        // touches, so that no byte is ever sent twice.
+        let mut merged = span;
+        let mut index = 0;
+        while index < self.changed.len() {
+            let held = self.changed[index];
+            if held.start <= merged.end && merged.start <= held.end {
+                merged = Span {
+                    start: held.start.min(merged.start),
+                    end: held.end.max(merged.end),
+                };
+                self.changed.swap_remove(index);
+                index = 0;
+            } else {
+                index += 1;
+            }
         }
+        let span = merged;
         if self.changed.len() == self.changed.capacity() {
             // Every place taken: the spans become one, so that nothing grows.
             let whole = self.changed.iter().fold(span, |whole, held| Span {
