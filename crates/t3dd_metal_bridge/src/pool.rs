@@ -5,11 +5,10 @@
 //!   [`crate::BridgeDevice::reserve_frame_pools`] looks at every one, without touching it: a pool
 //!   still busy (a batch open, its parts out, or its parts not free to reopen: under Metal 4, the
 //!   feedback of their last commit not come; under Metal 3, their last value not reached) is
-//!   exchanged for a
-//!   free pool of the **spare reservoir** (`gpu.pools.spare`), else of the **background
-//!   reservoir** (`gpu.pools.background`) of the same family, and goes to the way back of the
-//!   device; a take that fails undoes the exchanges made, in reverse order, and refuses the image
-//!   (`gpu.pool_exhausted`), the array as it was. No allocation, no lock, no wait.
+//!   exchanged for a free pool of the **spare reservoir** (`gpu.pools.spare`), else of the
+//!   **background reservoir** (`gpu.pools.background`) of the same family, and goes to the way back
+//!   of the device; a take that fails undoes the exchanges made, in reverse order, and refuses the
+//!   image (`gpu.pool_exhausted`), the array as it was. No allocation, no lock, no wait.
 //! - A batch of loading or of background work takes a [`BackgroundPool`], never a spare one.
 //! - Under Metal, the family of a pool is the rank of its native queue: each queue has its two
 //!   reservoirs.

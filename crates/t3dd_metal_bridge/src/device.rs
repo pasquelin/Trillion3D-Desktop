@@ -4553,7 +4553,7 @@ mod tests {
         let Sent { value, spent } = send(device, orphan, &[]);
         wait_done(&opened, queue, value);
         drop(spent);
-        let again = opened.device.create_pool(queue).must();
+        let again = device.create_pool(queue).must();
         assert_eq!(
             again.place_index(),
             Some(place),
@@ -4706,7 +4706,7 @@ mod tests {
         let value = device.submit(&mut batches, &[], &mut spent).must();
         wait_done(&opened, queue, value);
         assert_eq!(
-            opened.device.timelines().array_capacity(queue),
+            device.timelines().array_capacity(queue),
             places,
             "through a submission of every batch open"
         );

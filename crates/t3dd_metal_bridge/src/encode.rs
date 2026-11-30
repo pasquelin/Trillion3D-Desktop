@@ -435,11 +435,18 @@ impl BatchParts {
     /// back); under Metal 3, once the GPU reached it (one message).
     #[inline]
     fn free_to_reopen(&self) -> bool {
+        self.free_to_reopen_with(|| self.reached())
+    }
+
+    /// [`BatchParts::free_to_reopen`], with `reached` telling whether the GPU reached their value,
+    /// asked only when the answer needs it.
+    #[inline]
+    fn free_to_reopen_with(&self, reached: impl FnOnce() -> bool) -> bool {
         match &self.native.parts {
             Parts::Metal4 { feedback, .. } => {
-                feedback.returned(self.value) && (self.shown.is_none() || self.reached())
+                feedback.returned(self.value) && (self.shown.is_none() || reached())
             }
-            Parts::Metal3 { .. } => self.reached(),
+            Parts::Metal3 { .. } => reached(),
         }
     }
 
@@ -579,13 +586,15 @@ impl Drop for BatchParts {
                 pool.parts_out.store(false, Ordering::Release);
             }
         } else {
+            // One message to the event, read once for both.
+            let reached = self.reached();
             // Under Metal 4, the value reached does not say Metal gave the memory of the command
             // buffer back to its allocator: kept until the feedback of their commit came.
-            if !self.free_to_reopen() {
+            if !self.free_to_reopen_with(|| reached) {
                 kept = true;
                 self.native.parts.keep_commands();
             }
-            if !self.reached() {
+            if !reached {
                 kept = true;
                 if let Some(shown) = &self.shown {
                     keep_forever(&shown.image.0);
