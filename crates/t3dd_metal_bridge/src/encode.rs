@@ -465,9 +465,7 @@ impl BatchParts {
     fn free_to_reopen(&self) -> bool {
         self.native
             .parts
-            .free_to_reopen_with(self.value, self.shown.is_some(), || {
-                value_reached(&self.event, self.value)
-            })
+            .free_to_reopen_at(self.value, self.shown.is_some(), &self.event)
     }
 
     /// The drawable the batch presents, and the time aimed at, if any.
@@ -551,6 +549,19 @@ impl Parts {
             Self::Metal4 { feedback, .. } => feedback.returned(value) && (!presented || reached()),
             Self::Metal3 { .. } => reached(),
         }
+    }
+
+    /// Whether parts whose last submission signals `value` on `event` are free to reopen, by
+    /// [`Parts::free_to_reopen_with`], the value reached read on `event` only when the answer
+    /// needs it (one message): what a batch and the guard ask alike.
+    #[inline]
+    fn free_to_reopen_at(
+        &self,
+        value: u64,
+        presented: bool,
+        event: &ProtocolObject<dyn MTLSharedEvent>,
+    ) -> bool {
+        self.free_to_reopen_with(value, presented, || value_reached(event, value))
     }
 
     /// Under Metal 4, whether a commit made with these parts' options awaits its feedback: Metal
@@ -732,9 +743,7 @@ impl AwaitedParts {
     pub(crate) fn free(&self) -> bool {
         let parts = &self.native.parts;
         parts.free_to_let_go(|| {
-            parts.free_to_reopen_with(self.value, self.shown.is_some(), || {
-                value_reached(&self.event, self.value)
-            })
+            parts.free_to_reopen_at(self.value, self.shown.is_some(), &self.event)
         })
     }
 
