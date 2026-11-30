@@ -352,3 +352,158 @@ fn a_model_shows_its_picture_filling_the_box_of_its_line_and_its_control_no_chev
     assert!(!drawn(&canvas, end, look.surface), "no chevron");
     assert_eq!(canvas.pixel(inset + 2, inset + 2), Some(look.surface));
 }
+
+#[test]
+fn the_name_of_a_new_document_has_its_name_above_and_its_extension_after_the_field() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let height = FileNameField::height(&text, &look);
+    assert_eq!(
+        height,
+        text.line_height(look.field_style) + look.field_label_gap + look.control
+    );
+    let rect = Rect::new(0, 0, 400, height);
+    let parts = FileNameField::parts(&text, &look, rect, ".mtlx");
+    assert_eq!(parts.field.y, parts.label.bottom() + look.field_label_gap);
+    assert_eq!(parts.field.x, 0);
+    assert_eq!(parts.extension.x, parts.field.right() + look.gap);
+    assert_eq!(parts.extension.right(), 400, "the extension ends the line");
+    let mut name = FileNameField::new("Matière 1", 64);
+    let mut canvas = canvas(400, height as u32);
+    canvas.fill(0, 0, 400, height, look.chassis);
+    name.draw(&mut canvas, (&text, &look), rect, ("Nom", ".mtlx"));
+    assert!(drawn(&canvas, parts.label, look.chassis), "its name above");
+    assert!(
+        drawn(&canvas, parts.extension, look.chassis),
+        "its extension after"
+    );
+    // What is typed goes to the name; the extension is never part of it.
+    for event in click(center(parts.field)) {
+        name.event(event, (&text, &look), rect, ".mtlx");
+    }
+    name.event(
+        Event::Key(Key::Letter('a'), COMMAND),
+        (&text, &look),
+        rect,
+        ".mtlx",
+    );
+    assert_eq!(
+        name.event(Event::Text("Or"), (&text, &look), rect, ".mtlx"),
+        Intent::Edited
+    );
+    assert_eq!(name.field.text(), "Or");
+    assert_eq!(
+        name.cursor((&text, &look), rect, (".mtlx", center(parts.extension))),
+        Cursor::Default
+    );
+    // Without an extension the field takes the whole line.
+    let bare = FileNameField::parts(&text, &look, rect, "");
+    assert_eq!(bare.field.w, 400);
+}
+
+/// Folders in two columns: the first level, « Materials » chosen; its content, none chosen.
+struct Project;
+
+impl FolderTree for Project {
+    fn columns(&self) -> usize {
+        2
+    }
+
+    fn count(&self, column: usize) -> usize {
+        [3, 2][column]
+    }
+
+    fn folder(
+        &self,
+        column: usize,
+        index: usize,
+    ) -> (crate::icons::Icon, Option<crate::canvas::Pixel>, &str) {
+        let names = [["Assets", "Materials", "Scenes"], ["Metals", "Glass", ""]];
+        (crate::icons::Icon::Folder, None, names[column][index])
+    }
+
+    fn chosen(&self, column: usize) -> Option<usize> {
+        (column == 0).then_some(1)
+    }
+}
+
+#[test]
+fn the_folders_stand_in_columns_each_the_content_of_the_one_chosen_before() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 586, 288);
+    let mut folders = FolderColumns::default();
+    let top = text.line_height(look.field_style) + look.gap + look.edge;
+    let (width, pitch) = (look.folder_columns.0, look.control + 2 * look.row_clear);
+    let row = |column: i64, index: i64| {
+        (
+            (look.edge + column * (width + look.edge) + width / 2) as f32,
+            (top + look.row_padding + index * pitch + look.control / 2) as f32,
+        )
+    };
+    // A click on « Glass », in the second column.
+    let mut chosen = Intent::None;
+    for event in click(row(1, 1)) {
+        let intent = folders.event(event, (&text, &look), rect, &Project);
+        if intent != Intent::None {
+            chosen = intent;
+        }
+    }
+    assert_eq!(chosen, Intent::ChosenIn(1, 1));
+    assert_eq!(
+        folders.cursor((&text, &look), rect, (&Project, row(0, 0))),
+        Cursor::Pointer
+    );
+    // The arrows from « Materials »: down, into the next column, back.
+    let key =
+        |key| FolderColumns::default().event(Event::Key(key, NONE), (&text, &look), rect, &Project);
+    assert_eq!(key(Key::Down), Intent::ChosenIn(0, 2));
+    assert_eq!(key(Key::Right), Intent::ChosenIn(1, 0));
+    assert_eq!(key(Key::Up), Intent::ChosenIn(0, 0));
+    // Drawn: the frame on the panel, « Materials » on the soft accent, a rule after each column.
+    let mut canvas = canvas(586, 288);
+    canvas.fill(0, 0, 586, 288, look.chassis);
+    folders.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (&Project, "sample-project / Materials", "Vide"),
+    );
+    let (x, y) = row(0, 1);
+    assert_eq!(
+        canvas.pixel(x as i64 + 30, y as i64),
+        Some(look.accent_soft)
+    );
+    assert_eq!(
+        canvas.pixel(look.edge + width, top + 100),
+        Some(look.border)
+    );
+    assert_eq!(canvas.pixel(500, 250), Some(look.panel));
+    // Columns wider than the frame give way at the start: the last is seen whole.
+    struct Deep;
+    impl FolderTree for Deep {
+        fn columns(&self) -> usize {
+            6
+        }
+        fn count(&self, _: usize) -> usize {
+            1
+        }
+        fn folder(
+            &self,
+            _: usize,
+            _: usize,
+        ) -> (crate::icons::Icon, Option<crate::canvas::Pixel>, &str) {
+            (crate::icons::Icon::Folder, None, "Dossier")
+        }
+        fn chosen(&self, _: usize) -> Option<usize> {
+            Some(0)
+        }
+    }
+    let mut chosen = Intent::None;
+    let last = ((586 - look.edge - width / 2) as f32, row(0, 0).1);
+    for event in click(last) {
+        let intent = folders.event(event, (&text, &look), rect, &Deep);
+        if intent != Intent::None {
+            chosen = intent;
+        }
+    }
+    assert_eq!(chosen, Intent::ChosenIn(5, 0));
+}

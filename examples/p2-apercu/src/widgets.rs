@@ -32,6 +32,8 @@
 //! | Component | What it is | How it is placed |
 //! |---|---|---|
 //! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
+//! | `FileNameField` | the name of a file to create: its name above, the field, its extension after | `event` → the field's intents; `draw`; `height` |
+//! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
 //! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
@@ -101,6 +103,8 @@ mod drop;
 mod edit;
 mod empty;
 mod field;
+mod file_name;
+mod folders;
 mod form;
 mod menu;
 mod menu_button;
@@ -147,6 +151,8 @@ pub(crate) use dialog::{Dialog, DialogIntent, DialogKind, DialogWords};
 pub(crate) use drop::{DropIntent, DropTone, DropZone, Landing};
 pub(crate) use empty::{Align, EmptyState};
 pub(crate) use field::{FieldKind, TextField};
+pub(crate) use file_name::{FileNameField, FileNameParts};
+pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub(crate) use menu::{Choices, Level, Menu, MenuEntry, MenuItem};
 pub(crate) use menu_button::MenuButton;
@@ -632,6 +638,10 @@ pub(crate) struct Look {
     pub(crate) window_button: i64,
     /// How much of the muted ink the glyph of a frame of a picture with none takes, out of 255.
     pub(crate) picture_glyph: u8,
+    /// The space between the name of a field of a form of a window and the field under it.
+    pub(crate) field_label_gap: i64,
+    /// The width of a column of folders, and the least height of their frame.
+    pub(crate) folder_columns: (i64, i64),
     /// The diameter of the mark of a value changed from its default.
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
@@ -805,6 +815,8 @@ impl Look {
             ),
             window_button: px(theme::WINDOW_BUTTON),
             picture_glyph: theme::PICTURE_GLYPH_SHARE,
+            field_label_gap: px(theme::FIELD_LABEL_GAP),
+            folder_columns: (px(theme::FOLDER_COLUMNS.0), px(theme::FOLDER_COLUMNS.1)),
             modified_mark: px(6.0),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),
