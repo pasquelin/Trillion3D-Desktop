@@ -721,6 +721,10 @@ impl ProducerRing {
         text: &str,
         time: EventTime,
     ) -> Written {
+        // No event: neither dated nor counted.
+        if text.is_empty() {
+            return Written::Pushed;
+        }
         if let Some(refused) = self.refuse(device) {
             return refused;
         }
@@ -1633,6 +1637,14 @@ mod tests {
         assert!(read.iter().all(|(bytes, _, _)| *bytes <= TEXT_PIECE_BYTES));
         let joined: String = pieces.iter().filter_map(InputRecord::text).collect();
         assert_eq!(joined, text);
+        // An empty text is no event: nothing written, and its time, refused, not counted.
+        let later = EventTime {
+            received: Nanos(3),
+            system: Some(Nanos(4)),
+        };
+        assert_eq!(ring.text(keys, 1, "", later), Written::Pushed);
+        let status = rings.shared().producer_status(ProducerKind::Window);
+        assert_eq!(status.stamp_rejected, 0);
         // A keystroke is one record, the last of its text.
         assert_eq!(ring.text(keys, 1, "é", at(3)), Written::Pushed);
         let stroke = drained(&mut rings, 3);
