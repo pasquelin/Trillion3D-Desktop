@@ -1492,9 +1492,12 @@ impl ModuleHost {
                     .get(at)
                     .is_some_and(BoardEntry::start_pending);
             // Its switch-on asked is taken before the byte and the demand a command reads: a
-            // command takes the module only once it reads the byte off or the demand down,
-            // both written after this take and published by their release, so what it writes
-            // comes after the take, which never takes its invocation.
+            // command takes a module still asked on only once it reads the byte off or the
+            // demand down, both written after this take and published by their release, so
+            // what it writes comes after the take, which never takes its invocation. A module
+            // a command switched off already may be taken at any time: its new switch-on may
+            // be taken here and said failed while its demand comes back — a race of the
+            // protocol of the switches, left to a word that holds the demand and the switches.
             let invocation = if said {
                 self.board.entries.get(at).map_or(0, BoardEntry::take_start)
             } else {

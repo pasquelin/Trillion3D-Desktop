@@ -125,21 +125,31 @@ fn a_failed_launch_says_every_start_it_cancels() -> Outcome {
     Ok(())
 }
 
-/// Every switch heard, topic by topic in the order of the names heard, each topic in the order
-/// said — the sorter numbers the events of one topic after another, so the order across topics
-/// is not kept —: the rank of its topic, the invocation, the cause and the code.
-fn said_in_order(heard: &mut Heard, commands: &t3dd_command::Registry) -> Vec<[u64; 4]> {
-    let mut said: Vec<[u64; 4]> = heard
+/// Every switch heard so far, in the order read, one row each: the rank of its topic, the place,
+/// the invocation, the cause and the code.
+pub(super) fn switch_rows(heard: &mut Heard, commands: &t3dd_command::Registry) -> Vec<[u64; 5]> {
+    heard
         .switches(commands)
         .iter()
         .map(|said| {
             [
                 u64::try_from(said.topic).unwrap_or(u64::MAX),
+                said.place,
                 said.invocation,
                 said.cause,
                 said.code,
             ]
         })
+        .collect()
+}
+
+/// Every switch heard, topic by topic in the order of the names heard, each topic in the order
+/// said — the sorter numbers the events of one topic after another, so the order across topics
+/// is not kept —: the rank of its topic, the invocation, the cause and the code.
+fn said_in_order(heard: &mut Heard, commands: &t3dd_command::Registry) -> Vec<[u64; 4]> {
+    let mut said: Vec<[u64; 4]> = switch_rows(heard, commands)
+        .iter()
+        .map(|&[topic, _, invocation, cause, code]| [topic, invocation, cause, code])
         .collect();
     said.sort_by_key(|said| said[0]);
     said
@@ -478,18 +488,7 @@ fn the_stop_of_the_host_says_a_start_asked_after_a_fall_cancelled() -> Outcome {
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     let refused = head_of(codes::GRAPHS_REFUSED.as_str());
     let cancelled = head_of(codes::START_CANCELLED.as_str());
-    let mut at_stop: Vec<[u64; 5]> = heard.switches(&commands)[before..]
-        .iter()
-        .map(|said| {
-            [
-                u64::try_from(said.topic).unwrap_or(u64::MAX),
-                said.place,
-                said.invocation,
-                said.cause,
-                said.code,
-            ]
-        })
-        .collect();
+    let mut at_stop = switch_rows(&mut heard, &commands).split_off(before);
     // Topic by topic: the sorter does not keep the order across topics.
     at_stop.sort_by_key(|said| said[0]);
     // The reverse order of the sort: the later place first.

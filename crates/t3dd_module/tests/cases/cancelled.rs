@@ -7,6 +7,7 @@ use super::common::{
     UNCHANGED, Witness, ask, closed, head_of, history, present, said_host, scheduler, serve,
     serve_only, serve_until, until, witness, world,
 };
+use super::start_falls::switch_rows;
 use t3dd_module::{ChangeCause, ModuleState, PresentModule, ServiceContext, codes};
 
 static STOPPED_LATCH: Latch = Latch::new();
@@ -107,19 +108,7 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
         )?)
     };
     let cancelled = head_of(codes::START_CANCELLED.as_str());
-    let mut said: Vec<[u64; 5]> = heard
-        .switches(&commands)
-        .iter()
-        .map(|said| {
-            [
-                u64::try_from(said.topic).unwrap_or(u64::MAX),
-                said.place,
-                said.invocation,
-                said.cause,
-                said.code,
-            ]
-        })
-        .collect();
+    let mut said = switch_rows(&mut heard, &commands);
     said.sort_unstable();
     let mut expected = vec![
         [0, place("asked_on_unplayed")?, 61, 0, cancelled],

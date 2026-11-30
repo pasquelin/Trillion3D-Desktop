@@ -5,6 +5,7 @@ use super::common::{
     Heard, Held, HeldStep, Latch, Outcome, StepHold, TRACK, closed, present, said_host, scheduler,
     serve, serve_until, switch_when_entered, world,
 };
+use super::start_falls::switch_rows;
 use t3dd_module::{ChangeCause, ModuleHost, ModuleState, PresentModule, ServiceContext, Switch};
 
 /// The switch `on` of the module, by `invocation`, without the cascade.
@@ -81,16 +82,9 @@ fn enable_while_a_command_stops_a_module_keeps_its_invocation() -> Outcome {
         "a second switch-on was taken"
     );
     assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    let said: Vec<[u64; 3]> = heard
-        .switches(&commands)
+    let said: Vec<[u64; 3]> = switch_rows(&mut heard, &commands)
         .iter()
-        .map(|said| {
-            [
-                u64::try_from(said.topic).unwrap_or(u64::MAX),
-                said.place,
-                said.invocation,
-            ]
-        })
+        .map(|&[topic, place, invocation, ..]| [topic, place, invocation])
         .collect();
     let stopped: Vec<&[u64; 3]> = said.iter().filter(|said| said[0] == 1).collect();
     assert_eq!(stopped, [&[1, place, 71]], "{said:?}");
