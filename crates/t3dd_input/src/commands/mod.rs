@@ -22,8 +22,9 @@ pub(crate) const DEVICE_ARG_MAX_BYTES: u32 = {
 };
 
 /// Read from `INJECT_MAX_EVENTS_MOST` and `TEXT_PIECE_BYTES`: the longest text an argument
-/// carries. A longer text needs more pieces than any call injects, so the bound refuses
-/// nothing that could pass; the product is computed and checked at compile time.
+/// carries, which the registry counts in characters. A text of more characters has more bytes
+/// still, so it needs more pieces than any call injects: the bound refuses nothing that could
+/// pass; the product is computed and checked at compile time.
 pub(crate) const TEXT_ARG_MAX_BYTES: u32 = {
     assert!(crate::record::TEXT_PIECE_BYTES <= u32::MAX as usize);
     match crate::settings::INJECT_MAX_EVENTS_MOST

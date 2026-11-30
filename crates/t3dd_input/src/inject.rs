@@ -14,7 +14,7 @@ use t3dd_base::{ErrorCode, HasErrorCode, Nanos};
 use crate::codes;
 use crate::devices::{DeviceKind, DeviceState, InputDeviceId};
 use crate::record::{InputKind, InputRecord, PAIR, RecordFlags, TouchPhase};
-use crate::ring::InputShared;
+use crate::ring::{InputShared, as_count};
 
 /// One event to inject.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -173,9 +173,7 @@ impl InjectionCall<'_> {
     /// Ends the call stopped by a full queue: `events`, the one that did not fit and those after
     /// it, are counted among the overflows of the injection, by one addition.
     pub(crate) fn not_injected(self, events: usize) {
-        self.port
-            .shared
-            .injection_overflowed(u64::try_from(events).unwrap_or(u64::MAX));
+        self.port.shared.injection_overflowed(as_count(events));
     }
 }
 
@@ -303,7 +301,7 @@ impl InjectionPort {
     pub(crate) fn begin(&self, events: usize) -> InjectionCall<'_> {
         let counts = &self.shared.injections;
         counts.in_flight.fetch_add(1, Ordering::Release);
-        let reserved = u64::try_from(events).unwrap_or(u64::MAX);
+        let reserved = as_count(events);
         let next = counts.seq.fetch_add(reserved, Ordering::Relaxed);
         InjectionCall {
             port: self,
