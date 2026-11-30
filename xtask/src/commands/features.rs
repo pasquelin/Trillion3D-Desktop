@@ -231,14 +231,15 @@ pub mod commands {
     /// of the engine that carry code of Apple's phone and tablet systems (the Metal layer and
     /// the external entry point among them), every target of each, for `aarch64-apple-ios`, then
     /// analysed with the workspace's lints; then, the same way, those with options of their own
-    /// behind which such code sits, with them on (`failed_options` says that pass failed);
-    /// Cargo goes on past a crate that fails, and every crate refused is named.
+    /// behind which such code sits, with them on (`failed_options` says when that pass failed
+    /// first); Cargo goes on past a crate that fails, and every crate refused is named.
     /// `web`: the crates marked `web-target = true` for `wasm32-unknown-unknown`, then analysed
     /// with `tools/clippy-web/clippy.toml`. A target not installed is refused (`unavailable`,
     /// `details.reason` = `target_missing`), as a missing compiler of the kit
     /// (`c_compiler_missing`), before anything is compiled; the tooling installs no target (the
-    /// CI does, and `rustup target add` elsewhere). A selection of no crate passes. A step that refuses fails the command with
-    /// `dev.target.step_failed`, the crates and the calls it refused in the result.
+    /// CI does, and `rustup target add` elsewhere). A selection of no crate passes. A step that
+    /// refuses fails the command with `dev.target.step_failed`, the crates and the calls it
+    /// refused in the result.
     #[command(name = "dev.target.check", effect = control, phase = immediate, scope = global,
               idempotent, errors(STEP_FAILED), example(args = r#"{"selection": "web"}"#))]
     pub fn check(

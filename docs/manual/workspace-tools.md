@@ -827,13 +827,13 @@ cargo xtask call dev.target.check --args '{"selection": "web"}'
 
 The targets must be installed. The tooling installs none: the CI installs them; on another
 machine, `rustup target add <target>` does. A target that is missing is refused by its name
-before anything is compiled (status `3`,
-`details.reason` = `target_missing`), with the command that installs it. When no crate is
+before anything is compiled (status `3`, `details.reason` = `target_missing`), with the
+command that installs it. When no crate is
 selected, the result says so (no crate in `crates`, no target in `targets`) and the command
 succeeds. Each target is compiled on its own, so that what is refused belongs to its target.
 The result gives the `crates` selected and, in `targets`, one entry per target: the `target`,
 the `failed_step` when one failed (`check`, the compilation, or `clippy`, the analysis, for
-the web and for `apple_mobile`), the `failed_options` of the pass that failed (for
+the web and for `apple_mobile`), the `failed_options` of the pass that failed first (for
 `apple_mobile`; empty when the pass with the default options failed), the `refused_crates`,
 named by their package (a build script that does not compile is its package's), and, for the
 analysis for the web, the `refused_calls`, each with its file, its line and its lint; a
@@ -893,23 +893,26 @@ whitespace left out, for `target_os = "ios"` or `target_vendor = "apple"`, and, 
 manifest only, for the name of an iOS target (`-apple-ios`, as in a table
 `[target.<target>.…]`, but sought anywhere in the manifest, comments included); a condition
 between escaped quotes in a key of a manifest is read too. The marks are read in the whole text
-of a Rust file, its comments and strings included. A crate that names one and is not in the list fails it, and so does a crate of the list
-that names none: the list is exactly the crates of the engine with such code. A marked file
-whose module is declared behind an option the list does not turn on fails it too, and so does
-an option of the list that is none of its crate's. The options of a module are read in the
-condition written before each `mod <name>` of it, or of a module that holds it (back to the
-item before), and in the inner attributes at the head of the file (`#![cfg(feature = "…")]`);
-an option inside a `not(…)`, at any depth, must be off and gates nothing. The crates of the
-tools are left out: they never run on a phone. Apple TV and Apple Vision Pro are not compiled
-by this selection for now.
+of a Rust file, its comments and strings included. A crate that names one and is not in the
+list fails it, and so does a crate of the list that names none: the list is exactly the crates
+of the engine with such code. A marked file whose module is declared behind an option the list
+does not turn on fails it too, and so does an option of the list that is none of its crate's.
+The options of a module are read in the condition written before each `mod <name>` of it, or
+of a module that holds it (back to the item before), and in the inner attributes at the head
+of the file (`#![cfg(feature = "…")]`); an option inside a `not(…)`, at any depth, must be off
+and gates nothing. The crates of the tools are left out: they never run on a phone. Apple TV
+and Apple Vision Pro are not compiled by this selection for now.
 
 The test reads the code as text, not as the compiler does. What it does not see:
 
 - a condition written another way: through an alias of configuration (a name that a build
   script sets for a group of systems, used as `#[cfg(<name>)]`), it is no mark;
 - a condition on an option written elsewhere in a file, around an item rather than a module;
-- a raw string (`r"…"`) holding `]` or `"` in an inner attribute at the head of a file: the
-  head is read to the bracket that closes each attribute, skipping ordinary strings only;
+- in an inner attribute at the head of a file, a raw string holding `"` (`r#"…"#`) or ending
+  with `\`, a character between apostrophes such as `'"'`, `'['` or `']'`, or a comment
+  holding `"` or a bracket: the head is read to the bracket that closes each attribute,
+  skipping ordinary strings only, so it ends too soon (a condition after it is not read) or
+  too late (a condition further down the file is read as the file's);
 - a module whose file is named by `#[path = "…"]`: the condition before its `mod` is not
   linked to that file;
 - a test, an example or a benchmark that `required-features` keeps out of a build: the
@@ -928,6 +931,9 @@ What it refuses, or asks for, that the compiler would not:
 - a condition such as `any(test, feature = "x")` or `any(target_os = "ios", feature = "x")`
   before a marked module asks for `x`, though the pass with the default options compiles that
   module already: add the option to the crate in the list to lift the refusal;
+- an option named in any inner attribute at the head of a marked file, not only in
+  `#![cfg(…)]` (in `#![cfg_attr(feature = "x", …)]`, for instance), is read as a condition
+  of the file and asked for;
 - a mark in a comment or a string of a Rust file, or a target named in a comment of a
   manifest, makes the crate one with code of iPhone and iPad: it must then be in the list;
 - `target_vendor = "apple"` holds on macOS as well: a crate that guards code of macOS by that

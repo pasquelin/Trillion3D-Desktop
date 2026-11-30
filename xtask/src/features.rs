@@ -9,8 +9,8 @@
 //!   Apple's phone and tablet systems compiled, with their tests, and analysed for iOS; and the
 //!   crates the web target compiles, compiled and analysed for it (DEC-142, DEC-211). The
 //!   targets are not installed by the tooling: the continuous integration installs them, and
-//!   `rustup target add` on another machine. A target that is missing is refused, before anything is
-//!   compiled, and so is a phone target whose C compiler is not named
+//!   `rustup target add` on another machine. A target that is missing is refused, before
+//!   anything is compiled, and so is a phone target whose C compiler is not named
 //!   ([`KIT_COMPILER_TARGETS`]). A step that fails says which, with the crates it refused and,
 //!   for the analysis, the calls it refused (file and line).
 
@@ -57,10 +57,9 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// `socle` compiles the libraries of the foundation only, so a crate of the foundation with such
 /// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
 /// (docs/design/gpu.md §12, the criterion that the UIKit path compiles), and the external entry
-/// point of a host,
-/// which reads its system's limits through `sysctl` there. A test of the tool holds the list to
-/// exactly the crates of the engine that name one of those systems, and the options of each to
-/// those behind which such code sits.
+/// point of a host, which reads its system's limits through `sysctl` there. A test of the tool
+/// holds the list to exactly the crates of the engine that name one of those systems, and the
+/// options of each to those behind which such code sits.
 pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_alloc"),
     AppleMobileCrate::plain("t3dd_engine"),
@@ -386,9 +385,9 @@ pub fn check_targets(
 /// its own) are given, a second pass compiles, then analyses, those crates with them on; a line
 /// on `echo` says where it starts. A selection that goes on past a failure
 /// ([`Selection::keeps_going`]) runs every step of every pass; another stops at its first
-/// failure, and its analysis and second pass wait for the steps before. A selection that holds no crate
-/// passes, with nothing compiled. One compilation per target and pass: what a message refuses
-/// belongs to the target it was compiled for.
+/// failure, and its analysis and second pass wait for the steps before. A selection that holds
+/// no crate passes, with nothing compiled. One compilation per target and pass: what a message
+/// refuses belongs to the target it was compiled for.
 fn target_check(
     root: &Path,
     selection: Selection,
@@ -994,7 +993,8 @@ mod tests {
     /// Run by the `mobile-targets` step, where the continuous integration installs the
     /// targets: a crate of the selection `apple_mobile` that calls what macOS only has,
     /// unguarded, is refused at the compilation, in its library as in its tests; one that the
-    /// analysis warns of is refused at the analysis; a clean one passes both.
+    /// analysis warns of is refused at the analysis; a clean one passes both; and the selection
+    /// goes on past a crate that fails ([`apple_mobile_goes_on_past_a_crate_that_fails`]).
     #[test]
     #[ignore = "run by the mobile-targets step: needs the aarch64-apple-ios target"]
     fn apple_mobile_target_refuses_an_unguarded_system_call() -> Result<()> {
@@ -1612,10 +1612,10 @@ mod tests {
 
     /// How the guard reads the options that gate a module, on a workspace written for the test,
     /// every crate listed without options: an inner condition at the head of a file gates it,
-    /// and so does the condition of a module that holds it; an option under `not(…)`, at any
-    /// depth, must be off and gates nothing; an inner condition of a module written inside a
-    /// file gates that module, not the file; the condition of `mod big_sink` says nothing of
-    /// `mod sink`.
+    /// after an attribute whose string holds `]`, and so does the condition of a module that
+    /// holds it; an option under `not(…)`, at any depth, must be off and gates nothing; an inner
+    /// condition of a module written inside a file gates that module, not the file; the
+    /// condition of `mod big_sink` says nothing of `mod sink`.
     #[test]
     fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
         let directory = TemporaryDirectory::create("apple-mobile-options")?;
@@ -1625,9 +1625,11 @@ mod tests {
         )?;
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
         let headed = format!("//! Phone.\n#![cfg(feature = \"phone\")]\n{phone}");
-        // A `]` in a string of an attribute before the condition does not end the head.
+        // A `]` in a string of an attribute before the condition, alone or after an escaped
+        // quote, does not end the head: either would end it if strings, or their escapes, were
+        // not skipped.
         let documented = format!(
-            "#![doc = \"See [the phone] and \\\"[the tablet]\\\".\"]\n\
+            "#![doc = \"See the phone] and \\\"the tablet]\\\".\"]\n\
              #![cfg(feature = \"phone\")]\n{phone}"
         );
         let inline = format!(
