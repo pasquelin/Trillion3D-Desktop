@@ -237,20 +237,29 @@ impl Rest {
     }
 
     /// The conductor wakes, before it may launch a lot: one that armed disarms the wake, so
-    /// that no record wakes it while its lots run. One store; the rest itself goes on while no
-    /// track is awake.
+    /// that no record wakes it while its lots run, and says so. One store; the rest itself goes
+    /// on while no track is awake.
     #[inline]
-    pub(crate) fn leave(&mut self) {
-        if core::mem::take(&mut self.armed) {
+    pub(crate) fn leave(&mut self) -> bool {
+        let armed = core::mem::take(&mut self.armed);
+        if armed {
             t3dd_journal::disarm_idle_wake();
         }
+        armed
+    }
+
+    /// Whether the conductor rests as it waits: no lot in flight, no track awake, the wake of
+    /// the log armed or its drain posted by `before_wait`, until `leave`.
+    #[inline]
+    pub(crate) fn armed(&self) -> bool {
+        self.armed
     }
 
     /// The loop stops, or its conductor goes: it leaves the rest, the wake disarmed and
     /// `RESTING` cleared, so that neither outlives it.
     #[inline]
     pub(crate) fn quit(&mut self) {
-        self.leave();
+        let _ = self.leave();
         self.play();
     }
 
