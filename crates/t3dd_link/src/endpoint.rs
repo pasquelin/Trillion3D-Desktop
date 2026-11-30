@@ -34,7 +34,8 @@ use mio::{Events, Interest, Poll, Token, Waker};
 use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, JsonMeasure, NearestWait, OutboundWaker, Registry, codes as command_codes,
+    InvocationId, JsonMeasure, NearestWait, OutboundWaker, Registry, Status,
+    codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -483,10 +484,11 @@ impl Connection {
 
     /// The answer to the call `id`, kept under its key of request with the length of its
     /// message: `envelope` as JSON, kept whole when it holds in the bound of a message and in
-    /// what a key keeps; otherwise a short refusal is kept in its place, at its own measure, which
-    /// says the call ran: past the bound of a message, the refusal is what is written; past what a
-    /// key keeps, the answer is written whole; an envelope that cannot be written is refused. A
-    /// refusal kept in place of an answer is said again as it was said, never applied again.
+    /// what a key keeps; otherwise a short envelope is kept in its place, at its own measure: a
+    /// short `pending` for a call that runs still, a refusal that says the call ran for an answer
+    /// of end. Past the bound of a message, a refusal is what is written; past what a key keeps,
+    /// the answer is written whole; an envelope that cannot be written is refused. A refusal kept
+    /// in place of an answer is said again as it was said, never applied again.
     fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
         if let Some(kept) = InPlace::kept_in(envelope) {
             self.refuse(Some(id), kept.code(), kept.text(), false);
@@ -1020,6 +1022,21 @@ impl Endpoint {
             })
             .min()
             .map(|(_, slot)| slot)
+    }
+
+    /// Routes `envelope` as the answer of the first call that waits on a connection, for the
+    /// tests of an answer no command of theirs gives.
+    #[cfg(all(test, unix))]
+    pub(crate) fn route_to_the_call_that_waits(&mut self, mut envelope: Envelope) {
+        if let Some(awaited) = self
+            .connections
+            .iter()
+            .flatten()
+            .find_map(|connection| connection.pending.first())
+        {
+            envelope.invocation = awaited.invocation;
+        }
+        self.route(&envelope);
     }
 
     /// The sockets draining after a refusal, for the tests that close them.
@@ -1802,8 +1819,8 @@ struct Retired {
     terminal: bool,
 }
 
-/// Why the answer of a call that ran is not kept whole under its key: a short refusal, which
-/// says so, is kept in its place.
+/// Why an answer is not kept whole under its key: a short envelope is kept in its place
+/// (`InPlace::in_place_of`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InPlace {
     /// Past `link.max_message_bytes`: it is not written.
@@ -1882,13 +1899,21 @@ impl InPlace {
         })
     }
 
-    /// What a key of request keeps of the call `envelope` answers: its refusal, which says the
-    /// call ran, in the place of its envelope. Not worth retrying: calling it again would apply
-    /// it again.
+    /// What a key of request keeps of the call `envelope` answers, in the place of its envelope.
+    /// Of an answer `pending` (the call runs still): a short `pending` of the same invocation,
+    /// its track and its job, without result, which the end of the call replaces; a call again
+    /// meanwhile follows that job. Of an answer of end: its refusal, which says the call ran,
+    /// not worth retrying, since calling it again would apply it again.
     fn in_place_of(self, envelope: &Envelope) -> Envelope {
         let mut kept = Envelope::link_interrupted(envelope.invocation);
         kept.track = envelope.track;
         kept.request_key.clone_from(&envelope.request_key);
+        if envelope.status == Status::Pending {
+            kept.status = Status::Pending;
+            kept.error = None;
+            kept.job = envelope.job;
+            return kept;
+        }
         kept.error = Some(CommandError::new(
             self.code(),
             ErrorMessage::Encoded {

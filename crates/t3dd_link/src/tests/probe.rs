@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
 use t3dd_command::{
-    BackgroundRunner, CommandSettingsValues, JobPoll, JobTask, Registry, RegistryBuilder,
+    BackgroundRunner, CommandSettingsValues, JobId, JobPoll, JobTask, Registry, RegistryBuilder,
     SpawnRefused, command_args, command_result, command_set,
 };
 
@@ -141,6 +141,15 @@ impl HeldJobs {
     /// The jobs given so far.
     pub(super) fn given(&self) -> usize {
         self.given.load(Ordering::Acquire)
+    }
+
+    /// The job held first, when one is.
+    pub(super) fn first(&self) -> Option<JobId> {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .front()
+            .map(JobTask::id)
     }
 
     /// Steps every job held to its end; their envelopes go to the outbound queue.

@@ -645,6 +645,86 @@ fn an_answer_that_cannot_be_written_after_a_cut_is_kept_as_a_short_refusal() -> 
     Ok(())
 }
 
+/// A call under the key of these tests whose job runs, answered first by a `pending` that
+/// carries `partial`, its result so far, which cannot be kept whole: a call again before the end
+/// reads `pending` and the job, never a refusal; once the job ends, a call again reads its end,
+/// and nothing ran twice.
+fn a_pending_answer_gives_way_to_its_end(
+    settings: LinkSettings,
+    partial: Box<dyn t3dd_reflect::Reflect>,
+) -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), settings)?;
+    let start = Instant::now();
+    let mut raw = stepped.raw()?;
+    let mut sent = hello(&stepped.token);
+    push_keyed(&mut sent, 1);
+    send_raw(&mut raw, &sent)?;
+    stepped.turn_until(start, |_| jobs.given() == 1)?;
+    welcomed(&mut raw)?;
+    // Its `pending` at the deadline of its wait, with its result so far, then read.
+    let job = jobs.first().ok_or("the job of the call is held")?;
+    let mut pending = t3dd_command::Envelope::link_interrupted(t3dd_command::InvocationId::NONE);
+    pending.status = t3dd_command::Status::Pending;
+    pending.error = None;
+    pending.job = Some(job);
+    pending.result = Some(partial);
+    pending.request_key = Some(KEY.to_owned());
+    stepped.endpoint.route_to_the_call_that_waits(pending);
+    stepped.turn_now(start)?;
+    let (id, _) = answer_of(&while_turning(&mut stepped, &raw, start, read_raw)?)?;
+    assert_eq!(id, Some(1));
+    // Called again while it runs: `pending`, and the job to follow.
+    let mut again = Vec::new();
+    push_keyed(&mut again, 2);
+    send_raw(&mut raw, &again)?;
+    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
+    let (id, kept) = answered(&mut raw)?;
+    assert_eq!(id, Some(2));
+    let mut job_text = [0_u8; t3dd_base::RAW_HANDLE_TEXT_BYTES];
+    let job_bytes = job.write_text(&mut job_text);
+    let job_text = std::str::from_utf8(&job_text[..job_bytes])?;
+    assert!(
+        kept.contains("\"status\":\"pending\"")
+            && kept.contains("\"error\":null")
+            && kept.contains(&format!("\"job\":\"{job_text}\"")),
+        "{kept}"
+    );
+    // The job ends: its end replaces the `pending` kept.
+    jobs.finish(&registry);
+    stepped.turn_now(start)?;
+    let mut after = Vec::new();
+    push_keyed(&mut after, 3);
+    send_raw(&mut raw, &after)?;
+    stepped.turn_until(start, |_| readable(&raw) || jobs.given() > 1)?;
+    let (id, end) = answered(&mut raw)?;
+    assert_eq!(id, Some(3));
+    assert!(end.contains("\"status\":\"done\""), "{end}");
+    assert_eq!(jobs.given(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_pending_answer_that_cannot_be_kept_gives_way_to_its_end() -> Outcome {
+    a_pending_answer_gives_way_to_its_end(
+        LinkSettings::default(),
+        Box::new(probe::ProbeNumber {
+            text: String::new(),
+            value: f64::NAN,
+        }),
+    )
+}
+
+#[test]
+fn a_pending_answer_past_the_bytes_of_the_keys_gives_way_to_its_end() -> Outcome {
+    a_pending_answer_gives_way_to_its_end(
+        least_kept_bytes(),
+        Box::new(probe::ProbeText {
+            text: "a".repeat(usize::try_from(PAST_THE_LEAST)?),
+        }),
+    )
+}
+
 #[test]
 fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
     let (registry, _jobs) = probe::registry()?;
