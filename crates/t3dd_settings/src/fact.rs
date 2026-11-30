@@ -525,20 +525,28 @@ const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
 
 /// What the engine knows of the fact `name`: the line of that exact name first, else the
 /// family whose prefix is the longest. The one rule of the names of the facts and of their
-/// families, which the modules read too. Two walks of a static table, off the frame.
+/// families, which the modules read too. One walk of a static table, off the frame.
 pub fn known_fact(name: &str) -> Option<&'static KnownFact> {
     known_in(KNOWN_FACTS, name)
 }
 
 /// The line of `table` that knows `name`: its exact name first, else the family of the longest
-/// prefix.
+/// prefix — of two as long, the later. One walk: the line of the exact name ends it, and the
+/// longest family met so far is kept until then.
 fn known_in(table: &'static [KnownFact], name: &str) -> Option<&'static KnownFact> {
-    table.iter().find(|fact| fact.name == name).or_else(|| {
-        table
-            .iter()
-            .filter(|fact| fact.name.ends_with(".*") && name_matches(fact.name, name))
-            .max_by_key(|fact| fact.name.len())
-    })
+    let mut family: Option<&'static KnownFact> = None;
+    for fact in table {
+        if fact.name == name {
+            return Some(fact);
+        }
+        if fact.name.ends_with(".*")
+            && name_matches(fact.name, name)
+            && family.is_none_or(|kept| fact.name.len() >= kept.name.len())
+        {
+            family = Some(fact);
+        }
+    }
+    family
 }
 
 /// Whether `name` is `pattern`, or falls under the family `pattern` (`gpu.*`).
@@ -724,20 +732,24 @@ mod tests {
         assert_eq!(available_units(&[level("p", 2, 8), level("e", 4, 4)]), 6);
     }
 
-    /// The facts of the tests: a family of one provider, and an exact name under it of another.
+    /// The facts of the tests: a family of one provider, and an exact name under it of another;
+    /// a family nested in another, written before it, and one written after it.
     static TABLE: &[KnownFact] = &[
         known("test.reader.*", "facade", true, Means::Neutral),
         known("test.reader.screen", "window", true, Means::Neutral),
         known("test.*", "base", true, Means::Neutral),
+        known("test.reader.braille.*", "braille", true, Means::Neutral),
     ];
 
-    /// The line of an exact name wins over the family it falls under; a name of the family is
-    /// the family's, and a family nested in another wins over it by its longer prefix.
+    /// The line of an exact name wins over the family it falls under, written before it; a name
+    /// of the family is the family's, and a family nested in another wins over it by its longer
+    /// prefix, whether it is written before or after it.
     #[test]
     fn an_exact_fact_wins_over_its_family() {
         let provider = |name: &str| known_in(TABLE, name).map(|fact| fact.provider);
         assert_eq!(provider("test.reader.screen"), Some("window"));
         assert_eq!(provider("test.reader.braille"), Some("facade"));
+        assert_eq!(provider("test.reader.braille.dots"), Some("braille"));
         assert_eq!(provider("test.other"), Some("base"));
         assert_eq!(provider("elsewhere"), None);
     }
