@@ -1,7 +1,8 @@
 //! What a module emits its own topics through (docs/design/core.md §3.7, §4, §9): an emitter
 //! made at its preparation for one topic its sets of commands declare, which emits on the main
-//! track while the life it was made for lives, nothing once that life ended, and costs one load
-//! more than the emission when nobody listens.
+//! track while the life it was made for lives, nothing once that life ended, and allocates
+//! nothing: when nobody listens, two atomic loads in all, the life then the listeners of the
+//! topic.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -352,7 +353,7 @@ const EMISSIONS: u64 = 1_000;
 /// A module running emits a topic nobody listens to: a thousand emissions allocate nothing and
 /// record nothing — the load of the life, then the load of the listeners.
 #[test]
-fn emitting_unheard_costs_one_load() -> Outcome {
+fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = registry()?;
     let mut host = prepared_host(&[&P_UNHEARD], true, &scheduler, &commands)?;

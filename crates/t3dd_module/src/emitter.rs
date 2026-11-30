@@ -56,8 +56,9 @@ impl TopicEmitter {
 
     /// Emits the topic with `payload`, while the life it was made for lives: whether an event
     /// was recorded. A life that ended emits nothing and gives `false`; so does a topic nobody
-    /// listens to, after one atomic load more. Otherwise a fixed record into a queue without a
-    /// lock. Never allocates.
+    /// listens to, for two atomic loads in all — the life, then the listeners of the topic.
+    /// Otherwise, after those two loads, a fixed record into a queue without a lock. Never
+    /// allocates.
     pub fn emit(&self, payload: [u64; EVENT_PAYLOAD_WORDS]) -> bool {
         let lives = self
             .board

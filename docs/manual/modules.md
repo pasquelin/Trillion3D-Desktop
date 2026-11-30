@@ -85,11 +85,14 @@ value. Nothing ever takes it away. One value per module: a second call replaces 
 `take_kept`, what a blocked preparation kept for its next try, is a separate thing and does not
 touch it.
 
-When the host ends, it lets go of each value; a drop that panics there is caught, counted and
-written to the journal (`module.drop_panicked`), as for every value of yours. A clone that one
-of your threads still holds keeps the value alive: it drops with that clone, on that thread. A
-value replaced by a second call drops at once, in your preparation, caught the same way: a drop
-that panics there is counted and written to the journal, and your preparation goes on.
+When the host ends, once its last module is torn down, it lets go of each value, from the
+module started last to the module started first; a drop that panics there is caught, counted
+and written to the journal (`module.drop_panicked`), as for every value of yours. A value
+handed by a preparation still running when the host ended drops, caught the same way, once the
+last preparation still running ends. A clone that one of your threads still holds keeps the
+value alive: it drops with that clone, on that thread. A value replaced by a second call drops
+at once, in your preparation, caught the same way: a drop that panics there is counted and
+written to the journal, and your preparation goes on.
 
 ## Keeping a handle out of the world
 

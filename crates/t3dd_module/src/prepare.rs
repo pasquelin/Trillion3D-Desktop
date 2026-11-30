@@ -75,8 +75,8 @@ pub(crate) struct OfferToTake {
 
 /// The cell of the value a module keeps for the host: one per module present, made when the
 /// host is born and held by it until its end, whatever the outcome of each preparation. Its
-/// lock is taken by the preparation of the module, one at a time, and by the host at its end;
-/// never on the path of an image nor of a service lot.
+/// lock is taken by the preparation of the module, one at a time, by the host at its end, and
+/// by the queue of the outcomes as it drops; never on the path of an image nor of a service lot.
 pub(crate) type KeptCell = Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>;
 
 /// What the host lends one preparation beyond its inputs: a clone of the cell of the value its
