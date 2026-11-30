@@ -26,7 +26,7 @@ use t3dd_frame::cadence::{
     choose_cadence,
 };
 use t3dd_frame::clock::{RealAnchor, SimClock, SimInstant, SimSpeed};
-use t3dd_frame::interp::{InterpolationMode, codes};
+use t3dd_frame::interp::{CpuInterpolation, InterpolationMode, codes};
 use t3dd_frame::pacing::DisplayCadence;
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_frame::ring::FrameSlot;
@@ -293,6 +293,34 @@ fn interpolation_delay_refuses_rules_out_of_their_range() {
     assert_eq!(meter.rules(), rules(64));
 }
 
+/// The account of the records of the tests.
+fn account() -> t3dd_alloc::MemoryAccount {
+    declare_account("test.frame.l4.cadence").unwrap_or_else(|_| panic!("an account"))
+}
+
+/// How long after it was due a step is taken by an image, in the tests that publish steps.
+const TAKEN_NS: u64 = 1_500_000;
+
+/// The slot of the one step `tick`, under the real anchor of the tests, holding the record of
+/// one entity of the set the processor interpolates, written in `case`.
+fn slot_of_step(tick: u64, case: &mut FrameBuffer<TransformRecord>) -> FrameSlot {
+    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    slot.restart(TickIndex(tick));
+    let publication = slot.publication_mut();
+    publication.set_real_anchor(anchor());
+    case.recycle();
+    case.push(TransformRecord::new(
+        0,
+        flags::CPU_MEMBER,
+        WorldPosition::ORIGIN,
+        Quat::IDENTITY,
+        Vec3::ONE,
+    ));
+    publication.sets_mut().exchange(case);
+    assert!(slot.close_tick(step_clock(tick)).is_ok());
+    slot
+}
+
 /// The real anchor of the tests: step 0 due at the real instant 0, at normal speed.
 fn anchor() -> RealAnchor {
     RealAnchor {
@@ -311,24 +339,10 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     assert_eq!(cadence.choice().case, CadenceCase::Measured);
     // Slots taken 1.5 ms after their steps were due: D is that delay, rounded up in its
     // class, plus the margin.
-    let account = declare_account("test.frame.l4.cadence").unwrap_or_else(|_| panic!("an account"));
-    let mut case = FrameBuffer::new(account, 1);
+    let mut case = FrameBuffer::new(account(), 1);
     for first in 0..16_u64 {
-        let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
-        slot.restart(TickIndex(first));
-        let publication = slot.publication_mut();
-        publication.set_real_anchor(anchor());
-        case.recycle();
-        case.push(TransformRecord::new(
-            0,
-            flags::CPU_MEMBER,
-            WorldPosition::ORIGIN,
-            Quat::IDENTITY,
-            Vec3::ONE,
-        ));
-        publication.sets_mut().exchange(&mut case);
-        assert!(slot.close_tick(step_clock(first)).is_ok());
-        cadence.take_slot(&slot, Nanos(first * step + 1_500_000));
+        let slot = slot_of_step(first, &mut case);
+        cadence.take_slot(&slot, Nanos(first * step + TAKEN_NS));
     }
     let Some(target) = cadence.meter().target() else {
         panic!("a delay measured");
@@ -403,6 +417,50 @@ fn interpolation_blend_never_plays_backwards() {
         ended.is_some(),
         "the blend ends once the rule has caught up"
     );
+    assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
+}
+
+#[test]
+fn interpolation_blend_from_a_locked_display_starves_no_image() {
+    // Locked at 120 Hz, the steps taken 1.5 ms after they were due: each image shows the
+    // step just published, which ends at its start.
+    let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(16));
+    for _ in 0..16 {
+        cadence.meter_mut().record(TAKEN_NS);
+    }
+    let mut interpolation = CpuInterpolation::new(TrackId::from_raw(0), account(), 1, 4);
+    let mut case = FrameBuffer::new(account(), 1);
+    let mut out = FrameBuffer::new(account(), 1);
+    let mut next = 0_u64;
+    // The image that starts at `start`: the steps taken by then applied, its instant placed and
+    // sampled in the mode the cadence draws it in.
+    let mut show = |cadence: &mut OutputCadence, start: u64| {
+        let newest = (start - TAKEN_NS) / STEP_NS;
+        for tick in next..=newest {
+            interpolation.apply(&slot_of_step(tick, &mut case));
+        }
+        next = newest + 1;
+        let at = cadence.instant(Nanos(start), anchor(), step_clock(newest), false);
+        interpolation.sample(at, cadence.mode(), &mut out);
+        (at.tau, interpolation.starved())
+    };
+    let mut before = SimInstant(0);
+    for tick in 90..=100_u64 {
+        (before, _) = show(&mut cadence, tick * STEP_NS);
+    }
+    assert_eq!(before, step_clock(99).end);
+    // The display changes to 144 Hz: its first image falls 1 ms on, before the next step is
+    // taken. The blend starts from the end of the step shown, never past it; no image is
+    // starved, none goes back.
+    let first = 100 * STEP_NS + 1_000_000;
+    let measured = inputs(144.0, InterpolationMode::Auto);
+    assert!(cadence.choose(&measured, 8, Nanos(first)).is_ok());
+    for image in 0..24_u64 {
+        let (tau, starved) = show(&mut cadence, first + image * period(144.0));
+        assert_eq!(starved, 0, "image {image} starved");
+        assert!(tau >= before, "image {image}: {} after {}", tau.0, before.0);
+        before = tau;
+    }
     assert_eq!(cadence.mode(), InterpolationMode::Interpolate);
 }
 

@@ -35,6 +35,9 @@ struct Blend {
     /// The simulated nanoseconds the former rule was ahead (positive) or behind, measured at
     /// the first image placed after the change: none before it.
     offset_ns: Option<i128>,
+    /// Whether the former case showed the step just published: its rule is then the end of
+    /// the newest step, never carried past it.
+    from_latest: bool,
     /// The real instant the case changed.
     from: Nanos,
     /// The real nanoseconds the blend lasts.
@@ -123,6 +126,7 @@ impl OutputCadence {
             self.changes += 1;
             self.blend = Some(Blend {
                 offset_ns: None,
+                from_latest: shows_latest(self.choice.mode),
                 from: now,
                 span_ns: self.meter.step_ns().saturating_mul(u64::from(blend_ticks)),
             });
@@ -165,19 +169,25 @@ impl OutputCadence {
             let delay = self.meter.image(starved).unwrap_or(0);
             sim_at(real, Nanos(start.0.saturating_sub(delay)))
         };
-        // The offset of a blend just begun: where the former rule, carried on from the image
-        // placed last, would have placed this image, against the new one.
+        // The offset of a blend just begun: where the former rule would have placed this
+        // image, against the new one: the end of the newest step for a case that showed it,
+        // never an instant past every step published; otherwise carried on from the image
+        // placed last.
         if let Some(blend) = self.blend.as_mut()
             && blend.offset_ns.is_none()
         {
-            let former = self.last.map(|(before, tau)| {
-                let from = RealAnchor {
-                    real: before,
-                    sim: tau,
-                    ..real
-                };
-                sim_at(from, start)
-            });
+            let former = if blend.from_latest {
+                Some(newest.end)
+            } else {
+                self.last.map(|(before, tau)| {
+                    let from = RealAnchor {
+                        real: before,
+                        sim: tau,
+                        ..real
+                    };
+                    sim_at(from, start)
+                })
+            };
             blend.offset_ns =
                 Some(former.map_or(0, |former| i128::from(former.0) - i128::from(rule.0)));
         }
