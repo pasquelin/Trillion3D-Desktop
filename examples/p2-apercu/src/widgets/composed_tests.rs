@@ -1521,6 +1521,43 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
 }
 
 #[test]
+fn a_form_gives_back_the_end_of_the_field_left_and_escape_as_a_cancel() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let mut form = Form::new(&FIELDS, &[], &look);
+    let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
+    // A name typed, then a press on another line: the name is final, never lost.
+    for event in click(center(form_line(&look, 3).control)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Text("Sol"));
+    let seed = form_line(&look, 2).control;
+    let start = ((seed.x + 6) as f32, center(seed).1);
+    assert_eq!(
+        play(&mut form, Event::Down(start, NONE)),
+        FormIntent::Committed(3)
+    );
+    play(&mut form, Event::Up(start, NONE));
+    // A number typed then Escape: put back, a cancel, never a step of undo.
+    play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
+    assert_eq!(play(&mut form, Event::Text("42")), FormIntent::Changed(2));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Escape, NONE)),
+        FormIntent::Cancelled(2)
+    );
+    assert_eq!(form.value(2), Some(FormValue::Number(0.0)));
+    // A text typed then Escape: the same.
+    for event in click(center(form_line(&look, 3).control)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Text("x"));
+    assert_eq!(
+        play(&mut form, Event::Key(Key::Escape, NONE)),
+        FormIntent::Cancelled(3)
+    );
+}
+
+#[test]
 fn a_form_draws_again_without_allocating_and_nothing_out_of_its_rect() {
     let (look, text) = (Look::chart(2.0), text(2.0));
     let rect = (Rect::new(0, 0, 800, 3 * (look.control + look.gap)), 0);

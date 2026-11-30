@@ -388,6 +388,14 @@ impl BrowserBar {
         bounds: Option<Rect>,
     ) -> BarIntent {
         let parts = Self::parts(text, look, (rect, lay), view);
+        // A part folded into « ⋯ » or out of it (the window resized from its edge) closes its
+        // menu: never a menu left open with no button to close it.
+        if parts.order.is_none() {
+            self.order.close();
+        }
+        if parts.more.is_none() {
+            self.more.close();
+        }
         let choices = view.choices();
         if let Some(at) = parts.order
             && (self.order.is_open() || event.is_pointer())
@@ -515,10 +523,13 @@ impl BrowserBar {
         (view, words): (&BarView<'_>, &BarWords<'_>),
     ) -> Option<Surface> {
         let list = (Level::List, Rect::default());
+        // A menu whose button is folded away or out has no surface any more.
+        let parts = Self::parts(text, look, (rect, lay), view);
         if self.order.is_open() {
+            parts.order?;
             return self.order.surface(list, (text, look), &view.choices());
         }
-        let parts = Self::parts(text, look, (rect, lay), view);
+        parts.more?;
         let folded = Folded::new(view, words, parts.folds, look);
         self.more.surface(list, (text, look), &folded)
     }

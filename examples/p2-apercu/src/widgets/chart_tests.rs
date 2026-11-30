@@ -189,6 +189,36 @@ fn a_vector_changes_one_value_and_with_its_padlock_keeps_the_proportions() {
 }
 
 #[test]
+fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_escape() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 0.5, 2.0], true);
+    vector.locked = true;
+    let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
+    // A slow drag, a point at a time: 1 to 1.2, the second follows to 0.6, never stuck at 0.5.
+    let from = (30.0, 10.0);
+    play(&mut vector, Event::Down(from, NONE));
+    for step in 1..=20 {
+        play(&mut vector, Event::Move((from.0 + step as f32, 10.0), NONE));
+    }
+    play(&mut vector, Event::Up((from.0 + 20.0, 10.0), NONE));
+    assert_eq!(vector.values(), [1.2, 0.6, 2.4]);
+    // Typed: « 0 » then « 0.5 »: the others never stay at zero.
+    let [down, up] = click(from);
+    play(&mut vector, down);
+    play(&mut vector, up);
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("0"));
+    assert_eq!(vector.values(), [0.0, 0.0, 0.0]);
+    play(&mut vector, Event::Text(",6"));
+    assert_eq!(vector.values(), [0.6, 0.3, 1.2]);
+    // Escape: all three come back.
+    play(&mut vector, Event::Key(Key::Escape, NONE));
+    assert_eq!(vector.values(), [1.2, 0.6, 2.4]);
+}
+
+#[test]
 fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 220, look.control);

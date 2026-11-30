@@ -550,6 +550,17 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
         bar.surface((&text, &look), lay, shown).is_none(),
         "Escape closes it"
     );
+    // Open, then the window widened from its edge: « ⋯ » is gone, its menu too, never frozen.
+    for event in click(more) {
+        bar.event_bar(event, (&text, &look), lay, shown);
+    }
+    let wide = (Rect::new(0, 0, 2000, look.control), BarLay::Inline);
+    assert!(bar.surface((&text, &look), wide, shown).is_none());
+    bar.event_bar(Event::Move((5.0, 5.0), NONE), (&text, &look), wide, shown);
+    assert!(
+        bar.surface((&text, &look), lay, shown).is_none(),
+        "closed once its button is gone"
+    );
 }
 
 const QUESTION: DialogWords<'static> = DialogWords {
