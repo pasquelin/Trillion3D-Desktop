@@ -30,9 +30,11 @@ pub mod codes {
         pub LOCAL_TRANSPORT_UNAVAILABLE = "link.local_transport_unavailable"
     );
     t3dd_base::error_code!(
-        /// The call was applied, and its answer is longer than `link.max_message_bytes`: it is
-        /// not written. Calling again would apply it again; its result is asked in smaller
-        /// parts.
+        /// The call was applied, and its answer is too long: too long to be sent, past
+        /// `link.max_message_bytes`, where it is not written; or too long to be kept under its
+        /// key of request, past `link.request_keys_bytes`, where a call again by that key reads
+        /// this refusal. Calling again would apply it again; its result is read again in parts
+        /// smaller than `link.max_message_bytes`.
         pub ANSWER_TOO_LARGE = "link.answer_too_large"
     );
 
