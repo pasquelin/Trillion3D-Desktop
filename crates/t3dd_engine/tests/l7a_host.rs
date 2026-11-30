@@ -637,8 +637,8 @@ fn service_only_loop_sleeps_at_rest() {
     });
     // At rest: asleep, and no record of the journal left that would wake it. The rest is
     // judged on this loop alone: other threads of the test process may write to the journal
-    // while it sleeps, and the wake of the journal is the one of the first host launched in
-    // the process, not this one, so the test moves those records itself before it looks.
+    // while it sleeps, and the wake of the journal may be the one of an earlier host of the
+    // process, not this one: the test moves those records itself before it looks.
     let at_rest = || {
         state.asleep() && {
             let _drained = t3dd_journal::drain();
