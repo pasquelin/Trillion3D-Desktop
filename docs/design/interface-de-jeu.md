@@ -97,17 +97,27 @@ questions 12 et 13), posées une seule fois, là-bas.
 **Chaque touche et chaque clic vont à ce qui a la main au moment où on les tape, comme chez Unreal :
 c'est votre choix du 30 novembre** (DEC-279, « comme Unreal »). L'interface trie chaque entrée, une par
 une, dans l'ordre, dans un passage très court juste avant chaque pas de la simulation et chaque image,
-seulement quand une entrée est arrivée. Tab puis une lettre très vite : la lettre va au champ où Tab a
-mis le curseur ; deux Tab puis une lettre : au second champ ; un clic dans un champ puis une lettre :
-au champ ; un dialogue ouvert par une commande ou un minuteur : les lettres qui suivent y vont ; un
-dialogue qui refuse de se fermer : la lettre suivante y reste ; Échap qui ferme une liste puis une
-lettre : à ce qui retrouve la main (là, Unreal la perd). **Plus aucune entrée n'est perdue ni envoyée au
-mauvais endroit** : la promesse du plan de la fenêtre (« aucun appui perdu ») est tenue sans exception.
-**Le prix, que vous avez accepté** : une touche pour l'application passe par ce tri (un court délai,
-pas encore mesuré), attend jusqu'à environ une image juste après un clic sur un bouton de l'interface,
-et la dernière relecture avant l'envoi de l'image ne la rafraîchit plus. La souris qui tourne la
-caméra, elle, garde sa vitesse. **Ce que vous validez à la porte** sur ce sujet, dont un très petit cas
-à trancher sur la souris, est au §13.11 (1). Le menu de l'application et le menu du clic droit sont
+seulement quand une entrée qui compte est arrivée (la souris qui bouge sans rien changer à l'écran ne
+déclenche rien). Tab puis une lettre très vite : la lettre va au champ où Tab a mis le curseur ; deux
+Tab puis une lettre : au second champ ; un clic dans un champ puis une lettre : au champ ; un bouton
+qui ouvre une fenêtre, un double clic qui ouvre un éditeur, un raccourci qui ouvre la palette : les
+lettres qui suivent y vont ; un dialogue ouvert par une commande ou un minuteur pendant que l'on tape :
+les lettres tapées après y vont ; un dialogue qui refuse de se fermer : la lettre suivante y reste ;
+Échap qui ferme une liste puis une lettre : à ce qui retrouve la main (là, Unreal la perd) ; une partie
+lancée dans l'éditeur et mise en pause ne bloque jamais un clic de l'éditeur. **Plus aucune touche ni
+aucun clic n'est perdu ni envoyé au mauvais endroit** : la promesse du plan de la fenêtre (« aucun
+appui perdu ») est tenue sans exception ; un seul cas très petit reste, pas moins bien qu'Unreal (un
+raccourci envoyé par un programme pendant qu'une partie tient la souris : quelques millionièmes de
+seconde de mouvement encore donnés à la caméra, comptés). **Le prix, que vous avez accepté** : une
+touche pour l'application passe par ce tri (un court délai, pas encore mesuré) ; juste après un clic
+sur un bouton de l'interface, un raccourci ou Entrée dans un dialogue, elle attend que l'interface ait
+fini, au pire environ une image et demie ; et la dernière relecture avant l'envoi de l'image ne la
+rafraîchit plus. La souris qui tourne la caméra garde sa vitesse, souris tenue par la partie comme
+pointeur libre sur la vue ; un raccourci de l'éditeur qui rend la souris pendant une partie lancée
+arrête la caméra à l'instant, comme Unreal. **Ce que vous validez à la porte** sur ce sujet (le prix,
+et deux promesses d'autres plans qui changent : la simulation et l'image attendent ce court tri quand
+une entrée arrive ; une commande de l'interface prend effet en une image d'écran au lieu d'un pas) est
+au §13.11 (1) ; il n'y reste rien à trancher. Le menu de l'application et le menu du clic droit sont
 ceux du système : c'est le système qui traite la touche suivante.
 
 **Ce que devient l'aperçu.** Pour chaque petit composant de l'aperçu, ce qu'il fait (ce qu'il répond
@@ -142,8 +152,8 @@ image ; un changement local coûte autant avec 1 000 éléments qu'avec 100 000 
 envoyés à la carte ne dépend ni du nombre d'éléments ni du nombre d'images ; aucun accroc quand un
 texte neuf apparaît ou quand la réserve des lettres est pleine.
 
-**Plus aucune question ouverte dans ce plan-ci, sauf le petit cas de la souris du §13.11 (1)**
-(§13.4). Vous avez répondu aux questions 4, 12, 14 et 15, et aux téléchargements (DEC-276), puis au
+**Plus aucune question ouverte dans ce plan-ci** (§13.4) ; le petit cas de la souris de la version
+précédente est fermé comme chez Unreal (§13.11 (1)). Vous avez répondu aux questions 4, 12, 14 et 15, et aux téléchargements (DEC-276), puis au
 choix sur les entrées (DEC-279, « comme Unreal », ci-dessus) ; la question 5, que vous n'aviez pas
 comprise, est réglée par votre règle du 30 novembre (DEC-277 : en cas de doute, la logique d'Unreal, au
 moins aussi bien), après lecture d'Unreal : les
@@ -365,7 +375,7 @@ glisser-déposer du système, plateforme par plateforme ; demandes 26 et 27 du �
 
 | Crate | Module (`core.md`) | Rôle | Dépend de |
 |-------|--------------------|------|-----------|
-| `t3dd_ui` | `ui` | monde d'interface, éléments, contrat de composant et registre, écrans, abonnements, aspects, mise en page (adaptateur Taffy), entrées et focus (la réalisation de la porte, §3.21), origine des entrées, ce qui s'ouvre par-dessus le contenu (la forme unique et ses deux hôtes, §3.15.5), zones d'en-tête de fenêtre, rangées virtuelles, surface libre, édition de texte, glisser-déposer, animations, peinture en instances, tuiles côté processeur, dessin de référence, commandes et réglages `ui.*` | `t3dd_ui_text`, `t3dd_ecs`, `t3dd_reflect`, `t3dd_scene`, `t3dd_frame`, `t3dd_command`, `t3dd_settings`, `t3dd_tasks`, `t3dd_input`, `t3dd_platform`, `t3dd_present` (la liste de composition que remplit le dessinateur de référence, §3.21), `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_module` ; `taffy` (toutes plus bas que lui, ou de sa couche) |
+| `t3dd_ui` | `ui` | monde d'interface, éléments, contrat de composant et registre, écrans, abonnements, aspects, mise en page (adaptateur Taffy), entrées et focus (le routeur des entrées, réalisation d'`InputRouter`, §3.21), origine des entrées, ce qui s'ouvre par-dessus le contenu (la forme unique et ses deux hôtes, §3.15.5), zones d'en-tête de fenêtre, rangées virtuelles, surface libre, édition de texte, glisser-déposer, animations, peinture en instances, tuiles côté processeur, dessin de référence, commandes et réglages `ui.*` | `t3dd_ui_text`, `t3dd_ecs`, `t3dd_reflect`, `t3dd_scene`, `t3dd_frame`, `t3dd_command`, `t3dd_settings`, `t3dd_tasks`, `t3dd_input`, `t3dd_platform`, `t3dd_present` (la liste de composition que remplit le dessinateur de référence, §3.21), `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_module` ; `taffy` (toutes plus bas que lui, ou de sa couche) |
 | `t3dd_ui_macros` | — | la dérivation `#[derive(Control)]` qui écrit la table de fonctions d'un composant (§3.5) | `syn`, `quote` (déjà au plan des crates de macros) |
 | `t3dd_ui_text` | `ui_text` | polices (système et livrées), repli par écriture, formage et mise en lignes (Parley), cache par contenu, tâches de formage, mesure, tracé des glyphes calés sur la grille, extraction des contours, messages (clés, pluriels), pseudo-langue | `parley` (avec `fontique`, `harfrust`, `skrifa`, ICU4X), `t3dd_tasks`, `t3dd_settings`, `t3dd_collections` |
 | `t3dd_ui_draw` | `ui` (sa partie carte) | instances sur la carte, atlas en pages, courbes des glyphes (méthode Slug), tuiles, couche vivante, remplissage de la liste de composition déclarée par `t3dd_present` (§3.21), palette des jetons, shaders | `t3dd_ui`, `t3dd_gpu`, `t3dd_shader`, `t3dd_present` |
@@ -537,7 +547,12 @@ début, les mises à jour et la fin d'un **geste** que `commandes.md` fusionne e
 (charte §5.6, Q-19) : c'est le mécanisme de `commandes.md` (une commande `edit` déclarée
 `gesture = "drag"`, son argument `phase` ouvrant, nourrissant et fermant le geste ; `gesture.open` et
 `gesture.close` pour un geste fait de plusieurs commandes). L'interface n'a pas d'autre voie
-d'écriture (PIL-3).
+d'écriture (PIL-3). **Ce que le rôle dit de la main** (DEC-279, §3.7) : chaque rôle de la liste fermée
+déclare, dans sa `ControlSpec`, sa `HandDeclaration` : s'il peut changer la main (`changes_hand`, vrai
+par défaut dès qu'une de ses intentions joue une commande non marquée `hand_neutral`, ouvre, ferme,
+montre ou cache quelque chose), les entrées qui l'activent (`activates_on`), et, pour un rôle qui ouvre
+une surface, si cette surface peut refuser de se fermer (`may_refuse_close`) ; l'inscription refuse un
+rôle dont la déclaration contredit ses intentions (essai `role_hand_declaration_matches_its_intents`).
 
 **La marque avant d'agir** (DEC-270, DEC-274 ; `commandes.md` amendement 43, points 67 et 69). Le
 contrôle qui lance une commande lit sa déclaration (`way_back`) dans le registre, comme il lit sa
@@ -634,28 +649,29 @@ GameController, le fil des manettes, l'injection) écrivent leurs enregistrement
 comme `presentation.md` le décrit, **sans rien décider**. Un **passage de routage** les lit tous, dans
 l'ordre de la fusion de la frontière (heure, producteur, numéro d'ordre), et donne chaque
 enregistrement à l'interface ou à l'application d'après **la main du moment**, qu'il tient seul et met
-à jour entrée après entrée. Il tourne dans **le lot de routage** : un lot à un seul nœud, que le
-conducteur lance avant le lot de pas de la piste des entrées et avant le lot d'image, seulement quand un
-enregistrement est arrivé (demande 30 à `frame.md`). L'application reçoit donc ses entrées au pas qui
-suit, dans la même image, comme sans interface, au prix d'un passage ; ce qui reste de retard est dit
-plus bas (« Ce que coûte la voie choisie »). Le contrat est déclaré par `t3dd_input` (le trait
-`InputRouter`, couche 2) et réalisé par le module `ui`, qui l'installe (§3.21 : aucune dépendance vers
-le haut). **Dans ce design, « la porte » désigne désormais ce passage** : là où un paragraphe dit encore
-« au producteur », « sur le fil du producteur » ou « avant d'écrire », lire « au passage de routage,
-dans l'ordre de la fusion ». La voie écartée, où chaque producteur décidait seul à l'écriture, laissait
-une entrée perdue ou donnée à l'application quand la main changeait sans que la porte le prévoie : elle
-sort de ce design (§11). Ce que le passage garde de `presentation.md` (`VALIDÉ`) : **EX-14 est tenue
+à jour entrée après entrée. Il tourne dans **le lot de routage** (un lot est une exécution du travail
+sur les fils de calcul du moteur ; celui-ci n'a qu'une tâche), que le conducteur lance avant le lot de
+pas de la piste des entrées et avant le lot d'image, seulement quand une entrée **qui compte** est
+arrivée depuis le passage d'avant (« Ce qui ne réveille rien », plus bas), et aussitôt après une
+publication de l'étape quand le passage d'avant s'est arrêté (« Qui relance le passage ») (demande 30 à
+`frame.md`). L'application reçoit donc ses entrées au pas qui suit, comme sans interface, au prix d'un
+passage ; ce qui reste de retard est dit plus bas (« Ce que coûte la voie choisie »). Le contrat est
+déclaré par `t3dd_input` (le trait `InputRouter`, couche 2) et réalisé par le module `ui`, qui
+l'installe (§3.21 : aucune dépendance vers le haut). **Le mot « porte » ne nomme plus rien de vivant
+dans ce design** : il désignait la voie écartée, où chaque producteur décidait seul à l'écriture ; elle
+laissait une entrée perdue ou donnée à l'application quand la main changeait sans qu'il le prévoie, et
+elle sort de ce design (§11) ; ce qui en restait dans le texte dit désormais « le passage ». Ce que le passage garde de `presentation.md` (`VALIDÉ`) : **EX-14 est tenue
 sans exception** ; EX-11 reçoit une exception, acceptée par le mainteneur (DEC-279), dite à sa vraie
 taille plus bas :
 
 | Ce que `presentation.md` garantit | Comment cela reste vrai avec le passage de routage |
 |-----------------------------------|----------------------------------------|
-| un anneau, un écrivain : son producteur (§3.9, `SpscRing`) | inchangé : chaque producteur écrit son anneau comme aujourd'hui ; quand un routeur est installé, le passage de routage en est le **seul lecteur**, à la place de la frontière ; il écrit deux anneaux à lui : l'**anneau routé** de l'application (un `SpscRing` de `input.routed_ring_records`, un écrivain, le passage ; un lecteur, la frontière) et la **boîte d'arrivée** de l'interface (un `SpscRing` de `ui.route.inbox_records`, un écrivain, le passage ; un lecteur, l'étape) ; l'étape n'écrit jamais dans un anneau de l'application |
+| un anneau, un écrivain : son producteur (§3.9, `SpscRing`) | inchangé : chaque producteur écrit son anneau comme aujourd'hui ; quand un routeur est installé, le passage de routage en est le **seul lecteur**, à la place de la frontière ; il écrit deux anneaux : l'**anneau routé** de l'application (un `SpscRing` de `input.routed_ring_records`, un écrivain, le passage ; un lecteur, la frontière ; plein, il n'arrête jamais le passage : « Ce qui ne bloque jamais l'interface », plus bas) et, par le routeur de l'interface qu'il appelle sur son worker, la **boîte d'arrivée** de l'interface (un `SpscRing` de `ui.route.inbox_records` entrées, un écrivain, le routeur ; un lecteur, la sous-étape 1 de l'étape) ; l'étape n'écrit jamais dans un anneau de l'application |
 | l'ordre des enregistrements, et la fusion de la frontière (heure, producteur, numéro d'ordre) | le passage fusionne par cette même règle ; l'anneau routé et la boîte d'arrivée gardent cet ordre ; la frontière lit l'anneau routé, déjà dans l'ordre ; **une touche et un clic pour l'application gardent leur ordre** (Maj puis un clic arrivent Maj puis le clic, ce que la voie écartée ne garantissait pas) |
 | l'injection, à plusieurs écrivains (`BoundedQueue`) | la file d'injection est lue par le passage comme un anneau de plus ; aucune seconde file ; `input.event.simulate` et `ui.input.simulate` suivent donc le chemin d'une entrée réelle (PIL-13) |
 | le texte voyage en morceaux dans la charge des enregistrements (`presentation.md` amendement 8, point 5) | un morceau de texte suit son enregistrement là où le passage l'envoie ; aucun anneau de texte de plus |
-| un appui donne un front, jamais deux ; aucune touche ne reste enfoncée (EX-3, EX-14) | **un relâché suit son appui** : le passage tient lui seul, sans partage, les **boutons tenus de l'interface** et les **boutons tenus de l'application**, et envoie le relâché d'une touche, d'un bouton ou d'un doigt là où est allé son appui, jamais d'après la main du moment ; une touche appuyée pendant que l'interface la prenait reste à l'interface jusqu'à son relâché : l'application ne la voit jamais, même si un menu se ferme entre-temps (aucune touche qui « fuit » vers l'application quand on valide un dialogue par Entrée) |
-| `InputStateBoard` : la lecture du début de l'image et la frontière lisent sans consommer les sommes et les boutons tenus | le tableau gagne, par appareil, les **sommes et les boutons tenus de l'application**, écrits par le seul passage pour ce qu'il lui donne, et les **sommes capturées**, que le producteur du mouvement avance lui-même pendant que l'application tient la capture du pointeur (« La capture du pointeur par l'application », plus bas) ; la lecture du début de l'image, la relecture d'avant l'envoi et la resynchronisation de la frontière après débordement lisent les deux sortes de sommes et les ajoutent : chaque mouvement est compté dans l'une **ou** l'autre, jamais les deux (l'enregistrement sommé par son producteur porte la marque « déjà sommé », et le passage ne l'ajoute pas), si bien qu'aucune soustraction n'est faite ; les sommes et les boutons d'origine restent l'état vrai de l'appareil. Glisser un curseur d'interface n'avance donc pas les sommes de l'application, et un appui sur un bouton du HUD n'est pas un bouton tenu pour elle |
+| un appui donne un front, jamais deux ; aucune touche ne reste enfoncée (EX-3, EX-14) | **un relâché suit son appui** : le passage tient lui seul, sans partage, les **boutons tenus de l'interface** et les **boutons tenus de l'application**, et envoie le relâché d'une touche, d'un bouton ou d'un doigt là où est allé son appui, jamais d'après la main du moment ; une touche appuyée pendant que l'interface la prenait reste à l'interface jusqu'à son relâché : l'application ne la voit jamais, même si un menu se ferme entre-temps (aucune touche qui « fuit » vers l'application quand on valide un dialogue par Entrée). **Une répétition du système suit aussi son appui** (m5) : une touche tenue pour l'application dont le focus passe entre-temps à un champ continue de se répéter pour l'application, jamais dans le champ, qui n'a pas vu l'appui ; la spec ne dit pas ce que fait Unreal de ce cas (§17.1 : « le jeu voit appui puis répétition »), DEC-277 ne tranche donc rien, et la règle est celle du relâché ; essai `key_repeat_follows_its_press` (faute : router la répétition d'après la main du moment) |
+| `InputStateBoard` : la lecture du début de l'image et la frontière lisent sans consommer les sommes et les boutons tenus | le tableau gagne, par appareil, les **sommes et les boutons tenus de l'application**, écrits par le seul passage pour ce qu'il lui donne, et les **sommes capturées**, que les producteurs du mouvement relatif et de la molette, et l'injection, avancent eux-mêmes par addition atomique pendant que l'application tient la capture du pointeur (« La capture du pointeur par l'application », plus bas ; qui écrit quoi : §3.22) ; la lecture du début de l'image, la relecture d'avant l'envoi et la resynchronisation de la frontière après débordement lisent les deux sortes de sommes et les ajoutent : chaque mouvement est compté dans l'une **ou** l'autre, jamais les deux (l'enregistrement sommé par son producteur porte la marque « déjà sommé », va toujours à l'application, et le passage ne l'ajoute pas) ; les sommes et les boutons d'origine restent l'état vrai de l'appareil, et ne servent à l'application que dans le cas prouvé du curseur libre (plus bas). Glisser un curseur d'interface n'avance donc pas les sommes de l'application, et un appui sur un bouton du HUD n'est pas un bouton tenu pour elle |
 | le rejeu exact (`input_replay_is_exact`), PIL-13 | un rejeu rejoue des **commandes** : celles que la frontière émet pour le jeu, et celles que l'interface émet par les intentions de ses éléments ; les unes et les autres sont relevées et rejouées à l'identique, quel que soit le routage d'origine, et en rejeu les appareils se taisent pour l'interface comme pour le jeu ; aucun enregistrement d'avant le passage de routage n'est relevé. **Une commande rejouée part sous la session qui lance le rejeu, avec l'origine `Session`**, jamais sous l'origine relevée : une confirmation `loses_work` se redemande donc (essai `replay_runs_under_the_replaying_session`). Une suite d'entrées brutes injectée par `ui.input.simulate` passe par le passage de routage : elle est routée de même tant que l'interface affichée est la même, et son option `settle` attend la publication de l'étape avant chaque événement (essai `simulated_input_routes_like_real`) |
 | sans module `ui`, rien ne change | sans `ui`, aucun routeur n'est installé : pas de lot de routage, la frontière lit les anneaux des producteurs comme aujourd'hui, aucun anneau de plus, et les sommes et boutons de l'application sont ceux de l'appareil (un test de pointeur nul par lot, pas par enregistrement) |
 
@@ -665,7 +681,7 @@ Pour chaque fenêtre :
 
 | Ce que le passage lit | Ce qu'il en fait |
 |-----------------------|------------------|
-| la cellule de la **grille de choix** sous le point (cellules de `ui.hit.cell_px`, chacune la courte liste des éléments qui prennent le pointeur : rectangle, drapeaux, numéro, le plus haut dessiné d'abord) | le premier rectangle qui contient le point est l'**élément sous le pointeur** ; un appui, un relâché, une molette, un toucher sur un élément qui prend le pointeur → interface ; aucun élément, ou une vue dont le propriétaire est l'application (ci-dessous) → application ; une cellule pleine (§3.22) → le passage **attend** (plus bas) : il s'arrête avant cet enregistrement, le laisse dans son anneau et demande à l'étape le choix exact en ce point ; l'étape le publie avec la table de la main, et le passage suivant le route ; rien après lui n'est routé avant (compté, `ui.hit_cell_full`) |
+| la cellule de la **grille de choix** sous le point (cellules de `ui.hit.cell_px`, chacune la courte liste des éléments qui prennent le pointeur : rectangle, drapeaux, numéro, le plus haut dessiné d'abord) | le premier rectangle qui contient le point est l'**élément sous le pointeur** ; un appui, un relâché, une molette, un toucher sur un élément qui prend le pointeur → interface ; aucun élément, ou une vue dont le propriétaire est l'application (ci-dessous) → application ; une cellule pleine (§3.22) → le passage **attend** (plus bas) : il s'arrête avant cet enregistrement (`HoldBefore`), le laisse dans son anneau et pose dans la boîte d'arrivée une **question de choix** (la fenêtre, le point, le numéro de l'arrêt), qui demande une image ; l'étape y répond à sa sous-étape 1 en cherchant l'élément exact en ce point dans son arbre, et publie la réponse avec la main, en demande de main « choix exact » (§3.22 : une place de la file lui est toujours gardée) ; le passage que cette publication relance route l'enregistrement sur la réponse ; rien après lui n'est routé avant ; une seule question est en vol, puisque le passage est arrêté (compté, `ui.hit_cell_full`) |
 | l'élément sous le pointeur au dernier mouvement (gardé par le passage) | un mouvement qui reste sur le même élément → rien pour l'interface, **sauf** si cet élément demande les mouvements (`moves = over`, ci-dessous) ; un mouvement qui change d'élément → interface **seulement si l'un des deux est sensible au pointeur** (un style de survol, une bulle, une forme de curseur à lui, ou la demande des mouvements), et alors une demande d'image ; sinon rien, et aucune image (une rangée de liste n'a pas de survol) |
 | la **prise du pointeur** (capture d'un glisser de curseur ou de nombre, session de glisser dans un jeu, couche modale d'un jeu ; dans l'éditeur, une fenêtre bloquée par une modale l'est par le système, §3.15.5) | tout le pointeur → interface, mouvements relatifs compris ; les sommes de l'application n'avancent pas |
 | la **capture du pointeur par une vue de l'application** (`input_owner = game`, souris capturée ou verrouillée : une caméra à la souris) | tout le pointeur → application ; le mouvement est déjà dans ses sommes capturées (« La capture du pointeur par l'application », plus bas) |
@@ -675,9 +691,34 @@ Pour chaque fenêtre :
 
 Le pointeur immobile ne produit rien ; un pointeur qui traverse une zone sans effet coûte **une
 lecture de cellule par enregistrement**, dans le passage, sans écriture ni image (EX-11, contre
-`GUI-F6` et CL-14) ; au repos, sans pas ni image dus, les arrivées se regroupent en un passage au plus
-par `ui.route.rest_min_interval_us` (défaut : la période de l'écran de la fenêtre), qui ne demande une
-image que si l'interface reçoit quelque chose qui change ce qu'elle montre. La cible d'un appui est
+`GUI-F6` et CL-14) ; au repos, sans pas ni image dus, les arrivées qui comptent se regroupent en un
+passage au plus par `ui.route.rest_min_interval_us` (défaut : la période de l'écran de la fenêtre), qui
+ne demande une image que si l'interface reçoit quelque chose qui change ce qu'elle montre.
+
+**Ce qui ne réveille rien : les entrées qui ne comptent pas** (D16). Certaines entrées ne peuvent rien
+changer tant qu'une autre n'arrive pas ; elles sont écrites dans leur anneau comme toutes, mais ne
+comptent pas comme arrivées : elles ne réveillent pas le conducteur et ne font partir aucun lot de
+routage ; le passage suivant, lancé pour une autre raison, les route dans l'ordre. Ce sont : (1) le
+mouvement relatif et la molette **déjà sommés** sous la capture d'une vue de l'application (ils vont à
+l'application quoi qu'il arrive, ci-dessous) ; (2) le mouvement et la position **dans la zone calme**
+de la fenêtre : un rectangle de cellules autour du pointeur où un mouvement ne change rien, ni pour
+l'interface (un seul élément, ou aucun, sans survol, sans bulle, sans forme de curseur à lui, sans
+`moves = over`, sans prise) ni pour l'application (aucune vue `game` dessous), que le passage calcule à
+la fin de son tour (au plus `ui.route.free_zone_cells` cellules) et publie dans le **mot de zone** de la
+fenêtre (§3.22). Le producteur des positions de la fenêtre teste chaque position contre ce rectangle
+(un test géométrique, rien d'autre) ; une position qui en sort compte, et réveille. Un anneau de
+producteur qui dépasse `input.routed_wake_fill_permille` de sa taille compte aussi, pour qu'aucune
+entrée qui attend ne le fasse déborder. Ainsi, **au repos, une souris qui bouge sur une liste sans
+survol, ou à l'intérieur d'un même bouton, ne fait partir aucun lot** ; un lot part quand elle change
+d'élément sensible. Et **pendant une partie à la souris capturée, sans touche, aucun lot de routage ne
+part** : le pas et l'image n'attendent aucun passage. Ce que ce report demande : que la frontière tire
+le déplacement d'un pas des sommes, non des enregistrements (`presentation.md` §3.10, genre `motion`,
+« un déplacement relatif sommé sur le pas ») `[à vérifier au lot entrees-porte ; sinon le mouvement
+déjà sommé compte comme une arrivée, et seul le cas (2) reste]`. Essais
+`calm_motion_starts_no_routing_lot` (faute : compter chaque mouvement), `calm_zone_exit_wakes_once`,
+`captured_look_starts_no_routing_lot`, `uncounted_records_wake_only_when_half_full`.
+
+La cible d'un appui est
 l'élément **affiché** sous le pointeur, donc celui de la dernière image présentée, ce qui est ce que
 voit la personne (INV-4 de la spec, assumé). Une entrée simulée (`input.event.simulate`,
 `ui.input.simulate`) passe par le même passage (PIL-13).
@@ -685,14 +726,16 @@ voit la personne (INV-4 de la spec, assumé). Une entrée simulée (`input.event
 **Une entrée après l'autre, la main mise à jour entre deux** (DEC-279 ; spec `interface-en-jeu.md`
 §17.1, EX-17). Le passage route un enregistrement, applique son effet sur la main, puis passe au
 suivant : l'entrée qui suit va à la main que la précédente a laissée, deux changements de suite compris.
-Trois sortes d'effets :
+**La règle qui tient tout : le passage n'avance seul que sur ce qu'il sait ne pas changer la main ;
+tout le reste le fait attendre la publication de l'étape.** Au doute, il attend : une attente coûte du
+temps, jamais une entrée. Trois sortes d'effets :
 
 - **Ce que le passage connaît lui-même, appliqué tout de suite.** L'étape publie, avec l'instantané de
   choix, la **table de la main** de chaque racine (au plus `ui.focus.map_slots` éléments
   focalisables) : pour chacun, sa portée et les touches qu'elle prend, ses voisins de Tab et de
   Maj+Tab, ses voisins des quatre flèches (calculés à la mise en page par la recherche spatiale,
   « La navigation », ci-dessous), la cible d'Échap s'il ouvre une surface (la portée qui l'a ouverte),
-  et la marque « change la main » (point suivant). Chaque entrée de la grille de choix dit si un clic
+  la marque « peut changer la main » et les entrées qui l'activent (point suivant). Chaque entrée de la grille de choix dit si un clic
   sur cet élément y prend le focus, l'élément qui le reçoit (lui-même, ou son plus proche ancêtre sous
   le pointeur qui sait le recevoir, « Le focus », ci-dessous), et s'il prend le pointeur à l'appui (un
   curseur, un nombre qu'on glisse), avec le bouton qui finit cette prise. Le passage tient seul, par
@@ -703,39 +746,160 @@ Trois sortes d'effets :
   `tab_then_letter_same_image_goes_to_field`, `two_tabs_then_letter_goes_to_the_second_field`,
   `click_in_field_then_letter_same_image_goes_to_field`, `tab_out_of_field_then_letter_goes_to_game`,
   `capture_end_then_click_goes_under_pointer`, `escape_closes_then_letter_goes_to_the_returning_focus`.
-- **Ce que seule l'étape sait : le passage attend.** Une entrée dont l'effet sur la main ne se connaît
-  qu'en faisant tourner un composant est donnée à l'interface, et **le passage s'arrête après elle**.
-  Ce sont : un appui sur un élément marqué « change la main » (un bouton dont l'intention joue une
-  commande, une rangée de menu, Entrée qui valide un dialogue, tout ce qui ouvre ou ferme une surface) ;
-  Échap dans un champ (qui rend d'abord la valeur d'avant, puis seulement ferme la surface, EX-29) ; une
-  cellule pleine ; un élément au-delà de `ui.focus.map_slots`. Les entrées suivantes restent dans les
-  anneaux des producteurs, intactes, jusqu'à ce que l'étape l'ait traitée et ait publié la main qui en
-  résulte (à la fin de sa sous-étape 7, ci-dessous) ; le passage suivant reprend là. La marque « change
-  la main » est déclarée par le rôle (§3.5) : vraie par défaut pour un élément dont l'intention joue une
-  commande, fausse pour les rôles qui ne changent jamais la main (une case, un curseur, une rangée de
-  liste, un champ en saisie). Ainsi une validation refusée laisse le focus au dialogue, et la lettre
-  suivante y va ; un bouton qui ouvre une fenêtre donne la lettre suivante à cette fenêtre. **Aucune
-  entrée n'est routée sur une main que l'interface n'a pas encore décidée.** Coût : les entrées qui
-  suivent une telle entrée, celles de l'application comprises, attendent l'étape de l'image (au plus
-  environ une image) ; comptées avec leur attente (`ui.route.held`, `ui.stats`). Essais
+- **Ce qui fait attendre : l'entrée qui active** (M1). Le passage ne sait pas ce que fera un composant ;
+  il sait seulement, par sa déclaration, **quelle entrée l'active**. Chaque rôle (§3.5) déclare, et la
+  table de la main et la grille de choix publient par élément : **peut changer la main**
+  (`changes_hand` : vrai par défaut pour tout rôle dont une intention joue une commande, ouvre, ferme,
+  montre ou cache quelque chose ; faux seulement pour les rôles de la liste fermée qui ne le font
+  jamais : une case, un curseur, un nombre qu'on glisse, un champ en saisie, une rangée sans intention
+  d'ouverture) et **les entrées qui l'activent** (`activates_on` : l'appui, le relâché d'un bouton de
+  la souris ou d'un doigt commencé sur lui, Entrée, Espace au relâché, le bouton de validation ou
+  d'annulation d'une manette, le second appui d'un double clic, le clic droit qui ouvre son menu, le
+  dépôt d'un glisser sur lui, l'heure d'un appui long ; un rôle qui ne dit rien est activé par l'appui
+  **et** par le relâché). Le passage donne à l'interface, et **s'arrête après elle** (`HoldAfter`) :
+  (a) toute entrée qui active, selon sa déclaration, un élément qui peut changer la main (un bouton à la
+  souris s'active au **relâché** : c'est le relâché qui fait attendre, et l'appui passe) ; (b) un second
+  appui qui **peut** faire un double clic (dans `ui.pointer.double_ms` et `ui.pointer.drag_threshold_px`
+  du premier) sur un élément qui a une intention de double clic, comme la rangée du navigateur de
+  contenu qui ouvre un éditeur ; le passage n'a pas à savoir si l'étape y verra un double clic, il
+  suffit qu'il puisse en être un ; (c) toute touche ou combinaison liée à une commande dans la table des
+  raccourcis de la portée du focus ou parmi les `global`, sauf celles que la table marque `hand_neutral`
+  (une commande qui ne peut ni ouvrir, ni fermer, ni déplacer le focus : annuler, rétablir, copier) ;
+  (d) Entrée dans un champ (sa validation peut fermer un dialogue par son bouton par défaut) et Échap
+  dans un champ (qui rend d'abord la valeur d'avant, EX-29) ; (e) Échap, ou le bouton d'annulation d'une
+  manette, sur une surface marquée `may_refuse_close` (une surface qui peut refuser de se fermer, m6) ;
+  sur une surface qui ne refuse jamais, Échap reste appliqué tout de suite par le passage (le focus
+  rendu par l'historique) ; (f) le relâché qui finit un glisser (le dépôt joue une commande), et un
+  dépôt venu du système ; (g) une action d'assistance (lecteur d'écran, voix), qui active toujours ;
+  (h) une demande de fermeture d'une de nos fenêtres ; (i) un appui tenu sur un élément qui déclare un
+  appui long qui change la main : le passage s'arrête **avant** la première entrée dont l'heure dépasse
+  celle de l'appui plus `ui.pointer.long_press_ms`, si le relâché n'est pas venu avant (l'étape décide
+  si l'appui long a eu lieu ; mieux qu'Unreal, où une entrée arrivée avant la minuterie de l'image suit
+  encore l'ancienne main) ; (j) une entrée vers un élément que le passage ne connaît pas (au-delà de
+  `ui.focus.map_slots`) ou une cellule pleine (`HoldBefore`, plus haut). **Passent sans attendre** :
+  une lettre dans un champ, Tab, une flèche, un clic qui donne le focus à un champ ou à une rangée, un
+  appui sur une case ou un curseur, le mouvement, la molette, et tout ce que la portée ne prend pas.
+  Ainsi une validation refusée laisse le focus au dialogue et la lettre suivante y va ; un bouton qui
+  ouvre une fenêtre à son relâché donne la lettre suivante à cette fenêtre ; un raccourci qui ouvre la
+  palette lui donne les lettres tapées aussitôt ; un double clic qui ouvre un éditeur lui donne la
+  lettre suivante. Les entrées qui suivent restent dans les anneaux des producteurs, intactes, jusqu'à
+  la publication de la main qui en résulte (ci-dessous) ; le passage relancé reprend là. **Aucune entrée
+  n'est routée sur une main que l'interface n'a pas encore décidée.** Une déclaration fausse (un rôle
+  ou un raccourci dit neutre qui change pourtant la main) est une faute du composant : l'étape la voit
+  (la main a changé à cause d'une entrée qui n'a pas fait attendre) et la compte
+  (`route.declared_neutral_changed_hand`, `ui.stats`, et un message du journal qui nomme le rôle ou
+  le raccourci) ; les rôles de la liste fermée sont vérifiés par l'essai
+  `role_hand_declaration_matches_its_intents` (un rôle dont une intention joue une commande non marquée
+  `hand_neutral` et qui se dit `changes_hand = false` est refusé à l'inscription). Les entrées qui ont
+  attendu sont comptées avec leur attente (`route.held`, `ui.stats`). Essais
   `refused_close_then_letter_stays_in_dialog`, `button_opens_window_then_letter_goes_to_it`,
-  `held_entries_wait_for_the_stage_never_misrouted`, `focus_map_overflow_holds_never_misroutes`.
-- **Ce que l'étape change d'elle-même** (une commande `ui.*` d'une session, une minuterie échue, la
-  logique d'un composant, une surface ouverte avec son focus de départ, un élément devenu inerte, le
-  choix exact d'une cellule pleine, la réponse à une entrée qui a fait attendre) : l'étape le publie
-  avec la table de la main, en **demandes de main** (une file à un écrivain, l'étape, et un lecteur, le
-  passage, de `ui.route.hand_requests` places ; §3.22), à la fin de sa sous-étape 7 ; le passage suivant
-  les applique **avant** de router quoi que ce soit. Une entrée routée avant cette publication est
-  allée à la main de ce moment ; les suivantes vont à la nouvelle : un champ ouvert par une commande ou
-  une minuterie reçoit les lettres routées après lui. C'est la règle d'Unreal : les entrées d'une image
-  vont à la main que le travail de l'image d'avant a laissée. Ce qu'une commande fait hors de l'étape
+  `release_activates_then_letter_goes_to_new_window` (faute : s'arrêter sur l'appui d'un bouton qui
+  s'active au relâché), `shortcut_opens_palette_then_letters_go_to_it` (faute : laisser passer un
+  raccourci lié à une commande), `double_click_opens_editor_then_letter_goes_to_it`,
+  `escape_on_refusing_surface_waits`, `long_press_menu_then_letter_goes_to_it`,
+  `drop_then_letter_goes_to_the_opened_dialog`, `hand_neutral_shortcut_never_holds`,
+  `undeclared_role_holds_on_press_and_release`, `held_entries_wait_for_the_stage_never_misrouted`,
+  `focus_map_overflow_holds_never_misroutes`.
+- **Ce que l'étape change d'elle-même, et la borne de l'image** (B1). Une commande `ui.*` d'une
+  session, une minuterie échue, la logique d'un composant (une alimentation qui rend un élément inerte,
+  une surface qui s'ouvre avec son focus de départ), le choix exact d'une cellule pleine, la réponse à
+  une entrée qui a fait attendre : l'étape le publie avec la main, en **demandes de main** (une file à
+  un écrivain, l'étape, et un lecteur, le passage, de `ui.route.hand_requests` places ; §3.22) ; le
+  passage suivant les applique **avant** de router quoi que ce soit. **La règle d'Unreal, tenue
+  exactement** : chez lui, les messages arrivés avant le début d'une image sont traités au début de
+  cette image, un par un, avant ce que l'image fait d'elle-même (minuteries, commandes, logique), et
+  ceux qui arrivent après vont à la main que cette image a laissée (spec §17.1). Ici, le début de
+  l'image est la **borne de l'image** : avant de lancer un lot d'image, le conducteur pose le numéro n
+  de cette image dans le mot `image_started` (`RouteBounds`, §3.22 ; un écrivain, le conducteur), et ne
+  la lance qu'une fois aucun lot de routage en vol (celui qui précède l'image, s'il y en a un, a routé
+  tout ce qui était arrivé avant elle) ; l'étape de l'image n publie sa main avec `hand_published = n`.
+  **Tant que `image_started > hand_published`, un passage ne route rien d'arrivé après la borne** :
+  tout ce qui était arrivé avant elle a déjà été routé par le passage d'avant l'image, ou attend derrière
+  un arrêt ; un passage qui part dans cet intervalle (le passage d'un pas pendant que l'étape tourne) ne
+  route donc rien, se compte vide (`route.bound_waits`), pose « reste à router » s'il reste des
+  entrées, et la publication le relance (ci-dessous). Ce que l'étape lit dans sa boîte à sa
+  sous-étape 1 est donc **tout** ce qui était arrivé avant le début de son image, et rien d'arrivé
+  après n'est routé sur une main qu'elle est en train de changer : une lettre tapée pendant que l'étape
+  ouvre un dialogue par une minuterie va au dialogue ; une lettre arrivée avant, routée vers un champ que
+  l'étape ferme ensuite, est lue par cette étape avant la fermeture, jamais jetée. Le mot n'est écrit
+  qu'au lancement d'une image (rien au repos) ; un lot d'image dont l'étape n'a rien à faire publie
+  `hand_published = n` dès son départ, d'une écriture ; pour un lot d'image qui ne part pas (sa sortie
+  retirée), le conducteur ramène la borne à la dernière main publiée (aucune étape n'a rien changé, et
+  chaque mot garde un seul écrivain) ; un seul lot d'image est en vol à la fois par
+  étage de sortie (`frame.md` §3.6), et, s'il en allait autrement, le conducteur ne poserait la borne
+  suivante qu'après la publication de la main précédente. Ce qu'une commande fait hors de l'étape
   (`ui.root.open` et `ui.root.close`, jouées au point de service) ne touche pas la main : le focus et
-  l'état « bloquée » qu'elle change sont posés par l'étape suivante et publiés avec elle (M4 de la
-  lecture finale ; demande 31 à `commandes.md`). Essais `command_opens_field_then_letter_goes_to_field`,
+  l'état « bloquée » qu'elle change sont posés par l'étape suivante et publiés avec elle (demande 31 à
+  `commandes.md`). Essais `pass_during_stage_waits_for_its_publication` (une minuterie ouvre un dialogue
+  à l'étape de l'image N ; une lettre arrive après le lancement de l'image N ; un lot de routage de pas
+  part pendant l'étape : la lettre va au dialogue ; **faute** qui le fait tomber : router la lettre sur
+  la table de N−1, ou laisser un passage écrire dans la boîte après la sous-étape 1),
+  `letter_before_close_is_read_before_the_close` (faute : la router après la lecture de la boîte),
+  `bound_published_even_without_stage_work`, `command_opens_field_then_letter_goes_to_field`,
   `timer_opens_dialog_then_letter_goes_to_dialog`, `root_open_changes_hand_at_next_stage`.
-- **L'étape livre dans le même ordre** : elle lit sa boîte d'arrivée dans l'ordre, chaque
-  enregistrement déjà marqué de l'élément qui le reçoit, et ne choisit plus de cible elle-même (sauf le
-  choix exact d'une cellule pleine, qu'elle publie).
+- **La main publiée au plus tôt** (C). L'étape publie en deux temps, chacun sous son numéro (§3.22) :
+  **la main** (focus, portées et leurs tables de touches, prises, capture, état « bloquée », voisins de
+  Tab, table des accords qui suspendent la capture, demandes de main) dès que plus rien ne peut la
+  changer dans l'étape : **à son départ**, si rien de ce qui peut la changer n'est en attente (aucune
+  entrée qui a fait attendre dans sa boîte, aucune question de choix, aucune commande `ui.*`, aucune
+  minuterie échue d'un élément qui peut changer la main, aucune ouverture ni fermeture, aucune
+  alimentation en attente sur un élément de la table de la main ; l'étape le sait à son départ : elle
+  lit sa boîte, ses commandes et ses minuteries, et ses alimentations sont celles des emplacements pris
+  au départ de l'image, rien n'en arrive pendant l'étape, §3.4 ; une commande `ui.*` arrivée pendant
+  l'étape attend l'étape suivante), sinon **à la fin de sa sous-étape 3**
+  (ouvertures et fermetures), après laquelle aucune sous-étape ne change la main (essai
+  `hand_final_after_substep_3`) ; **la géométrie** (cellules de la grille de choix, voisins des
+  flèches) à la fin de la sous-étape 7, ou à la main si rien n'a bougé. Une touche, un texte, un bouton
+  de manette se routent dès la main ; une entrée du pointeur, une flèche ou une navigation à la
+  manette dans une fenêtre dont la géométrie change à cette étape attend la géométrie (`HoldBefore`) :
+  chez Unreal, la grille d'un clic est celle de la dernière image peinte. Essais
+  `hand_published_at_stage_start_when_nothing_can_change_it`, `click_waits_for_geometry_of_its_image`.
+- **Qui relance le passage** (B3). Un passage qui s'arrête (après une entrée qui fait attendre, avant
+  une cellule pleine, une boîte pleine, un élément inconnu, ou vide pendant une étape) pose **« reste à
+  router »** (`RouteBounds::pending`, écrit par le passage seul). **L'entrée qui fait attendre demande
+  toujours une image** de sa racine, même si elle ne change rien à ce que l'interface montre (sans
+  cela, au repos, l'étape ne tournerait pas) ; la question de choix en demande une ; une boîte pleine
+  en a déjà demandé une. À chacune de ses publications (la main, la géométrie), l'étape lit « reste à
+  router » et, s'il est posé, réveille le conducteur (`WakeHandle`, une fois par publication), qui
+  lance **aussitôt** un lot de routage, sans attendre de nouvelle arrivée ni l'intervalle du repos
+  (demande 30). Plus aucune attente sans fin : Entrée enfoncée, Entrée relâchée, « a » enfoncé et
+  relâché dans la même milliseconde, puis plus rien : le passage route l'appui d'Entrée et s'arrête ;
+  l'étape le traite et publie ; la publication relance le passage, qui route le relâché (à l'interface,
+  où est allé l'appui) puis « a », sur la main nouvelle. **Une minuterie de l'étape qui dépend de
+  l'absence d'une entrée** (la répétition à la tenue `ui.nav.repeat_*`, l'appui long, la fin d'un
+  double clic, la bulle au survol) ne part, pour une heure h, que si le passage a tout routé jusqu'à h
+  (`RouteBounds::routed_until ≥ h` : l'heure de sa borne quand il a tout vidé, celle de la première
+  entrée laissée quand il s'est arrêté) ou si rien qui compte n'est arrivé depuis le dernier passage ;
+  sinon elle attend la publication suivante. Une touche tenue ne se répète donc jamais par-dessus son
+  relâché en attente, et ne valide jamais deux fois. Essais `held_pass_resumes_without_new_arrival`
+  (faute : ne relancer le passage qu'à une arrivée), `held_entry_always_requests_an_image` (au repos,
+  un bouton sans changement visible), `exact_hit_question_answered_by_next_publication`,
+  `nav_repeat_never_fires_past_a_pending_release` (faute : compter la tenue sur l'heure de l'étape),
+  `long_press_timer_waits_for_routed_until`.
+- **Ce qui ne bloque jamais l'interface** (B2). L'interface n'attend jamais l'application. Quand
+  l'anneau routé est plein (une piste des entrées en pause ou endormie ne le vide pas, une application
+  lente non plus), **le passage ne s'arrête pas** : l'enregistrement pour l'application qui ne tient
+  plus est versé dans ses sommes et ses boutons tenus (ce que le passage fait déjà pour tout ce qu'il
+  lui donne), marqué débordé, **compté** (`input.routed_full`, lu par `input.status`), et le passage
+  continue ; la frontière suivante voit le débordement et resynchronise les fronts de l'application sur
+  ses boutons tenus, par la règle que `presentation.md` §3.9 applique déjà à un anneau de producteur
+  plein : aucune touche ne reste enfoncée, aucun relâché n'est perdu ; ce qui peut se perdre pour
+  l'application, et se compte, est un appui plus bref que le débordement, exactement ce qu'elle
+  perdrait sans interface quand son anneau déborde pendant la même pause. Les anneaux des producteurs
+  sont vidés à chaque passage : ils ne débordent plus à cause de l'application. **Aucun clic de
+  l'éditeur n'attend derrière l'application, ni ne se perd par elle.** Les seuls arrêts du passage sont
+  ceux de l'interface, chacun levé par la prochaine publication de l'étape, qu'il demande : leur durée
+  est bornée (« Ce que coûte la voie choisie »), bien en deçà de ce que tient un anneau de producteur
+  (`input.ring_span_ms` à la cadence la plus haute de l'appareil, `presentation.md` §9). Essai
+  `paused_app_never_blocks_ui_routing` (une partie lancée dans l'éditeur mise en pause, la souris qui
+  bouge sur sa vue dix secondes à 8 000 Hz, puis un clic sur « reprendre » : le clic est routé au
+  passage suivant, rien n'est perdu pour l'interface, `input.routed_full` compte, aucune touche de
+  l'application ne reste enfoncée ; **faute** : arrêter le passage sur l'anneau routé plein).
+- **L'étape livre dans le même ordre** : la sous-étape 1, **un seul nœud pour toutes les racines**
+  (la boîte d'arrivée a un lecteur, m8), lit la boîte dans l'ordre ; chaque entrée y porte l'élément qui
+  la reçoit et sa sorte (une entrée, ou une question de choix), écrites par le routeur de l'interface
+  lui-même (`Routed::Ui` ne dit au passage que « pris », m7) ; l'étape ne choisit plus de cible
+  elle-même, sauf la réponse à une question de choix, qu'elle publie.
 - **Une touche que personne ne prend** (aucun focus, dans un hôte sans application comme l'éditeur ;
   une touche qu'une portée déclare et que son composant n'emploie pas) est abandonnée et **comptée**
   (`ui.input_unclaimed`, dans `ui.stats`), jamais donnée deux fois ni à une surface fermée ; Unreal la
@@ -744,75 +908,245 @@ Trois sortes d'effets :
 **La capture du pointeur par l'application, et la caméra lue au plus tard** (C-7 de `presentation.md`
 et sa promesse « caméra relue juste avant l'envoi de l'image », §3.11). Quand une vue de l'application
 (`input_owner = game`) tient le pointeur, capturé ou verrouillé (une caméra à la souris), le passage pose
-le **mot de capture** de la fenêtre (un mot atomique par fenêtre dans `InputStateBoard`, écrit par le
-seul passage, lu par les producteurs). Tant qu'il est posé, le producteur du mouvement relatif et de la
-molette avance lui-même, à l'arrivée, les **sommes capturées** de l'application, sans question de
-cible, et marque l'enregistrement « déjà sommé » ; le passage le donne ensuite à l'application dans
-l'ordre, sans l'ajouter une seconde fois. Un clic, une touche, un bouton passent toujours par le
-passage, dans l'ordre. **La capture n'est donnée et retirée que par l'interface**, jamais par un
-producteur : au passage (le clic qui la donne dans une vue qui la demande, la perte d'activation, et
-toute entrée de l'interface qui fait attendre le passage pendant que l'application tient la capture :
-le passage baisse alors le mot à l'instant où il la route, et le repose à la publication de l'étape si
-la capture tient encore), ou à la publication de l'étape (une commande de l'application qui rend la
-souris, une couche modale qui s'ouvre, une minuterie). La caméra relue juste avant l'envoi voit donc
-le mouvement capturé comme sans interface : **C-7 reste tenu tel qu'écrit** (son banc fait tourner la
-caméra à la souris ; ce design demande que la scène du banc tienne la capture, comme toute caméra à la
-souris, et publie à côté le cas d'un curseur libre, §12). **Ce que cette règle laisse, dit** : une
-entrée de l'interface qui retire la capture pendant que l'application la tient (un raccourci `global`
-de l'éditeur pendant une partie lancée) n'est vue qu'au passage qui la route ; le mouvement arrivé entre
-elle et ce passage (au plus l'intervalle entre deux passages : un pas, 8,3 ms à 120 pas par seconde, ou
-l'intervalle des images s'il est plus court) est déjà dans les sommes de l'application et tourne
-encore la caméra. Aucun appui n'est perdu ni mal dirigé (EX-14 tient), mais c'est un écart, pour le
-seul mouvement sous capture, à « dans l'ordre » de DEC-279. Le fermer ferait attendre le mouvement au
-passage, et la caméra perdrait la relecture d'avant l'envoi : C-7 tomberait. C'est la seconde chose
-que le mainteneur tranche (§13.11 (1)). Essais `captured_motion_reaches_camera_before_routing`,
-`captured_motion_summed_once`, `capture_given_and_taken_only_by_interface`,
-`held_ui_entry_lowers_capture_at_once`, `app_key_and_click_keep_system_order`.
+le **mot du pointeur** de la fenêtre (un `AtomicU64` par fenêtre dans `InputStateBoard` : la vue qui
+tient la capture, le bit « posée », le bit « zone calme », une génération ; qui l'écrit et comment :
+§3.22). Tant qu'il est posé, chaque producteur du mouvement relatif et de la molette, et l'injection,
+avance lui-même, à l'arrivée, les **sommes capturées** de l'application (addition atomique), sans
+question de cible, et marque l'enregistrement « déjà sommé ». **Un enregistrement marqué va toujours à
+l'application, quelle que soit la main** : il est déjà dans ses sommes ; le passage ne l'ajoute pas une
+seconde fois et ne le donne jamais à l'interface (M5 ; essai `marked_motion_never_reaches_ui`, faute :
+le router d'après la main du moment, qui le donnerait deux fois). Un clic, une touche, un bouton
+passent toujours par le passage, dans l'ordre. **La capture n'est donnée que par l'interface** : le
+passage la pose (le clic qui la donne dans une vue qui la demande ; une demande de main « capture
+donnée » que l'étape publie pour une commande de l'application qui prend la souris), par un échange
+comparé contre la génération qu'il a lue à sa borne : si un autre écrivain l'a baissée depuis, la pose
+échoue, et la capture ne revient que par une décision publiée (essai
+`capture_lowered_by_producer_never_reposed_blindly`). **Elle se retire à l'instant où ce qui la retire
+arrive, comme chez Unreal**, où la réponse d'un élément (libérer la capture) est appliquée avant
+l'évènement suivant (spec §17.1) (M3) :
+
+- **(i) par une entrée de l'interface** (un raccourci de l'éditeur pendant une partie lancée : arrêter
+  la partie, rendre la souris ; et tout raccourci `global`, ou d'une portée qui prend des touches
+  pendant la capture, qui fait attendre le passage) : l'interface publie avec sa main la petite **table
+  des accords qui suspendent la capture** (`CaptureBreakChords` : un mot de bits des touches physiques
+  et une liste d'au plus `ui.route.capture_break_chords` accords, sous le numéro de la main) ; le
+  producteur des touches (et celui des boutons de manette, et l'injection) la lit à l'arrivée d'une
+  touche quand le mot est posé ; si l'accord y est, **il écrit d'abord l'enregistrement de la touche,
+  puis baisse lui-même le mot** (une seule opération atomique entière : un échange comparé qui efface
+  le bit « posée » et avance la génération). Il ne décide rien d'autre : la touche va au passage comme
+  toute touche. Le mouvement et la molette qui la suivent sur le même fil ne sont plus sommés pour la
+  vue : ils attendent le passage, qui les route dans l'ordre, après la touche, à la main que l'étape
+  décide. Si l'étape garde la capture (un raccourci qui ne la retire pas, comme afficher les compteurs),
+  sa publication la repose, et ce mouvement, routé alors à l'application, rattrape la caméra : rien
+  n'est perdu, la caméra est seulement arrêtée entre-temps (prix ci-dessous). Essai
+  `break_chord_stops_camera_at_once` (pendant une partie lancée, la souris tourne la caméra à
+  8 000 Hz ; le raccourci qui arrête la partie : aucun mouvement de même fil écrit après lui n'entre
+  dans les sommes capturées ; faute : baisser le mot au passage qui route la touche, comme le faisait le
+  brouillon).
+- **(ii) par l'étape** (une commande de l'application qui rend la souris, une minuterie, une couche
+  modale ou une fenêtre qui s'ouvre par-dessus) : l'étape baisse le mot **à l'instant où elle le
+  décide**, par la même opération, puis le publie en demande de main. Le mouvement sommé avant cet
+  instant est celui qu'Unreal donne encore au jeu : chez lui, une demande du jeu est appliquée après la
+  simulation, et les entrées de la même image suivent l'ancien mode (GUI-F18) ; une minuterie de
+  l'interface part dans le travail de l'image, après les messages de son début. Ici aussi, ni plus tôt
+  ni plus tard. Essai `stage_lowers_capture_at_decision`.
+- **(iii) la molette** suit la même règle que le mouvement : sommée sous le mot posé, plus après sa
+  baisse. Essai `captured_wheel_follows_capture_word`.
+- **La perte d'activation** de la fenêtre : le passage la connaît (un enregistrement du fil principal)
+  et baisse le mot en la routant ; le système ne livre plus de mouvement à une fenêtre inactive.
+
+**Ce qui reste de la capture, à sa vraie taille.** Pour le clavier et la souris réels, **rien** : sur
+chaque plateforme de bureau, les touches, les boutons, le mouvement relatif et la molette d'une souris
+et d'un clavier viennent du même fil (`t3dd-input-raw` sous Windows au chemin natif ; le fil principal,
+par GameController et winit, sous macOS ; winit sous Linux : `presentation.md` §3.9, « Un genre
+d'entrée, un seul producteur ») ; le mouvement qui suit la touche sur ce fil est traité après qu'elle a
+baissé le mot : l'ordre du système est tenu, comme chez Unreal, qui lit une seule file du système. Il
+reste **deux fils différents** : un accord joué par l'injection (`input.event.simulate`,
+`ui.input.simulate`) ou par un bouton de manette pendant que la souris réelle bouge sur son fil. Le
+mouvement écrit sur l'autre fil entre l'heure de l'accord et l'instant où son fil baisse le mot est
+encore sommé pour la vue. Sa borne : le temps que met le fil de l'accord à l'écrire après son heure, de
+l'ordre de quelques microsecondes quand il ne dort pas, jusqu'à son délai de réveil (B6 de
+`presentation.md`, non mesuré) ; c'est la même incertitude que la fusion elle-même a entre deux fils,
+pour toute entrée (`presentation.md` §3.10). Unreal ne fait pas mieux : il lit les manettes à part de
+la file des messages, une fois par image, et n'ordonne donc pas une manette et la souris entre elles ;
+il n'a pas d'injection par le chemin des appareils. Ce reste ne touche aucun appui (EX-14 tient) et se
+compte : le passage, qui voit dans l'ordre un mouvement marqué après un accord qui suspend, le compte
+(`route.capture_after_break`, `ui.stats` ; essai `capture_after_break_counted`). **La « seconde chose à
+trancher » du brouillon disparaît** : le cas qu'elle nommait (le raccourci de l'éditeur pendant une
+partie lancée, la caméra qui tourne encore jusqu'à un pas) est fermé par (i), et C-7 n'y perd rien,
+puisque le mouvement capturé reste sommé à l'arrivée jusqu'à la touche.
+
+**Que devient C-7.** **La caméra capturée** garde son âge et la relecture d'avant l'envoi : C-7 **reste
+tenue par construction, à vérifier par le banc** (§12), sauf derrière une touche qui suspend la capture
+sans la retirer, où la caméra s'arrête jusqu'à la publication de l'étape puis rattrape (le cas de
+l'éditeur pendant une partie lancée ; prix ci-dessous). Et pendant une partie à la souris capturée sans
+touche, aucun lot de routage ne part (« Ce qui ne réveille rien ») : le pas et l'image n'attendent rien.
+
+**La caméra au curseur libre garde aussi sa relecture, quand rien ne peut la mal diriger** (M4). Le
+mouvement d'un curseur libre au-dessus d'une vue de l'application va à l'application par le passage
+(le pointeur peut quitter la vue, passer sur un bouton du HUD) ; la position d'un pointeur est un état,
+et la relecture d'avant l'envoi la reprend pourtant, sans rien router, quand elle peut prouver qu'un
+passage lancé à cet instant donnerait tout ce mouvement à l'application : (1) le dernier passage a
+laissé le pointeur dans la **zone libre** d'une vue `game` (un rectangle d'au plus
+`ui.route.free_zone_cells` cellules autour du pointeur, sans élément qui prend le pointeur, sans
+capture ni prise), publiée dans le mot de zone de la fenêtre avec sa génération ; (2) le producteur
+des positions de la fenêtre teste chaque position contre la zone publiée et tient son **relevé de
+zone** (la génération qu'il teste, et le nombre de positions sorties) ; (3) le passage a publié à sa
+borne, sous numéro de séquence, son **relevé** : le relevé de zone qu'il a lu, le compte des arrivées
+qui ne sont ni un mouvement ni une position, la main et la géométrie qu'il a lues, qu'il ne s'est pas
+arrêté, et la part des sommes d'origine qu'il a consommée. La relecture lit ces relevés et ajoute aux
+sommes de l'application ce que les sommes d'origine ont reçu depuis la borne du passage **seulement
+si** aucune position n'est sortie de la zone depuis, aucune touche ni aucun clic n'est arrivé, la main
+et la géométrie n'ont pas changé, et le producteur teste bien la zone que le passage a notée ; sinon,
+elle garde les sommes du passage (le cas d'avant, sans gain, jamais faux). Ce qu'elle ajoute est
+exactement ce qu'un passage lancé à cet instant donnerait à l'application sur les mêmes enregistrements
+visibles (l'ordre entre deux fils restant celui de la fusion). La lecture du début de l'image suit la
+même règle. Coût : au producteur des positions, une lecture sous numéro et une écriture par position,
+seulement quand une zone est publiée ; au passage, au plus `ui.route.free_zone_cells` lectures de
+cellules quand le pointeur libre est sur une vue `game` ; à la relecture, quelques lectures. **C-7 reste
+donc tenue par construction aussi au curseur libre** quand le pointeur reste sur une partie libre de la
+vue et qu'aucune touche ni aucun clic n'arrive (la scène du banc de C-7) ; une touche ou un passage
+sur le HUD désarme la relecture jusqu'au passage suivant (au plus un pas), et la caméra revient alors
+au cas de la lecture du début de l'image, juste après le passage. Essais
+`free_cursor_camera_rereads_what_a_pass_would_route` (souris libre sur la vue, aucune autre entrée : la
+relecture voit le dernier mouvement ; faute : ne pas relire), `free_cursor_excursion_over_hud_never_reaches_camera`
+(le pointeur passe sur un bouton du HUD et revient entre deux passages : la relecture n'ajoute rien, le
+passage ne donne à l'application que le mouvement au-dessus de la vue ; faute : ajouter les sommes
+d'origine sans le relevé de zone), `free_cursor_reread_disarmed_by_a_key`. Essais de la capture déjà
+écrits : `captured_motion_reaches_camera_before_routing`, `captured_motion_summed_once`,
+`capture_given_and_taken_only_by_interface`, `app_key_and_click_keep_system_order`. **Une souris
+injectée par commande** (`input.event.simulate`, la série A du protocole de C-7) suit le même chemin
+qu'une souris réelle : sous capture, l'injection avance elle-même les sommes capturées (§3.22) ; au
+curseur libre, elle avance les sommes d'origine que lit le relevé : les séries A et B mesurent le même
+chemin (PIL-13).
 
 **Ce que coûte la voie choisie, et ce qui reste de retard face à la voie écartée** (DEC-279 ; mesure :
 `bench/latence`, scénarios « touche de l'application » avec et sans le module `ui`, et « touche après
 un clic d'interface », §12 ; rien n'est mesuré à ce jour) :
 
+Les mots : T est la période d'une image (16,7 ms à 60 images par seconde), P celle d'un pas
+(8,3 ms à 120 pas par seconde), **s** le temps que met l'étape d'une image à publier sa main, compté du
+lancement de l'image (du lancement au départ de l'étape quand rien ne peut changer la main, jusqu'à la
+fin de sa sous-étape 3 sinon ; borné par le budget de l'étape ; non mesuré), **w** un saut de lot (le
+réveil du conducteur, de l'ordre de 50 µs au p99 sur la machine de mesure, mesuré pour le seul réveil :
+43 à 53 µs, `frame.md` §3.5 ; puis un worker, et le passage, non mesurés).
+
 - **par entrée** : une lecture de cellule ou de la table de la main, et la copie de l'enregistrement
   (64 octets) dans l'anneau routé ou dans la boîte d'arrivée ; aucune allocation (anneaux et tables
-  réservés à l'installation du module et à l'ouverture de la racine) ; **rien ne bloque une image** :
-  le passage ne lit de l'étape que ce qu'elle a publié, et ne l'attend jamais ;
-- **par lot** : rien quand aucun enregistrement n'est arrivé (le conducteur lit un compte atomique) ;
-  sinon, un saut de lot de plus (le conducteur, puis un worker) avant le lot de pas et avant le lot
-  d'image ;
-- **le retard d'une entrée de l'application, face à la voie écartée** : (i) ce saut de lot et le
-  passage, à chaque pas et à chaque image où une entrée arrive (non mesuré ; le scénario « touche de
-  l'application », avec et sans interface, en donne le chiffre) ; (ii) jusqu'à environ une image après
-  une entrée de l'interface qui fait attendre (ci-dessus) ; (iii) dans un lot de rattrapage de
-  plusieurs pas, une entrée arrivée pendant le lot attend le lot suivant ; (iv) à la relecture d'avant
-  l'envoi (`presentation.md` §3.11), une touche, un bouton et un mouvement **non capturé** (un curseur
-  libre au-dessus d'une vue de l'application) sont ceux du passage du début de l'image : la relecture
-  ne leur apporte plus rien, soit jusqu'à la durée de la préparation de l'image en plus ; le mouvement
-  **capturé** garde la relecture (ci-dessus) ; (v) au repos, un passage au plus par
-  `ui.route.rest_min_interval_us`. C'est l'**exception à EX-11** (« l'âge d'une entrée ne dépend pas de
-  son genre ») que le mainteneur a acceptée (DEC-279), écrite à la ligne `EX-11` de `presentation.md` ;
-  l'essai `input_age_same_for_every_kind` garde sa borne sans module `ui`, et l'essai
-  `input_age_with_router` (lot `entrees-porte`) borne l'âge avec lui. Elle remet, pour une touche de
-  l'application, une part du défaut GUI-F17 d'Unreal (une entrée lue une fois par image), que la spec
-  demande d'éviter (§17.1) : après une entrée de l'interface qui fait attendre, et à la relecture
-  d'avant l'envoi ;
-- **ce que ce routage fait mieux qu'Unreal** (règle 2) : il ne tourne pas quand rien n'arrive, là où
-  Unreal relève ses messages à chaque image (`ui.stats`, passages à zéro au repos,
-  `bench/interface-au-repos`) ; une entrée sans destinataire est comptée et lisible
-  (`ui.input_unclaimed`), là où Unreal la perd sans trace ; l'âge de chaque entrée, porté par son
-  enregistrement jusqu'à la commande de l'application, se lit dans le relevé de la frontière
-  (`presentation.md` §3.10) ; une entrée coûte une cellule ou une ligne de table, pas un parcours de
-  l'arbre des éléments ; la caméra à la souris capturée garde la relecture d'avant l'envoi, qu'Unreal
-  n'a pas (sa caméra est mise à jour à la fin du travail du monde, `frame.md` §3.12) ; Échap qui ferme
-  une surface rend la lettre suivante au focus de l'historique, là où Unreal la perd ; une touche et
-  un clic de l'application gardent leur ordre.
+  réservés à l'installation du module et à l'ouverture de la racine) ; aucun verrou ; **rien ne bloque
+  une image** : le passage ne lit de l'étape que ce qu'elle a publié, et ne l'attend jamais ;
+- **par lot** : rien quand aucune entrée qui compte n'est arrivée (le conducteur lit un compte
+  atomique) ; sinon, un saut de lot w avant le lot de pas et avant le lot d'image ; **l'image part donc
+  plus tard de w** chaque fois qu'une entrée qui compte est arrivée depuis le passage d'avant, et d'un
+  passage de plus si un passage de pas est déjà en vol quand elle est due ; jamais pendant une partie à
+  la souris capturée sans touche, ni pour un mouvement dans une zone calme ;
+- **le retard d'une entrée de l'application, face à la voie écartée** : (i) w, à chaque pas et à
+  chaque image où une entrée qui compte arrive (le scénario « touche de l'application », avec et sans
+  interface, en donne le chiffre) ; (ii) **derrière une entrée de l'interface qui fait attendre** :
+  au mieux s + w (l'entrée arrive avant la borne d'une image, le passage qui précède cette image la
+  route, l'étape la lit et publie) ; **au pire T + s + w** (elle arrive juste après la borne : elle
+  attend la main de cette image, puis est lue par l'étape de l'image suivante, qui publie la main qui
+  en résulte), soit, si l'étape publie sa main avant la moitié de l'image (s ≤ T/2), **environ une
+  image et demie au pire** (≤ 25 ms à 60 images par seconde) ; l'entrée de l'application, routée,
+  attend ensuite le pas suivant, comme sans interface ; (iii) **arrivée pendant qu'une étape peut
+  changer la main** (entre la borne de l'image et la publication de sa main) : elle attend au plus s,
+  et ne perd un pas que si une frontière tombe dans cet intervalle (au plus P de plus) ; quand rien ne
+  peut changer la main, l'intervalle se réduit au début du lot d'image, avant l'étape ; (iv) dans un
+  lot de rattrapage de plusieurs pas, une entrée arrivée pendant le lot attend le lot suivant ; (v) à la
+  relecture d'avant l'envoi (`presentation.md` §3.11), une touche et un bouton sont ceux du passage du
+  début de l'image : la relecture ne leur apporte plus rien, soit jusqu'à la durée de la préparation de
+  l'image ; le mouvement capturé garde la relecture, et le curseur libre aussi tant que le pointeur
+  reste dans la zone libre de la vue et qu'aucune touche n'arrive ; (vi) au repos, un passage au plus
+  par `ui.route.rest_min_interval_us`. C'est l'**exception à EX-11** (« l'âge d'une entrée ne dépend
+  pas de son genre ») que le mainteneur a acceptée (DEC-279), écrite à la ligne `EX-11` de
+  `presentation.md` ; l'essai `input_age_same_for_every_kind` garde sa borne sans module `ui`, et
+  l'essai `input_age_with_router` (lot `entrees-porte`) borne l'âge avec lui, à la formule ci-dessus.
+  Elle remet, pour une touche de l'application, une part du défaut GUI-F17 d'Unreal (une entrée lue une
+  fois par image), que la spec demande d'éviter (§17.1) : derrière une entrée de l'interface qui fait
+  attendre, et à la relecture d'avant l'envoi ;
+- **la caméra capturée derrière une touche qui suspend la capture sans la retirer** (l'éditeur pendant
+  une partie lancée) : arrêtée de s + w à T + s + w, puis elle rattrape tout le mouvement d'un coup,
+  rien n'est perdu ;
+- **une commande `ui.*`** prend effet à l'étape d'interface suivante : au plus une période de l'écran
+  plus le temps jusqu'à la sous-étape 1 (environ 17 ms à 60 Hz), au lieu d'un pas plus 500 µs (demande
+  31 à `commandes.md`) ;
+- **au repos** : aucun lot tant que la souris bouge dans une zone calme ; un lot quand elle change
+  d'élément sensible, au plus un par période de l'écran ; un lot quand un anneau de producteur est à
+  moitié plein d'entrées qui ne comptent pas (à 1 000 Hz et `input.ring_span_ms` à sa valeur, une
+  fois toutes les quelques secondes).
 
-**Plus aucun reste.** Une entrée n'est jamais perdue faute de destinataire sans être comptée, jamais
-donnée deux fois, jamais à une surface fermée, jamais à une autre main que celle que l'interface a
-décidée pour elle : la promesse EX-14 de `presentation.md` (« un appui plus bref qu'une image n'est
-jamais perdu ; ordre gardé ») est tenue **sans exception**, l'interface installée comme sans elle. Le seul
-écart à la règle de DEC-279 est celui, dit ci-dessus, du mouvement sous capture après une entrée de
-l'interface qui retire la capture ; il ne touche aucun appui.
+**Ce que cette reprise a gagné sur le brouillon, sans rouvrir de reste** (C) : le passage ne s'arrête
+que pour une entrée qui **active** un élément qui peut changer la main, selon sa déclaration, et jamais
+pour un raccourci marqué `hand_neutral` ni pour un rôle qui ne change jamais la main ; l'étape publie
+sa main **à son départ** quand rien ne peut la changer, sinon après sa sous-étape 3 au lieu de la
+sous-étape 7 (s plus court : la mise en page, le texte et la grille sortent de l'attente) ; la
+publication **relance** le passage aussitôt (le brouillon attendait le passage suivant, jusqu'à un pas
+de plus : l'attente au pire passe d'environ 1,6 image à environ 1,5) ; les entrées qui ne comptent pas
+ne font partir aucun lot (zéro lot pendant une partie à la souris capturée sans touche, zéro lot au
+repos tant que la souris ne change pas d'élément sensible, là où le brouillon en lançait un par
+période de l'écran) ; la caméra au curseur libre garde sa relecture dans le cas prouvé. **Le prix qui
+reste** est celui de la liste ci-dessus ; rien n'en est mesuré.
+
+- **ce que ce routage fait mieux qu'Unreal** (règle 2 ; seulement ce qui est vrai et a sa mesure ou
+  son essai, m3) : il ne tourne pas quand rien n'arrive, ni quand la souris bouge sans rien changer,
+  là où Unreal relève ses messages à chaque image (`ui.stats`, passages à zéro au repos,
+  `bench/interface-au-repos`) ; une entrée sans destinataire est comptée et lisible
+  (`ui.input_unclaimed`, essai `stats_report_unclaimed_entries`), là où Unreal la perd sans trace ;
+  Échap qui ferme une surface rend la lettre suivante au focus de l'historique, là où Unreal la perd
+  (essai `escape_closes_then_letter_goes_to_the_returning_focus`) ; une entrée arrivée après l'heure
+  d'un appui long attend que l'étape ait décidé de lui (essai `long_press_menu_then_letter_goes_to_it`) ;
+  la caméra à la souris capturée garde la relecture d'avant l'envoi, qu'Unreal n'a pas (sa caméra est
+  mise à jour à la fin du travail du monde, `frame.md` §3.12 ; `bench/latence`, scénario « caméra
+  capturée », contre la borne calculée d'Unreal que publie le protocole de C-7) ; l'âge de chaque
+  entrée, porté par son enregistrement jusqu'à la commande de l'application, se lit dans le relevé de
+  la frontière (`presentation.md` §3.10). Garder l'ordre d'une touche et d'un clic n'est **pas** un
+  gain sur Unreal, qui traite aussi ses messages un par un : c'en est un sur la voie écartée.
+
+**Chaque cas, rejoué** (la liste de la conformité DEC-279, point 1, et les cas de même famille ; « la
+main » : la table publiée ; « attend » : jusqu'à la publication nommée, que le passage relance) :
+
+| Cas | Qui décide | Où attend la suite | Essai |
+|-----|------------|--------------------|-------|
+| Tab, puis une lettre ; deux Tab, puis une lettre | le passage (voisins de Tab) | rien n'attend | `tab_then_letter_same_image_goes_to_field`, `two_tabs_then_letter_goes_to_the_second_field` |
+| un clic dans un champ, puis une lettre ; Tab hors d'un champ vers l'application | le passage (la grille : prend le focus) | rien n'attend | `click_in_field_then_letter_same_image_goes_to_field`, `tab_out_of_field_then_letter_goes_to_game` |
+| Échap qui ferme une surface qui ne refuse jamais, puis une lettre | le passage (l'historique du focus) | rien n'attend | `escape_closes_then_letter_goes_to_the_returning_focus` |
+| Échap sur une surface qui peut refuser ; une validation refusée | l'étape | la main de l'image qui traite Échap | `escape_on_refusing_surface_waits`, `refused_close_then_letter_stays_in_dialog` |
+| le relâché qui finit une prise, puis un clic | le passage | rien n'attend | `capture_end_then_click_goes_under_pointer` |
+| un relâché, une répétition, un appui tenu pendant que la main change | le passage (boutons tenus) | rien n'attend | `release_follows_its_press`, `key_repeat_follows_its_press` |
+| un bouton activé au relâché, à l'appui, à Espace, à Entrée, puis une lettre | l'étape | la main de l'image qui le traite | `release_activates_then_letter_goes_to_new_window`, `button_opens_window_then_letter_goes_to_it` |
+| un double clic sur une rangée qui ouvre, puis une lettre | l'étape | idem | `double_click_opens_editor_then_letter_goes_to_it` |
+| un raccourci qui joue une commande, puis des lettres ; un raccourci `hand_neutral` | l'étape ; le passage pour le neutre | idem ; rien n'attend pour le neutre | `shortcut_opens_palette_then_letters_go_to_it`, `hand_neutral_shortcut_never_holds` |
+| un appui long, un dépôt, une action d'assistance, une fermeture de fenêtre | l'étape | idem | `long_press_menu_then_letter_goes_to_it`, `drop_then_letter_goes_to_the_opened_dialog` |
+| un rôle qui ne déclare rien | l'étape | à l'appui et au relâché | `undeclared_role_holds_on_press_and_release` |
+| un élément au-delà de la table ; une cellule pleine | l'étape (question de choix) | la réponse publiée avec la main | `focus_map_overflow_holds_never_misroutes`, `exact_hit_question_answered_by_next_publication` |
+| une minuterie ou une commande qui ouvre un dialogue pendant l'étape ; une lettre arrivée après le lancement de l'image | l'étape | la main de cette image (la borne) | `pass_during_stage_waits_for_its_publication`, `timer_opens_dialog_then_letter_goes_to_dialog`, `command_opens_field_then_letter_goes_to_field` |
+| une lettre arrivée avant le lancement de l'image, son champ fermé par l'étape | le passage d'avant l'image | lue par l'étape avant la fermeture | `letter_before_close_is_read_before_the_close` |
+| `ui.root.open`, `ui.root.close` | l'étape suivante | sa main | `root_open_changes_hand_at_next_stage` |
+| un clic dans une fenêtre dont la géométrie change à cette étape | le passage, sur la géométrie de cette image | la géométrie de cette image | `click_waits_for_geometry_of_its_image` |
+| une partie en pause, la souris sur sa vue, un clic de l'éditeur | le passage (anneau routé plein versé) | rien n'attend l'application | `paused_app_never_blocks_ui_routing` |
+| Entrée enfoncée et relâchée, « a », puis plus rien | l'étape, puis le passage relancé | une publication, jamais plus | `held_pass_resumes_without_new_arrival`, `held_entry_always_requests_an_image` |
+| une touche tenue dont le relâché attend derrière un arrêt | la minuterie de l'étape, sur `routed_until` | la publication suivante | `nav_repeat_never_fires_past_a_pending_release` |
+| un raccourci de l'éditeur qui reprend la souris pendant une partie lancée | le producteur des touches baisse le mot (même fil que la souris) ; l'étape décide de la touche | le mouvement qui suit attend le passage | `break_chord_stops_camera_at_once` |
+| une capture retirée par une commande, une minuterie, une couche modale | l'étape, à l'instant | le mouvement d'après attend le passage | `stage_lowers_capture_at_decision` |
+| la molette sous capture ; un clic ou une touche pendant la capture | le producteur (sous le mot) ; le passage | dans l'ordre | `captured_wheel_follows_capture_word`, `app_key_and_click_keep_system_order` |
+| un accord injecté, ou un bouton de manette, qui suspend la capture pendant que la souris réelle bouge | le fil de l'accord, puis le passage | **le reste nommé ci-dessous** | `capture_after_break_counted` |
+| le curseur libre sur une vue, à la relecture | les relevés, prouvés | rien, ou le cas d'avant | `free_cursor_camera_rereads_what_a_pass_would_route`, `free_cursor_excursion_over_hud_never_reaches_camera` |
+| une touche que personne ne prend | le passage | comptée, jamais donnée | `key_nobody_takes_is_counted_never_twice` |
+
+**Ce qui reste, et rien d'autre.** Une entrée n'est jamais perdue faute de destinataire sans être
+comptée, jamais donnée deux fois, jamais à une surface fermée, jamais à une autre main que celle que
+l'interface a décidée pour elle, dans l'ordre de la fusion : la promesse EX-14 de `presentation.md`
+(« un appui plus bref qu'une image n'est jamais perdu ; ordre gardé ») est tenue **sans exception**,
+l'interface installée comme sans elle (l'application, elle, perd ce qu'elle perdrait sans interface
+quand son anneau déborde : `input.routed_full`). **Un seul reste**, à sa vraie taille : l'ordre entre
+deux fils d'écriture. Il ne touche que le mouvement sous capture, quand un accord qui suspend la
+capture vient d'un autre fil que la souris (l'injection, une manette) : quelques microsecondes de
+mouvement, jusqu'au délai de réveil de ce fil, encore données à la caméra, comptées
+(`route.capture_after_break`) ; c'est la même incertitude que la fusion a, pour toute entrée, entre deux
+fils, et Unreal ne fait pas mieux sur ce cas (ci-dessus). Hors de cette incertitude de la fusion entre
+deux fils (deux entrées écrites par deux fils à quelques microsecondes près, que la fusion ordonne par
+leur heure telle qu'elle les voit, `presentation.md` §3.10), il n'y a aucun reste : ni pour le clavier
+et la souris réels, qui partagent leur fil, ni pour rien de ce que décide l'interface.
 
 **Ce que l'application ne voit pas, et les vues 3D.** La règle, écrite une fois :
 ce que le passage donne à l'interface n'atteint jamais l'application, ni par l'anneau routé, ni par ses
@@ -981,7 +1315,10 @@ l'image : deux liaisons en conflit dans une même portée sont refusées au char
 deux (`ui.shortcut_conflict`), comme les lignes de la carte d'entrées (`presentation.md` §3.10), et
 un raccourci réservé par le système est signalé. `Mod` vaut ⌘ sous Apple et Ctrl ailleurs, une seule
 touche logique. Un champ de saisie focalisé absorbe les touches, sauf les liaisons marquées
-`global` ou `from_field`. La touche affichée dans une bulle ou un menu est lue de cette table,
+`global` ou `from_field`. Chaque liaison peut porter la marque `hand_neutral` (sa commande ne peut ni
+ouvrir, ni fermer, ni déplacer le focus) ; sans elle, l'accord fait attendre le passage de routage
+(§3.7, « Ce qui fait attendre ») ; la marque est vérifiée à l'usage (`route.declared_neutral_changed_hand`).
+La touche affichée dans une bulle ou un menu est lue de cette table,
 jamais écrite à la main. Les liaisons par défaut de l'éditeur sont à `editeur.md` ; la
 personnalisation passe par `ui.shortcut.set` (portée `user`).
 
@@ -1500,11 +1837,11 @@ type ; sinon, décidées à ce moment-là avec leur dossier, sous Windows sa pro
 celle de winit (marque FW16 de `t3dd_win32_bridge`), sous macOS une vue fille transparente aux clics
 qui accepte nos types (marque FA10). Ce que le système renvoie (entrée,
 survol, sortie, dépôt, fin sans cible, avec la fenêtre et la position) arrive comme des enregistrements
-de l'interface (`DragEvent`) ; la porte les donne à la racine de la fenêtre survolée. Ce que cela
+de l'interface (`DragEvent`) ; le passage de routage les donne à la racine de la fenêtre survolée. Ce que cela
 apporte, mesuré par essais sous Windows et macOS : le curseur et l'image du système pendant tout
 glisser, le glisser **vers le bureau** et vers un autre programme, et le dépôt **depuis** le bureau par
 le même chemin. **Sous X11 et Wayland**, le glisser **entre nos fenêtres** reste celui de l'interface
-(la porte suit le pointeur), comme la couche le dit : nos types ne passent pas par le protocole de dépôt
+(le passage de routage suit le pointeur), comme la couche le dit : nos types ne passent pas par le protocole de dépôt
 que winit sert ; sous Wayland, l'appareil de données est à winit, hors de portée, et le glisser entre
 fenêtres y est donc bloqué et dit (l'affirmation des passes d'avant, « entre nos fenêtres sous Wayland »,
 est retirée).
@@ -1575,7 +1912,7 @@ qu'une surface.
 | dialogue, fenêtre de réglages, fenêtre flottante, panneau détaché | 1 (une fenêtre) | **fenêtre du système à notre en-tête** (`window.header`, §3.15.6), modale ou non ; son contenu est une racine | — | couche (un écran de jeu) |
 | boîte « ouvrir / enregistrer », choix d'un dossier du disque | 1 | boîte du système (§3.15.7) | refus dit, chemin par commande | aucune : un jeu choisit dans ses propres écrans |
 | fenêtre de candidats de la saisie, curseur, plein écran | 1 | ceux du système (§3.7) | — | ceux du système |
-| glisser-déposer | non cité, donc 1 | glisser-déposer du système sous Windows et macOS (`presentation.md` 14.6 et 14.16 : la source et la cible de nos types), défaut retenu (question 11) | X11 et Wayland : le glisser de l'interface entre nos fenêtres (la porte suit le pointeur ; sous Wayland, aucune position globale : bloqué entre fenêtres et dit), son fantôme dans une fenêtre de la réserve ; vers le bureau : X11 par XDND, Wayland hors de portée | simulé dans la racine |
+| glisser-déposer | non cité, donc 1 | glisser-déposer du système sous Windows et macOS (`presentation.md` 14.6 et 14.16 : la source et la cible de nos types), défaut retenu (question 11) | X11 et Wayland : le glisser de l'interface entre nos fenêtres (le passage de routage suit le pointeur ; sous Wayland, aucune position globale : bloqué entre fenêtres et dit), son fantôme dans une fenêtre de la réserve ; vers le bureau : X11 par XDND, Wayland hors de portée | simulé dans la racine |
 | barre de défilement | non citée ; elle est dans le contenu | la nôtre, dans le contenu ; sa visibilité suit la préférence de l'ordinateur (DEC-276 (3), `platform.appearance.scrollbars`) | — | la nôtre |
 | presse-papiers | 1 | celui du système ; les formats du moteur aussi, sous notre type et en texte : défaut retenu (question 16) | interne au processus là où le système n'accepte pas notre type | celui du système (texte), sur un bureau |
 | choisir une police installée sur l'ordinateur | non cité, donc 1 | la fenêtre du système : défaut retenu (question 17), le jour où `editeur.md` en a besoin (`presentation.md` 14.6, ligne « choix d'une police ») | Linux, sans fenêtre du système pour cela : notre liste dans une fenêtre de la réserve | sans objet |
@@ -1700,7 +2037,7 @@ dedans (une image). Elle prend l'échelle de **son** écran (EX-23).
 **Le focus et le clavier** (EX-19). Une fenêtre de la ligne 2 est **montrée sans activation**, et les
 touches arrivent à la fenêtre qui a le focus, l'ouvreuse : la portée du propriétaire prend les touches
 que le contenu demande tant qu'il est ouvert (toutes pour `Takes` ; les touches de navigation et
-Entrée et Échap pour `Shares`, le texte restant au champ qui propose), la porte les donne à
+Entrée et Échap pour `Shares`, le texte restant au champ qui propose), le passage de routage les donne à
 l'interface, et l'étape les remet à la racine ouverte, à son focus. **Sous macOS, la fenêtre sans
 bordure de winit devient pourtant fenêtre clé au clic** (winit 0.30.13 répond toujours « oui »,
 relevé par la troisième conformité et par `presentation.md` 14.5 ; l'affirmation des passes d'avant,
@@ -1721,7 +2058,7 @@ aucune boucle imbriquée** et n'arrête ni l'étape d'interface, ni la simulatio
 fenêtres : la fenêtre bloquée l'est **par le système** là où il le fait (`presentation.md` 14.2 :
 propriétaire désactivée sous Windows, feuille sous macOS, transitoire et modale sous X11 ; sous Wayland,
 le compositeur ne le sait pas et seule notre porte la tient), et, dans le monde d'interface, sa racine
-publie « bloquée » dans son instantané : la porte lui donne tout et l'étape le jette (compté), le jeu
+publie « bloquée » dans sa main : le passage de routage lui donne tout et l'étape le jette (compté), le jeu
 n'en reçoit rien. Essai `modal_keeps_engine_and_other_windows_running`.
 
 **Les notifications** (Q-23 ; contre `EDT-F22`). Un avis est un `NoticeModel` : niveau (information,
@@ -2145,7 +2482,7 @@ service). Le graphe reste sans cycle, ce que vérifie `dev.crate_graph.check`.
 
 | Contrat | Déclaré dans (couche) | Réalisé ou rempli par | Ce qu'il porte |
 |---------|-----------------------|-----------------------|----------------|
-| le routage des entrées (DEC-279) | `t3dd_input` (2) : `InputRouter`, `Routed`, le passage de routage et l'anneau routé, et dans `InputStateBoard` les sommes et boutons tenus de l'application, les sommes capturées et le mot de capture de chaque fenêtre (un seul écrivain : le passage) ; l'origine d'un enregistrement (`InputOrigin` : appareil, assistance, réponse du système, ou session qui l'a injecté) ; `frame.md` (couche 3) : le lot de routage (demande 30), qui appelle le passage de `t3dd_input` | `t3dd_ui` réalise `InputRouter` (`UiRouter`) et le remet au module `input` à son installation | une décision par enregistrement, dans le passage, lue sur l'instantané et la table de la main (§3.22) ; l'origine, posée par le producteur |
+| le routage des entrées (DEC-279) | `t3dd_input` (2) : `InputRouter`, `Routed`, le passage de routage et l'anneau routé, `RouteBounds`, et dans `InputStateBoard` les sommes et boutons tenus de l'application (un écrivain : le passage), les sommes capturées (par addition atomique), le mot du pointeur, le mot et le relevé de zone de chaque fenêtre, le relevé du passage (qui écrit quoi : §3.22) ; l'origine d'un enregistrement (`InputOrigin` : appareil, assistance, réponse du système, ou session qui l'a injecté) ; `frame.md` (couche 3) : le lot de routage (demande 30), qui appelle le passage de `t3dd_input` et pose la borne de l'image ; la table des accords qui suspendent la capture est publiée par `t3dd_ui` dans un type de `t3dd_input` (`CaptureBreakChords`) | `t3dd_ui` réalise `InputRouter` (`UiRouter`) et le remet au module `input` à son installation | une décision par enregistrement, dans le passage, lue sur l'instantané et la table de la main (§3.22) ; l'origine, posée par le producteur |
 | la carte des zones de l'en-tête | `t3dd_platform` (2), **déclarée par `presentation.md` 14.1 et 14.3** : `WindowPart` (`Content`, `Drag`, `Minimize`, `Maximize`, `Close`, `SystemMenu`, `ResizeEdge`), `WindowPartMap` (liste bornée), `WindowPartCell` (un lecteur, jamais déchirée) et `WindowPartWriter` (le seul écrivain, ses cartes recyclées : aucune allocation en régime établi) | `t3dd_ui` **publie** la carte de chaque fenêtre (`publish`) à chaque mise en page qui change ses zones ; la couche du système la lit au test de zone | le système fait lui-même ce qu'il sait faire de l'en-tête (§3.15.6) ; aucune lecture de la grille de choix par le fil principal |
 | ce qui s'ouvre, côté système | `t3dd_platform` (2), **déclaré par `presentation.md` 14.1** (l'interface n'en déclare aucun) : `WindowRole`, `RaisedWindowRequest`, `RaisedWindowPlaced`, `ContextMenuRequest`, `AlertRequest` (boutons à rôle, `person_only`), `NotificationRequest`, `FileDialogRequest`, `SystemDragRequest`, `SystemUiAnswer` (chaque réponse avec son origine), `DisplayIdentity`, et la fonction `place_raised` ; servi par `t3dd_system_ui` (module `system_ui`, absent par défaut d'un jeu) | `t3dd_ui` traduit `RaisedAsk` et ses modèles dans ces types et appelle les commandes `system_ui.*` | la couche ne voit ni clés de texte, ni commandes de l'interface, ni registre : des textes prêts, des rangées prêtes, des pixels prêts, et des identifiants à rendre ; un jeu sans `system_ui` nomme les demandes et reçoit « capacité absente » |
 | la liste de composition | `t3dd_present` (2) : `FinalComposeList`, des entrées en termes de `gpu.md` seulement (image de vue par indice de liaison, rectangle et découpe ; couche de tuiles par ses pages, sa table de tuiles, son décalage, sa découpe, son opacité ; plage d'instances par tampon, plage et pipeline ; flou de fond) | `t3dd_ui_draw` la remplit à chaque image où quelque chose change et la **déplace** dans l'emplacement de l'image ; la passe finale la lit | la passe finale ne connaît ni éléments, ni jetons, ni tuiles au sens de l'interface : elle compose des images et trace des plages avec la pipeline qu'on lui nomme |
@@ -2156,19 +2493,27 @@ réduites à ce que l'interface attend encore, la couche les ayant reprises (`pr
 
 ### 3.22 Ce qui se partage entre fils, sans verrou, sans `unsafe`, sans allocation
 
-Huit données sont lues ou remplies hors du fil qui les possède. Pour chacune : **un seul écrivain à
-la fois**, et une forme que le Rust sûr accepte (07 « Concurrence », T-CPU-5). Le routage choisi par
-DEC-279 n'a plus aucune donnée à plusieurs écrivains : la main du moment est tenue par le seul
-passage de routage, entrée possédée de son lot (`frame.md`, demande 30), que le compilateur garde à un
-seul fil à la fois.
+Quatorze données sont lues ou remplies hors du fil qui les possède. Pour chacune : **un seul écrivain à
+la fois**, ou, là où plusieurs fils doivent écrire, **une seule opération atomique entière par
+écriture** (une addition, un échange comparé), et une forme que le Rust sûr accepte (07
+« Concurrence », T-CPU-5). La main du moment est tenue par le seul passage de routage, entrée possédée
+de son lot (`frame.md`, demande 30), que le compilateur garde à un seul fil à la fois ; les deux seules
+données à plusieurs écrivains du routage sont le mot du pointeur (baissé par plusieurs, posé par le
+passage seul) et les sommes capturées (avancées par addition, dont l'ordre ne compte pas).
 
 | Donnée | Écrivain | Lecteurs | Forme | Pourquoi c'est juste | Essai |
 |--------|----------|----------|-------|----------------------|-------|
-| **l'instantané de choix et la table de la main** d'une fenêtre | l'étape : le nœud de la racine de cette fenêtre, une fois, à la fin de sa sous-étape 7 (cellules, table de la main, état « bloquée »), avec les demandes de main (ligne suivante) | le passage de routage, sur le worker de son lot | un tableau de mots atomiques (`AtomicU64`), réservé à l'ouverture de la racine pour le plus grand écran connu : par cellule, un **numéro de séquence** puis `ui.hit.cell_entries` entrées de deux mots (le rectangle en quatre entiers de 16 bits, en pixels physiques ; le numéro de l'élément et ses drapeaux, sur 32 bits chacun : prend le pointeur, prend le focus au clic, prend le pointeur à l'appui, change la main) ; à côté, la **table de la main** : `ui.focus.map_slots` lignes par racine, une par élément focalisable (son numéro, sa portée, l'élément qui reçoit le focus d'un clic sur lui, ses voisins de Tab, de Maj+Tab et des quatre flèches, la cible d'Échap, la marque « change la main », l'indice de la table des touches de sa portée) ; les **tables des touches** des portées (un champ de bits des touches physiques prises, une petite table d'accords de `ui.hit.claimed_chords` mots, les raccourcis `global`) ; l'état « bloquée » de la racine sous une modale | la technique de l'anneau séquencé de `core.md` §3.4 (`SequencedRing`, d'après H.-J. Boehm, « Can Seqlocks Get Along With Programming Language Memory Models? », 2012) appliquée cellule par cellule, **avec les ordres de mémoire de Boehm** : l'écrivain pose le numéro impair (écriture relâchée), puis une **barrière de libération**, écrit les entrées (écritures relâchées), puis pose le numéro pair (écriture en libération) ; le lecteur lit le numéro (lecture en acquisition), copie les entrées (lectures relâchées), puis une **barrière d'acquisition**, relit le numéro (lecture relâchée), et recommence si les deux lectures diffèrent ou si le numéro est impair, au plus `ui.hit.read_retries` fois, puis le passage attend (§3.7 : il s'arrête avant l'enregistrement et reprend à la publication suivante) et compte. Sans ces deux barrières, une lecture mêlée passerait sur une machine ARM : l'essai `router_reads_snapshot_while_published` tourne sur la machine de mesure, qui est ARM, et le verrait. **Deux numéros de plus** couvrent ce qu'une cellule ne couvre pas : un **numéro de génération de la grille** (taille des cellules, nombre de colonnes et de lignes), posé par la même règle quand la fenêtre grandit au-delà de l'écran prévu et que la taille des cellules double, que le lecteur lit avant la cellule et relit après (s'il a changé, il recommence avec la nouvelle géométrie) ; et un **numéro de la table de la main** (table de la main, tables des touches, état « bloquée »), écrit une fois par étape, à la fin de la sous-étape 7, et lu par le passage sous le même protocole, avant les cellules. Une cellule n'est réécrite que si une région abîmée la touche ; une ligne de la table de la main, que si l'élément, sa portée ou ses voisins ont changé. Tout est fait de mots atomiques : aucun verrou, aucun `unsafe`. Le tableau est une **possession partagée d'infrastructure** (DEC-115) entre le module `ui` et son passage de routage, une par fenêtre, prise à l'ouverture de la racine (hors de l'image), visible par `ui.root.get` ; une fenêtre qui grandit au-delà de l'écran prévu double la taille de ses cellules dans le même tableau : aucune nouvelle allocation pendant que le passage lit ; à la fermeture de la racine, le passage cesse de lire sa case (un mot atomique) et le dernier porteur rend le tableau | `router_reads_snapshot_while_published` (un écrivain publie sans arrêt, cellules, table de la main et changements de géométrie mêlés, pendant que quatre fils lisent : chaque lecture voit une cellule entière et une table entière, anciennes ou neuves, jamais mêlées ; nombre de relectures borné ; lancé sur ARM et sur x86-64), `routing_allocates_nothing`, `grid_regrowth_seen_by_readers` |
-| **les demandes de main** d'une racine (§3.7) | l'étape, seule, à la fin de sa sous-étape 7 | le passage de routage, au début de chaque passage, avant de router | une file `SpscRing` de `ui.route.hand_requests` places, réservée à l'ouverture de la racine ; une demande tient en deux mots (sa sorte : focus donné, focus rendu, capture donnée ou retirée, choix exact d'une cellule pleine, réponse à une entrée qui a fait attendre ; l'élément, le joueur, le numéro de la publication qui la porte) | un écrivain, un lecteur, l'anneau de `core.md` ; le passage n'applique une demande qu'une fois la table de la main de même numéro lue (une demande ne nomme jamais un élément que la table ne connaît pas encore) ; file pleine : l'étape garde le reste pour sa publication suivante, et le passage reste arrêté s'il attendait une réponse, compté (`ui.route.requests_full`) : aucune demande n'est perdue | `hand_requests_applied_before_routing`, `hand_request_waits_for_its_table` |
-| **la boîte d'arrivée** de l'interface (§3.7) | le passage de routage | l'étape, à sa sous-étape 1 | un `SpscRing` de `ui.route.inbox_records` enregistrements de 64 octets, réservé à l'installation du module ; chaque enregistrement porte l'élément qui le reçoit (pris sur la place libre de l'enregistrement, `[à vérifier au lot ui-entrees sur la table des charges ; sinon un second anneau parallèle d'un mot par enregistrement]`) | un écrivain, un lecteur ; boîte pleine : le passage s'arrête avant l'enregistrement qui ne tient plus, le laisse dans son anneau et reprend au passage suivant, compté (`ui.route.inbox_full`) : rien n'est perdu ni réordonné | `inbox_full_stops_routing_never_drops` |
-| **l'anneau routé** de l'application (§3.7 ; `presentation.md`, demande 1) | le passage de routage | la frontière du pas de la piste des entrées | un `SpscRing` de `input.routed_ring_records` enregistrements, réservé à l'installation du module `input` | un écrivain, un lecteur ; anneau plein : le passage s'arrête et reprend au passage suivant, compté par `t3dd_input` | `routed_ring_keeps_one_writer` (lot `entrees-porte`) |
-| **le mot de capture** d'une fenêtre (§3.7 ; dans `InputStateBoard`, demande 1) | le passage de routage, seul (l'étape le fait changer par une demande de main) | les producteurs du mouvement relatif et de la molette | un `AtomicU64` : la vue de l'application qui tient le pointeur (son numéro), et un bit « posé » | un écrivain ; le mot porte tout ce qu'il dit, rien d'autre n'est publié à travers lui (écriture en libération, lecture en acquisition) ; un mouvement écrit avant la baisse du mot est sommé, un mouvement écrit après ne l'est pas : la frontière entre les deux est l'instant de la baisse, dit au §3.7 | `captured_motion_summed_once`, `capture_given_and_taken_only_by_interface` |
+| **l'instantané de choix et la table de la main** d'une fenêtre | l'étape : le nœud de la racine de cette fenêtre, en deux publications par étape (§3.7, « La main publiée au plus tôt ») : **la main** (table de la main, tables des touches, état « bloquée », table des accords qui suspendent la capture, avec les demandes de main, ligne suivante) à son départ ou à la fin de sa sous-étape 3 ; **la géométrie** (cellules, voisins des flèches) à la fin de sa sous-étape 7 | le passage de routage, sur le worker de son lot ; la relecture du curseur libre (le numéro seulement) | un tableau de mots atomiques (`AtomicU64`), réservé à l'ouverture de la racine pour le plus grand écran connu : par cellule, un **numéro de séquence** puis `ui.hit.cell_entries` entrées de deux mots (le rectangle en quatre entiers de 16 bits, en pixels physiques ; le numéro de l'élément et ses drapeaux, sur 32 bits chacun : prend le pointeur, prend le focus au clic, prend le pointeur à l'appui, peut changer la main, et les entrées qui l'activent) ; à côté, la **table de la main** : `ui.focus.map_slots` lignes par racine, une par élément focalisable (son numéro, sa portée, l'élément qui reçoit le focus d'un clic sur lui, ses voisins de Tab, de Maj+Tab et des quatre flèches, la cible d'Échap et la marque « peut refuser de se fermer » de sa surface, la marque « peut changer la main » et les entrées qui l'activent, l'indice de la table des touches de sa portée ; les raccourcis y portent leur marque `hand_neutral`) ; les **tables des touches** des portées (un champ de bits des touches physiques prises, une petite table d'accords de `ui.hit.claimed_chords` mots, les raccourcis `global`) ; l'état « bloquée » de la racine sous une modale | la technique de l'anneau séquencé de `core.md` §3.4 (`SequencedRing`, d'après H.-J. Boehm, « Can Seqlocks Get Along With Programming Language Memory Models? », 2012) appliquée cellule par cellule, **avec les ordres de mémoire de Boehm** : l'écrivain pose le numéro impair (écriture relâchée), puis une **barrière de libération**, écrit les entrées (écritures relâchées), puis pose le numéro pair (écriture en libération) ; le lecteur lit le numéro (lecture en acquisition), copie les entrées (lectures relâchées), puis une **barrière d'acquisition**, relit le numéro (lecture relâchée), et recommence si les deux lectures diffèrent ou si le numéro est impair, au plus `ui.hit.read_retries` fois, puis le passage attend (§3.7 : il s'arrête avant l'enregistrement, pose « reste à router », et la publication suivante le relance) et compte (`route.read_retries_out`, `ui.stats`). Sans ces deux barrières, une lecture mêlée passerait sur une machine ARM : l'essai `router_reads_snapshot_while_published` tourne sur la machine de mesure, qui est ARM, et le verrait. **Deux numéros de plus** couvrent ce qu'une cellule ne couvre pas : un **numéro de génération de la grille** (taille des cellules, nombre de colonnes et de lignes), posé par la même règle quand la fenêtre grandit au-delà de l'écran prévu et que la taille des cellules double, que le lecteur lit avant la cellule et relit après (s'il a changé, il recommence avec la nouvelle géométrie) ; et un **numéro de la main** (table de la main, tables des touches, état « bloquée », table des accords qui suspendent la capture), écrit une fois par étape, à la publication de la main, et lu par le passage sous le même protocole, avant les cellules ; le numéro de l'image qu'il publie est `hand_published`, et celui de la géométrie, `geometry_published` (`RouteBounds`, ci-dessous). Une cellule n'est réécrite que si une région abîmée la touche ; une ligne de la table de la main, que si l'élément, sa portée ou ses voisins ont changé. Tout est fait de mots atomiques : aucun verrou, aucun `unsafe`. Le tableau est une **possession partagée d'infrastructure** (DEC-115) entre le module `ui` et son passage de routage, une par fenêtre, prise à l'ouverture de la racine (hors de l'image), visible par `ui.root.get` ; une fenêtre qui grandit au-delà de l'écran prévu double la taille de ses cellules dans le même tableau : aucune nouvelle allocation pendant que le passage lit ; à la fermeture de la racine, le passage cesse de lire sa case (un mot atomique) et le dernier porteur rend le tableau | `router_reads_snapshot_while_published` (un écrivain publie sans arrêt, cellules, table de la main et changements de géométrie mêlés, pendant que quatre fils lisent : chaque lecture voit une cellule entière et une table entière, anciennes ou neuves, jamais mêlées ; nombre de relectures borné ; lancé sur ARM et sur x86-64), `routing_allocates_nothing`, `grid_regrowth_seen_by_readers` |
+| **les demandes de main** d'une racine (§3.7) | l'étape, seule, à la publication de la main | le passage de routage, au début de chaque passage, avant de router | une file `SpscRing` de `ui.route.hand_requests` places, réservée à l'ouverture de la racine ; une demande tient en deux mots (sa sorte : focus donné, focus rendu, capture donnée ou retirée, choix exact d'une cellule pleine, réponse à une entrée qui a fait attendre ; l'élément, le joueur, le numéro de la publication qui la porte) | un écrivain, un lecteur, l'anneau de `core.md` ; le passage n'applique une demande qu'une fois la main de même numéro lue (une demande ne nomme jamais un élément que la table ne connaît pas encore) ; **une place est toujours gardée** pour la réponse à une question de choix et à une entrée qui a fait attendre : le reste des demandes n'en prend que `ui.route.hand_requests` − 1 ; file pleine pour le reste : l'étape le garde pour sa publication suivante, compté (`route.requests_full`) : aucune demande n'est perdue, et aucune réponse attendue n'attend derrière elles | `hand_requests_applied_before_routing`, `hand_request_waits_for_its_table`, `answer_place_always_kept` |
+| **la boîte d'arrivée** de l'interface (§3.7) | le routeur de l'interface (`UiRouter`), appelé par le passage sur son worker : il écrit lui-même l'entrée et rend `Routed::Ui` (m7) | l'étape, à sa sous-étape 1, un seul nœud pour toutes les racines (m8) | un `SpscRing` de `ui.route.inbox_records` **entrées de boîte** (`InboxEntry` : l'enregistrement de 64 octets, l'élément qui le reçoit, sa sorte, une entrée ou une question de choix ; 80 octets), réservé à l'installation du module : l'élément n'a plus à tenir dans l'enregistrement | un écrivain, un lecteur ; boîte pleine : le passage s'arrête avant l'enregistrement qui ne tient plus, le laisse dans son anneau, pose « reste à router », et la publication suivante le relance, compté (`route.inbox_full`) : rien n'est perdu ni réordonné ; une question de choix qui ne tient pas attend de même | `inbox_full_stops_routing_never_drops` |
+| **l'anneau routé** de l'application (§3.7 ; `presentation.md`, demande 1) | le passage de routage | la frontière du pas de la piste des entrées | un `SpscRing` de `input.routed_ring_records` enregistrements, réservé à l'installation du module `input` | un écrivain, un lecteur ; **anneau plein : le passage ne s'arrête pas** : l'enregistrement est versé dans les sommes et les boutons tenus de l'application, marqué débordé, compté (`input.routed_full`, `input.status`), et la frontière suivante resynchronise (B2) | `routed_ring_keeps_one_writer`, `routed_full_spills_into_sums_never_stops` (lot `entrees-porte`), `paused_app_never_blocks_ui_routing` |
+| **le mot du pointeur** d'une fenêtre (§3.7 ; dans `InputStateBoard`, demande 1) | **posé** par le passage seul (par un échange comparé contre la génération lue à sa borne) ; **baissé** par un échange comparé qui avance la génération, par le passage (perte d'activation, demande de main « capture retirée »), par l'étape à l'instant où elle retire la capture, et par le producteur des touches ou des boutons, ou l'injection, après avoir écrit un accord de la table qui suspend la capture ; le bit « zone calme » est posé et effacé par le passage seul | les producteurs du mouvement relatif et de la molette, et l'injection (le bit « posée ») ; les mêmes, pour compter ou non une arrivée (le bit « zone calme ») | un `AtomicU64` : la vue de l'application qui tient le pointeur (30 bits), le bit « posée », le bit « zone calme », une génération (32 bits) | chaque écriture est une opération atomique entière ; une baisse ne se perd jamais : la pose échoue si la génération a changé depuis la borne du passage, et la capture ne revient que par une décision publiée ; le mot porte tout ce qu'il dit (écriture en libération, lecture en acquisition) ; un mouvement écrit avant la baisse est sommé, un mouvement écrit après ne l'est pas : sur un même fil, l'ordre du fil ; entre deux fils, le reste nommé au §3.7 | `captured_motion_summed_once`, `capture_given_and_taken_only_by_interface`, `capture_lowered_after_its_chord_is_written`, `capture_lowered_by_producer_never_reposed_blindly`, `stage_lowers_capture_at_decision` |
+| **les sommes capturées** d'un appareil (M5 ; `InputStateBoard`, demande 1) | les producteurs du mouvement relatif et de la molette de cet appareil, et l'injection, chacun à l'arrivée, pendant que le mot est posé | la lecture du début de l'image, la relecture d'avant l'envoi, la frontière et sa resynchronisation, le chemin `gpu` de la caméra (`presentation.md` §3.11) | deux `AtomicI64` par axe sommé, à l'échelle `MOTION_SUM_SCALE`, monotones | plusieurs écrivains **par addition atomique** (l'addition ne dépend pas de l'ordre, la règle d'un appareil injecté de `presentation.md` §3.9) ; chaque enregistrement sommé porte la marque « déjà sommé » et va toujours à l'application ; un lecteur lit une différence de sommes, comme les sommes d'origine | `captured_motion_summed_once`, `marked_motion_never_reaches_ui`, `injected_motion_follows_capture_word` |
+| **les sommes et les boutons tenus de l'application** d'un appareil (M5) | le passage seul, pour ce qu'il donne à l'application (ce qui tient dans l'anneau routé, et ce qu'il y verse quand il est plein) | la lecture du début de l'image, la relecture d'avant l'envoi, la frontière (trois lecteurs sur d'autres fils) | deux `AtomicI64` par axe sommé ; un mot de bits atomique par bloc de boutons | un écrivain ; écriture en libération après l'enregistrement routé, lecture en acquisition ; un mouvement est dans ces sommes **ou** dans les sommes capturées, jamais les deux | `app_sums_skip_ui_routed_motion`, `app_sums_have_one_writer` |
+| **les bornes du routage** (`RouteBounds`, demande 1 ; un jeu par étage de sortie qui porte une étape d'interface, un seul aujourd'hui, `frame.md` §3.17 point 2) | `image_started` : le conducteur, avant de lancer un lot d'image ; `hand_published`, `geometry_published` : l'étape, à ses publications ; `pending` (« reste à router ») et `routed_until` : le passage | le passage (toutes) ; l'étape (`pending` à ses publications, `routed_until` pour ses minuteries) ; le conducteur (`pending`) | des `AtomicU64`, un par borne | un écrivain chacune ; écriture en libération, lecture en acquisition ; le conducteur ne pose `image_started` qu'aucun lot de routage en vol, si bien qu'aucun passage parti avant la borne ne tourne encore quand l'étape lit sa boîte | `pass_during_stage_waits_for_its_publication`, `bound_published_even_without_stage_work`, `publication_relaunches_held_pass` |
+| **le mot de zone** d'une fenêtre (zone calme ou zone libre d'une vue de l'application) | le passage seul, à la fin de son tour | le producteur des positions de la fenêtre ; les producteurs du mouvement relatif (le bit « zone calme » du mot du pointeur) | deux `AtomicU64` sous numéro de séquence : le rectangle (quatre entiers de 16 bits, en cellules), la sorte et la génération | un écrivain ; lecture sous numéro, au plus `input.read_retries` relectures, puis le producteur compte la position comme sortie (le côté sûr : une arrivée de plus, jamais un mouvement de trop pour l'application) | `calm_zone_exit_wakes_once`, `zone_report_has_one_writer` |
+| **le relevé de zone** du producteur des positions d'une fenêtre | ce producteur seul, à chaque position, quand une zone est publiée | le passage (à sa borne), la relecture du curseur libre | un `AtomicU64` : la génération testée, le nombre de positions sorties | un écrivain ; un test géométrique, rien d'autre : le producteur ne décide aucune cible | `free_cursor_excursion_over_hud_never_reaches_camera`, `zone_report_has_one_writer` |
+| **le relevé du passage** (pour la relecture du curseur libre) | le passage seul, à sa borne | les deux lectures de l'image | quelques `AtomicU64` sous numéro de séquence : le relevé de zone lu, le compte des arrivées qui ne sont ni un mouvement ni une position, les numéros de main et de géométrie lus, « arrêté ou non », la part des sommes d'origine consommée par appareil | un écrivain ; lecture sous numéro, au plus `input.read_retries` relectures, puis la relecture garde les sommes du passage (le cas sans gain, jamais faux) | `free_cursor_camera_rereads_what_a_pass_would_route` |
 | **le cache de formes** | la sous-étape 5 (texte), seule, par `&mut TextService` : prise des résultats, formage immédiat sous budget, insertion, comptes des éléments qui tiennent une forme | les mesures de la mise en page, en parallèle (sous-étape 6), par `&TextService` : un emprunt partagé d'un type `Sync` sans mutabilité intérieure | une table bornée en octets, clés comparées en entier (§3.8), possédée par le module `ui_text` | le cache n'est jamais écrit pendant que les mesures le lisent : l'ordre des sous-étapes le garantit, et le compilateur le vérifie (les mesures ne reçoivent qu'un emprunt partagé). Le cache étant commun à toutes les racines, cela impose **une barrière commune à toutes les racines** entre la sous-étape 5 et la sous-étape 6 : aucune racine ne mesure tant qu'une autre forme encore ; c'est accepté (la sous-étape 5 est courte, sous budget) et c'est un point de synchronisation de l'étape, pas de l'image. Les **tâches de formage** ne touchent pas le cache : elles reçoivent le texte et le style résolu dans un tampon à elles (ci-dessous), forment avec le contexte de leur worker (un contexte de Parley et une collection de Fontique par worker, `WorkerLocal`, `ordonnanceur.md` §3.18), et rendent leur résultat par une file de résultats (`BoundedQueue` de `core.md`, à plusieurs écrivains) que la sous-étape 5 vide ; une police chargée s'inscrit dans chaque contexte à son usage suivant, par un numéro de version, hors du chemin de l'image | `measures_share_text_service_read_only`, `shaping_never_blocks` |
 | **l'atlas des glyphes et le magasin de courbes** | leur propriétaire seul : `t3dd_ui_text` côté processeur (la place d'un glyphe dans une page est donnée par lui, quand le glyphe est demandé), `t3dd_ui_draw` côté carte (l'envoi par `RangeBuffer`) | les tâches de tracé ne lisent ni n'écrivent l'atlas | une tâche de tracé reçoit la taille à tracer et un **tampon de tracé** pris dans une réserve faite à la préparation du module (`ui.text.raster_slabs` tampons, chacun à la taille de la plus grande lettre de l'atlas en couleur, (`ui.text.atlas_max_px` + 2)² × 4 octets) ; le tampon est **déplacé** dans la tâche, puis rendu par la file des résultats ; le propriétaire copie la couverture dans la page, et le tampon revient à la réserve ; aucun tampon libre : la tâche attend dans sa bande et le glyphe reste en courbes (compté) ; les courbes d'un glyphe voyagent de même | par possession, jamais par partage : un seul fil tient un tampon à un instant donné | `raster_slabs_move_never_shared` |
 | **les plages d'instances** pendant la peinture parallèle (sous-étape 8) | chaque élément au dessin sale écrit **sa** plage | — | l'étape découpe le tableau d'instances de la racine en tranches disjointes (une découpe successive du tableau en tranches mutables, une par élément ou par lot d'éléments) et donne chaque tranche à une tâche | des tranches disjointes : le compilateur le garantit | `paint_ranges_are_disjoint` |
@@ -2281,11 +2626,19 @@ pub enum FeedSource { Field { world: PublishedWorldId, entity: EntityRef, path: 
 // t3dd_ui — input. The contract lives in t3dd_input (layer 2, presentation.md amendment, §13.5 request 1):
 //   pub enum Routed { App, Ui, HoldAfter, HoldBefore }
 //   pub trait InputRouter: Send { fn route(&mut self, record: &InputRecord, board: &InputStateBoard) -> Routed; }
+//   pub struct RouteBounds { /* image_started (conductor), hand_published, geometry_published (ui stage),
+//                              pending, routed_until (the pass): one AtomicU64 each, one writer each */ }
+//   pub struct CaptureBreakChords { /* a bit word of physical keys and up to ui.route.capture_break_chords chords,
+//                                     published by t3dd_ui with the hand, read by the key and button producers */ }
 // The routing lot of frame.md (request 30) owns the router state and calls the routing pass of t3dd_input.
-// t3dd_ui only implements it; the producers never name a type of t3dd_ui and decide nothing.
+// t3dd_ui only implements it; the producers never name a type of t3dd_ui and decide no target.
 pub struct UiRouter { /* the hand of the moment (focus, history, pointer captures, held buttons), the inbox writer,
-                          the hand-request reader; reads the published hit snapshots and hand tables (§3.22); never allocates */ }
+                          the hand-request reader, the pointer zone it publishes; reads the published hit snapshots
+                          and hands (§3.22); never allocates */ }
 impl t3dd_input::InputRouter for UiRouter { /* ... */ }
+pub enum InboxKind { Entry, HitQuestion }                    // a routed record, or a question for an exact hit
+pub struct InboxEntry { pub record: InputRecord, pub target: ElementId, pub kind: InboxKind }   // 80 bytes
+pub struct HandDeclaration { pub changes_hand: bool, pub activates_on: ActivationSet, pub may_refuse_close: bool }  // per role
 pub enum PointerMoves { None, Over, Captured }               // Interaction.moves
 pub enum ViewInputOwner { Ui, Game }                          // Interaction.input_owner, View elements only
 pub struct UiEvent { pub at: Nanos, pub root: RootId, pub player: PlayerId, pub device: InputDeviceId, pub origin: InputOrigin, pub kind: UiEventKind }
@@ -2375,8 +2728,8 @@ est à `renderer.md` (§3.20).
 
 | Travail | Où | Quand | Dépendances, parallélisme |
 |---------|----|-------|---------------------------|
-| passage de routage (DEC-279) | le lot de routage, un seul nœud exclusif sur un worker, bande `Urgent` (`frame.md`, demande 30) | avant le lot de pas de la piste des entrées et avant le lot d'image, seulement si un enregistrement est arrivé depuis le passage d'avant ; au repos, au plus un par `ui.route.rest_min_interval_us` | applique d'abord les demandes de main publiées, puis lit les anneaux des producteurs dans l'ordre de la fusion jusqu'à son instant de départ, et route chaque enregistrement à l'anneau routé ou à la boîte d'arrivée, la main mise à jour entre deux (§3.7) ; s'arrête après une entrée qui fait attendre ; lectures sans verrou de l'instantané et de la table de la main (§3.22) ; aucune allocation ; jamais deux passages à la fois (l'état du routeur est l'entrée possédée du lot) ; demande une image de la fenêtre si l'interface reçoit ce qui change ce qu'elle montre ; les producteurs n'y font qu'avancer les sommes capturées quand le mot de capture est posé |
-| étape « interface » | les workers de l'image (`frame.md` §3.17 point 2), après la prise des emplacements publiés, avant la préparation du rendu ; dans le monde d'interface | à une image demandée, pour les racines qui ont du travail (§3.12) | sous-étapes en ordre : (1) la boîte d'arrivée, lue dans l'ordre, chaque enregistrement livré à l'élément que le passage a marqué → intentions → commandes, et les commandes `ui.*` remises à l'étape (demande 31 à `commandes.md`) ; (2) alimentations ; (3) ouvertures, fermetures, rangées recyclées ; (4) styles ; (5) texte (résultats des tâches, formage immédiat sous budget, tâches neuves) ; (6) mise en page, **un nœud par mur sali, en parallèle**, et par racine ; (7) grille de choix, table de la main et voisins des flèches, publiés **avec les demandes de main** de l'étape (§3.7 : la seule publication de la main par étape, faite même quand la mise en page est reportée, avec les places d'avant) ; (8) peinture des éléments au dessin sale, **par plages, en parallèle** (chaque élément écrit sa plage) ; (9) régions abîmées, répartition par tuile ; (10) sens (si un client est branché) |
+| passage de routage (DEC-279) | le lot de routage, un seul nœud exclusif sur un worker, bande `Urgent` (`frame.md`, demande 30) | avant le lot de pas de la piste des entrées et avant le lot d'image, seulement si une entrée qui compte est arrivée depuis le passage d'avant ; aussitôt après une publication de l'étape quand il reste à router ; au repos, au plus un par `ui.route.rest_min_interval_us` | applique d'abord les demandes de main publiées ; ne route rien d'arrivé après la borne de l'image tant que la main de cette image n'est pas publiée ; puis lit les anneaux des producteurs dans l'ordre de la fusion jusqu'à sa borne, et route chaque enregistrement à l'anneau routé (plein : versé dans les sommes, jamais d'arrêt) ou, par le routeur, à la boîte d'arrivée, la main mise à jour entre deux (§3.7) ; s'arrête après une entrée qui active un élément qui peut changer la main, avant une cellule pleine, un élément inconnu, une boîte pleine, et pose alors « reste à router » ; publie la zone du pointeur, `routed_until` et son relevé ; lectures sans verrou de l'instantané et de la main (§3.22) ; aucune allocation ; jamais deux passages à la fois (l'état du routeur est l'entrée possédée du lot) ; demande une image de la fenêtre si l'interface reçoit ce qui change ce qu'elle montre, et toujours pour une entrée qui fait attendre ; les producteurs n'y font qu'avancer les sommes capturées sous le mot posé, baisser le mot après un accord qui suspend, et tester les positions contre la zone |
+| étape « interface » | les workers de l'image (`frame.md` §3.17 point 2), après la prise des emplacements publiés, avant la préparation du rendu ; dans le monde d'interface | à une image demandée, pour les racines qui ont du travail (§3.12) ; dans un lot d'image sans travail pour elle, le nœud ne fait que publier `hand_published` et finit sur place | à son départ, si rien ne peut changer la main, **publie la main** ; sous-étapes en ordre : (1) la boîte d'arrivée, **un seul nœud pour toutes les racines** (m8), lue dans l'ordre, chaque entrée livrée à l'élément que le routeur a marqué → intentions → commandes, les questions de choix répondues, et les commandes `ui.*` remises à l'étape (demande 31 à `commandes.md`) ; (2) alimentations ; (3) ouvertures, fermetures, rangées recyclées, puis **publication de la main** si elle n'est pas déjà faite, avec les demandes de main (aucune sous-étape suivante ne change la main) ; (4) styles ; (5) texte (résultats des tâches, formage immédiat sous budget, tâches neuves) ; (6) mise en page, **un nœud par mur sali, en parallèle**, et par racine ; (7) grille de choix et voisins des flèches : **publication de la géométrie** (faite même quand la mise en page est reportée, avec les places d'avant) ; (8) peinture des éléments au dessin sale, **par plages, en parallèle** (chaque élément écrit sa plage) ; (9) régions abîmées, répartition par tuile ; (10) sens (si un client est branché). À chaque publication, si « reste à router » est posé, l'étape réveille le conducteur. Une minuterie qui dépend de l'absence d'une entrée attend `routed_until` (§3.7) |
 | formage, tracé des glyphes, chargement des polices, presse-papiers | bande `Deferred` de l'ordonnanceur | à la demande | jamais attendus par l'étape ; résultats pris à l'étape suivante ; un résultat arrivé demande une image de sa racine |
 | envoi des plages, tracé des tuiles, liste de composition | préparation du rendu de la sortie (`t3dd_ui_draw`), sur un worker de l'image | à une image où l'étape a produit du travail, ou où une vue a changé | une bande de copie (plages), une bande de rendu par page de tuiles touchée, gardée tant qu'elle ne change pas (`CommandTape::keep`, `gpu.md` §3.10) ; aucune lecture de la carte vers le processeur |
 | composition | la passe finale de la sortie (`presentation.md` §3.13), sur le fil de présentation | à chaque image présentée | lit la liste de composition |
@@ -2399,9 +2752,9 @@ attendues, presse-papiers et polices hors de l'image, aucune lecture de la carte
 | état d'un composant | un composant de l'ECS, tailles fixes ; texte d'un champ dans une réserve faite à la création | celle de l'élément | `ui.edit.reserve_bytes` par champ |
 | enregistrements d'instance | un tableau par racine, découpé en plages par élément (un allocateur de plages réservé, comme le `RangeBuffer` de la carte) | celle de l'élément ; une plage se rend à la fermeture | 64 octets par primitive ; 20 000 primitives = 1,25 Mio |
 | plages sur la carte | `RangeBuffer` (`gpu.md`) : seules les plages écrites depuis le dernier envoi partent | idem | idem |
-| grille de choix, instantané publié | un tableau de mots atomiques par fenêtre (§3.22), réservé à l'ouverture de la racine pour le plus grand écran connu, possession partagée d'infrastructure entre l'étape et les producteurs | celle de la racine | par cellule de `ui.hit.cell_px` : un numéro de séquence et `ui.hit.cell_entries` entrées de deux mots (16 octets) ; un écran de 3 840 × 2 160 en cellules de 64 px et 16 entrées ≈ 0,5 Mio ; plus la table de la main, `ui.focus.map_slots` lignes de quatre mots (16 Kio aux défauts), les demandes de main, `ui.route.hand_requests` × 16 octets, et, une fois pour le module, la boîte d'arrivée, `ui.route.inbox_records` × 64 octets (256 Kio aux défauts) (§3.7, §3.22) |
+| grille de choix, instantané publié | un tableau de mots atomiques par fenêtre (§3.22), réservé à l'ouverture de la racine pour le plus grand écran connu, possession partagée d'infrastructure entre l'étape et le passage de routage | celle de la racine | par cellule de `ui.hit.cell_px` : un numéro de séquence et `ui.hit.cell_entries` entrées de deux mots (16 octets) ; un écran de 3 840 × 2 160 en cellules de 64 px et 16 entrées ≈ 0,5 Mio ; plus la table de la main, `ui.focus.map_slots` lignes de quatre mots (16 Kio aux défauts), la table des accords qui suspendent la capture (`ui.route.capture_break_chords` × 8 octets), les demandes de main, `ui.route.hand_requests` × 16 octets, et, une fois pour le module, la boîte d'arrivée, `ui.route.inbox_records` × 80 octets (320 Kio aux défauts) (§3.7, §3.22) |
 | état du routeur (la main du moment, DEC-279) | un seul, entrée possédée du lot de routage, de taille fixe (réservé à l'installation du module, par joueur et par fenêtre) | celle du module `ui` | quelques mots par joueur et par fenêtre, plus les boutons tenus |
-| sommes et boutons tenus du jeu (`InputStateBoard`, demande 1) | à côté des mots d'origine, une case par appareil | celle de la table des appareils | deux sommes de 8 octets et les mots de bits des boutons, par appareil |
+| sommes et boutons tenus de l'application, sommes capturées, mot du pointeur, mot et relevé de zone, bornes et relevé du passage (`InputStateBoard`, `RouteBounds`, demande 1) | à côté des mots d'origine : une case par appareil (les sommes), une par fenêtre (le mot du pointeur, la zone, son relevé), un jeu par étage de sortie (les bornes, le relevé du passage) ; réservés à l'installation du module `input` | celle de la table des appareils et des fenêtres | par appareil : deux sommes de 8 octets de chaque sorte et les mots de bits des boutons ; par fenêtre : quatre mots ; les bornes et le relevé : quelques dizaines d'octets plus deux mots par appareil |
 | cache de formes | table bornée, clés comparées en entier | jusqu'à éviction (jamais une forme tenue) | `ui.text.cache_bytes` |
 | atlas | pages de texture (8 bits ; une page RVBA pour la couleur) | page rendue entière quand elle est la moins servie | `ui.atlas.page_px`² × `ui.atlas.pages_max` |
 | magasin de courbes | un tampon de la carte, contours en bandes | par glyphe, rendu avec sa page de courbes | `ui.curves.budget_bytes` |
@@ -2426,9 +2779,9 @@ aucune page, aucune ligne, aucun tampon relu ni écrit.
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
 | D1 | oui | Les éléments sont des entités de l'ECS, reliées par le lien ordonné et des poignées générationnelles ; l'état d'un composant est un composant de l'ECS ; aucun `Rc`, aucun `Arc`, aucun ramasse-miettes ; un écran est un document projeté, jamais un graphe d'objets dupliqué ; aucun second ou troisième arbre (contre `GUI-F11`) | essai `ui_types_hold_no_shared_pointer` (lecture des types d'état par la réflexion : aucun champ de pointeur partagé) ; relecture de conformité |
-| D2 | oui | L'étape tourne sur les workers de l'image, hors de la simulation ; murs et racines en parallèle ; formage, glyphes, polices, presse-papiers en tâches de fond ; peinture par plages en parallèle ; ce qui se partage entre fils a un seul écrivain et une forme sûre (§3.22) | essais `ui_stage_parallel_walls` (deux murs salis tournent sur deux workers à 2 workers), `gate_reads_snapshot_while_published`, `paint_ranges_are_disjoint` ; profil de `bench/interface-charge` |
+| D2 | oui | L'étape tourne sur les workers de l'image, hors de la simulation ; murs et racines en parallèle ; formage, glyphes, polices, presse-papiers en tâches de fond ; peinture par plages en parallèle ; ce qui se partage entre fils a un seul écrivain et une forme sûre (§3.22) | essais `ui_stage_parallel_walls` (deux murs salis tournent sur deux workers à 2 workers), `router_reads_snapshot_while_published`, `paint_ranges_are_disjoint` ; profil de `bench/interface-charge` |
 | D3 | oui | L'interface de l'image N se prépare pendant le pas suivant et pendant que la carte rend N−1 ; elle ne lit que des copies publiées (`frame.md` §3.9) | essai `ui_reads_only_published_state` ; `bench/editeur-vue-3d` |
-| D4 | oui | Réserves à l'ouverture, arènes de worker, aucune chaîne copiée par image, aucun tableau d'enfants alloué (contre `GUI-F4`) | `ui_stage_allocates_nothing` (C-2) |
+| D4 | oui | Réserves à l'ouverture, arènes de worker, aucune chaîne copiée par image, aucun tableau d'enfants alloué (contre `GUI-F4`) ; le passage de routage, ses anneaux, sa boîte, ses tables, ses bornes, ses relevés et ses zones sont réservés à l'installation du module et à l'ouverture d'une racine | `ui_stage_allocates_nothing` (C-2), `routing_allocates_nothing` (un passage qui route, s'arrête, verse dans les sommes un anneau routé plein et publie sa zone : zéro allocation après l'échauffement) |
 | D5 | oui | Les composants se déclarent par une dérivation qui écrit une table statique ; les écrans se lisent par la réflexion à la compilation de `ecs.md` ; aucune édition par texte intermédiaire ; aucune recherche de champ par nom à l'exécution | essai `screen_open_does_no_name_lookup` ; relecture |
 | D6 | oui | Une pipeline d'instances (variantes par format de cible), une de courbes, leur part de la passe finale : toutes créées au chargement (C-3) ; aucun shader par composant | compteur de pipelines de `gpu.md` après chargement = constant pendant `bench/interface-charge` |
 | D7 | oui | Aucun dessin par élément : un dessin par page de tuiles touchée, un par couche vivante, la composition ; textures par liaison unique, découpe dans le shader (contre `GUI-F10`) | compteur `ui.stats.draws` ; essai `draws_do_not_grow_with_elements` (10³ et 10⁵ éléments, un changement : même nombre de dessins) |
@@ -2438,9 +2791,9 @@ aucune page, aucune ligne, aucun tampon relu ni écrit.
 | D11 | non | sans objet : le processus enfant de « Jouer » est à P8 (`mode-play.md`) ; ce design n'y ajoute rien (l'image du jeu entre dans l'éditeur comme une vue, genre `View`) | — |
 | D12 | oui | Plusieurs joueurs locaux, focus par joueur, racines par joueur ; l'interface hors de la photo, lisant l'état publié ou prédit, agissant par commandes datées (DEC-136) ; positions des panneaux du monde en `f64` côté monde (P6b) | essai `two_players_have_two_focuses` ; `ecs.ui_type_predicted` |
 | D13 | oui | Polices, formes, glyphes, presse-papiers : jamais sur le fil de l'image ; une forme ou un glyphe absent se remplace (taille provisoire, courbes) sans attendre | `ui_stage_never_waits` (une police lente simulée : l'image part à l'heure) |
-| D14 | oui | Six petites crates ; aucun générique public entre crates : tables de fonctions de composants, traits objets aux frontières froides (`UiDrawer`, `RowSource`) ; les contrats que lit la couche 2 (la porte, la liste de composition, le menu natif et les boîtes de fichiers) sont déclarés dans la couche 2 et réalisés ici (§3.21) : aucune dépendance vers le haut | `dev.crate_graph.check` (et ses arêtes refusées, §3.5) ; temps de build C-1 |
-| D15 | oui, **avec l'exception à EX-11 que le mainteneur a acceptée** (DEC-279) | Le passage de routage court tourne avant chaque lot de pas et chaque lot d'image où une entrée est arrivée : l'application reçoit ses entrées au pas qui suit, l'interface à l'image suivante ; la caméra à la souris capturée garde la relecture d'avant l'envoi (le mouvement capturé est sommé par son producteur) ; ce que l'interface prend n'atteint jamais l'application (anneau routé, sommes, boutons tenus) ; un relâché suit son appui ; curseur du système, jamais dessiné ; aucun lissage des entrées ; une liste s'ouvre sans créer de fenêtre (la réserve) ; ce qui reste de retard pour une touche de l'application est dit au §3.7 (« Ce que coûte la voie choisie ») | `bench/latence` : C-7 (souris capturée), un clic sur un bouton, une touche de l'application avec et sans interface, une touche après un clic d'interface (§12) ; `ui_drag_does_not_move_game_camera`, `release_follows_its_press`, `routed_ring_keeps_one_writer`, `captured_motion_reaches_camera_before_routing`, `input_age_with_router` ; comptes `ui.input_unclaimed` et `ui.route.held` publiés par le banc |
-| D16 | oui | Rien quand rien ne change : aucune étape, aucune lecture, aucune écriture de la carte, aucune image ; un changement ne coûte que ses aspects, sa plage et ses tuiles ; la vue 3D seule ne fait tourner aucune étape d'interface ; une fenêtre de la réserve cachée ne présente rien et rend sa surface après `system_ui.popup.keep_ms` (la réserve de `presentation.md` 14.5) ; aucune fenêtre créée à l'ouverture d'une liste après l'échauffement ; la carte de l'en-tête n'est publiée que quand elle change (contre `GUI-F1`, `GUI-F2`, `GUI-F6`, `GUI-F7`, `EDT-F3`, `EDT-F4`, `EDT-F21`) | C-5 : `bench/interface-au-repos`, `bench/editeur-au-repos` ; `ui_at_rest_runs_nothing`, `view_only_change_runs_no_ui_stage`, `raised_open_creates_no_window_after_warmup`, `hidden_pool_window_presents_nothing`, `header_map_published_only_on_change` |
+| D14 | oui | Six petites crates ; aucun générique public entre crates : tables de fonctions de composants, traits objets aux frontières froides (`UiDrawer`, `RowSource`) ; les contrats que lit la couche 2 (le routeur des entrées, la liste de composition, le menu natif et les boîtes de fichiers) sont déclarés dans la couche 2 et réalisés ici (§3.21) : aucune dépendance vers le haut | `dev.crate_graph.check` (et ses arêtes refusées, §3.5) ; temps de build C-1 |
+| D15 | oui, **avec l'exception à EX-11 que le mainteneur a acceptée** (DEC-279), à sa taille du §3.7 | Le passage de routage court tourne avant chaque lot de pas et chaque lot d'image où une entrée qui compte est arrivée, et aussitôt après une publication qui le libère : l'application reçoit ses entrées au pas qui suit, l'interface à l'image suivante ; la caméra à la souris capturée garde la relecture d'avant l'envoi (le mouvement capturé est sommé par son producteur, sans lot de routage tant qu'aucune touche n'arrive), et la caméra au curseur libre aussi dans le cas prouvé ; la capture se retire à l'arrivée de la touche qui la retire ; l'étape publie sa main à son départ quand rien ne peut la changer ; ce que l'interface prend n'atteint jamais l'application (anneau routé, sommes, boutons tenus) ; un relâché suit son appui ; curseur du système, jamais dessiné ; aucun lissage des entrées ; une liste s'ouvre sans créer de fenêtre (la réserve) ; ce qui reste de retard pour une touche de l'application est dit au §3.7 (« Ce que coûte la voie choisie ») | `bench/latence` : C-7 (souris capturée et curseur libre), un clic sur un bouton, une touche de l'application avec et sans interface, une touche après un clic d'interface (§12) ; `ui_drag_does_not_move_game_camera`, `release_follows_its_press`, `routed_ring_keeps_one_writer`, `captured_motion_reaches_camera_before_routing`, `break_chord_stops_camera_at_once`, `free_cursor_camera_rereads_what_a_pass_would_route`, `input_age_with_router` ; comptes `ui.input_unclaimed`, `route.held` et `route.bound_waits` publiés par le banc |
+| D16 | oui | Rien quand rien ne change : aucune étape, aucune lecture, aucune écriture de la carte, aucune image ; un changement ne coûte que ses aspects, sa plage et ses tuiles ; la vue 3D seule ne fait tourner aucune étape d'interface ; une fenêtre de la réserve cachée ne présente rien et rend sa surface après `system_ui.popup.keep_ms` (la réserve de `presentation.md` 14.5) ; aucune fenêtre créée à l'ouverture d'une liste après l'échauffement ; la carte de l'en-tête n'est publiée que quand elle change ; **le routage au repos** : aucun lot quand rien qui compte n'arrive ; une souris qui bouge dans la zone calme du pointeur (à l'intérieur d'un même élément sensible, ou sur ce qui ne réagit pas) ne fait partir aucun lot, ni réveil du conducteur ; un lot quand elle sort de la zone (elle change d'élément sensible), au plus un par `ui.route.rest_min_interval_us` (la période de l'écran), et un quand un anneau de producteur est à moitié plein d'entrées qui ne comptent pas (contre `GUI-F1`, `GUI-F2`, `GUI-F6`, `GUI-F7`, `EDT-F3`, `EDT-F4`, `EDT-F21`) | C-5 : `bench/interface-au-repos`, `bench/editeur-au-repos` (avec un scénario « souris qui bouge sur une liste sans survol » : zéro lot de routage, zéro image) ; `ui_at_rest_runs_nothing`, `view_only_change_runs_no_ui_stage`, `raised_open_creates_no_window_after_warmup`, `hidden_pool_window_presents_nothing`, `header_map_published_only_on_change`, `calm_motion_starts_no_routing_lot` |
 
 Défauts locaux de la spec :
 
@@ -2448,10 +2801,10 @@ Défauts locaux de la spec :
 |----------------|-------------------|--------------|
 | `GUI-F1` aucun cache par défaut | il n'y a pas de mode « sans cache » : l'arbre est retenu, les aspects sont des drapeaux exacts, les tuiles gardent l'image (§3.3, §3.11) | `ui_at_rest_runs_nothing` |
 | `GUI-F2` le cache ne couvre pas la fin du pipeline | seules les plages écrites partent ; seules les tuiles abîmées se retracent ; aucun tri, aucune recopie des lots inchangés ; aucun tampon créé par image (§3.10, §3.11) | `bench/interface-charge` (pente en N) |
-| `GUI-F3` tout sur le fil de jeu | étape sur les workers, tâches de fond, porte sur les producteurs (§5) | D2, D3 |
+| `GUI-F3` tout sur le fil de jeu | étape sur les workers, tâches de fond, passage de routage sur un worker, dans un lot à lui (§5) | D2, D3 |
 | `GUI-F4` allocations dans la boucle chaude | §6 | `ui_stage_allocates_nothing` |
 | `GUI-F5` liaisons évaluées chaque image par du script | abonnements, aucun script (§3.4) | `feed_reads_nothing_when_unchanged` ; `prep-ui-reactivite` |
-| `GUI-F6` choix et survol hors entrée | aucun mouvement synthétique ; la porte ne transmet qu'un changement d'élément sous le pointeur ; un changement de disposition sous un pointeur immobile se traite **une fois**, à la mise en page qui l'a causé (§3.7) | `pointer_over_dead_zone_requests_nothing` ; `relayout_under_still_pointer_updates_hover_once` |
+| `GUI-F6` choix et survol hors entrée | aucun mouvement synthétique ; le passage ne transmet qu'un changement d'élément sous le pointeur, et un mouvement dans la zone calme ne fait partir aucun lot ; un changement de disposition sous un pointeur immobile se traite **une fois**, à la mise en page qui l'a causé (§3.7) | `pointer_over_dead_zone_requests_nothing` ; `relayout_under_still_pointer_updates_hover_once` |
 | `GUI-F7` mise à jour permanente de la couche de jeu | les entrées de racine (taille, échelle) ne changent que sur un avis de la fenêtre (§3.2) | `ui_at_rest_runs_nothing` |
 | `GUI-F8` interface du monde redessinée en permanence | point d'accroche §3.14 : texture rafraîchie seulement si une tuile est abîmée (P6b) | `prep-ui-monde` (P6b) |
 | `GUI-F9` glyphes synchrones, vidage global | tracé en tâche de fond, courbes en attendant, pages rendues une à une (§3.8) | scénario « langue » de `bench/interface-charge` |
@@ -2499,7 +2852,7 @@ Le chemin de chaque plateforme est à la table du §3.19.
 | `T-EDI-19` un panneau d'extension est une donnée dessinée par l'hôte | MUST | **sa part** : un panneau est un document d'écran (§3.2), qui ne peut nommer que des genres inscrits et ne peint jamais (§3.5) ; l'extension elle-même est à P8 | §3.2, §3.5 | conçu |
 | `T-EDI-1`, `T-EDI-2`, `T-EDI-4`, `T-EDI-5`, `T-EDI-8`, `T-EDI-11`, `T-EDI-15`, `T-EDI-18` (jouer dans un processus enfant ; l'éditeur absent du jeu livré ; historique et fusion des gestes ; inspecteur ; recherche ; recompilation des shaders en fond ; séquenceur sans état ; extensions) | MUST, SHOULD pour T-EDI-8 | **à `editeur.md`** ; ce socle y contribue par la vue lue sans copie (T-EDI-1), un module `ui` sans rien de l'éditeur (T-EDI-2), le geste fusionné par `commandes.md` (T-EDI-4), les formulaires tirés d'un schéma (T-EDI-5), la ligne de temps sur la surface libre (T-EDI-15) | §3.11, §3.13, §3.5, §3.15.2 | — |
 | `T-RND-21`, `T-RND-29`, `T-PHY-16`, `T-EFX-23` (aperçu de matière et import, visualisations des ombres, affichage de débogage physique, outil d'auteur des effets) | MUST, SHOULD pour T-PHY-16 | **à `editeur.md`** et à leurs chantiers ; ce socle leur donne ses composants, la surface libre (graphe de valeurs des effets) et les vues | §3.15 | — |
-| `T-LAT-6`, `T-CPU-5` rien de bloquant, pas de verrou | MUST | oui | §5, §3.22 | essais ; `gate_reads_snapshot_while_published` |
+| `T-LAT-6`, `T-CPU-5` rien de bloquant, pas de verrou | MUST | oui | §5, §3.22 | essais ; `router_reads_snapshot_while_published` |
 
 Aucune technique MUST du chantier n'est en écart : T-UI-5 prend une hypothèse pour sa couche gardée,
 que le banc tranche (§13.2), T-UI-11 n'a ici que sa part (le reste est à P6b, comme le brief le
@@ -2599,7 +2952,7 @@ d'agir ».
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
 | `ui.status` | — | modules pris, chemins pris et bloqués (§3.19) avec leur raison, dessinateur (carte ou référence), client d'assistance branché | `observe` | non | — |
-| `ui.stats` | `root?`, `window_images?` | passages de l'étape, aspects salis par sorte, éléments, primitives, plages envoyées, tuiles vivantes et retracées, éléments vivants, dessins, formes en attente, glyphes en courbes faute d'atlas, dépassements de budget, croissances comptées, temps processeur de l'étape et temps de carte ; **par racine et par joueur, les entrées non prises (`input_unclaimed`) ; pour le passage de routage, ses passages, les enregistrements routés, les entrées qui ont attendu l'étape et leur attente la plus longue et moyenne (`route.held`), les éléments au-delà de la table de la main (`route.map_overflow`), la boîte d'arrivée ou la file des demandes pleines (`route.inbox_full`, `route.requests_full`)** (§3.7, §3.22 ; essai `stats_report_unclaimed_entries`) | `observe` | non | — |
+| `ui.stats` | `root?`, `window_images?` | passages de l'étape, aspects salis par sorte, éléments, primitives, plages envoyées, tuiles vivantes et retracées, éléments vivants, dessins, formes en attente, glyphes en courbes faute d'atlas, dépassements de budget, croissances comptées, temps processeur de l'étape et temps de carte ; **par racine et par joueur, les entrées non prises (`input_unclaimed`) ; pour le passage de routage, ses passages, les enregistrements routés, les entrées qui ont attendu l'étape et leur attente la plus longue et moyenne (`route.held`), les passages vides pendant qu'une étape pouvait changer la main (`route.bound_waits`), les relances par une publication (`route.relaunched`), les questions de choix (`route.questions`), les éléments au-delà de la table de la main (`route.map_overflow`), la boîte d'arrivée ou la file des demandes pleines (`route.inbox_full`, `route.requests_full`), les lectures de l'instantané qui ont épuisé `ui.hit.read_retries` (`route.read_retries_out`), les mouvements sommés après un accord qui suspend la capture (`route.capture_after_break`), les accords qui n'ont pas tenu dans leur table (`route.capture_break_overflow`), les entrées déclarées neutres qui ont changé la main (`route.declared_neutral_changed_hand`), et les relectures du curseur libre prouvées ou désarmées (`route.free_rereads`, `route.free_rereads_disarmed`)** ; le compte de l'anneau routé plein est à `t3dd_input` (`input.routed_full`, lu par `input.status`) (§3.7, §3.22 ; essai `stats_report_unclaimed_entries`, `stats_report_route_counters`) | `observe` | non | — |
 | `ui.root.list`, `ui.root.get` | `root?` | racines, leur cible, leurs entrées (taille, échelle et sa règle, zone sûre, direction, langue, densité, thème), celles qui sont posées par commande et la valeur de la plateforme qu'elles cachent, l'instantané de choix (taille, cellules, cellules pleines) | `observe` | non | — |
 | `ui.root.open` | `target` (`window` et sa fenêtre, `player_share` et son joueur, `offscreen` et sa taille en pixels), `inputs?` (les entrées du §3.2 à poser d'emblée) | identifiant de la racine | `control` ; ouverte à un point de service, hors de l'image ; une racine `offscreen` sert les essais, les captures et un hôte sans fenêtre (EX-15) | non (n'ajoute que ; `ui.root.close` la retire) | `ui.root.opened` |
 | `ui.root.close` | `root` | `way_back` : l'appel `ui.root.open` avec la même cible, ses entrées et `restore` (l'identifiant de ce qui est gardé) | `control` ; ferme ses écrans d'une destruction ; un brouillon en cours rend `Cancelled`, **gardé** dans la réserve des brouillons avec la place des défilements et le focus ; la racine d'une fenêtre se ferme aussi avec sa fenêtre | oui : `undone_by = result` (`ui.root.open` avec `restore`, valable tant que la réserve garde cette fermeture) | `ui.root.closed` |
@@ -2607,7 +2960,7 @@ d'agir ».
 | `ui.animation.list` | `root?` ou `path?` | animations en cours : élément, propriété, valeurs de départ et d'arrivée, heure de départ, durée, courbe, origine (déclarée par l'élément, posée par son composant, jouée par commande) | `observe` | non | — |
 | `ui.animation.play` | `path`, `prop` (couleur, opacité, décalage, échelle), `to`, `from?`, `duration_ms?`, `curve?` | `way_back` : l'appel qui remet la valeur et l'animation d'avant | `control` : la même animation de peinture que celle d'un composant (§3.10), évaluée dans le shader ; elle remplace celle qui courait sur la même propriété ; `ui_access.reduce_motion` la ramène à zéro | oui : `undone_by = result` | `ui.animation.ended` à sa fin |
 | `ui.animation.stop` | `path`, `prop?`, `to` (`end`, `start`, `current`) | `way_back` : l'appel `ui.animation.play` qui reprend où elle en était | `control` : l'élément prend la valeur dite et quitte la couche vivante s'il n'y a plus rien à animer | oui : `undone_by = result` | `ui.animation.ended` |
-| `ui.hit.get` | `root`, `point` (en points de la racine), `player?` | l'élément sous le point et sa chaîne jusqu'à la racine (chemins stables), la route que le passage de routage donnerait à un appui et à un mouvement (`ui` avec l'élément marqué, `app`, ou « attend »), la zone de fenêtre que le système recevrait (§3.15.6), la cellule lue (pleine ou non), la prise du pointeur et du clavier du joueur | `observe` : lu sur l'instantané publié, celui que lit la porte (§3.7) | non | — |
+| `ui.hit.get` | `root`, `point` (en points de la racine), `player?` | l'élément sous le point et sa chaîne jusqu'à la racine (chemins stables), la route que le passage de routage donnerait à un appui et à un mouvement (`ui` avec l'élément marqué, `app`, ou « attend »), la zone de fenêtre que le système recevrait (§3.15.6), la cellule lue (pleine ou non), la prise du pointeur et du clavier du joueur | `observe` : lu sur l'instantané publié, celui que lit le passage de routage (§3.7) | non | — |
 | `ui.screen.list` | `root?` | écrans ouverts et leur document | `observe` | non | — |
 | `ui.screen.open` | `root`, `screen` (document), `under?`, `restore?` (ce qu'une fermeture a gardé) | chemin de la racine de l'écran | `control` : un lot de création ; avec `restore`, les brouillons, les défilements et le focus gardés sont remis | non (n'ajoute que) | `ui.screen.opened` |
 | `ui.screen.close` | `path` | `way_back` : l'appel `ui.screen.open` avec le même document et `restore` | `control` : une destruction de l'arbre ; un brouillon en cours rend `Cancelled`, **gardé** dans la réserve des brouillons (DEC-270 : garder coûte peu, un texte de champ) | oui : `undone_by = result` (`ui.screen.open` avec `restore`, valable tant que la réserve garde cette fermeture) | `ui.screen.closed` |
@@ -2619,7 +2972,7 @@ d'agir ».
 | `ui.element.focus` | `path`, `player` | `way_back` : l'appel qui rend le focus d'avant | `control` | oui : `undone_by = result` | `ui.focus.changed` |
 | `ui.element.scroll` | `path` (le conteneur), `to` (clé de rangée, décalage, ou l'élément à amener en vue) | `way_back` : l'appel qui remet le défilement d'avant (la rangée d'ancre et son décalage) | `control` | oui : `undone_by = result` | — |
 | `ui.focus.get`, `ui.focus.next`, `ui.focus.prev`, `ui.focus.move` | `player`, `direction?` | l'élément focalisé ; pour les trois derniers, `way_back` : `ui.element.focus` sur l'élément d'avant | `observe` ; `control` pour les trois derniers (navigation, §3.7) | `get` : non ; les trois autres : oui, `undone_by = result` | `ui.focus.changed` |
-| `ui.input.simulate` | `root` ou `path`, une suite d'événements (pointeur, touche, texte, préédition, molette, toucher, geste) datés ou non, `player?`, `settle?` | ce que la porte a routé, élément par élément, et les commandes jouées avec leur `way_back` | `control` : **par la même porte** que l'entrée réelle (PIL-13), avec l'origine `Session` de l'appelant : les commandes que les événements font jouer le sont sous ses portées, et un élément `person_only` les ignore (§3.7 : un clic simulé n'approuve jamais) | selon les commandes que les événements font jouer (chacune sa marque et son retour, rendus dans le résultat) ; le focus et le survol déplacés se rendent par `ui.element.focus` | ceux des composants touchés |
+| `ui.input.simulate` | `root` ou `path`, une suite d'événements (pointeur, touche, texte, préédition, molette, toucher, geste) datés ou non, `player?`, `settle?` | ce que le passage a routé, élément par élément, et les commandes jouées avec leur `way_back` | `control` : **par le même passage** que l'entrée réelle (PIL-13), avec l'origine `Session` de l'appelant : les commandes que les événements font jouer le sont sous ses portées, et un élément `person_only` les ignore (§3.7 : un clic simulé n'approuve jamais) | selon les commandes que les événements font jouer (chacune sa marque et son retour, rendus dans le résultat) ; le focus et le survol déplacés se rendent par `ui.element.focus` | ceux des composants touchés |
 | `ui.drag.simulate` | `from` (chemin), `to` (chemin), `zone?` (avant, dans, après), `operation?` | la réponse de la commande du dépôt | `control` : une session complète, par les mêmes enregistrements que le pont du système écrirait, origine `Session` de l'appelant | selon la commande du dépôt | `ui.drop` |
 | `ui.raised.list` | `root?` | ce qui est ouvert par-dessus le contenu : propriétaire, sorte de contenu, hôte (`system` ou `layer`), fenêtre de la réserve ou couche, ancre, rectangle obtenu, règles de fermeture ; l'état de la réserve (fenêtres prêtes, cachées depuis combien de temps) | `observe` | non | — |
 | `ui.raised.open` | `path` (l'élément qui ouvre), `slot?` (laquelle de ses `RaisedSpec`), `anchor?` | l'identifiant de ce qui s'est ouvert | `control` : comme le geste qui l'ouvre, sous la session de l'appelant ; dans l'éditeur, **appelle `system_ui.popup.create`** (une fenêtre de la réserve de `presentation.md`) ou, pour un modèle, la commande `system_ui.*` qui le montre ; dans un jeu, la couche | non (n'ajoute que ; `ui.raised.close` le ferme) | `ui.raised.opened` |
@@ -2711,7 +3064,7 @@ hexadécimal (demandé à `reglages.md` s'il manque, §13.5). « Charte » : la 
 | `ui.nav.cross_axis_weight_permille` | entier | 3 000 ; à mesurer (essais de navigation sur les écrans d'exemple) | 0 à 100 000 | ‰ | projet | immédiat | — |
 | `ui.nav.repeat_delay_ms`, `ui.nav.repeat_ms` | entier | règle : la répétition du clavier du système, sinon 400 et 100 | 50 à 2 000 ; 10 à 1 000 | ms | utilisateur | immédiat | — |
 | `ui.nav.wrap` | booléen | `true` ; XAG 112 (retour au début d'une liste) | — | — | projet | immédiat | — |
-| `ui.hit.cell_px` | entier | 64 ; à mesurer (`prep-ui-mise-en-page` : coût de la porte contre mémoire) | 8 à 1 024 | pixels physiques | moteur | rechargement (racine) | — |
+| `ui.hit.cell_px` | entier | 64 ; à mesurer (`prep-ui-mise-en-page` : coût du passage de routage contre mémoire) | 8 à 1 024 | pixels physiques | moteur | rechargement (racine) | — |
 | `ui.rows.overscan` | entier | 4 ; raison : une rangée de marge par moitié de cran de molette ; à mesurer | 0 à 256 | rangées | projet | immédiat | — |
 | `ui.rows.estimate` | entier | règle : la hauteur de contrôle de la densité | 1 à 1 024 | points | projet | immédiat | — |
 | `ui.surface.zoom_min`, `ui.surface.zoom_max` | flottant | 0,05 ; 8 ; raison : un graphe de 10⁴ nœuds tient à l'écran, une lettre de 12 points se lit à 96 points | 0,001 à 1 ; 1 à 1 000 | facteur | projet | immédiat | — |
@@ -2768,9 +3121,11 @@ hexadécimal (demandé à `reglages.md` s'il manque, §13.5). « Charte » : la 
 | `ui.hit.cell_entries` | entier | 16 ; raison : la profondeur d'un contrôle d'éditeur sous un point (racine, panneau, section, ligne, champ) avec marge ; à mesurer (`prep-ui-mise-en-page`) | 4 à 64 | entrées par cellule | moteur | rechargement (racine) | — |
 | `ui.hit.read_retries` | entier | 4 ; même règle que `input.read_retries` (`presentation.md` §3.9) | 1 à 64 | relectures | moteur | immédiat | — |
 | `ui.focus.map_slots` | entier | 512 ; raison : les éléments focalisables d'une fenêtre d'éditeur (panneaux, champs d'un panneau de détails visible, rangées en vue) avec marge ; quatre mots par ligne, 16 Kio par racine ; au-delà, une entrée vers un élément hors de la table fait attendre le passage (§3.7), jamais une entrée mal dirigée, comptée (`route.map_overflow`) ; à mesurer par `bench/latence` (scénario « touche après un clic d'interface ») | 32 à 65 536 | éléments | moteur | rechargement (racine) | — |
-| `ui.route.inbox_records` | entier | 4 096 ; raison : la boîte d'arrivée tient ce que l'interface reçoit entre deux étapes ; une souris à 8 000 Hz sur une surface qui demande les mouvements en donne 133 par image à 60 Hz, une rafale de touches quelques dizaines : 4 096 laissent une marge de trente images ; 256 Kio pour le module ; pleine, le passage s'arrête sans rien perdre (§3.22) | 256 à 1 048 576 | enregistrements | moteur | rechargement (module) | — |
-| `ui.route.hand_requests` | entier | 256 ; raison : une étape donne quelques changements de main (un focus, une surface, une capture) ; 256 couvrent une ouverture d'écran entière ; pleine, l'étape garde le reste pour sa publication suivante (§3.22) | 16 à 65 536 | demandes par racine | moteur | rechargement (racine) | — |
-| `ui.route.rest_min_interval_us` | entier | règle : la période de l'écran de la fenêtre, lue (DEC-105) ; raison : au repos, une entrée n'a d'effet visible qu'à l'image suivante, donc router plus souvent ne montre rien plus tôt ; 0 route chaque arrivée | 0 à 100 000 | µs | moteur | immédiat | — |
+| `ui.route.inbox_records` | entier | 4 096 ; raison : la boîte d'arrivée tient ce que l'interface reçoit entre deux étapes ; une souris à 8 000 Hz sur une surface qui demande les mouvements en donne 133 par image à 60 Hz, une rafale de touches quelques dizaines : 4 096 laissent une marge de trente images ; 320 Kio pour le module (une entrée de boîte fait 80 octets) ; pleine, le passage s'arrête sans rien perdre et la publication suivante le relance (§3.22) | 256 à 1 048 576 | entrées | moteur | rechargement (module) | — |
+| `ui.route.hand_requests` | entier | 256 ; raison : une étape donne quelques changements de main (un focus, une surface, une capture) ; 256 couvrent une ouverture d'écran entière ; une place est toujours gardée pour une réponse attendue ; pleine pour le reste, l'étape le garde pour sa publication suivante (§3.22) | 16 à 65 536 | demandes par racine | moteur | rechargement (racine) | — |
+| `ui.route.rest_min_interval_us` | entier | règle : la période de l'écran de la fenêtre, lue (DEC-105) ; raison : au repos, une entrée n'a d'effet visible qu'à l'image suivante, donc router plus souvent ne montre rien plus tôt ; 0 route chaque arrivée ; une relance par une publication n'attend jamais cet intervalle | 0 à 100 000 | µs | moteur | immédiat | — |
+| `ui.route.capture_break_chords` | entier | 64 ; raison : la table des accords qui suspendent la capture ne tient que les raccourcis `global` qui font attendre et ceux d'une portée qui prend des touches pendant une capture, quelques dizaines dans l'éditeur ; au-delà, l'accord en trop suspend tout de même au passage qui le route, comme un raccourci non publié, et c'est compté (`route.capture_break_overflow`) ; à vérifier par `editeur.md` quand ses raccourcis par défaut seront écrits | 8 à 1 024 | accords | moteur | rechargement (module) | — |
+| `ui.route.free_zone_cells` | entier | 256 ; raison : un rectangle de 16 × 16 cellules de 64 px couvre 1 024 px de côté autour du pointeur, assez pour qu'une souris rapide y reste d'un passage à l'autre ; son calcul coûte au plus ce nombre de lectures de cellules, et seulement quand le pointeur libre est sur une vue de l'application ou dans une zone calme ; 0 n'en publie aucune : aucune relecture au curseur libre, et chaque mouvement compte comme une arrivée ; à mesurer (`bench/latence`, scénario « caméra au curseur libre », et `bench/editeur-au-repos`) | 0 à 4 096 | cellules | moteur | immédiat | — |
 | `ui.hit.claimed_chords` | entier | 64 ; raison : les raccourcis d'une portée de l'éditeur tiennent en quelques dizaines | 8 à 1 024 | accords | moteur | rechargement (racine) | — |
 | `ui.text.raster_slabs` | entier | règle : quatre par worker de fond que l'ordonnanceur donne (`Scheduler::worker_counts`) | 1 à 1 024 | tampons | plateforme | rechargement (texte) | — |
 | `ui_access.text_scale_permille` | entier | règle : le fait `platform.a11y.text_scale` quand le système le donne, sinon 1 000 ; `origin = "standard: charte §2.6, XAG 101"` | 850 à 1 400, par pas de 50 (charte §2.6) ; une famille d'appareils peut demander plus (`ui_access.min_text_px.*`) | ‰ | utilisateur (`writer = player`) | étalé (texte, mise en page) | — |
@@ -2916,7 +3271,13 @@ documentation `[à vérifier par lecture du source au lot]`).
 | Router dans la frontière du pas même (un seul lecteur, déjà là) | aucun lot de plus | un hôte sans piste des entrées en marche (l'éditeur au repos, une piste en pause ou endormie) n'aurait plus d'entrées pour son interface ; la frontière tourne sur la piste pendant que l'étape de l'image précédente tourne encore : la main aurait deux écrivains ; le lot de routage, lancé avant le pas **et** avant l'image, garde un seul écrivain par possession |
 | Un second lecteur des anneaux pour l'interface | entrée fraîche à l'image | un anneau à un écrivain n'a qu'un lecteur (`presentation.md` §11) |
 | Rendre à l'application, après coup, une touche que l'interface ne prend pas (l'étape la réécrit dans l'anneau routé) | une touche qu'une portée déclare sans l'employer irait quand même à l'application | l'étape deviendrait un second écrivain de l'anneau routé ; la touche rendue arriverait après celles que le passage a routées depuis : l'ordre ne tiendrait plus ; la règle « ce qu'une portée déclare prendre, elle le prend », avec le compte `ui.input_unclaimed`, garde tout |
-| Faire attendre aussi le mouvement capturé au passage | le mouvement sous capture suivrait l'ordre même après un raccourci de l'interface qui retire la capture | la caméra perdrait la relecture d'avant l'envoi : C-7 tomberait ; seconde chose que le mainteneur tranche (§13.11 (1)) |
+| Faire attendre aussi le mouvement capturé au passage | le mouvement sous capture suivrait l'ordre même après un raccourci de l'interface qui retire la capture | la caméra perdrait la relecture d'avant l'envoi : C-7 tomberait ; le producteur des touches qui baisse lui-même le mot après un accord publié (§3.7, (i)) tient le même ordre sans ce prix |
+| Baisser le mot de capture au passage qui route le raccourci (le brouillon) | aucun producteur n'écrit le mot | le mouvement arrivé entre le raccourci et ce passage, jusqu'à un pas, tournait encore la caméra : moins bien qu'Unreal, qui libère la capture avant l'évènement suivant ; remplacé par (i) |
+| Le passage en premier nœud du graphe du pas et de celui de l'image, l'état du routeur passant de l'un à l'autre par possession (la variante de la demande 30 du brouillon) | aucun lot de plus, aucun réveil du conducteur entre le passage et le pas | **pire** : le pas et l'image tournent en même temps, et l'état du routeur ne peut être qu'à l'un d'eux ; l'image attendrait la fin d'un lot de pas entier (plusieurs pas en rattrapage), ou l'inverse, au lieu d'un passage de quelques microsecondes |
+| Laisser un passage de pas router pendant l'étape, sur la main de l'image d'avant (le brouillon) | aucune attente de plus pour l'application | une lettre arrivée pendant que l'étape ouvre un dialogue allait à l'ancienne main, ou était jetée quand l'étape fermait son champ après avoir lu sa boîte : le cas même de DEC-279 ; la borne de l'image le ferme (§3.7) |
+| Arrêter le passage quand l'anneau routé est plein (le brouillon) | rien ne se verse dans les sommes | une partie en pause figeait l'éditeur et faisait perdre ses clics par débordement des anneaux des producteurs ; le passage verse et continue (B2) |
+| Router au fil de l'arrivée, dans un lot lancé par le producteur, sans que le pas ni l'image n'attendent | le pas et l'image n'attendraient jamais | un lot et un réveil par arrivée (une souris à 1 000 Hz : mille lots par seconde) ; une entrée arrivée pendant le lot manquerait la frontière qui suit ; les entrées qui ne comptent pas et la zone calme donnent l'essentiel du gain (aucun lot pendant une partie à la souris capturée, aucun au repos dans une zone calme) sans ce coût |
+| Laisser le producteur des mouvements sommer lui-même, sous un mot de survol, le mouvement d'un curseur libre au-dessus d'une vue | la caméra au curseur libre comme la capturée | le mouvement relatif et la position viennent de deux fils sous Windows et de deux chemins sous macOS : un mouvement passé sur le HUD serait donné à l'application ; la relecture prouvée par les relevés (§3.7) garde la caméra sans ce reste |
 | Une situation `ui_capture` de la carte d'entrées, posée tant que l'interface tient le pointeur ou le clavier | aucune somme de plus dans le tableau | les situations ne disent que « doit être vrai » (`presentation.md` §3.10) : il faudrait une ligne de plus par élément de chaque carte de jeu pour taire ce qu'on veut taire ; une situation s'applique à la frontière suivante, trop tard pour la lecture du début de l'image ; les sommes du jeu, écrites par le producteur, sont exactes dès l'enregistrement |
 | Des sommes par route lues par soustraction (somme d'origine moins somme de l'interface) | un seul mot de plus | deux mots lus à deux instants ne se soustraient pas sans une relecture sous numéro ; les sommes du jeu se lisent comme les sommes d'origine, d'un seul mot |
 | Des contrôles natifs du système (boutons, champs du système) | accessibilité et saisie gratuites | aucun style commun, rien de pilotable, coût d'une vue native par contrôle, aucune console ; DEC-081 veut le style de l'éditeur web |
@@ -2945,9 +3306,10 @@ documentation `[à vérifier par lecture du source au lot]`).
 | C-10 contribution, contre Unreal | les mêmes écrans dans Unreal 5.8 (interface de jeu, réglée au mieux : invalidation globale allumée, fiche du banc) et chez nous : un menu de 300 contrôles, une liste de 10⁴ rangées, un HUD de 50 éléments sur une scène animée ; au repos et avec un changement par seconde | `bench/cmp-interface` (à écrire par un agent de mesures ; Unreal lancé seulement pour lui, DEC-068) | strictement moins de temps processeur et de carte d'interface par image ; zéro au repos de notre côté |
 | C-11 contribution | netteté du texte contre un rendu de référence ; capture HDR au blanc de papier | `prep-ui-texte` (nos chemins et les bibliothèques, contre un rendu de référence, sans Unreal) ; `bench/cmp-interface` (le même texte, aux mêmes tailles, capturé dans Unreal réglé au mieux et chez nous) ; capture de `examples/p3b-editeur` en HDR | erreur moyenne de nos chemins, contre le rendu de référence, sous celle du texte d'Unreal capturé par `bench/cmp-interface` (proposé) |
 | C-7 pour l'interface | un clic sur un bouton jusqu'à l'image où il apparaît enfoncé, marqueurs du moteur ; un clic sur une liste déroulante jusqu'à l'image où sa fenêtre montre la liste | `bench/latence` (scénarios de plus) | le seuil de C-7 (DEC-251) ; la liste à l'image qui suit le clic, sans création de fenêtre après l'échauffement |
-| **le prix de la voie choisie** (DEC-279 ; l'exception à EX-11, §3.7) | une touche et un bouton de manette lus par l'application, de l'heure de l'appui au pas qui le consomme et à l'image qui en montre l'effet, **avec et sans le module `ui` installé**, avec et sans un champ ouvert dans l'interface ; à 60, 120 et 240 Hz | `bench/latence` (scénario « touche de l'application ») | l'écart avec et sans interface, médiane et p99, publié par cadence : c'est le retard qui reste face à la voie écartée (le passage et son saut de lot) ; seuil proposé : médiane sous 0,1 image et p99 sous 0,25 image d'écart ; au-delà, le lancement du lot de routage est revu (`frame.md`, demande 30) |
-| l'attente derrière une entrée de l'interface (§3.7) | un clic sur un bouton de l'interface suivi, dans la même image, d'une touche de l'application ; et une validation refusée suivie d'une lettre | `bench/latence` (scénario « touche après un clic d'interface ») | l'attente de la touche (médiane, p99, par cadence) ; la lettre toujours au dialogue (zéro entrée mal dirigée, vérifié aussi par les essais du §3.7) ; `ui.route.held` publié |
-| C-7 avec l'interface installée | le protocole de `presentation.md` §12, la scène tenant la capture du pointeur (une caméra à la souris) ; et à côté, sans le chiffrer contre C-7, la même scène au curseur libre | `bench/latence` (scénarios « caméra capturée » et « caméra au curseur libre ») | le seuil de C-7, tenu sur la caméra capturée ; le curseur libre publié, avec ce que la relecture d'avant l'envoi ne lui apporte plus |
+| **le prix de la voie choisie** (DEC-279 ; l'exception à EX-11, §3.7) | une touche et un bouton de manette lus par l'application, de l'heure de l'appui au pas qui le consomme et à l'image qui en montre l'effet, **avec et sans le module `ui` installé**, avec et sans un champ ouvert dans l'interface ; à 60, 120 et 240 Hz | `bench/latence` (scénario « touche de l'application ») | l'écart avec et sans interface, médiane et p99, publié par cadence : c'est le retard qui reste face à la voie écartée (le passage et son saut de lot) ; seuil proposé : la moitié des touches sous un dixième d'image de plus, 99 sur 100 sous un quart d'image de plus ; au-delà, le lancement du lot de routage est revu (`frame.md`, demande 30) |
+| l'attente derrière une entrée de l'interface (§3.7) | un clic sur un bouton de l'interface (activé au relâché) suivi, dans la même image, d'une touche de l'application, l'entrée placée avant puis juste après la borne d'une image ; une validation refusée suivie d'une lettre ; un raccourci qui ouvre la palette suivi de lettres | `bench/latence` (scénario « touche après un clic d'interface ») | l'attente de la touche (médiane, p99, par cadence), jugée contre la formule du §3.7 (au pire T + s + w) ; s publié ; la lettre toujours à sa cible (zéro entrée mal dirigée, vérifié aussi par les essais du §3.7) ; `route.held`, `route.bound_waits` publiés |
+| C-7 avec l'interface installée | le protocole de `presentation.md` §12, joué deux fois quand l'exemple installe le module `ui` : la scène tenant la capture du pointeur (une caméra à la souris), puis au curseur libre, le pointeur sur une partie libre de la vue (demande 32 à `presentation.md`) ; plus, publiés à côté sans seuil, le curseur libre avec une touche tenue (la relecture désarmée) et la caméra capturée derrière un raccourci qui suspend la capture | `bench/latence` (scénarios « caméra capturée », « caméra au curseur libre », « caméra suspendue ») | le seuil de C-7, sur les deux premiers ; `route.free_rereads` et `route.free_rereads_disarmed` publiés |
+| le routage au repos (D16) | l'éditeur ouvert, la souris qui bouge 60 s sur une liste sans survol, puis sur une barre d'outils | `bench/editeur-au-repos` (scénario « souris qui bouge ») | zéro lot de routage et zéro image sur la liste ; sur la barre, au plus un lot par élément traversé ; réveils du conducteur publiés |
 | C-2 | allocateur qui compte, sur une étape de survol, frappe, défilement de 10⁵ rangées, menu ouvert | `ui_stage_allocates_nothing` | 0 |
 | C-3 | compteur de pipelines après chargement pendant `bench/interface-charge` | compteur de `gpu.md` | 0 création |
 | C-6 | régularité pendant `bench/interface-charge` | idem | seuil de C-6 |
@@ -2961,7 +3323,7 @@ documentation `[à vérifier par lecture du source au lot]`).
 (`ui_at_rest_runs_nothing`, `hover_dirties_paint_only`, `layout_stops_at_wall`), alimentations
 (`feed_reads_nothing_when_unchanged`), texte (`text_shaped_once_per_content`,
 `missing_glyph_drawn_as_curves_then_atlas`, `atlas_full_evicts_one_page`, `pseudo_locale_every_screen`),
-entrées (`gate_routes_by_published_hits`, `pointer_over_dead_zone_requests_nothing`,
+entrées (`router_routes_by_published_hits`, `pointer_over_dead_zone_requests_nothing`,
 `relayout_under_still_pointer_updates_hover_once`, `spatial_navigation_is_deterministic`,
 `two_players_have_two_focuses`, `shortcut_conflict_refused_at_load`, `paste_arrives_next_image`,
 `ime_preedit_then_commit`), dessin (`draws_do_not_grow_with_elements`,
@@ -2985,7 +3347,8 @@ l'origine et l'accord (`simulated_input_cannot_approve`, `ui_played_command_keep
 `game_system_host_refused_without_system_ui`), une seule écriture
 (`leaf_crate_line_without_amendment_refused`, `editor_panel_refuses_game_kind`,
 `primitive_kinds_take_no_shortcut`), le routage (`release_follows_its_press`,
-`grid_regrowth_seen_by_readers`, `held_entries_wait_for_the_stage_never_misrouted`), accessibilité
+`grid_regrowth_seen_by_readers`, `held_entries_wait_for_the_stage_never_misrouted`, et tous ceux de la
+table « Chaque cas, rejoué » du §3.7 et du §3.22), accessibilité
 (`a11y_tree_built_only_on_client`, `ui_assistive_actions_are_commands`,
 `access_check_every_example_screen`, `focus_visible_only_after_keys`), réglages
 (`theme_contrasts_meet_minimums`, `accent_derivation_keeps_contrast`, `theme_change_rewrites_palette_only`).
@@ -3014,8 +3377,9 @@ entièrement pilotable par `ui.*` ; `examples/p3b-editeur` (de `editeur.md`) s'a
 | **La lecture qui manque à la spec n'a pas été faite avant ce design**, alors que le Déroulé du brief (étape 1), l'exigence EX-16 et la §15 de la spec la demandent ; l'étude `trillion3d-interface.md` n'a pas non plus été remise à jour sur l'éditeur web (T3D-11) | sur neuf sujets (la saisie de texte et la méthode de saisie, le presse-papiers et le curseur, le mode d'entrée et la capture, les menus et surgissants, le glisser-déposer, les arbres et tables, les styles et thèmes, le texte bidirectionnel, l'accessibilité), le design est conçu sur l'état de l'art et **« mieux qu'Unreal » n'y est pas établi** par une lecture : il n'est établi que là où la spec a lu (§1) | DEC-269 (« le design avant les grands composants », « d'après ce qui est écrit, sans étude ni banc neufs ») couvre l'ordre ; la lecture se fait après la validation si le mainteneur l'accorde (**question 12**), et ce qu'elle trouve vient par amendement (§13.6) |
 | **T-UI-6 et l'étude §4 (verrouillée, DEC-150) retiennent `vello_cpu` pour les captures et la CI sans carte graphique** ; ce design les fait par son **dessinateur de référence** | aucun téléchargement de Vello en P3b ; `vello_cpu` reste le moteur du module `ui_vector` (P8) | la raison : le dessinateur de référence trace **les mêmes enregistrements d'instance** que la carte, avec les mêmes formules (§3.10), ce qui fait de lui l'oracle des essais d'or ; `vello_cpu` tracerait une autre description (des chemins), avec d'autres formules : une capture sans carte ne montrerait plus ce que montre la carte. À valider avec ce design ; s'il est refusé, `vello_cpu` entre pour les captures à côté de l'oracle |
 | **Une exception au partage des fichiers entre lots** (règle 07 : « deux lots ne modifient jamais le même fichier ») : `crates/t3dd_ui/Cargo.toml`, `src/lib.rs` et `src/module.rs` appartiennent à `ui-modele` ; chaque lot suivant de `t3dd_ui` y **ajoute une ligne** (sa dépendance, la déclaration de son module, l'inscription de ses sous-étapes, de ses commandes et de ses réglages), sans en changer aucune | des conflits de fusion d'une ligne, résolus en gardant les deux lignes | la même exception que `presentation.md` §14 pour `src/module.rs` (validé) ; tous ces lots partent après la fusion de `ui-modele` ; `stage.rs` n'est **pas** partagé : il tient une table de sous-étapes et de points d'accroche du routage, que chaque lot remplit par sa ligne d'inscription (§14) |
-| **Une exception à une promesse de `presentation.md` (`VALIDÉ`, EX-11 : « l'âge d'une entrée ne dépend pas de son genre »), acceptée par le mainteneur (DEC-279)** : avec l'interface installée, une touche, un bouton et un mouvement non capturé destinés à l'application attendent le passage de routage (§3.7) ; EX-14 est tenue sans exception | pour la personne : (i) un passage court avant chaque pas et chaque image (non mesuré) ; (ii) jusqu'à environ une image après une entrée de l'interface qui fait attendre ; (iii) dans un lot de rattrapage, l'entrée arrivée pendant le lot attend le suivant ; (iv) à la relecture d'avant l'envoi, une touche et un curseur libre n'apportent plus rien de neuf (jusqu'à la durée de la préparation de l'image) ; la souris capturée garde son âge (C-7 tenu) | **tranchée par le mainteneur le 2026-11-30 (DEC-279), à valider à la porte avec ce design** ; écrite à la ligne `EX-11` du §2 de `presentation.md` et dans sa demande 1 ; mesurée par les scénarios « touche de l'application » et « touche après un clic d'interface » de `bench/latence` (§12) |
-| **Le mouvement capturé suit la capture, pas l'ordre, entre une entrée de l'interface qui la retire et le passage qui la route** (§3.7) | au plus l'intervalle entre deux passages (un pas : 8,3 ms à 120 pas par seconde, ou l'intervalle des images s'il est plus court), de mouvement qui tourne encore la caméra ; aucun appui touché | la seconde chose que le mainteneur tranche (§13.11 (1)) : la garder (C-7 tenu) ou la fermer (C-7 tombe) |
+| **Une exception à une promesse de `presentation.md` (`VALIDÉ`, EX-11 : « l'âge d'une entrée ne dépend pas de son genre »), acceptée par le mainteneur (DEC-279)** : avec l'interface installée, une touche, un bouton et un mouvement non capturé destinés à l'application attendent le passage de routage (§3.7) ; EX-14 est tenue sans exception | pour la personne, à sa vraie taille (§3.7, « Ce que coûte la voie choisie ») : (i) un saut de lot et un passage court avant un pas ou une image où une entrée qui compte est arrivée (non mesuré ; le réveil du conducteur seul : 43 à 53 µs au p99 sur la machine de mesure) ; (ii) derrière une entrée de l'interface qui fait attendre, de s à T + s, soit au pire **environ une image et demie** à 60 images par seconde si l'étape publie sa main avant la moitié de l'image ; (iii) arrivée pendant qu'une étape peut changer la main, au plus s, et un pas de plus si une frontière tombe dans cet intervalle ; (iv) dans un lot de rattrapage, l'entrée arrivée pendant le lot attend le suivant ; (v) à la relecture d'avant l'envoi, une touche n'apporte plus rien de neuf (jusqu'à la durée de la préparation de l'image) ; la souris capturée garde son âge, et le curseur libre aussi dans le cas prouvé (C-7 tenue par construction, à vérifier par le banc) ; (vi) la caméra capturée s'arrête derrière une touche qui suspend la capture sans la retirer, de s à T + s, puis rattrape | **tranchée par le mainteneur le 2026-11-30 (DEC-279), à valider à la porte avec ce design** ; écrite à la ligne `EX-11` du §2 de `presentation.md` et dans sa demande 1 ; mesurée par les scénarios « touche de l'application », « touche après un clic d'interface », « caméra capturée », « caméra au curseur libre » et « caméra suspendue » de `bench/latence` (§12) |
+| **Une promesse de `frame.md` (`VALIDÉ`, §3.6) change : « aucun étage n'attend l'autre »** (demande 30 ; DEC-264 : un retrait se demande au mainteneur) | le pas et l'image n'attendent toujours ni l'un l'autre ni l'étape d'interface ; mais chacun attend, quand une entrée qui compte est arrivée, **un passage court** (un saut de lot, de l'ordre de 50 µs au p99 pour le réveil du conducteur sur la machine de mesure, et le passage), et l'image attend en plus la fin d'un passage déjà en vol ; jamais pendant une partie à la souris capturée sans touche, ni pour un mouvement dans une zone calme | le mainteneur le valide à la porte (§13.11 (1)) ; sans routeur installé, rien ne change ; la variante sans saut de lot est pire (§11) |
+| **Une promesse de `commandes.md` (`VALIDÉ`) change : l'aller-retour d'une commande `ui.*`** (demande 31 ; DEC-264) | une commande `ui.*` n'est plus jouée à la frontière d'un pas (au plus un pas plus 500 µs au p99, 8,8 ms à 120 pas par seconde) mais par l'étape d'interface : au plus une période de l'écran plus le temps jusqu'à la sous-étape 1 (environ 17 ms à 60 Hz) ; elle demande une image, si bien qu'au repos elle n'attend jamais plus | le mainteneur le valide à la porte (§13.11 (1)) |
 | **EX-19 : les règles de verrouillage et de capture du pointeur ne sont pas conçues** (spec `interface-en-jeu.md` §17.1) | les quatre règles de verrouillage et les cinq règles de capture manquent au lot `ui-entrees` | « Les quatre règles de verrouillage et les cinq règles de capture du pointeur (EX-19) ne sont pas conçues ici : un amendement de ce design les conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule` déclarés au §9 avec défauts, bornes et raison lue dans la spec §17.1 ; commande `ui.pointer.set` au §9 ; essais), relu en conformité et validé (DEC-233) avant tout code de cette part du lot `ui-entrees` ; le reste du lot n'en dépend pas. » |
 | **L'instantané de choix est une possession partagée d'infrastructure par fenêtre** (§3.22), alors que DEC-115 dit « une par monde » | une par fenêtre ouverte (fenêtres de la réserve comprises), prise hors de l'image, visible par `ui.root.get` | le précédent de `WindowKeepAlive` de `presentation.md` (§3.7, une par fenêtre, validé avec DEC-251) la rend acceptable ; elle tiendrait aussi « une par monde » avec un seul tableau pour toutes les fenêtres, si la validation le préfère ; aucune question n'est nécessaire |
 | **Une mise en page qui dépasse le budget est reprise en tête de l'image suivante**, alors que `frame.md` §3.17 point 2 (validé) l'envoie « en tâches de fond » | le même effet pour la personne (l'image part avec l'interface d'avant, l'étape n'attend jamais, `frame.ui_over_budget` compté) ; le formage du texte, lui, part bien en tâches de fond | une tâche de fond qui écrirait le monde d'interface entre deux étapes en serait un second écrivain ; la demande 25 du §13.5 précise la phrase de `frame.md` sans en retirer la promesse |
@@ -3055,8 +3419,9 @@ zoom à la molette, la marge de défilement des rangées, le bord qui fait défi
 | Le cache de Taffy recalcule plus que nos murs ne le laissent prévoir (sa clé de cache dépend des contraintes connues) | `prep-ui-mise-en-page` ; au pire, nos murs court-circuitent Taffy au-dessus d'eux (une racine partielle par mur) |
 | Les courbes exactes coûtent cher sur une carte intégrée quand beaucoup de petits glyphes y passent (petits triangles) | l'atlas porte le texte courant ; les courbes ne servent qu'en attendant l'atlas et aux grandes tailles ; `prep-ui-texte` sur la machine de mesure |
 | La mémoire des tuiles d'un éditeur à plusieurs fenêtres en 4K | plafond `ui.tiles.budget_bytes`, éviction hors de vue, mode `live` en repli |
-| Les entrées qui attendent derrière l'interface (§3.7) sont plus fréquentes qu'on ne le pense (un HUD cliqué souvent pendant qu'on joue au clavier), et le retard d'une touche de l'application se sent | `ui.route.held` et le scénario « touche après un clic d'interface » de `bench/latence` le disent ; un rôle qui ne change jamais la main le déclare et ne fait plus attendre ; la table de la main s'enrichit des effets connus d'avance (un bouton qui ouvre une surface déclarée) |
-| Le saut de lot du passage de routage coûte plus que prévu (le réveil du conducteur, puis d'un worker) | le scénario « touche de l'application » le mesure avec et sans interface ; repli écrit : le passage devient le premier nœud du graphe du pas de la piste des entrées, l'état du routeur passant de lot en lot par possession (demande 30 à `frame.md`, variante) |
+| Les entrées qui attendent derrière l'interface (§3.7) sont plus fréquentes qu'on ne le pense (un HUD cliqué souvent pendant qu'on joue au clavier), et le retard d'une touche de l'application se sent | `route.held` et le scénario « touche après un clic d'interface » de `bench/latence` le disent ; seule l'entrée qui **active** fait attendre ; un rôle qui ne change jamais la main et un raccourci `hand_neutral` le déclarent et ne font plus attendre ; la table de la main s'enrichit des effets connus d'avance (un bouton qui ouvre une surface déclarée, dont le focus de départ est connu : le passage peut l'appliquer lui-même) |
+| Le saut de lot du passage de routage coûte plus que prévu (le réveil du conducteur, puis d'un worker) | le scénario « touche de l'application » le mesure avec et sans interface ; les entrées qui ne comptent pas en retirent déjà la plus grande part (la souris) ; repli à demander alors à `frame.md` : que l'ordonnanceur lance le lot de pas ou d'image à la fin du lot de routage sans repasser par le conducteur (un départ chaîné), s'il l'offre ; la variante « premier nœud du pas et de l'image » est pire (§11) |
+| Une déclaration fausse d'un composant (un rôle ou un raccourci dit neutre qui change la main) | `route.declared_neutral_changed_hand` le compte et le journal le nomme ; les rôles de la liste fermée sont vérifiés à l'inscription (`role_hand_declaration_matches_its_intents`) ; un composant d'un tiers (P8) déclare ses rôles par la même liste |
 | `presentation.md` ou `frame.md` n'acceptent pas leur demande (1 et 30) | aucun repli qui tienne DEC-279 sans eux : le design reviendrait au mainteneur |
 | L'éditeur de texte de Parley (avant sa version 1) change d'une version à l'autre | tout passe par `TextDraft` ; les essais d'acceptation tirés de l'aperçu gardent le comportement |
 | La chaîne de dépendances d'`accesskit_unix` et d'`arboard` sous Linux porte une licence refusée | `cargo deny` au départ du lot ; à défaut, Linux sans adaptateur (bloqué, visible) le temps d'écrire le client du bus |
@@ -3082,8 +3447,10 @@ question 17 de `presentation.md` (oui, lot par lot, chaque bibliothèque redeman
 téléchargement avec son nom, sa source et sa taille). **Sorties de la liste, réglées par DEC-277 et la
 lecture (spec §17)** : **13**, tranchée ensuite par le mainteneur lui-même le
 2026-11-30 (DEC-279, « comme Unreal ») : chaque entrée est livrée une par une, dans l'ordre, à ce qui a
-la main à cet instant, et c'est l'interface qui le dit (§3.7) ; plus aucun reste, EX-14 tenue sans
-exception ; une exception à EX-11, qu'il a acceptée, à valider à la porte (§13.11 (1)) ; et **5** (les pièces de base dans un paquet à part, employé par
+la main à cet instant, et c'est l'interface qui le dit (§3.7) ; EX-14 tenue sans exception ; un seul
+reste, l'ordre entre deux fils d'écriture, à sa taille au §3.7, pas moins bien qu'Unreal ; une exception
+à EX-11, qu'il a acceptée, à valider à la porte avec deux promesses d'autres plans qui changent
+(§13.11 (1)) ; et **5** (les pièces de base dans un paquet à part, employé par
 l'éditeur et offert à ce que l'on fabrique avec le moteur, comme chez Unreal ; module choisi par le
 projet, DEC-101). Le texte des questions ci-dessous est gardé tel qu'il a été posé.
 
@@ -3245,30 +3612,64 @@ ce brouillon.
 1. « **Le routage des entrées par l'interface (DEC-279).** `t3dd_input` déclare le contrat d'un
    routeur : le trait `InputRouter` (`Send`), `fn route(&mut self, record: &InputRecord, board:
    &InputStateBoard) -> Routed`, sans allocation ni attente ni verrou ; `Routed` vaut `App` (à
-   l'application), `Ui` (le routeur l'a pris pour l'interface), `HoldAfter` (pris pour l'interface, et
-   le passage s'arrête après lui) ou `HoldBefore` (le passage s'arrête avant lui, qui reste dans son
-   anneau). Quand le module `ui` est installé, il remet au module `input`, à un point de service, sa
-   réalisation du trait ; sans lui, rien de ce qui suit n'existe, et la frontière lit les anneaux des
-   producteurs comme aujourd'hui. Avec lui, les producteurs (fil principal de winit, `t3dd-input-raw`,
-   gestionnaires de GameController, fil des manettes, injection) écrivent leurs anneaux comme
-   aujourd'hui, **sans rien décider** ; le **passage de routage**, que `t3dd_input` offre et que le lot
-   de routage de `frame.md` appelle (demande 30 de `interface-de-jeu.md` à `frame.md`), en est le seul
-   lecteur : il les fusionne par la règle de la frontière (heure, producteur, numéro d'ordre) jusqu'à
-   son instant de départ, appelle le routeur pour chaque enregistrement, et écrit ce qui va à
-   l'application dans l'**anneau routé** (un `SpscRing` de `input.routed_ring_records` ; un écrivain, le
-   passage ; un lecteur, la frontière) ; un arrêt laisse le reste dans les anneaux des producteurs, et le
-   passage suivant reprend là ; rien n'est réécrit, réordonné ni perdu. La frontière du pas lit
-   l'anneau routé, déjà dans l'ordre, au lieu des anneaux des producteurs. **Un relâché va où est allé
-   son appui** : le routeur tient les boutons tenus de chaque côté. `InputStateBoard` gagne, par
-   appareil, les **sommes et les boutons tenus de l'application**, écrits par le seul passage pour ce
-   qu'il donne à l'application, et les **sommes capturées**, que le producteur du mouvement relatif et
-   de la molette avance lui-même, à l'arrivée, pendant que le **mot de capture** de la fenêtre est
-   posé (un mot atomique par fenêtre, écrit par le seul passage, lu par les producteurs : une vue de
-   l'application tient le pointeur) ; un enregistrement ainsi sommé porte la marque « déjà sommé »
-   (un bit de ses drapeaux), et le passage ne l'ajoute pas une seconde fois ; la lecture du début de
-   l'image (`InputGlance`), la relecture d'avant l'envoi, la frontière et sa resynchronisation après
-   débordement lisent les deux sortes de sommes et les ajoutent (chaque mouvement est dans l'une ou
-   l'autre, jamais les deux : aucune soustraction), et ceux d'origine sans routeur. Chaque enregistrement
+   l'application), `Ui` (le routeur l'a pris pour l'interface et l'a écrit lui-même dans sa boîte
+   d'arrivée), `HoldAfter` (pris pour l'interface, et le passage s'arrête après lui) ou `HoldBefore` (le
+   passage s'arrête avant lui, qui reste dans son anneau). Quand le module `ui` est installé, il remet
+   au module `input`, à un point de service, sa réalisation du trait ; sans lui, rien de ce qui suit
+   n'existe, et la frontière lit les anneaux des producteurs comme aujourd'hui. Avec lui, les
+   producteurs (fil principal de winit, `t3dd-input-raw`, gestionnaires de GameController, fil des
+   manettes, injection) écrivent leurs anneaux comme aujourd'hui, **sans décider d'aucune cible** ; le
+   **passage de routage**, que `t3dd_input` offre et que le lot de routage de `frame.md` appelle
+   (demande 30 de `interface-de-jeu.md` à `frame.md`), en est le seul lecteur : il les fusionne par la
+   règle de la frontière (heure, producteur, numéro d'ordre) jusqu'à sa borne (ce qui est visible à son
+   départ), appelle le routeur pour chaque enregistrement, et écrit ce qui va à l'application dans
+   l'**anneau routé** (un `SpscRing` de `input.routed_ring_records` ; un écrivain, le passage ; un
+   lecteur, la frontière) ; un arrêt laisse le reste dans les anneaux des producteurs, et le passage
+   suivant reprend là ; rien n'est réécrit, réordonné ni perdu. **L'anneau routé plein n'arrête jamais
+   le passage** : un enregistrement pour l'application qui ne tient plus est versé dans ses sommes et
+   ses boutons tenus, marqué débordé et compté (`input.routed_full`, lu par `input.status`), et la
+   frontière suivante resynchronise les fronts de l'application sur ses boutons tenus, par la règle d'un
+   anneau de producteur plein (§3.9) ; une piste des entrées en pause ou lente ne fige donc jamais
+   l'interface. La frontière du pas lit l'anneau routé, déjà dans l'ordre, au lieu des anneaux des
+   producteurs. **Un relâché et une répétition vont où est allé leur appui** : le routeur tient les
+   boutons tenus de chaque côté. **Les bornes du routage** (`RouteBounds`, des mots atomiques de
+   `t3dd_input`, chacun à un seul écrivain) : `image_started` (le numéro de la dernière image lancée,
+   posé par le conducteur avant de lancer un lot d'image, quand aucun lot de routage n'est en vol),
+   `hand_published` et `geometry_published` (posés par l'étape d'interface), `pending` (« reste à
+   router », posé par le passage quand il s'arrête) et `routed_until` (l'heure jusqu'où le passage a
+   tout routé) ; tant que `image_started > hand_published`, un passage ne route rien d'arrivé après la
+   borne de l'image (`interface-de-jeu.md` §3.7). **Les arrivées qui comptent** : chaque producteur
+   avance un compte atomique d'arrivées, lu par le conducteur ; seul le producteur qui le fait passer de
+   zéro à un réveille le conducteur, ou celui dont l'anneau dépasse `input.routed_wake_fill_permille` de
+   sa taille ; ne comptent pas, et ne réveillent rien, le mouvement relatif et la molette déjà sommés
+   sous capture, et le mouvement et la position dans la zone calme de la fenêtre : ils attendent, dans
+   l'ordre, le passage suivant. `InputStateBoard` gagne, par appareil : les **sommes et les boutons
+   tenus de l'application**, écrits par le seul passage pour ce qu'il donne à l'application ; les
+   **sommes capturées**, avancées par addition atomique (plusieurs écrivains : les producteurs du
+   mouvement relatif et de la molette, et l'injection) pendant que le **mot du pointeur** de la fenêtre
+   dit la capture posée ; et, par fenêtre, le **mot du pointeur** (un `AtomicU64` : la vue de
+   l'application qui tient la capture, le bit « posée », le bit « zone calme », une génération ; posé
+   par le seul passage, par un échange comparé contre la génération lue à sa borne ; baissé, par un
+   échange comparé qui avance la génération, par le passage, par l'étape d'interface à l'instant où elle
+   retire la capture, et par le producteur des touches ou des boutons, ou l'injection, **après avoir
+   écrit** une touche de la table des accords qui suspendent la capture que l'interface publie ; aucun
+   producteur ne le pose ni ne décide rien d'autre), le **mot de zone** (un rectangle autour du
+   pointeur, sa sorte, zone calme ou zone libre d'une vue de l'application, et sa génération, sous
+   numéro de séquence, écrit par le seul passage) et le **relevé de zone** du producteur des positions
+   de la fenêtre (la génération qu'il teste et le nombre de positions sorties de la zone ; un écrivain,
+   ce producteur, qui ne fait que ce test géométrique) ; le passage publie à sa borne, sous numéro de
+   séquence, son **relevé** (le relevé de zone lu, le compte des arrivées qui ne sont ni un mouvement ni
+   une position, les numéros de main et de géométrie lus, s'il s'est arrêté, la part des sommes
+   d'origine qu'il a consommée). Un enregistrement sommé par son producteur porte la marque « déjà
+   sommé » (un bit de ses drapeaux) et **va toujours à l'application, quelle que soit la main** ; le
+   passage ne l'ajoute pas une seconde fois. La lecture du début de l'image (`InputGlance`), la relecture
+   d'avant l'envoi, la frontière et sa resynchronisation après débordement lisent les sommes de
+   l'application et les sommes capturées et les ajoutent (chaque mouvement est dans l'une ou l'autre,
+   jamais les deux) ; les deux lectures de l'image y ajoutent ce que les sommes d'origine ont reçu
+   depuis la borne du passage, **seulement** quand le relevé du passage et le relevé de zone prouvent
+   qu'un passage lancé à cet instant le donnerait tout entier à l'application (le curseur libre resté
+   dans la zone libre d'une vue de l'application, aucune autre entrée arrivée, la main et la géométrie
+   inchangées, `interface-de-jeu.md` §3.7) ; sans routeur, elles lisent les sommes d'origine. Chaque enregistrement
    porte son **origine** (`InputOrigin` : `Person` pour un appareil réel, une action d'assistance
    remise par le système, la réponse du système à un geste d'une personne sur ce qu'il a montré ;
    `Session(id)` pour ce qu'une commande injecte, **et pour toute réponse du système écrite à cause
@@ -3277,22 +3678,37 @@ ce brouillon.
    ne répond une alerte. Le relevé et le rejeu restent ceux des commandes (§3.10) ; en rejeu, les
    appareils se taisent aussi pour l'interface, et ce qui est rejoué porte l'origine `Session` de qui
    lance le rejeu, jamais l'origine relevée. **EX-14 est tenue sans exception** : aucune entrée n'est
-   perdue sans être comptée (une entrée que personne ne prend : `ui.input_unclaimed`), donnée deux fois,
-   ni routée sur une main que l'interface n'a pas encore décidée. **EX-11 reçoit une exception, que le
-   mainteneur a acceptée (DEC-279)**, écrite à la ligne `EX-11` du §2 de `presentation.md` : avec
-   l'interface installée, une touche, un bouton et un mouvement non capturé destinés à l'application
-   attendent le passage de routage (un passage avant chaque lot de pas et d'image où une entrée est
-   arrivée), jusqu'à environ une image après une entrée de l'interface qui fait attendre le passage, et
-   leur relecture d'avant l'envoi (§3.11) n'apporte plus rien de neuf ; le mouvement capturé garde son
-   âge, et C-7 tient. Réglage neuf : `input.routed_ring_records` (entier ; défaut : la valeur de
-   `input.ring_records` ; bornes : celles de `input.ring_records` ; enregistrements ; global ;
-   rechargement du module ; raison : le passage tourne avant chaque pas, l'anneau routé ne tient donc que
-   ce qu'un pas reçoit, au plus ce qu'un anneau de producteur tient ; plein, le passage s'arrête et
-   reprend au suivant, compté). Essais : `routed_ring_keeps_one_writer`,
-   `frontier_reads_routed_ring_in_order`, `captured_motion_summed_once`,
-   `app_sums_skip_ui_routed_motion`, `no_router_no_cost`, `origin_set_by_producer_only`,
-   `command_answer_is_never_a_person`, `input_age_with_router`. **Le lot** : `entrees-porte`, **repris par `presentation.md`**
-   (14.12 et 14.16 : la demande 1 est acceptée et portée par ce lot, après `entrees-L1`). » **Accord
+   perdue sans être comptée (une entrée que personne ne prend : `ui.input_unclaimed` ; pour
+   l'application, ce qu'elle perdrait sans interface quand son anneau déborde : `input.routed_full`),
+   donnée deux fois, ni routée sur une main que l'interface n'a pas encore décidée. **EX-11 reçoit une
+   exception, que le mainteneur a acceptée (DEC-279)**, écrite à la ligne `EX-11` du §2 de
+   `presentation.md` : avec l'interface installée, une touche, un bouton et un mouvement non capturé
+   destinés à l'application attendent le passage de routage (un passage avant chaque lot de pas et
+   d'image où une entrée qui compte est arrivée) ; derrière une entrée de l'interface qui fait attendre
+   le passage, jusqu'à une image plus le temps que met l'étape à publier sa main (au pire environ une
+   image et demie à 60 images par seconde) ; arrivés pendant qu'une étape peut changer la main, jusqu'à
+   sa publication ; et leur relecture d'avant l'envoi (§3.11) n'apporte plus rien de neuf, sauf au
+   curseur libre dans le cas prouvé. Le mouvement capturé garde son âge et sa relecture ; il s'arrête
+   derrière une touche qui suspend la capture sans la retirer, jusqu'à la publication de l'étape, puis
+   rattrape. Réglages neufs : `input.routed_ring_records` (entier ; défaut : la valeur de
+   `input.ring_records` ; bornes : celles de `input.ring_records` ; enregistrements ; moteur ;
+   rechargement du module ; raison : l'anneau routé reçoit la fusion de tous les producteurs, mais il
+   est vidé à chaque pas de la piste des entrées, alors qu'un anneau de producteur tient déjà
+   `input.ring_span_ms` à la cadence la plus haute de son appareil, bien plus qu'un pas ; plein, rien ne
+   s'arrête : ce qui ne tient plus est versé dans les sommes et compté) et
+   `input.routed_wake_fill_permille` (entier ; défaut 500 ; bornes 100 à 900 ; ‰ de la taille d'un
+   anneau de producteur ; moteur ; immédiat ; raison : les entrées qui ne comptent pas attendent dans
+   leur anneau ; à moitié plein, le producteur réveille le conducteur pour un passage, bien avant tout
+   débordement). Essais : `routed_ring_keeps_one_writer`, `frontier_reads_routed_ring_in_order`,
+   `routed_full_spills_into_sums_never_stops`, `captured_motion_summed_once`,
+   `marked_motion_never_reaches_ui`, `capture_lowered_after_its_chord_is_written`,
+   `capture_lowered_by_producer_never_reposed_blindly`, `injected_motion_follows_capture_word`,
+   `app_sums_skip_ui_routed_motion`, `app_sums_have_one_writer`,
+   `uncounted_records_wake_only_when_half_full`, `zone_report_has_one_writer`, `no_router_no_cost`,
+   `origin_set_by_producer_only`, `command_answer_is_never_a_person`, `input_age_with_router`. **Le
+   lot** : `entrees-porte`, **repris par `presentation.md`** (14.12 et 14.16 : la demande 1 est acceptée
+   et portée par ce lot, après `entrees-L1` et `fenetre-L1` ; il part **avant** le lot de routage de
+   `frame.md`, qui appelle son passage, et ses essais font tourner le passage sans le conducteur). » **Accord
    de la passe courte du 2026-11-30** : `presentation.md` 14.16 verse ce texte tel quel, nomme les
    fichiers du lot dans `t3dd_input` et le fait attendre aussi `fenetre-L1` (le producteur du fil
    principal). Le texte de la demande est **réécrit sur la voie tranchée par le mainteneur le
@@ -3302,7 +3718,13 @@ ce brouillon.
    du pointeur, le mot de transition, le numéro de prise dans l'enregistrement) en sort ; reste ce qui
    sert encore : l'origine d'une entrée, les sommes et boutons tenus de l'application, le relâché qui
    suit son appui, et, neufs, le routeur, l'anneau routé, le mot de capture et les sommes capturées ;
-   `presentation.md` 14.16 en verse la même version.
+   `presentation.md` 14.16 en verse la même version. **Reprise après la conformité DEC-279**
+   (`interface-et-presentation-14-conformite-dec-279-2026-11-30.md`) : le texte gagne l'anneau routé
+   plein qui n'arrête jamais le passage (B2, M8), les bornes du routage (B1, B3), les arrivées qui
+   comptent (D16), la répétition qui suit son appui (m5), le mot du pointeur baissé par le producteur
+   des touches après l'accord (M3), les règles d'écrivain des sommes (M5), la zone et les relevés du
+   curseur libre (M4), la portée « moteur » et la raison juste de `input.routed_ring_records` (m4), et
+   l'ordre des lots (M7) ; `presentation.md` 14.16 en verse la même version, mot pour mot.
 2. « **Le texte en composition.** Un enregistrement de genre « texte » dit s'il est **validé** ou en
    **préédition** ; une préédition porte la plage de son curseur (deux entiers, en octets du texte) ;
    une préédition vide dit la fin de la composition. »
@@ -3529,25 +3951,49 @@ l'aperçu ce que la table du §3.16 garde.
    un module installe un routeur d'entrées (`InputRouter` de `t3dd_input`, réalisé par le module `ui`,
    `interface-de-jeu.md` §3.7), le conducteur gagne un lot de plus : un seul nœud exclusif, dont
    l'**entrée possédée** est l'état du routeur (rendu par le port de fin comme toute entrée possédée,
-   §3.6), en bande `Urgent`. Le conducteur le lance **avant le lot de pas de la piste des entrées et
-   avant le lot d'image**, seulement si un enregistrement est arrivé depuis son dernier passage (un
-   compte atomique que les producteurs avancent, lu sans verrou) ; le lot de pas ou d'image part à sa
-   fin. **Il n'y en a jamais deux à la fois** : l'état du routeur est une seule entrée possédée ; un lot
-   qui en voudrait un pendant qu'il tourne part à la fin de celui qui tourne, qui a routé tout ce qui
-   était arrivé à son départ. **Au repos**, sans pas ni image dus, une arrivée fait lancer un lot de
-   routage seul, au plus un par `ui.route.rest_min_interval_us` (défaut : la période de l'écran) ; il ne
-   demande une image que si l'interface reçoit ce qui change ce qu'elle montre. Le nœud 1 du pas (la
-   frontière, §3.7) lit alors l'anneau routé que ce lot remplit (`presentation.md`, demande 1 de
-   `interface-de-jeu.md`), au lieu des anneaux des producteurs. **Coût** : rien quand aucune entrée
-   n'arrive ; un saut de lot (le conducteur, puis un worker) et un passage court quand il en arrive ;
-   aucune allocation ; le lot de routage n'attend jamais l'étape d'interface : il ne lit d'elle que ce
-   qu'elle a publié. **Sans routeur installé**, ce lot n'existe pas et rien ne change. Essais
-   `routing_lot_runs_only_on_arrivals`, `routing_lot_precedes_step_and_image`,
-   `routing_lots_never_overlap`, `no_router_no_routing_lot` (lot `frame-L4`, ou un lot de `frame.md`
-   qu'il nomme). » **Variante, si le saut de lot coûte trop** (le scénario « touche de l'application »
-   de `bench/latence` le dira) : le passage devient le premier nœud du graphe du pas de la piste des
-   entrées et un nœud en tête du graphe de l'image, l'état du routeur passant d'un lot à l'autre par
-   possession ; elle ne change rien au routage.
+   §3.6), en bande `Urgent`, avec le drapeau « prévenir à la fin » (§3.5) quand un lot attend sa fin.
+   **Quand il part** : (a) avant un lot de pas de la piste des entrées ou un lot d'image, **seulement si
+   une entrée qui compte est arrivée** depuis le départ du passage d'avant (un compte atomique que les
+   producteurs avancent, lu sans verrou ; le mouvement déjà sommé sous capture et le mouvement dans une
+   zone calme ne comptent pas, `interface-de-jeu.md` §3.7) ; sinon le pas et l'image partent sans lui,
+   comme sans routeur ; (b) au repos, sans pas ni image dus, à une arrivée qui compte, au plus un par
+   `ui.route.rest_min_interval_us` (défaut : la période de l'écran) ; il ne demande une image que si
+   l'interface reçoit ce qui change ce qu'elle montre, ou une entrée qui fait attendre ; (c)
+   **aussitôt**, sans attendre d'arrivée ni l'intervalle du repos, quand l'étape d'interface publie sa
+   main ou sa géométrie et que le passage d'avant a posé « reste à router » (`RouteBounds::pending` de
+   `t3dd_input`) : l'étape réveille alors le conducteur (`WakeHandle`), une fois par publication.
+   **Il n'y en a jamais deux à la fois** : l'état du routeur est une seule entrée possédée ; un lot de
+   pas ou d'image qui en veut un pendant qu'il tourne part à la fin de celui-ci, puis d'un second
+   seulement si une entrée qui compte est arrivée depuis son départ. **La borne de l'image** : avant de
+   lancer un lot d'image, le conducteur pose son numéro dans `RouteBounds::image_started` (une écriture
+   atomique ; il en est le seul écrivain) et ne le lance qu'une fois aucun lot de routage en vol ; si
+   le lot d'image ne part pas (sortie retirée), il ramène la borne au numéro de la dernière main
+   publiée ; un seul lot d'image est en vol à la fois (§3.6), et s'il en allait autrement, il ne
+   poserait la borne suivante qu'après la publication de la main précédente. **Le réveil** : le réveil
+   que fait déjà le producteur à une arrivée (`presentation.md` §3.9) ne se fait, avec un routeur, qu'à
+   la première entrée qui compte depuis le dernier passage (seul le producteur qui fait passer le compte
+   de zéro à un réveille) ou quand un anneau de producteur dépasse `input.routed_wake_fill_permille` de
+   sa taille : au plus un réveil par passage. Le nœud 1 du pas (la frontière, §3.7) lit l'anneau routé
+   que ce lot remplit (`presentation.md`, demande 1 de `interface-de-jeu.md`), au lieu des anneaux des
+   producteurs. **Ce que cela change à « aucun étage n'attend l'autre »** (§3.6) : le pas et l'image
+   n'attendent toujours ni l'un l'autre ni l'étape d'interface ; chacun attend, quand une entrée qui
+   compte est arrivée, **un passage court**, et l'image attend en plus la fin d'un passage déjà en vol ;
+   ce changement d'une promesse validée est validé par le mainteneur à la porte de `interface-de-jeu.md`
+   (DEC-264). **Coût** : rien quand aucune entrée qui compte n'arrive (pendant une partie à la souris
+   capturée sans touche, aucun lot) ; sinon un saut de lot (le conducteur, prévenu à la fin, puis un
+   worker ; le seul réveil du conducteur : 43 à 53 µs au p99 sur la machine de mesure, §3.5) et le
+   passage ; aucune allocation ; le lot de routage n'attend jamais l'étape d'interface : il ne lit d'elle
+   que ce qu'elle a publié. **Sans routeur installé**, ce lot n'existe pas, aucune borne n'est posée, et
+   rien ne change. Essais `routing_lot_runs_only_on_counted_arrivals`,
+   `routing_lot_precedes_step_and_image`, `routing_lots_never_overlap`, `image_bound_set_before_image_lot`,
+   `image_bound_restored_when_image_not_launched`, `publication_relaunches_held_pass`,
+   `no_router_no_routing_lot` (un lot de `frame.md` qu'il nomme, qui part **après la fusion
+   d'`entrees-porte`** de `presentation.md`, dont il appelle le passage). » **La variante écrite dans le
+   brouillon** (le passage en premier nœud du graphe du pas et de celui de l'image, l'état passant de
+   l'un à l'autre par possession) **est retirée** : elle est pire (§11) ; le seul repli, si le saut de lot
+   coûte trop (le scénario « touche de l'application » de `bench/latence` le dira), est un départ chaîné
+   du lot de pas ou d'image à la fin du lot de routage, sans repasser par le conducteur, si
+   l'ordonnanceur l'offre.
 
 **`commandes.md`** (`VALIDÉ`) :
 
@@ -3557,8 +4003,34 @@ l'aperçu ce que la table du §3.16 garde.
    qui la joue à sa sous-étape 1, dans l'ordre d'arrivée ; aucune ne s'applique à une frontière de piste
    ni au lot de service, sauf `ui.root.open` et `ui.root.close`, jouées au point de service hors de
    l'image (elles créent ou retirent une racine), dont l'effet sur le focus et sur l'état « bloquée »
-   d'une racine est posé par l'étape suivante et publié avec elle (`interface-de-jeu.md` §3.7). Essais
-   `ui_command_plays_at_ui_stage_substep_1`, `root_open_changes_hand_at_next_stage`. »
+   d'une racine est posé par l'étape suivante et publié avec elle (`interface-de-jeu.md` §3.7). **Sa
+   phase déclarée est `ui_stage`**, un lieu d'application qui s'ajoute à `immediate`, `frame_boundary`
+   et `background` (§5) : la commande est appliquée par l'étape d'interface de la prochaine image.
+   **Toute commande `ui.*` demande une image de sa racine** (de toutes les racines, pour une commande
+   qui n'en nomme aucune) : au repos, l'étape ne tourne qu'à une image demandée, et sans cela la
+   commande attendrait. **Son aller-retour** n'est plus celui d'une commande `frame_boundary` (au plus
+   un pas de la piste plus 500 µs au p99, 8,8 ms au défaut de 120 pas par seconde) : il va jusqu'à la
+   prochaine étape d'interface, au plus une période de l'écran plus le temps jusqu'à la sous-étape 1
+   (environ 17 ms à 60 Hz) ; `ui.root.open` et `ui.root.close` gardent celui du point de service ; ce
+   changement d'une promesse validée est validé par le mainteneur à la porte de `interface-de-jeu.md`
+   (DEC-264). Essais `ui_command_plays_at_ui_stage_substep_1`, `ui_command_requests_an_image`,
+   `ui_command_round_trip_within_one_screen_period`, `root_open_changes_hand_at_next_stage`. »
+
+**`presentation.md`**, suite :
+
+32. **Le protocole de C-7 avec l'interface installée** (M4 de la conformité DEC-279), texte à reprendre
+   tel quel au §12, pas 2 du protocole de `bench/latence` : « Quand l'exemple installe le module `ui`
+   (`interface-de-jeu.md`), la scène se joue deux fois, chacune au seuil de C-7 : **la caméra tenant
+   la capture du pointeur** (sa vue `input_owner = game`, souris capturée), et **au curseur libre**, le
+   pointeur sur une partie de la vue sans élément de l'interface, aucune autre entrée pendant la
+   série ; publiés à côté, sans seuil : le curseur libre avec une touche tenue (la relecture d'avant
+   l'envoi désarmée jusqu'au passage suivant) et la caméra capturée derrière un raccourci qui suspend la
+   capture sans la retirer (arrêtée jusqu'à la publication de l'étape, puis rattrapée), avec les comptes
+   `route.free_rereads` et `route.free_rereads_disarmed`. Sans le module `ui`, le protocole est
+   inchangé. La série A injecte par `input.event.simulate`, qui suit le chemin de la souris réelle sous
+   capture comme au curseur libre (`interface-de-jeu.md` §3.7). » Ce n'est pas un retrait : le
+   protocole gagne deux cas, et le seuil de C-7 vaut pour la caméra capturée et pour le curseur libre ;
+   `presentation.md` 14.18 le dit.
 
 ### 13.6 Ce qu'il faudrait verser à la spec `interface-en-jeu.md`
 
@@ -3594,6 +4066,16 @@ de l'art, et la spec devrait le lire pour confirmer qu'on fait mieux (sa §15 le
 
 ### 13.7 Ce qui n'a pas pu être vérifié
 
+- **Le routage (DEC-279), reprise sur la conformité DEC-279** : que la frontière tire le déplacement
+  d'un pas des sommes et non des enregistrements (`presentation.md` §3.10 ; sinon le mouvement déjà
+  sommé sous capture compte comme une arrivée, et le gain « aucun lot pendant une partie à la souris
+  capturée » tombe, sans rien d'autre) ; qu'un seul lot d'image soit en vol à la fois par étage de
+  sortie et qu'un seul étage porte l'étape d'interface (`frame.md` §3.6, §3.17 ; sinon le texte dit
+  déjà ce que fait le conducteur) ; que les touches, les boutons, le mouvement relatif et la molette
+  d'une souris et d'un clavier viennent bien du même fil sur chaque plateforme de bureau, comme la table
+  de `presentation.md` §3.9 l'écrit (sous macOS, les rappels de GameController et les événements de
+  winit sur le fil principal) ; le temps s que met l'étape à publier sa main, le coût du saut de lot
+  au-delà du réveil du conducteur, et celui du passage : rien n'est mesuré.
 - Les chaînes complètes de dépendances d'`accesskit_winit` (sous Linux surtout), d'`arboard`, de
   `fluent-bundle` : non résolues, rien n'est téléchargé ; `cargo deny` au départ des lots.
 - La dernière version de `fluent-bundle` ; la licence de `wl-clipboard-rs` et de `x11rb`.
@@ -3631,11 +4113,11 @@ Tous les constats sont justes ; aucun n'est écarté. Ce qui a changé, et où :
 | Constat | Correction | Où |
 |---------|------------|----|
 | B1 actions sans commande | `ui.root.open`, `ui.root.close` (cible hors écran), `ui.root.set` et `ui.root.reset` (zone sûre, échelle, direction, langue…), `ui.animation.list`, `.play`, `.stop` (et les animations déclarées en données), `ui.hit.get` ; plus `ui.file_dialog.open` et `ui.image.*` ; essai `ui_actions_have_commands` | §9, §3.10, §4 |
-| M3 la demande 1 change `presentation.md` | la porte **décide avant l'écriture**, le producteur écrit lui-même ; rien n'est réécrit ; file d'injection et anneau de texte de l'interface ; un relâché suit son appui ; ce que garde le rejeu ; table des garanties tenues ; la course bornée et comptée, déclarée | §3.7, §5, §13.1, §13.5 (demande 1), §11 |
+| M3 la demande 1 change `presentation.md` | (remplacé par DEC-279) la porte **décide avant l'écriture**, le producteur écrit lui-même ; rien n'est réécrit ; file d'injection et anneau de texte de l'interface ; un relâché suit son appui ; ce que garde le rejeu ; table des garanties tenues ; la course bornée et comptée, déclarée | §3.7, §5, §13.1, §13.5 (demande 1), §11 |
 | M4 les clics et glissés passaient au jeu | sommes et boutons tenus **du jeu** dans `InputStateBoard`, lus par le jeu ; essais `ui_drag_does_not_move_game_camera`, `hud_press_is_not_a_game_press` | §3.7, demande 1 |
 | M5 les mouvements sur un même élément | `Interaction.moves` (`none`, `over`, `captured`), `input_owner` d'une vue 3D (`ui` ou `game`) | §3.2, §3.7, §4 |
 | M1 « une seule écriture » mal imposée | liste fermée des rôles en un fichier ; `Leaf` permis dans deux crates seulement ; `game.*` refusé au moteur ; primitives sans intention ; composé sans pointeur brut ; `ui_debug` interdit à l'éditeur ; traits de surface en données ; un essai par voie ; résumé ramené à ce que le code impose | §3.5, §4, résumé |
-| M2 dépendances vers le haut | les contrats sont déclarés en couche 2 (`InputGate` dans `t3dd_input`, `FinalComposeList` dans `t3dd_present`, `NativeMenuRows` et `FileDialogRequest` dans `t3dd_platform`) | §3.21 (neuf), §3.1, §4, demandes 1, 5, 8, 23, 24 |
+| M2 dépendances vers le haut | les contrats sont déclarés en couche 2 (`InputGate` dans `t3dd_input`, remplacé par DEC-279 par `InputRouter`, `FinalComposeList` dans `t3dd_present`, `NativeMenuRows` et `FileDialogRequest` dans `t3dd_platform`) | §3.21 (neuf), §3.1, §4, demandes 1, 5, 8, 23, 24 |
 | M6 partage entre fils | instantané par cellule sous numéro de séquence ; cache de formes écrit par la seule sous-étape 5, lu par emprunt partagé ; tampons de tracé déplacés ; peinture par tranches disjointes | §3.22 (neuf), §5, §6 |
 | M7 les listes et leurs changements | `RowChange`, remis par le composant quand son alimentation émet | §3.15.1, §4 |
 | M9 boîtes de fichiers | boîtes du système par un pont de `presentation.md` (demande 24), commande `ui.file_dialog.open`, choix dans le projet resté dessiné ; G2 et G3 corrigés | §3.15, §3.15.7 (neuf), §3.19, §10, §11 |
@@ -3682,7 +4164,7 @@ entre fenêtres reste le repli ; la seule perte, la touche de la course, est la 
 | mineur 9 | renvoi à la question 5 | §1, §3.5 |
 | mineurs 10 et 11 | « Unreal » nommé ; « par épaisseur de lettre (normale, grasse) » | §13.4, §3.16, §13.1 |
 | mineur 12 | `ui.metric.*.title_bar` gardé : hauteur de notre en-tête sur toutes les fenêtres | §3.15.6, §9 |
-| mineur 13 | le mot de position du pointeur : `InputStateBoard::pointer_at`, dans `t3dd_input`, un écrivain (le fil principal) | §3.7, §3.21, demande 1 |
+| mineur 13 | le mot de position du pointeur : `InputStateBoard::pointer_at`, dans `t3dd_input`, un écrivain (le fil principal) (remplacé par DEC-279 : le passage lit la position dans l'ordre de la fusion) | §3.7, §3.21, demande 1 |
 | §3 du rapport : la barrière du cache de formes | dite : une barrière commune à toutes les racines entre les sous-étapes 5 et 6 | §3.22 |
 | §5 du rapport : les questions | toutes relues ; 3, 6, 9, 10, 11, 12 réécrites ; 13 à 18 ajoutées ; ce qui relève de la couche du système renvoyé à `presentation.md` | §13.4, résumé |
 
@@ -3719,6 +4201,7 @@ passe à `presentation.md` y est tenu.
 | **Seconde conformité ciblée** (`interface-et-presentation-14-conformite-ciblee-2-2026-11-30.md`) et `editeur.md` §18 corrigée | **B1** : la porte suit elle-même les changements de cible déclarés, entrée par entrée (tables de prises et de transitions, mot de transition, réglages `ui.hit.prise_slots` et `ui.hit.transitions_max`, sept essais) ; l'exception à EX-14 réduite au changement de cible imprévisible, moins bien qu'Unreal dans un seul cas, tranché par le mainteneur (élargi aux deux sens par la seconde lecture, puis remplacé par DEC-279 : plus d'exception à EX-14) ; **M1** textes périmés ; **M2** comptes dans `ui.stats`, essais, seuil ; **M4** le sélecteur de couleur comme Unreal (fenêtre à notre en-tête, non modale, valeur et pas d'annulation à chaque fermeture, EDT-F38 évité) ; **M5** sélection, Échap, validation au clic dehors, icônes directionnelles, nœud accessible par rôle, pointeur commun à la vue, dans le corps ; **M6** F17, F18, F27, F36, F45, EX-19 (verrouillage et capture à concevoir au lot), EX-31 ; **M7** réglages de bulle sans effet dits, `[tooltip]` bloquée ; **M8** demande 29 à `editeur.md` ; m2, m3, m4, m7, m8, m9, m11, m12 ; EDT-F36 à F40, Q-32, Q-33, §18.9 | §3.5, §3.7, §3.8, §3.15.1, §3.15.3, §3.15.5, §9, §12, §13.1, §13.3, §13.4, §13.5, §13.11, §14, résumé |
 | **Seconde lecture de la seconde conformité ciblée** (même rapport, section « Seconde lecture ») | (tout ce qui suit sur la voie (a) est retiré par la ligne DEC-279, ci-dessous) **S1** : le reste dit dans ses deux sens (perdue, ou donnée à l'application), moins bien qu'Unreal dans les deux ; réduit par la republication des prises à la fin de la sous-étape 3 ; le sens « application » compté par les traces de la porte (`ui.input_misrouted_to_app`, `ui.hit.app_trace_slots`) ; les deux voies et leur prix écrits pour le mainteneur ; **S2** : chaque portée publie ses transitions ; **S3** : la couverture par le numéro d'ordre, la place des champs du mot de transition, l'ordre des deux fils imposé dans l'essai ; **S4** : §3.22 (tables, prise d'arrivée dans la grille, mot à plusieurs écrivains, traces), le numéro de prise dans l'enregistrement (demande 1) ; **S5** : chaque essai dans la ligne de son lot ; EX-19 (la ligne du rapport) ; n1 à n7 ; « l'application » pour ce que l'on fabrique, dans les sections touchées | résumé, §3.7, §3.15.5, §3.22, §5, §9, §12, §13.1, §13.3, §13.4, §13.5, §13.11, §14 |
 | **DEC-279, la réponse du mainteneur (« comme Unreal »), et la lecture finale** (`interface-et-presentation-14-conformite-ciblee-3-2026-11-30.md`) | la voie (b) : chaque entrée livrée une par une, dans l'ordre, à ce qui a la main à cet instant, décidé par l'interface ; le passage de routage dans un lot court avant chaque pas et chaque image (demande 30 à `frame.md`) ; l'attente derrière une entrée dont l'effet ne se connaît qu'à l'étape ; les demandes de main publiées une fois par étape ; la capture du pointeur par l'application et les sommes capturées (C-7 tenu) ; EX-14 tenue sans exception ; l'exception à EX-11 dite à sa vraie taille ; la mécanique de la voie (a) retirée (prises et transitions publiées pour les producteurs, mot de transition, traces, republication en fin de sous-étape 3, `ui.hit.prise_slots`, `ui.hit.transitions_max`, `ui.hit.app_trace_slots`, les comptes `input_misrouted`, `input_misrouted_to_app`, `prise_overflow`, `transition_contended`, `trace_overrun`) ; M1, M2, M3 tombés avec elle ; M4 (demande 31 à `commandes.md`, `ui.root.open`) ; n1, n2, n5 (les réglages de l'anneau routé), n9 versés ; n3, n4, n6, n7, n8 sans objet | résumé, §3.7, §3.22, §5, §6, §7, §9, §11, §12, §13.1, §13.3, §13.4, §13.5, §13.11, §14 |
+| **Conformité DEC-279** (`interface-et-presentation-14-conformite-dec-279-2026-11-30.md` : 3 bloquants, 8 majeurs, 10 mineurs), reprise par un second architecte | **B1** : la borne de l'image (`image_started`, `hand_published`), aucun passage ne route pendant que l'étape peut changer la main ce qui est arrivé après le début de son image ; **B2** : l'anneau routé plein versé dans les sommes, jamais d'arrêt ; **B3** : « reste à router », relance à chaque publication, toute entrée qui fait attendre demande une image, la question de choix par la boîte et sa réponse par une place gardée, `routed_until` pour les minuteries ; **M1** : l'entrée qui active, déclarée par rôle (`changes_hand`, `activates_on`, `may_refuse_close`, `hand_neutral`), dix familles ; **M2** : le prix à la formule (de s à T + s + w, environ une image et demie au pire), la caméra suspendue, l'image retardée de w, le repos ; **M3** : la capture retirée à l'arrivée de la touche par son producteur, ou par l'étape à l'instant, la molette, le reste des deux fils à sa taille ; la seconde chose à trancher retirée ; **M4** : la caméra au curseur libre par relevés prouvés, demande 32 à `presentation.md` ; **M5** : écrivains des sommes, « un mouvement marqué va toujours à l'application » ; **M6** : les promesses de `frame.md` et `commandes.md` dites et mises dans la liste du mainteneur, la variante retirée ; **M7** : `entrees-porte` avant le lot de `frame.md` ; **M8** : `input.routed_full`, `route.read_retries_out` ; m1 à m10 ; et, pour réduire le prix sans rouvrir de reste : la main publiée au départ de l'étape ou après sa sous-étape 3, les entrées qui ne comptent pas et la zone calme | résumé, §3.7, §3.21, §3.22, §4, §5, §6, §7, §9, §11, §12, §13.1, §13.3, §13.5, §13.11, §14 |
 
 ### 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
 
@@ -3746,9 +4229,9 @@ un paquet à part, comme chez Unreal, spec Q-15 ; §3.16).
 
 | Exigence | Ce que ce design en fait |
 |----------|--------------------------|
-| EX-17 (une touche à la fois, la cible au moment de la touche ; jamais deux fois, jamais à un destinataire disparu) | **tenue, sans exception** (DEC-279) : le passage de routage livre les entrées une par une, dans l'ordre de la fusion, à ce qui a la main à cet instant, la main mise à jour entre deux ; ce que seul un composant peut décider fait attendre les suivantes jusqu'à la publication de l'étape (§3.7, « Une entrée après l'autre ») ; un relâché suit son appui (demande 1) ; **au-delà d'Unreal** : Échap qui ferme une surface donne la lettre suivante au focus rendu au lieu de la perdre, et une entrée que personne ne prend est comptée et lisible (`ui.input_unclaimed`) ; le seul écart, pour le mouvement sous capture seulement, est dit au §3.7 et tranché par le mainteneur ((1) ci-dessous) ; nos menus du système (application, clic droit) laissent la touche suivante au système (DEC-272, DEC-275) |
+| EX-17 (une touche à la fois, la cible au moment de la touche ; jamais deux fois, jamais à un destinataire disparu) | **tenue, sans exception** (DEC-279) : le passage de routage livre les entrées une par une, dans l'ordre de la fusion, à ce qui a la main à cet instant, la main mise à jour entre deux ; ce que seul un composant peut décider fait attendre les suivantes jusqu'à la publication de l'étape (§3.7, « Une entrée après l'autre ») ; un relâché suit son appui (demande 1) ; **au-delà d'Unreal** : Échap qui ferme une surface donne la lettre suivante au focus rendu au lieu de la perdre, et une entrée que personne ne prend est comptée et lisible (`ui.input_unclaimed`) ; ce qu'une étape change d'elle-même ne prend effet que pour les entrées arrivées après le début de son image (la borne), comme chez Unreal ; la capture se retire à l'arrivée de la touche qui la retire ; le seul reste, l'ordre entre deux fils d'écriture (un accord injecté ou d'une manette pendant que la souris réelle bouge sous capture), est dit au §3.7 à sa taille ; nos menus du système (application, clic droit) laissent la touche suivante au système (DEC-272, DEC-275) |
 | EX-18 (au plus une image entre le message du système et sa lecture ; viser aucune) | **le minimum, comme Unreal** : le passage de routage tourne avant chaque image où une entrée est arrivée, et l'étape la lit à cette image : au plus une image ; viser moins demande une étape servie hors de l'image, non conçue ici ; latence publiée par `bench/latence` (le scénario de clic) |
-| EX-19 (modes d'entrée, verrouillage, capture ; focus par joueur ; dépassement possible : capture par joueur) | le mode d'une vue (`input_owner`, §3.2, §3.7) et la capture du pointeur par l'application, donnée et retirée par l'interface seule (§3.7) ; **focus et main du clavier et de la manette par joueur local** (la main du moment, tenue par le passage) ; **la capture et le verrouillage du pointeur restent communs à la vue, comme chez Unreal** : le bureau n'a qu'un pointeur par fenêtre, et rien ne gagne à les dédoubler aujourd'hui ; un changement de mode ou de main que le passage connaît prend effet à l'entrée suivante ; un autre, à la publication de l'étape qui le fait, les entrées d'après attendant si une entrée l'a causé (GUI-F18) ; « Les quatre règles de verrouillage et les cinq règles de capture du pointeur (EX-19) ne sont pas conçues ici : un amendement de ce design les conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule` déclarés au §9 avec défauts, bornes et raison lue dans la spec §17.1 ; commande `ui.pointer.set` au §9 ; essais), relu en conformité et validé (DEC-233) avant tout code de cette part du lot `ui-entrees` ; le reste du lot n'en dépend pas. » (écart au §13.1) ; lot `ui-entrees` |
+| EX-19 (modes d'entrée, verrouillage, capture ; focus par joueur ; dépassement possible : capture par joueur) | le mode d'une vue (`input_owner`, §3.2, §3.7) et la capture du pointeur par l'application, donnée et retirée par l'interface seule (§3.7) ; **focus et main du clavier et de la manette par joueur local** (la main du moment, tenue par le passage) ; **la capture et le verrouillage du pointeur restent communs à la vue, comme chez Unreal** : le bureau n'a qu'un pointeur par fenêtre, et rien ne gagne à les dédoubler aujourd'hui ; un changement de mode ou de main que le passage connaît prend effet à l'entrée suivante ; un autre, à la publication de l'étape qui le fait, les entrées arrivées après le début de son image, et celles qui suivent une entrée qui l'a causé, attendant cette publication (GUI-F18 : comme Unreal, une demande de l'application prend effet au début de l'image qui la traite) ; la capture retirée par une touche l'est à son arrivée ; « Les quatre règles de verrouillage et les cinq règles de capture du pointeur (EX-19) ne sont pas conçues ici : un amendement de ce design les conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule` déclarés au §9 avec défauts, bornes et raison lue dans la spec §17.1 ; commande `ui.pointer.set` au §9 ; essais), relu en conformité et validé (DEC-233) avant tout code de cette part du lot `ui-entrees` ; le reste du lot n'en dépend pas. » (écart au §13.1) ; lot `ui-entrees` |
 | EX-20 (champ de texte complet, au repos sans coût, rien n'écrase une saisie) | `TextDraft` (§3.15.3), lot `ui-saisie-texte` : sélection, annulation propre au champ par différences (une session d'édition, une étape, essai `edit_session_is_one_undo_step`), Échap qui rend toujours la valeur d'avant (d'abord le champ, puis la surface), validation avec sa cause, le texte venu d'ailleurs qui attend la fin de la saisie (§3.15.3), composition sous Windows, macOS et Linux par winit (préédition, demande 2), clavier virtuel (lot `ui-plateforme-saisie-mobile`) ; un champ au repos n'a aucun abonnement ni tick ; un texte venu d'ailleurs pendant une saisie attend sa fin (le brouillon a la main) |
 | EX-21 (presse-papiers du système, jamais fatal, type déclaré) | `arboard` (§3.19, `[clipboard]`), texte, image, et notre format déclaré (question 16) ; tout échec rend une erreur dite, jamais un arrêt ; la demande « peut-on coller ? » lit les formats offerts, pas le contenu |
 | EX-22 (cent mille lignes au coût des seules visibles ; branche touchée seule ; plages sans parcours ; aucune ligne refaite) | `RowWindow`, `RowSource`, réservoir de rangées recyclées par clé, hauteurs variables par arbre de sommes (lot `ui-rangees`, §3.15.1) ; la sélection est un drapeau « tout » ou une plage, plus des exceptions par clés, stable au tri (sélectionner tout ou une plage ne parcourt rien, §3.15.1) ; un arbre n'est refait que sous la branche changée (`RowChange`) |
@@ -3760,11 +4243,13 @@ un paquet à part, comme chez Unreal, spec Q-15 ; §3.16).
 entrée mal dirigée ; une entrée que personne ne prend est comptée et lisible (ci-dessus) ; **F17**
 **comme Unreal pour l'interface** (l'étape lit sa boîte une fois par image, donc au plus une image,
 mesuré par le scénario de clic de `bench/latence`) ; pour l'application, **moins bien que la voie
-écartée, et en partie comme Unreal** : une touche attend le passage avant chaque pas, et jusqu'à environ
-une image derrière une entrée de l'interface qui fait attendre (l'exception à EX-11 acceptée par
-DEC-279, §3.7) ; **F18** un changement de main ou de mode que le passage connaît prend effet à l'entrée
-suivante ; un autre, à la publication de l'étape, les entrées causées attendant (§3.7) ; les touches
-tenues suivent leur appui ; **F19** l'application ne dépend pas d'un focus : une entrée que l'interface
+écartée, et en partie comme Unreal** : une touche attend le passage avant chaque pas, et, derrière une
+entrée de l'interface qui fait attendre, jusqu'à une image plus le temps que met l'étape à publier sa
+main (au pire environ une image et demie ; l'exception à EX-11 acceptée par DEC-279, §3.7) ; **F18** un
+changement de main ou de mode que le passage connaît prend effet à l'entrée suivante ; un autre, à la
+publication de l'étape, les entrées arrivées après le début de son image et les entrées causées
+attendant (§3.7) ; la capture retirée par une touche l'est à son arrivée ; les touches tenues et leurs
+répétitions suivent leur appui ; **F19** l'application ne dépend pas d'un focus : une entrée que l'interface
 ne prend pas va à l'anneau routé de l'application ;
 **F20** annulation par différences, profondeur en réglage (`ui.edit.undo_depth`, D4) ; **F21** composition sous Linux par
 winit (X11 et Wayland), préédition dans le champ ; **F22** une seule voie, positions en octets du texte
@@ -3850,30 +4335,58 @@ un tour suivant (§3.15.5 ; `presentation.md` 14.6, 14.7).
 **(1) Où va une entrée : tranché par vous le 2026-11-30, « comme Unreal » (DEC-279).** La règle :
 chaque entrée (une touche, un bouton de manette, un clic, la molette, le mouvement de la souris) est
 livrée une par une, dans l'ordre où l'ordinateur l'a donnée, à ce qui a la main à cet instant, et c'est
-l'interface qui le dit. Plus aucune entrée n'est perdue ni envoyée au mauvais endroit : la promesse du
-plan de la fenêtre « aucun appui perdu, ordre gardé » (EX-14) est tenue sans exception. Pour que cela
-coûte le moins possible, l'interface fait ce tri dans un passage très court, juste avant chaque pas de
-la simulation et chaque image, et seulement quand une entrée est arrivée : l'application reçoit donc
-ses entrées dans la même image. Ce que vous validez à la porte :
+l'interface qui le dit. **Cette règle est maintenant tenue partout** : plus aucune touche ni aucun clic
+n'est perdu ou envoyé au mauvais endroit, même quand une fenêtre s'ouvre toute seule (un minuteur, une
+commande) à l'instant où l'on tape, même quand une partie lancée dans l'éditeur est en pause ; la
+promesse du plan de la fenêtre « aucun appui perdu, ordre gardé » (EX-14) est tenue sans exception.
+Pour que cela coûte le moins possible, l'interface fait ce tri dans un passage très court (quelques
+millionièmes de seconde de calcul), juste avant chaque pas de la simulation et chaque image, et
+seulement quand une entrée qui compte est arrivée : la souris qui bouge sans rien changer à l'écran ne
+déclenche aucun tri. Le tri ne s'arrête que devant ce qui peut changer « qui a la main » (un bouton qui
+ouvre une fenêtre, un raccourci qui joue une commande, Entrée dans un dialogue) : là, les entrées qui
+suivent attendent que l'interface ait fini, puis repartent d'elles-mêmes. Il reste **un seul cas, très
+petit, et Unreal ne fait pas mieux** : si un programme (ou une manette) envoie un raccourci qui rend la
+souris pendant qu'une partie tient la souris, quelques millionièmes de seconde de mouvement de la
+souris peuvent encore tourner la caméra ; c'est compté, et aucune touche ni aucun clic n'est touché.
+Ce que vous validez à la porte :
 
 - **Le prix que vous avez accepté** (une exception à la promesse « une touche est aussi fraîche que la
-  souris », EX-11) : une touche ou un bouton pour l'application passe par ce tri, ce qui ajoute un court
-  délai, pas encore mesuré (le scénario « touche de l'application » de `bench/latence` le chiffrera,
-  avec et sans interface ; ce plan propose de le garder sous un dixième d'image en moyenne) ; juste
-  après un clic sur un bouton de l'interface, les touches suivantes attendent que l'interface ait fini
-  de traiter ce clic, jusqu'à environ une image ; et la dernière relecture faite juste avant d'envoyer
-  l'image ne rafraîchit plus une touche ni un curseur libre (jusqu'à la durée de préparation d'une
-  image).
-- **La souris qui tourne la caméra garde sa vitesse** : quand une vue de l'application tient la souris
-  (une caméra à la souris), le mouvement va à la caméra sans attendre le tri, et la caméra est relue
-  juste avant l'envoi de l'image ; la limite de latence du plan de la fenêtre (C-7, mesurée sur ce cas :
-  la moitié des mouvements à l'écran en 1,5 image au plus, 99 sur 100 en 2,5 images) est tenue telle
-  qu'écrite. **La seconde chose à trancher** : ce choix laisse un très petit cas. Si l'on appuie sur un
-  raccourci de l'éditeur qui reprend la souris pendant une partie lancée, le mouvement de la souris
-  pendant le court instant qui suit (au plus un pas de simulation, 8 millièmes de seconde à 120 pas par
-  seconde) tourne encore la caméra. Aucune touche ni aucun clic n'est touché. **Ce plan recommande de
-  le garder** ; le fermer obligerait le mouvement à attendre le tri, et la caméra perdrait sa dernière
-  relecture : la limite C-7 ne serait plus tenue.
+  souris », EX-11), à sa vraie taille, rien de mesuré : (a) une touche ou un bouton pour ce que l'on
+  fabrique passe par ce tri, ce qui ajoute un court délai (le réveil seul du moteur en coûte de l'ordre
+  de 50 millionièmes de seconde sur la machine de mesure ; le banc chiffrera le reste ; ce plan propose
+  que la moitié des touches n'attendent pas plus d'un dixième d'image de plus, et 99 sur 100 pas plus
+  d'un quart d'image) ; (b) juste après un clic sur un bouton de l'interface, un raccourci ou Entrée
+  dans un dialogue, les touches suivantes attendent que l'interface ait fini de le traiter : souvent
+  une petite fraction d'image, **au pire environ une image et demie** (25 millièmes de seconde à 60
+  images par seconde) ; (c) une touche tapée pendant que l'interface fait son travail d'une image, et
+  que ce travail peut changer qui a la main, attend la fin de ce travail ; (d) la toute dernière
+  relecture faite juste avant d'envoyer l'image ne rafraîchit plus une touche.
+- **La souris qui tourne la caméra garde sa vitesse**, dans les deux cas : quand la partie tient la
+  souris (une caméra à la souris), et maintenant aussi quand le pointeur est libre au-dessus de la
+  vue, tant qu'il reste sur une partie de la vue sans bouton ni panneau et qu'on ne tape rien. La limite
+  de latence du plan de la fenêtre (C-7 : la moitié des mouvements à l'écran en 1,5 image au plus, 99
+  sur 100 en 2,5 images) reste tenue sur ces deux cas, par construction ; le banc le vérifiera. Une
+  exception, dans l'éditeur seulement : pendant une partie lancée, un raccourci de l'éditeur qui ne rend
+  pas la souris (afficher les compteurs, par exemple) arrête la caméra le temps que l'interface le
+  traite (au pire environ une image et demie), puis elle rattrape tout le mouvement d'un coup.
+  **La « seconde chose à trancher » de la version précédente disparaît** : le raccourci de l'éditeur
+  qui rend la souris pendant une partie lancée arrête désormais la caméra à l'instant même où on
+  l'appuie, comme Unreal, sans rien enlever à la vitesse de la caméra.
+- **Une promesse du plan de la boucle de frame change** (`frame.md`, « aucun étage n'attend l'autre ») :
+  la simulation et l'image n'attendent toujours ni l'une l'autre ni l'interface ; mais quand une entrée
+  qui compte vient d'arriver, chacune attend d'abord ce court tri (de l'ordre de 50 millionièmes de
+  seconde de plus, mesuré pour le réveil seul). Pendant une partie à la souris capturée, sans touche,
+  elles n'attendent rien.
+- **Une promesse du plan des commandes change** (`commandes.md`) : une commande de l'interface (par
+  exemple ouvrir un écran depuis un terminal ou une IA) prend effet au prochain travail de
+  l'interface, au plus une image de l'écran plus un instant (environ 17 millièmes de seconde à 60
+  images par seconde), au lieu d'un pas de simulation plus un instant (environ 9 millièmes de seconde).
+- **Le banc de la latence du plan de la fenêtre gagne deux cas** (`presentation.md`, demande 32) : avec
+  l'interface installée, la caméra se mesure souris tenue et pointeur libre, toutes deux à la même
+  limite ; ce n'est pas un retrait.
+
+**Plus rien n'est à trancher sur ce sujet** : la seule question de la version précédente est fermée
+comme chez Unreal, et le cas qui reste n'est pas moins bien qu'Unreal.
 
 Ce qui a été écarté : la voie (a), où chaque entrée partait tout de suite sans attendre l'interface,
 avec le risque rare d'une entrée perdue ou envoyée à l'application au lieu d'un champ qui venait de
@@ -3927,14 +4440,14 @@ sont les siens ; un lot d'ici qui en dépend ne part qu'après leur fusion.
 | `ui-texte` | crate `t3dd_ui_text` : module `ui_text` ; polices du système (Fontique) et livrées, chargement en tâche de fond, repli par écriture ; formage et mise en lignes (Parley), clé de forme, cache par contenu borné, formage immédiat sous budget, tâches de formage (un contexte par worker, résultats par une file, §3.22) ; mesure par emprunt partagé ; réserve de tampons de tracé ; tracé calé des glyphes en couverture vers des pages du processeur ; extraction des contours en quadratiques ; messages (clés, pluriels, quinze langues, chargement par langue), pseudo-langue ; commandes `ui.text.get`, `ui.locale.check` ; réglages `ui.text.*`, `ui.locale*` | `crates/t3dd_ui_text/**` | ce design `VALIDÉ` ; `core.md`, `ordonnanceur.md` (bande `Deferred`), `reglages.md` ; **départ : `fluent-bundle` et ce qui l'accompagne, `icu_plurals`, redemandés au mainteneur avant leur téléchargement, avec leur nom, leur source et leur taille (DEC-276 (4) ; Parley déjà là)** ; **parallèle à `ui-modele`** | `text_shaped_once_per_content`, `shape_cache_never_evicts_held`, `shaping_never_blocks`, `fifteen_languages_shape` (les langues de la charte, droite à gauche comprise), `glyph_raster_on_background`, `outline_to_quadratics_within_tolerance`, `pseudo_locale_grows_and_mirrors`, `message_plurals_per_locale`, `measures_share_text_service_read_only`, `raster_slabs_move_never_shared` |
 | `ui-mise-en-page` | adaptateur Taffy (traits de bas niveau sur nos colonnes, `Cache` par élément), conversion de `LayoutRules`, directions début et fin, ancrage libre, murs, nœuds par mur en parallèle, budget et report, arrondi au pixel, taille provisoire d'un texte pas encore formé ; réglages de mise en page | `crates/t3dd_ui/src/layout/**`, `src/settings/layout.rs`, `tests/layout.rs` | `ui-modele`, `ui-texte` ; **départ : `taffy` redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | `layout_stops_at_wall`, `rtl_mirrors_without_touching_rules`, `layout_over_budget_reports_and_keeps_old_rects`, `root_resize_does_not_rebuild`, `ui_stage_parallel_walls`, `hover_dirties_paint_only` ; zéro allocation sur une mise en page de 10⁴ éléments à 1 % |
 | `ui-dessin-reference` | enregistrements d'instance, les huit genres, `Painter` complet, plages par élément, table des découpes, animations de peinture (table et évaluation de référence), régions abîmées, couches et tuiles côté processeur, répartition des instances par tuile, couche vivante (règle de passage), animations déclarées en données et jouées par commande, peinture parallèle par tranches disjointes, liste de composition ; **dessinateur de référence** (formes, ombres, glyphes de l'atlas et en courbes, images, traits) repris de `widgets/paint.rs` et de `text/glyphs.rs` de l'aperçu ; `ui.capture`, `ui.layer.get`, `ui.stats`, `ui.cache.trim`, `ui.animation.*` ; réglages `ui.layer.*`, `ui.tiles.*`, `ui.live.*`, `ui.blend_space`, `ui.instances.initial` | `crates/t3dd_ui/src/paint/**`, `src/commands/paint.rs`, `src/settings/paint.rs`, `tests/paint.rs`, `tests/golden/**` | `ui-mise-en-page` | `only_damaged_tiles_retraced`, `solid_tile_has_no_pixels`, `promote_and_demote_live`, `capture_headless_matches_golden`, `ui_at_rest_runs_nothing`, `ui_stage_allocates_nothing` (sans entrées), `paint_ranges_are_disjoint`, `animation_play_stop_round_trip`, `image_freed_after_last_image_in_flight`, `rtl_flips_directional_icons` |
-| `ui-entrees` | **le routeur** (DEC-279 ; `UiRouter`, la réalisation d'`InputRouter` de `t3dd_input`) : la main du moment (focus, historique, prises du pointeur, boutons tenus, mot de capture), l'attente derrière une entrée que seule l'étape sait décider, les demandes de main appliquées avant de router, la boîte d'arrivée ; l'instantané de choix et la table de la main publiés une fois par étape, à la fin de la sous-étape 7, sous numéro de séquence (§3.22) ; `moves` et `input_owner` ; `UiEvent` ; routage (capture, chemin sous le pointeur, focus, raccourcis ; la surcouche modale et la session de glisser par leurs points d'accroche) ; focus par joueur, portées, tabulation ; navigation à arêtes puis spatiale ; gestes (clic, double, long, glisser, molette, doigt avec inertie, pincement) ; table des raccourcis ; saisie de texte allumée par champ, zone du curseur ; service du presse-papiers (bureau, par `arboard`) ; curseur ; minuteries par demandes datées ; commandes `ui.element.activate`, `ui.element.set`, `ui.element.focus`, `ui.element.scroll`, `ui.focus.*`, `ui.input.simulate`, `ui.hit.get`, `ui.shortcut.*`, `ui.clipboard.*` ; réglages `ui.pointer.*`, `ui.caret.*`, `ui.scroll.*`, `ui.nav.*`, `ui.hit.*`, `ui.focus.map_slots`, `ui.route.*`, `ui.clipboard.max_bytes` | `crates/t3dd_ui/src/input/**`, `src/commands/input.rs`, `src/settings/input.rs`, `tests/input.rs` | `ui-dessin-reference` ; `presentation.md` amendé (demandes 1 à 4 et 7) et son lot **`entrees-porte`** fusionné (lui-même après `entrees-L1` et `fenetre-L1`) ; demande 11 de `frame.md`, et **sa demande 30 (le lot de routage) tenue par un lot de `frame.md` fusionné** ; demande 31 de `commandes.md` ; demande 19 de `commandes.md` (un appel interne au nom d'une session) ; **départ : `arboard` redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | `router_routes_by_published_hits`, `pointer_over_dead_zone_requests_nothing`, `relayout_under_still_pointer_updates_hover_once`, `spatial_navigation_is_deterministic`, `two_players_have_two_focuses`, `shortcut_conflict_refused_at_load`, `paste_arrives_next_image`, `ime_preedit_then_commit`, `caret_stops_blinking_after_idle`, `injected_and_real_events_take_one_path`, `router_reads_snapshot_while_published`, `routing_allocates_nothing`, `release_follows_its_press`, `ui_drag_does_not_move_game_camera`, `hud_press_is_not_a_game_press`, `simulated_input_routes_like_real`, `surface_over_moves_reach_ui`, `grid_regrowth_seen_by_readers`, `ui_played_command_keeps_session_grants`, `real_press_approves_only_once`, `simulated_input_cannot_approve` (sur un élément `person_only` d'essai), `replay_runs_under_the_replaying_session`, `combo_text_stays_in_field` ; et ceux du §3.7 et du §3.22 (DEC-279) : `tab_then_letter_same_image_goes_to_field`, `two_tabs_then_letter_goes_to_the_second_field`, `click_in_field_then_letter_same_image_goes_to_field`, `tab_out_of_field_then_letter_goes_to_game`, `capture_end_then_click_goes_under_pointer`, `escape_closes_then_letter_goes_to_the_returning_focus`, `refused_close_then_letter_stays_in_dialog`, `button_opens_window_then_letter_goes_to_it`, `held_entries_wait_for_the_stage_never_misrouted`, `focus_map_overflow_holds_never_misroutes`, `command_opens_field_then_letter_goes_to_field`, `timer_opens_dialog_then_letter_goes_to_dialog`, `root_open_changes_hand_at_next_stage`, `key_nobody_takes_is_counted_never_twice`, `stats_report_unclaimed_entries`, `captured_motion_reaches_camera_before_routing`, `capture_given_and_taken_only_by_interface`, `held_ui_entry_lowers_capture_at_once`, `app_key_and_click_keep_system_order`, `hand_requests_applied_before_routing`, `hand_request_waits_for_its_table`, `inbox_full_stops_routing_never_drops`. **La part « verrouillage et capture du pointeur » d'EX-19** n'est pas conçue : un amendement de ce design la conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule`, commande `ui.pointer.set`, essais), relu en conformité et validé (DEC-233) avant tout code de cette part ; le reste du lot n'en dépend pas (§13.1, §13.11) |
+| `ui-entrees` | **le routeur** (DEC-279 ; `UiRouter`, la réalisation d'`InputRouter` de `t3dd_input`) : la main du moment (focus, historique, prises du pointeur, boutons tenus, mot du pointeur), l'attente derrière une entrée qui active un élément qui peut changer la main (les déclarations `changes_hand`, `activates_on`, `may_refuse_close`, `hand_neutral` des rôles et des raccourcis), la borne de l'image, « reste à router » et la relance, les demandes de main appliquées avant de router, la boîte d'arrivée et la question de choix, la zone du pointeur et le relevé de la relecture du curseur libre, la table des accords qui suspendent la capture et la baisse du mot par l'étape ; la main publiée au départ de l'étape ou à la fin de sa sous-étape 3, la géométrie à la fin de la sous-étape 7, sous numéro de séquence (§3.22) ; `moves` et `input_owner` ; `UiEvent` ; routage (capture, chemin sous le pointeur, focus, raccourcis ; la surcouche modale et la session de glisser par leurs points d'accroche) ; focus par joueur, portées, tabulation ; navigation à arêtes puis spatiale ; gestes (clic, double, long, glisser, molette, doigt avec inertie, pincement) ; table des raccourcis ; saisie de texte allumée par champ, zone du curseur ; service du presse-papiers (bureau, par `arboard`) ; curseur ; minuteries par demandes datées ; commandes `ui.element.activate`, `ui.element.set`, `ui.element.focus`, `ui.element.scroll`, `ui.focus.*`, `ui.input.simulate`, `ui.hit.get`, `ui.shortcut.*`, `ui.clipboard.*` ; réglages `ui.pointer.*`, `ui.caret.*`, `ui.scroll.*`, `ui.nav.*`, `ui.hit.*`, `ui.focus.map_slots`, `ui.route.*`, `ui.clipboard.max_bytes` | `crates/t3dd_ui/src/input/**`, `src/commands/input.rs`, `src/settings/input.rs`, `tests/input.rs` | `ui-dessin-reference` ; `presentation.md` amendé (demandes 1 à 4 et 7) et son lot **`entrees-porte`** fusionné (lui-même après `entrees-L1` et `fenetre-L1`) ; demande 11 de `frame.md`, et **sa demande 30 (le lot de routage) tenue par un lot de `frame.md` fusionné** ; demande 31 de `commandes.md` ; demande 19 de `commandes.md` (un appel interne au nom d'une session) ; **départ : `arboard` redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | `router_routes_by_published_hits`, `pointer_over_dead_zone_requests_nothing`, `relayout_under_still_pointer_updates_hover_once`, `spatial_navigation_is_deterministic`, `two_players_have_two_focuses`, `shortcut_conflict_refused_at_load`, `paste_arrives_next_image`, `ime_preedit_then_commit`, `caret_stops_blinking_after_idle`, `injected_and_real_events_take_one_path`, `router_reads_snapshot_while_published`, `routing_allocates_nothing`, `release_follows_its_press`, `ui_drag_does_not_move_game_camera`, `hud_press_is_not_a_game_press`, `simulated_input_routes_like_real`, `surface_over_moves_reach_ui`, `grid_regrowth_seen_by_readers`, `ui_played_command_keeps_session_grants`, `real_press_approves_only_once`, `simulated_input_cannot_approve` (sur un élément `person_only` d'essai), `replay_runs_under_the_replaying_session`, `combo_text_stays_in_field` ; et ceux du §3.7 et du §3.22 (DEC-279) : `tab_then_letter_same_image_goes_to_field`, `two_tabs_then_letter_goes_to_the_second_field`, `click_in_field_then_letter_same_image_goes_to_field`, `tab_out_of_field_then_letter_goes_to_game`, `capture_end_then_click_goes_under_pointer`, `escape_closes_then_letter_goes_to_the_returning_focus`, `refused_close_then_letter_stays_in_dialog`, `button_opens_window_then_letter_goes_to_it`, `held_entries_wait_for_the_stage_never_misrouted`, `focus_map_overflow_holds_never_misroutes`, `command_opens_field_then_letter_goes_to_field`, `timer_opens_dialog_then_letter_goes_to_dialog`, `root_open_changes_hand_at_next_stage`, `key_nobody_takes_is_counted_never_twice`, `stats_report_unclaimed_entries`, `captured_motion_reaches_camera_before_routing`, `capture_given_and_taken_only_by_interface`, `app_key_and_click_keep_system_order`, `hand_requests_applied_before_routing`, `hand_request_waits_for_its_table`, `inbox_full_stops_routing_never_drops` ; et ceux de la reprise sur la conformité DEC-279 : `key_repeat_follows_its_press`, `release_activates_then_letter_goes_to_new_window`, `shortcut_opens_palette_then_letters_go_to_it`, `double_click_opens_editor_then_letter_goes_to_it`, `escape_on_refusing_surface_waits`, `long_press_menu_then_letter_goes_to_it`, `drop_then_letter_goes_to_the_opened_dialog`, `hand_neutral_shortcut_never_holds`, `undeclared_role_holds_on_press_and_release`, `role_hand_declaration_matches_its_intents`, `pass_during_stage_waits_for_its_publication`, `letter_before_close_is_read_before_the_close`, `bound_published_even_without_stage_work`, `hand_final_after_substep_3`, `hand_published_at_stage_start_when_nothing_can_change_it`, `click_waits_for_geometry_of_its_image`, `held_pass_resumes_without_new_arrival`, `held_entry_always_requests_an_image`, `exact_hit_question_answered_by_next_publication`, `answer_place_always_kept`, `nav_repeat_never_fires_past_a_pending_release`, `long_press_timer_waits_for_routed_until`, `paused_app_never_blocks_ui_routing`, `marked_motion_never_reaches_ui`, `break_chord_stops_camera_at_once`, `stage_lowers_capture_at_decision`, `captured_wheel_follows_capture_word`, `capture_lowered_by_producer_never_reposed_blindly`, `capture_after_break_counted`, `free_cursor_camera_rereads_what_a_pass_would_route`, `free_cursor_excursion_over_hud_never_reaches_camera`, `free_cursor_reread_disarmed_by_a_key`, `calm_motion_starts_no_routing_lot`, `calm_zone_exit_wakes_once`, `captured_look_starts_no_routing_lot`, `routing_allocates_nothing`, `stats_report_route_counters`. Les essais qui ne demandent que `t3dd_input` (le passage, l'anneau routé, les sommes, le mot du pointeur, la zone et son relevé) sont au lot `entrees-porte` de `presentation.md` ; ceux qui demandent le conducteur, au lot de routage de `frame.md`. **La part « verrouillage et capture du pointeur » d'EX-19** n'est pas conçue : un amendement de ce design la conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule`, commande `ui.pointer.set`, essais), relu en conformité et validé (DEC-233) avant tout code de cette part ; le reste du lot n'en dépend pas (§13.1, §13.11) |
 | `ui-surfaces` | **la forme unique de ce qui s'ouvre** (§3.15.5) : `RaisedSpec`, `RaisedAsk`, `ControlCtxMut::raise` et `lower`, les modèles (`MenuModel` avec libellé, raccourci, grisure et raison, marque « ne peut pas être annulée » lus du registre ; `AlertModel` ; `NoticeModel` ; `TipModel`), la règle par racine (`raised_host`, `ui.raised.game_host`), **l'hôte `layer`** (pile de couches par racine, placement par `place_raised` de `t3dd_platform`, fermeture légère, Échap, piège de focus et voile au choix du jeu, retour du focus, bulle unique avec délai, grâce et fermeture, pile d'avis), **l'hôte sans fenêtre** (racines hors écran, modèles lisibles par commande), les racines `RootTarget::Raised` (une racine par surface, sa racine propriétaire) ; la modalité dans le monde d'interface (racine « bloquée ») ; la boîte de confirmation de `commandes.md` §3.9.2 en contenu `alert`, son bouton `person_only`, « Annuler » par défaut et focalisé, l'armement après `ui.alert.arm_delay_ms` ; les avis et la session qui les pose ; la règle de la chaîne dans `CloseRules` ; `RaisedKeys::Shares` ; le menu de l'application résolu en `NativeMenuRows` dans la réserve de rangées et remis à la couche par différences (§3.15.6) ; les actions gardées pour les boîtes de fichiers, par identifiant de demande, jouées sous la session qui a ouvert (§3.15.7) ; le refus de l'hôte `system` à la configuration d'un jeu sans `system_ui` ; commandes `ui.raised.*`, `ui.menu.get`, `ui.menu.open`, `ui.menu.choose`, `ui.notice.*` ; réglages `ui.tooltip.*`, `ui.menu.*`, `ui.notice.*`, `ui.alert.arm_delay_ms`, `ui.raised.max_depth`, `ui.raised.max_work_share_permille`, `ui.raised.instances_initial`, `ui.raised.game_host` | `crates/t3dd_ui/src/raised/**` (hors `src/raised/system/**`), `src/commands/raised.rs`, `src/settings/raised.rs`, `tests/raised.rs` | `ui-entrees` ; pour le menu de l'application, les avis et les boîtes de fichiers : les types de `t3dd_platform` (lot `fenetre-systeme` de `presentation.md`, qui déclare les contrats) ; sans eux, le reste du lot part et ces parties attendent | `overlay_flips_when_no_room`, `overlay_scrolls_when_too_tall`, `escape_closes_topmost_overlay`, `modal_traps_focus_and_returns_it`, `refused_control_keeps_its_tooltip`, `tooltip_opens_after_delay_without_images_before`, `click_in_list_keeps_it_open`, `enter_never_approves_loses_work`, `approve_button_arms_after_delay`, `person_only_dialog_opens_on_cancel`, `notice_action_keeps_poster_session`, `task_end_notice_plays_under_launching_session`, `game_system_host_refused_without_system_ui`, `menu_model_reads_availability`, `app_menu_rows_resolve_commands`, `app_menu_sends_only_changed_rows`, `no_control_role_draws_a_menu_bar`, `edit_menu_row_follows_focus`, `no_way_back_mark_shown_before_acting`, `file_dialog_reply_plays_its_command`, `file_dialog_reply_keeps_caller_author`, `file_dialog_never_blocks_an_image`, `raised_host_follows_root_rule`, `same_component_two_hosts`, `simulated_input_cannot_approve` (sur la boîte de confirmation), `no_scrim_in_editor`, `list_outside_click_reaches_its_target`, `list_button_click_closes_without_choosing` ; zéro allocation à l'ouverture d'une surface déjà ouverte une fois |
 | `ui-surfaces-systeme` | **ce qui est à l'interface dans l'hôte `system` de l'éditeur** (§3.15.5 ; accord, `presentation.md` 14.16 (8)) : appeler les commandes `system_ui.popup.*`, `.context_menu.*`, `.alert.*`, `.notification.*` ; poser sa racine dans la fenêtre que la couche rend et la garder avec elle (instantané borné, `ui.raised.instances_initial`) ; la pile ; le clavier par la portée du propriétaire ; la fermeture sur les événements de la couche, avec la règle de la chaîne ; les replis que l'interface ouvre quand la couche rend `absent` (menu dans une fenêtre de la réserve, dialogue dans une fenêtre `Dialog`, sa réponse écrite d'origine `Person` sur la même demande) ; la réserve de rangées résolues (`ui.menu.resolved_bytes`) ; un pont d'essai qui joue la couche pour la CI. La réserve, le placement, la modalité du système et leurs réglages sont à `presentation.md` | `crates/t3dd_ui/src/raised/system/**`, `src/commands/raised_system.rs`, `src/settings/raised_system.rs`, `tests/raised_system.rs` | `ui-surfaces` ; lots `fenetre-surfaces`, `fenetre-menu-natif` et `fenetre-alertes-notifications` de `presentation.md` fusionnés (14.12) | `raised_open_creates_no_window_after_warmup`, `raised_root_lives_with_its_pool_window`, `ui_stage_allocates_nothing` (rejoué sur l'hôte `system`), `command_written_answer_is_session`, `fallback_answer_copies_event_origin`, `hidden_pool_window_presents_nothing`, `editor_root_never_falls_back_to_layer`, `system_context_menu_from_menu_model`, `list_opens_in_borderless_window_beyond_owner`, `notice_goes_to_system`, `alert_answer_is_a_person_record`, `raised_closes_on_app_deactivation`, `modal_keeps_engine_and_other_windows_running` ; à l'écran de la machine de mesure (macOS) : une liste qui dépasse de la fenêtre, un menu du clic droit du système, une alerte et une notification du système ; Windows et Linux par le pont d'essai et la CI |
 | `ui-en-tete` | les zones de fenêtre (§3.15.6) : la carte `WindowPartMap` de chaque fenêtre, tirée de `window_part` à la mise en page et **publiée** par `WindowPartWriter` seulement quand elle change, dans une des cartes recyclées (carte trop longue refusée et dite ; publication différée comptée quand toutes sont lues) ; le rectangle des boutons du système et l'ordre des boutons du bureau lus de la couche et offerts à la mise en page de l'en-tête ; le rôle `window.button` et ce qu'il déclare, son dessin (un composant de `editeur.md`) selon la question 12 de `presentation.md` | `crates/t3dd_ui/src/window_part/**`, `tests/window_part.rs` | `ui-mise-en-page`, `ui-entrees` ; lot `fenetre-en-tete` de `presentation.md` fusionné (14.3) | `header_map_published_only_on_change`, `window_header_drags_and_keeps_system_buttons` (par plateforme de bureau, avec la couche), `maximize_zone_declared_as_such`, `ui_stage_allocates_nothing` joué pendant un redimensionnement (l'en-tête republié à chaque image) |
 | `ui-rangees` | `RowWindow`, `CellWindow`, `RowSource`, réservoir de rangées recyclées par clé, hauteurs fixes et variables (arbre équilibré de blocs de hauteurs, §3.15.1 ; réglage `ui.rows.block`), ancre de défilement, sélection par clés et clavier, arbre aplati par clés dépliées, grille à colonnes et en-têtes figés, couche de défilement à tuiles, têtes collantes ; réglages `ui.rows.*` | `crates/t3dd_ui/src/rows/**`, `src/settings/rows.rs`, `tests/rows.rs` | `ui-entrees` | `rows_scroll_100k_allocates_nothing`, `variable_heights_find_row_in_log_n`, `insert_in_middle_is_log_n`, `estimated_heights_corrected_without_jump`, `selection_survives_sort_and_filter`, `select_all_100k_touches_no_row`, `tree_unfold_inserts_only_children`, `grid_virtualises_both_axes`, `scroll_traces_only_entering_tiles`, `row_source_change_reads_only_changed_rows`, `row_window_reads_nothing_without_change` |
 | `ui-saisie-texte` | `TextDraft` sur l'éditeur de Parley (une ligne, plusieurs lignes, sélection, mots, lignes, ordre visuel, préédition, collage, champ secret, annulation locale, un pas à la validation, réserve) ; `TextDocument` (paragraphes, mise en lignes virtualisée, plages de style du dehors, gouttière, sélection à travers les paragraphes) ; réglages `ui.edit.*` | `crates/t3dd_ui/src/edit/**`, `src/settings/edit.rs`, `tests/edit.rs` | `ui-entrees` ; `ui-texte` | essais d'acceptation de `edit.rs` de l'aperçu portés ; `rtl_caret_moves_visually`, `ime_preedit_then_commit`, `edit_session_is_one_undo_step`, `text_document_edit_relayouts_one_paragraph`, `secret_field_refuses_copy`, `edit_grow_counted_never_per_image`, `escape_in_field_then_surface`, `outside_text_waits_for_the_draft`, `multiline_paste_joins_and_says_so`, `outside_press_commits_the_field` |
 | `ui-dessin-carte` | crate `t3dd_ui_draw` : `UiDrawer` par la carte ; plages envoyées par `RangeBuffer` ; atlas en pages (étagères, éviction d'une page) et envoi des glyphes tracés ; magasin de courbes en bandes ; shaders (instances, courbes exactes avec dilatation dynamique, part de la passe finale) en Slang ; tracé des tuiles abîmées (un dessin par page touchée), bandes gardées ; couche vivante et animations évaluées dans le shader ; palette ; liste de composition remise à la passe finale ; genre `View` (avec une image de vue d'essai) | `crates/t3dd_ui_draw/**` (shaders compris) | `ui-dessin-reference` ; `gpu.md` (`gpu-L1` à `gpu-L4`, `metal-L1`, `metal-L2`) ; **`shaders-et-pipelines.md` validé et son lot de compilation** ; demande 8 tenue par `presentation.md` ; `render-graph.md` (sinon accès déclarés, §3.20) | `gpu_matches_reference_within_tolerance`, `draws_do_not_grow_with_elements`, `atlas_full_evicts_one_page`, `missing_glyph_drawn_as_curves_then_atlas`, `view_only_change_runs_no_ui_stage`, `no_pipeline_created_after_load` (C-3) ; une capture de `examples/p3b-interface` à l'écran de la machine de mesure |
-| `ui-glisser-deposer` | `DragSession`, charge typée (jeton, notre type, chemins), zones de dépôt et retours dans la cible (contour, filet), ouverture au survol, défilement au bord, dépôt en un pas, dépôt sur cible disparue refusé ; **dans l'éditeur, le glisser-déposer du système** (§3.15.4) : image de la source tracée par le dessinateur de référence (`ui.drag.image_max_px`), demande au pont, enregistrements d'entrée, survol, sortie, dépôt et fin sans cible lus par la porte ; **dans un jeu et en repli**, le glisser simulé (fantôme dans la couche vivante d'un jeu, ou dans une fenêtre de la réserve dans l'éditeur ; entre fenêtres par les positions d'écran, bloqué sous Wayland) et les fichiers déposés par winit ; `ui.drag.simulate` ; réglages `ui.drag.*` | `crates/t3dd_ui/src/drag/**`, `src/commands/drag.rs`, `src/settings/drag.rs`, `tests/drag.rs` | `ui-surfaces`, `ui-rangees` ; demandes 4 et 7 de `presentation.md` (lot `entrees-porte`) ; pour le glisser du système : lot `fenetre-glisser-systeme` (demande 26 f), selon la réponse à la question 11 ; sans lui, la partie « jeu et repli » part seule | `drop_is_one_undo_step`, `drop_on_vanished_target_refused`, `drag_between_windows` (par le système, Wayland compris, avec le pont d'essai), `drag_to_desktop_offers_file_paths`, `os_files_drop_opens_session`, `simulated_drag_between_windows_by_screen_positions`, `cross_window_blocked_visibly_on_wayland_without_system_drag` |
+| `ui-glisser-deposer` | `DragSession`, charge typée (jeton, notre type, chemins), zones de dépôt et retours dans la cible (contour, filet), ouverture au survol, défilement au bord, dépôt en un pas, dépôt sur cible disparue refusé ; **dans l'éditeur, le glisser-déposer du système** (§3.15.4) : image de la source tracée par le dessinateur de référence (`ui.drag.image_max_px`), demande au pont, enregistrements d'entrée, survol, sortie, dépôt et fin sans cible lus par le passage de routage ; **dans un jeu et en repli**, le glisser simulé (fantôme dans la couche vivante d'un jeu, ou dans une fenêtre de la réserve dans l'éditeur ; entre fenêtres par les positions d'écran, bloqué sous Wayland) et les fichiers déposés par winit ; `ui.drag.simulate` ; réglages `ui.drag.*` | `crates/t3dd_ui/src/drag/**`, `src/commands/drag.rs`, `src/settings/drag.rs`, `tests/drag.rs` | `ui-surfaces`, `ui-rangees` ; demandes 4 et 7 de `presentation.md` (lot `entrees-porte`) ; pour le glisser du système : lot `fenetre-glisser-systeme` (demande 26 f), selon la réponse à la question 11 ; sans lui, la partie « jeu et repli » part seule | `drop_is_one_undo_step`, `drop_on_vanished_target_refused`, `drag_between_windows` (par le système, Wayland compris, avec le pont d'essai), `drag_to_desktop_offers_file_paths`, `os_files_drop_opens_session`, `simulated_drag_between_windows_by_screen_positions`, `cross_window_blocked_visibly_on_wayland_without_system_drag` |
 | `ui-surface-libre` | `FreeSurface` : transformation de vue (`f64`), zoom par axe, molette, pincement, touches, barre de zoom commune ; sous-arbres posés dans le contenu ; traits ; index spatial, choix, sélection par rectangle ; transformation en constante du shader pendant le geste, tuiles au repos ; mini-carte ; niveau de détail du texte ; réglages `ui.surface.*` | `crates/t3dd_ui/src/surface/**`, `src/settings/surface.rs`, `tests/surface.rs` | `ui-entrees`, `ui-dessin-reference` | `surface_pan_writes_one_constant`, `surface_draws_only_visible_items` (10⁴ objets), `rubber_band_selects_by_index`, `zoom_keeps_point_under_pointer`, `minimap_adds_no_memory`, `surface_strokes_only_through_painter` |
 | `ui-accessibilite` | crate `t3dd_ui_access` : module `ui_access` ; adaptateurs par `accesskit_winit` (crochet de création de fenêtre), arbre construit à la demande, mises à jour par aspect « sens », actions traduites en commandes `ui.*`, état « focus visible », lecture des faits `platform.a11y.*` vers la racine, échelle de texte, contraste, correction de la palette pour la vision des couleurs, réduction du mouvement, `ui.check.access`, `ui.a11y.tree.get` ; réglages `ui_access.*` (§9) | `crates/t3dd_ui_access/**` | `ui-entrees` ; demande 5 de `presentation.md` (lot `fenetre-accessibilite`) ; **départ : `accesskit`, `accesskit_winit` et `accesskit_unix` redemandés au mainteneur avant leur téléchargement, avec leur nom, leur source et leur taille (DEC-276 (4))** | `a11y_tree_built_only_on_client`, `ui_assistive_actions_are_commands`, `focus_visible_only_after_keys`, `access_check_every_example_screen`, `color_vision_rewrites_palette_only`, `text_scale_bounds_of_the_chart` |
 | `ui-debogage` | crate `t3dd_ui_debug` : module `ui_debug` (marque `test`) ; compteurs en mode immédiat (dans l'éditeur, dans une fenêtre du système à eux ; dans un jeu, dans la couche de débogage) ; teintes des régions abîmées, tuiles, couche vivante, murs, grille, peintes dans le contenu ; réglages `ui_debug.show.*` | `crates/t3dd_ui_debug/**` | `ui-dessin-reference` ; `ui-surfaces-systeme` (sa fenêtre dans l'éditeur) | `debug_module_absent_from_production`, `debug_views_read_commands_only`, `debug_counters_float_in_no_editor_window` |
@@ -3943,7 +4456,7 @@ sont les siens ; un lot d'ici qui en dépend ne part qu'après leur fusion.
 | `ui-plateforme-stylet` | pression, inclinaison, genre d'outil : messages de pointeur de Windows, evdev, Android, AppKit, UIKit ; enregistrements de stylet ; dossiers DEC-083 | fichiers neufs des trois crates-frontière et de `t3dd_input` | `ui-entrees` ; demande 9 | `pen_pressure_reaches_control` (injection), capacité `[pen]` prise là où le lot l'écrit |
 | `ui-plateforme-a11y-faits` | faits `platform.a11y.*` sous Linux (portail du bureau par D-Bus, Rust sûr) et Android | fichiers neufs de `t3dd_platform` et `t3dd_android_bridge` | `ui-accessibilite` ; demande 9 ; **départ : `zbus`, s'il n'est pas déjà pris, redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | faits lus et relus sur l'avis du système ; capacité `[accessibility]` prise |
 | `ui-ecrans-moteur` | l'écran de calibration du blanc de papier (écrit `present.hdr.paper_white_nits`), le menu de remappage (sur les commandes `input.*`) ; `ui.calibration.open`, `ui.remap.open` | les deux documents d'écran (emplacement fixé avec `editeur.md`) ; `crates/t3dd_ui/src/commands/screens.rs` | `ui-exemple` ; **aucune dépendance de code** vers la crate des composants : un document d'écran nomme ses genres par leur nom, résolus à l'ouverture par le registre ; ses essais attendent seulement que les composants de `editeur.md` (question 5) soient inscrits | les deux écrans s'ouvrent et se pilotent par commandes, sans fenêtre ; la calibration écrit le réglage |
-| `ui-bancs` (agent de mesures) | `bench/interface-au-repos`, `bench/interface-charge` (dont « ouvrir une liste cent fois »), `bench/cmp-interface`, scénarios « clic », « liste ouverte », « touche de l'application » (avec et sans le module `ui`), « touche après un clic d'interface », « caméra capturée » et « caméra au curseur libre » de `bench/latence` ; les `prep-ui-*` gardent leur défaut écrit (question 1, défaut retenu : ils viennent après la validation) | `bench/interface-au-repos/**`, `bench/interface-charge/**`, `bench/cmp-interface/**`, `bench/prep-ui-*/**` | `ui-dessin-carte`, `ui-exemple` (les `prep-ui-*` de bibliothèques seules peuvent partir plus tôt) | fiches de banc, résultats JSON avec machine, commande et commit |
+| `ui-bancs` (agent de mesures) | `bench/interface-au-repos`, `bench/interface-charge` (dont « ouvrir une liste cent fois »), `bench/cmp-interface`, scénarios « clic », « liste ouverte », « touche de l'application » (avec et sans le module `ui`), « touche après un clic d'interface », « caméra capturée », « caméra au curseur libre » et « caméra suspendue » de `bench/latence`, et « souris qui bouge » de `bench/editeur-au-repos` (avec `editeur.md`) ; les `prep-ui-*` gardent leur défaut écrit (question 1, défaut retenu : ils viennent après la validation) | `bench/interface-au-repos/**`, `bench/interface-charge/**`, `bench/cmp-interface/**`, `bench/prep-ui-*/**` | `ui-dessin-carte`, `ui-exemple` (les `prep-ui-*` de bibliothèques seules peuvent partir plus tôt) | fiches de banc, résultats JSON avec machine, commande et commit |
 
 **Parallélisme possible.** `ui-modele` et `ui-texte` ensemble ; après `ui-entrees`, `ui-surfaces`,
 `ui-en-tete`, `ui-rangees`, `ui-saisie-texte`, `ui-surface-libre`, `ui-accessibilite` ensemble ;
