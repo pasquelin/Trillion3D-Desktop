@@ -364,7 +364,23 @@ pub fn prepared_host(
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
 ) -> Result<ModuleHost, EngineError> {
-    let clock = MonotonicClock::start();
+    prepared_host_on(
+        present,
+        all_on,
+        scheduler,
+        commands,
+        MonotonicClock::start(),
+    )
+}
+
+/// The host of `prepared_host`, on the clock of the engine `clock`.
+pub fn prepared_host_on(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<ModuleHost, EngineError> {
     let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
     host.prepare_all(
         &scheduler.job_spawner(),
