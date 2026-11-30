@@ -5,6 +5,8 @@
 //! on any thread of the process. The counting allocator of t3dd_alloc sees every allocation of the process;
 //! one test in this program, so that no other test allocates while its window is open.
 
+use core::mem::MaybeUninit;
+
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::declare_account;
 use t3dd_collections::intern;
@@ -75,10 +77,14 @@ fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
     let main = device.queues().native(QueueRole::Main);
     let ring = device.upload_ring();
     let region = round % ring.regions();
-    ring.begin_region(region, device.completed(QueueRole::Main))
+    device
+        .begin_upload_region(region)
         .unwrap_or_else(|error| panic!("a region: {error}"));
-    let chunk = ring
-        .take_chunk(region, 256)
+    let byte = u8::try_from(round % u32::from(u8::MAX)).unwrap_or(0);
+    let chunk = device
+        .take_upload_chunk(region, 256, &mut |slice| {
+            slice.fill(MaybeUninit::new(byte));
+        })
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     ring.check_rewrite(region, chunk.offset, 256)
         .unwrap_or_else(|error| panic!("a rewrite: {error}"));
@@ -94,7 +100,6 @@ fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
     let range = ranges
         .take_range(128, 16)
         .unwrap_or_else(|| panic!("a range"));
-    let byte = u8::try_from(round % u32::from(u8::MAX)).unwrap_or(0);
     ranges
         .write(range, 0, &[byte; 32])
         .unwrap_or_else(|error| panic!("written: {error}"));

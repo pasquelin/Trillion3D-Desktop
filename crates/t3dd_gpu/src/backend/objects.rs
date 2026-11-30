@@ -3,6 +3,8 @@
 //! when); the realization keeps the proof (a native object the GPU may still see is never
 //! released). Every method is one indirect call of the one trait object of the device.
 
+use core::mem::MaybeUninit;
+
 use crate::binding::{SamplerDesc, ViewDesc};
 use crate::memory::kinds::{BufferDesc, HeapDesc, TextureDesc};
 use crate::model::error::GpuError;
@@ -133,6 +135,27 @@ pub struct MemoryReading {
     pub used_bytes: Option<u64>,
 }
 
+/// A wait on a native queue of this device: until the GPU reaches `value` on `queue`. The
+/// realization checks the queue against its count and the value against what was submitted
+/// there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NativeWait {
+    /// The queue.
+    pub queue: NativeQueue,
+    /// The value.
+    pub value: u64,
+}
+
+/// What opening a region of the upload ring gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RegionOutcome {
+    /// Open: its slices may be taken.
+    Opened,
+    /// The GPU has not reached the value its last image was submitted at, or a slice of its
+    /// turn before is alive: nothing changed, nothing waited.
+    NotYet,
+}
+
 /// The objects of a device: made, retired, released after the counters, and read. No method
 /// has a body of its own: a realization that forgets one does not compile.
 pub trait ObjectBackend: Send + Sync {
@@ -181,4 +204,35 @@ pub trait ObjectBackend: Send + Sync {
 
     /// The budget of the memory and its use, read now: at the service point.
     fn memory(&self) -> MemoryReading;
+
+    /// Opens `region` of the upload ring once `after` is reached (`None`: a region never
+    /// submitted) and no slice of its turn before is alive, its position back at zero;
+    /// otherwise `NotYet`, nothing changed, nothing waited. At the service point only, by one
+    /// thread; the realization stays sound whoever calls it.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a region or a queue the device has not; a wait on a value not
+    /// submitted, by its code.
+    fn open_upload_region(
+        &self,
+        region: u32,
+        after: Option<NativeWait>,
+    ) -> Result<RegionOutcome, GpuError>;
+
+    /// Takes a slice of `bytes` of the open region `region`, lends it to `write` for the time
+    /// of the call, gives it back, and returns its offset in the ring's buffer. Two slices
+    /// never overlap, and a region never opens again while one of its slices is alive. From
+    /// any thread, without a lock on the path of an image, nothing per byte.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.upload_full` with the bytes asked and those left, the position unchanged and
+    /// `write` not called; `gpu.usage_mismatch` for a region not open; `gpu.out_of_bounds`.
+    fn upload_write(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+    ) -> Result<u64, GpuError>;
 }

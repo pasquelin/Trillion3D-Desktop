@@ -18,8 +18,8 @@ use crate::settings::base::{MetalApi, VulkanBinding};
 use crate::settings::memory::ObjectOptions;
 
 pub use objects::{
-    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NotYet,
-    ObjectBackend, ResourceDesc,
+    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, ObjectBackend, RegionOutcome, ResourceDesc,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module

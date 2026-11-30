@@ -3,13 +3,14 @@
 //! case holds the neutral value of its sort before it is taken again.
 
 use core::any::Any;
+use core::mem::MaybeUninit;
 
 use t3dd_alloc::declare_account;
 use t3dd_collections::intern;
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NotYet, ObjectBackend,
-    ResourceDesc,
+    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, RegionOutcome, ResourceDesc,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
@@ -142,6 +143,23 @@ impl ObjectBackend for ProbeDevice {
             used_bytes: reading.used_bytes.filter(|_| !self.unread),
             ..reading
         }
+    }
+
+    fn open_upload_region(
+        &self,
+        region: u32,
+        after: Option<NativeWait>,
+    ) -> Result<RegionOutcome, GpuError> {
+        self.inner.open_upload_region(region, after)
+    }
+
+    fn upload_write(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+    ) -> Result<u64, GpuError> {
+        self.inner.upload_write(region, bytes, write)
     }
 }
 
@@ -816,22 +834,18 @@ fn folded_queue_keeps_semantics() {
 
 #[test]
 fn rewrite_before_submit_refused_after_submission() {
-    use crate::memory::upload_ring::RegionOutcome;
     use crate::queue::timeline::TimelinePoint;
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
     let main = device.queues().native(QueueRole::Main);
-    assert_eq!(
-        ring.begin_region(0, device.completed(QueueRole::Main)),
-        Ok(RegionOutcome::Opened)
-    );
-    let chunk = ring
-        .take_chunk(0, 100)
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let chunk = device
+        .take_upload_chunk(0, 100, &mut no_write)
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     assert_eq!(chunk.bytes, device.objects.sizes.upload_chunk_bytes);
     assert_eq!(ring.check_rewrite(0, chunk.offset, 100), Ok(()));
     assert!(matches!(
-        ring.check_rewrite(0, chunk.offset + chunk.bytes, 1),
+        ring.check_rewrite(0, ring.region_bytes() - 1, 2),
         Err(GpuError::OutOfBounds { .. })
     ));
     let submitted = TimelinePoint {
@@ -845,39 +859,110 @@ fn rewrite_before_submit_refused_after_submission() {
         Err(GpuError::RegionSubmitted)
     );
     // The region opens again only once the GPU reached its image.
-    assert_eq!(
-        ring.begin_region(0, device.completed(QueueRole::Main)),
-        Ok(RegionOutcome::NotYet)
-    );
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::NotYet));
     reference(&device).simulate_progress(main, submitted.value);
-    assert_eq!(
-        ring.begin_region(0, device.completed(QueueRole::Main)),
-        Ok(RegionOutcome::Opened)
-    );
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
 }
+
+/// A writer that writes nothing: the slice lent is left as it was.
+fn no_write(_: &mut [MaybeUninit<u8>]) {}
 
 #[test]
 fn a_full_region_refuses_and_keeps_its_position() {
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
-    ring.begin_region(1, 0)
+    device
+        .begin_upload_region(1)
         .unwrap_or_else(|error| panic!("opened: {error}"));
     let whole = ring.region_bytes();
-    let first = ring
-        .take_chunk(1, whole - 1)
+    let first = device
+        .take_upload_chunk(1, whole - 1, &mut no_write)
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     assert_eq!(first.offset, whole);
+    let mut called = false;
     assert_eq!(
-        ring.take_chunk(1, 2),
+        device.take_upload_chunk(1, 2, &mut |_| called = true),
         Err(GpuError::UploadFull { asked: 2, left: 1 })
     );
+    assert!(!called, "a refused chunk is never lent");
     assert_eq!(ring.refused(), 1);
     assert_eq!(
-        ring.take_chunk(0, 1),
+        device.take_upload_chunk(0, 1, &mut no_write),
         Err(GpuError::UsageMismatch {
             what: "a chunk of a region not open"
         })
     );
+}
+
+/// Fixed (test): the threads that take slices of one region at once.
+const WRITERS: u32 = 4;
+
+#[test]
+fn upload_slices_never_overlap_on_every_backend() {
+    let device = device(&DeviceOptions::default());
+    let ring = device.upload_ring();
+    let chunk = device.objects.sizes.upload_chunk_bytes;
+    let whole = ring.region_bytes();
+    assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
+    // While a slice of the region is alive, the region never opens again under it.
+    let mut inside = None;
+    let first = device
+        .take_upload_chunk(1, 1, &mut |slice| {
+            inside = Some((slice.len(), device.begin_upload_region(1)));
+        })
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    let lent = usize::try_from(chunk).unwrap_or(usize::MAX);
+    assert_eq!(inside, Some((lent, Ok(RegionOutcome::NotYet))));
+    // Writers on every thread take the rest until the region is full, each slice written
+    // whole with the number of its writer.
+    let mut taken: Vec<(u64, u64)> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let device = &device;
+                scope.spawn(move || {
+                    let mark = u8::try_from(writer).unwrap_or(u8::MAX);
+                    let mut mine = Vec::new();
+                    loop {
+                        let mut length = 0;
+                        let made = device.take_upload_chunk(1, chunk, &mut |slice| {
+                            length = slice.len();
+                            slice.fill(MaybeUninit::new(mark));
+                        });
+                        match made {
+                            Ok(made) => {
+                                assert_eq!(u64::try_from(length).ok(), Some(made.bytes));
+                                mine.push((made.offset, made.bytes));
+                            }
+                            Err(GpuError::UploadFull { .. }) => break mine,
+                            Err(error) => panic!("a chunk: {error}"),
+                        }
+                    }
+                })
+            })
+            .collect();
+        writers
+            .into_iter()
+            .flat_map(|writer| {
+                writer
+                    .join()
+                    .unwrap_or_else(|_| panic!("a writer finishes"))
+            })
+            .collect()
+    });
+    taken.push((first.offset, first.bytes));
+    taken.sort_unstable();
+    // The slices tile the region exactly: none overlaps another, none is lost.
+    let mut end = whole;
+    for &(offset, bytes) in &taken {
+        assert_eq!(
+            offset, end,
+            "{taken:?}: each slice starts where the last ended"
+        );
+        end = offset + bytes;
+    }
+    assert_eq!(end, 2 * whole);
+    // No slice alive: the region opens again.
+    assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));
 }
 
 #[test]

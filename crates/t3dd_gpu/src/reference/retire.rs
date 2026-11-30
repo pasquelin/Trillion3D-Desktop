@@ -14,8 +14,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use t3dd_collections::BoundedQueue;
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NotYet,
-    ResourceDesc,
+    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, ResourceDesc,
 };
 use crate::binding::ViewResource;
 use crate::memory::kinds::{BufferUsage, MemoryKind, TextureUsage};
@@ -612,6 +612,29 @@ impl ReferenceObjects {
             budget_bytes: self.budget.load(Ordering::Relaxed),
             used_bytes: Some(self.used.load(Ordering::Relaxed)),
         }
+    }
+
+    /// Whether the GPU reached `wait`.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a queue the device has not; `gpu.invalid_description` for a
+    /// value not submitted on it.
+    pub(super) fn reached(&self, wait: NativeWait) -> Result<bool, GpuError> {
+        let index = widen(wait.queue.0);
+        let (Some(submitted), Some(completed)) =
+            (self.submitted.get(index), self.completed.get(index))
+        else {
+            return Err(GpuError::OutOfBounds {
+                what: "a native queue",
+            });
+        };
+        if wait.value > submitted.load(Ordering::SeqCst) {
+            return Err(GpuError::InvalidDescription {
+                reason: "a wait names a value submitted on its queue",
+            });
+        }
+        Ok(completed.load(Ordering::Acquire) >= wait.value)
     }
 
     /// The next value submitted on `queue`, with no work: what a submission would signal.

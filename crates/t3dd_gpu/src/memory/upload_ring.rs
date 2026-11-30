@@ -1,17 +1,26 @@
 //! The upload ring of a device: one buffer the processor writes, marked so that the GPU never
-//! writes it, cut in one region per image in flight (`gpu.upload.bytes_per_image`). A recorder
-//! takes chunks of `gpu.upload.chunk_bytes` from the region of its image by one
-//! compare-exchange, without a lock, then writes in its chunk without sharing anything. A
-//! region is sealed with the value its image was submitted at, and opens again only once the
-//! GPU reached it; a full region refuses (`gpu.upload_full`) and never grows during an image.
+//! writes it, cut in one region per image in flight (`gpu.upload.bytes_per_image`). The
+//! realization alone makes its memory writable, so it alone takes the slices and proves that
+//! two of them never overlap, and that a region never opens again under a live slice. This
+//! layer keeps what is common: the state of each region for its image, its seal (the value its
+//! image was submitted at), the refusal of a rewrite after the submission
+//! (`gpu.region_submitted`) and the count of the refusals. A region opens again only once the
+//! GPU reached its seal; a full region refuses (`gpu.upload_full`) and never grows during an
+//! image.
 //!
-//! What a chunk pays: one atomic load, one compare-exchange (more only under contention), one
-//! comparison; no message, no copy, no allocation.
+//! The caller never holds a slice: it gives the function that writes it, and the realization
+//! lends the slice to that function for the time of the call. What a chunk pays here: one
+//! atomic load, one indirect call to the realization, which calls the function once (a second
+//! indirect call); in the realization, one compare-exchange for the count of the live slices,
+//! one for the position, one subtraction at the end; never anything per byte, no message, no
+//! copy, no allocation, no lock on the path of an image.
 
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::backend::DeviceBackend;
-use crate::backend::objects::{CreateRequest, NativeSlot};
+use crate::backend::objects::{CreateRequest, NativeSlot, NativeWait, RegionOutcome};
+use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
@@ -25,16 +34,6 @@ const OPEN: u8 = 1;
 /// Fixed (structure): a region whose image was submitted.
 const SEALED: u8 = 2;
 
-/// What opening a region gave.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum RegionOutcome {
-    /// Open: its chunks may be taken.
-    Opened,
-    /// The GPU has not reached the value its last image was submitted at: nothing changed,
-    /// nothing waited.
-    NotYet,
-}
-
 /// A chunk of a region: where it lies in the ring's buffer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UploadChunk {
@@ -46,7 +45,6 @@ pub struct UploadChunk {
 
 /// One region of the ring.
 struct Region {
-    position: AtomicU64,
     state: AtomicU8,
     /// The value of the main queue its last image was submitted at.
     after: AtomicU64,
@@ -91,7 +89,6 @@ impl UploadRing {
             chunk_bytes: sizes.upload_chunk_bytes,
             regions: (0..images)
                 .map(|_| Region {
-                    position: AtomicU64::new(0),
                     state: AtomicU8::new(IDLE),
                     after: AtomicU64::new(0),
                 })
@@ -100,7 +97,7 @@ impl UploadRing {
         })
     }
 
-    /// The buffer of the ring, for the realization that writes its chunks and copies from them.
+    /// The buffer of the ring, for the realization that copies from it.
     pub fn native(&self) -> NativeSlot {
         self.native
     }
@@ -133,70 +130,6 @@ impl UploadRing {
             })
     }
 
-    /// Opens `region` for an image once the GPU reached, on the main queue, `completed` at
-    /// least the value its last image was submitted at; otherwise changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// `gpu.out_of_bounds` for a region the ring has not.
-    pub fn begin_region(&self, region: u32, completed: u64) -> Result<RegionOutcome, GpuError> {
-        let held = self.region(region)?;
-        if held.state.load(Ordering::Acquire) == SEALED
-            && completed < held.after.load(Ordering::Acquire)
-        {
-            return Ok(RegionOutcome::NotYet);
-        }
-        held.position.store(0, Ordering::Relaxed);
-        held.state.store(OPEN, Ordering::Release);
-        Ok(RegionOutcome::Opened)
-    }
-
-    /// Takes a chunk of at least `bytes` (one chunk of `gpu.upload.chunk_bytes`, or more for a
-    /// larger write) from the open region `region`: one compare-exchange, which moves the
-    /// position only when the chunk holds.
-    ///
-    /// # Errors
-    ///
-    /// `gpu.upload_full` with the bytes asked and those left, the position unchanged;
-    /// `gpu.usage_mismatch` for a region not open; `gpu.out_of_bounds`.
-    pub fn take_chunk(&self, region: u32, bytes: u64) -> Result<UploadChunk, GpuError> {
-        let held = self.region(region)?;
-        if held.state.load(Ordering::Acquire) != OPEN {
-            return Err(GpuError::UsageMismatch {
-                what: "a chunk of a region not open",
-            });
-        }
-        let wanted = bytes.max(self.chunk_bytes);
-        let mut position = held.position.load(Ordering::Relaxed);
-        loop {
-            let end = position
-                .checked_add(wanted)
-                .filter(|&end| end <= self.region_bytes);
-            let Some(end) = end else {
-                self.refused.fetch_add(1, Ordering::Relaxed);
-                return Err(GpuError::UploadFull {
-                    asked: bytes,
-                    left: self.region_bytes.saturating_sub(position),
-                });
-            };
-            match held.position.compare_exchange_weak(
-                position,
-                end,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    let base = u64::from(region) * self.region_bytes;
-                    return Ok(UploadChunk {
-                        offset: base + position,
-                        bytes: wanted,
-                    });
-                }
-                Err(now) => position = now,
-            }
-        }
-    }
-
     /// Seals `region`: its image was submitted at `point` of the main queue; it opens again
     /// once the GPU reached it.
     ///
@@ -216,26 +149,87 @@ impl UploadRing {
     }
 
     /// Whether `bytes` at `offset` of the ring's buffer may be written again before the
-    /// submission: they lie in what the open region `region` gave.
+    /// submission: they lie in the open region `region`. The realization keeps the position
+    /// of its slices, so this layer checks the region, never what it gave.
     ///
     /// # Errors
     ///
     /// `gpu.region_submitted` once the region is sealed; `gpu.out_of_bounds` for bytes outside
-    /// what the region gave.
+    /// the region.
     pub fn check_rewrite(&self, region: u32, offset: u64, bytes: u64) -> Result<(), GpuError> {
         let held = self.region(region)?;
         if held.state.load(Ordering::Acquire) != OPEN {
             return Err(GpuError::RegionSubmitted);
         }
         let base = u64::from(region) * self.region_bytes;
-        let given = base + held.position.load(Ordering::Acquire);
-        let inside = offset >= base && offset.checked_add(bytes).is_some_and(|end| end <= given);
+        let end = base + self.region_bytes;
+        let inside = offset >= base && offset.checked_add(bytes).is_some_and(|last| last <= end);
         if inside {
             Ok(())
         } else {
             Err(GpuError::OutOfBounds {
                 what: "a rewrite of the upload ring",
             })
+        }
+    }
+}
+
+impl GpuDevice {
+    /// Opens `region` of the upload ring for an image, once the GPU reached, on the main
+    /// queue, the value its last image was submitted at, and once no slice of its turn before
+    /// is alive (the realization's proof); otherwise changes nothing and waits for nothing. At
+    /// the service point only, by one thread: one atomic load, one indirect call.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a region the ring has not; what the realization refused.
+    pub fn begin_upload_region(&self, region: u32) -> Result<RegionOutcome, GpuError> {
+        let objects = &self.objects;
+        let held = objects.upload.region(region)?;
+        let after = (held.state.load(Ordering::Acquire) == SEALED).then(|| NativeWait {
+            queue: objects.queues.native(QueueRole::Main),
+            value: held.after.load(Ordering::Acquire),
+        });
+        let outcome = self.backend_ref().open_upload_region(region, after)?;
+        if outcome == RegionOutcome::Opened {
+            held.state.store(OPEN, Ordering::Release);
+        }
+        Ok(outcome)
+    }
+
+    /// Takes a chunk of at least `bytes` (one chunk of `gpu.upload.chunk_bytes`, or more for a
+    /// larger write) from the open region `region` and lends it to `write` for the time of the
+    /// call: the bytes are not initialized, `write` writes those it sends. From any thread,
+    /// without a lock; what it pays is in the documentation of the module.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.upload_full` with the bytes asked and those left, nothing taken and `write` not
+    /// called; `gpu.usage_mismatch` for a region not open; `gpu.out_of_bounds`.
+    pub fn take_upload_chunk(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+    ) -> Result<UploadChunk, GpuError> {
+        let ring = &self.objects.upload;
+        let held = ring.region(region)?;
+        if held.state.load(Ordering::Acquire) != OPEN {
+            return Err(GpuError::UsageMismatch {
+                what: "a chunk of a region not open",
+            });
+        }
+        let wanted = bytes.max(ring.chunk_bytes);
+        match self.backend_ref().upload_write(region, wanted, write) {
+            Ok(offset) => Ok(UploadChunk {
+                offset,
+                bytes: wanted,
+            }),
+            Err(GpuError::UploadFull { left, .. }) => {
+                ring.refused.fetch_add(1, Ordering::Relaxed);
+                Err(GpuError::UploadFull { asked: bytes, left })
+            }
+            Err(error) => Err(error),
         }
     }
 }

@@ -1,13 +1,25 @@
 //! The objects of a device of the reference backend: the part of the contract that makes,
-//! retires and releases them (its proof is in `retire.rs`), and what a test drives in place of
-//! a GPU: the values submitted and reached on each native queue, and the budget the system
-//! gives.
+//! retires and releases them (its proof is in `retire.rs`), its upload ring, and what a test
+//! drives in place of a GPU: the values submitted and reached on each native queue, and the
+//! budget the system gives.
+//!
+//! **The upload ring.** Each region holds one atomic word: its state, its generation and the
+//! count of its live slices, so that the opening and the taking of a slice see one another
+//! through one compare-exchange. The opening moves the word from closed or of a turn before,
+//! with no live slice, to reopening, sets the position back to zero, then publishes it open;
+//! a slice raises the count only on a region open in the current generation, takes its
+//! position by a compare-exchange, and lowers the count at its end: no slice of a turn before
+//! is alive when the position goes back to zero. The bytes are processor memory reserved at
+//! the opening, lent to the writer under a lock: the reference backend alone takes it, never
+//! a shipped game (option `reference-backend`).
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::backend::objects::{
-    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NotYet, ObjectBackend,
-    ResourceDesc,
+    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, RegionOutcome, ResourceDesc,
 };
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
@@ -15,23 +27,218 @@ use crate::model::handles::{BindIndex, SamplerIndex};
 use crate::queue::QueueMap;
 use crate::reference::open::ReferenceDevice;
 use crate::reference::retire::{CaseContent, ReferenceObjects};
-use crate::settings::memory::ObjectOptions;
+use crate::settings::memory::{ObjectOptions, ObjectSizes};
 
 /// The number of the next device of the reference backend, in the process: what tells the
 /// slots of two devices apart.
 static NEXT_DEVICE: AtomicU32 = AtomicU32::new(1);
 
-/// The objects of a device opened with `capabilities` and `options`.
+/// Fixed (structure): the bits of the count of the live slices in the word of a region.
+const LIVE_MASK: u64 = 0xffff_ffff;
+/// Fixed (structure): where the state starts in the word of a region, after the count.
+const RING_STATE_SHIFT: u32 = 32;
+/// Fixed (structure): the bits of the state, once shifted.
+const RING_STATE_MASK: u64 = 0xff;
+/// Fixed (structure): where the generation starts in the word of a region, after the state.
+const GENERATION_SHIFT: u32 = 40;
+/// Fixed (structure): a region never opened, or not open.
+const CLOSED: u64 = 0;
+/// Fixed (structure): a region open to its slices.
+const OPENED: u64 = 1;
+/// Fixed (structure): a region whose position is being set back to zero.
+const REOPENING: u64 = 2;
+
+/// The word of a region of `state` and `generation`, no slice alive.
+fn ring_word(state: u64, generation: u64) -> u64 {
+    state << RING_STATE_SHIFT | generation << GENERATION_SHIFT
+}
+
+/// The state in the word of a region.
+fn ring_state(word: u64) -> u64 {
+    word >> RING_STATE_SHIFT & RING_STATE_MASK
+}
+
+/// The generation in the word of a region; it wraps, only its change matters.
+fn ring_generation(word: u64) -> u64 {
+    word >> GENERATION_SHIFT
+}
+
+/// The upload ring of a device of the reference backend: see the module.
+pub(super) struct ReferenceRing {
+    region_bytes: u64,
+    /// Per region: its state, its generation, the count of its live slices.
+    words: Box<[AtomicU64]>,
+    /// Per region: the bytes taken from its start.
+    positions: Box<[AtomicU64]>,
+    bytes: Mutex<Box<[MaybeUninit<u8>]>>,
+}
+
+impl core::fmt::Debug for ReferenceRing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReferenceRing")
+            .field("region_bytes", &self.region_bytes)
+            .field("regions", &self.words.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A live slice: its end lowers the count of its region, even when the writer panics.
+struct LiveSlice<'r>(&'r AtomicU64);
+
+impl Drop for LiveSlice<'_> {
+    fn drop(&mut self) {
+        // Release: the writes into the slice happen before an opening that reads the count
+        // at zero (acquire).
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl ReferenceRing {
+    /// The ring of a device sized by `sizes`: one region per image in flight, its bytes
+    /// reserved now, never touched before a slice is written.
+    fn new(sizes: &ObjectSizes) -> Self {
+        let regions = usize::try_from(sizes.images_in_flight).unwrap_or(usize::MAX);
+        let bytes = sizes
+            .upload_bytes_per_image
+            .saturating_mul(u64::from(sizes.images_in_flight));
+        Self {
+            region_bytes: sizes.upload_bytes_per_image,
+            words: (0..regions)
+                .map(|_| AtomicU64::new(ring_word(CLOSED, 0)))
+                .collect(),
+            positions: (0..regions).map(|_| AtomicU64::new(0)).collect(),
+            bytes: Mutex::new(Box::new_uninit_slice(
+                usize::try_from(bytes).unwrap_or(usize::MAX),
+            )),
+        }
+    }
+
+    /// The word and the position of `region`, or `gpu.out_of_bounds`.
+    fn region(&self, region: u32) -> Result<(&AtomicU64, &AtomicU64), GpuError> {
+        let index = usize::try_from(region).unwrap_or(usize::MAX);
+        match (self.words.get(index), self.positions.get(index)) {
+            (Some(word), Some(position)) => Ok((word, position)),
+            _ => Err(GpuError::OutOfBounds {
+                what: "a region of the upload ring",
+            }),
+        }
+    }
+
+    /// Opens `region` again when no slice of it is alive: see the module.
+    fn reopen(&self, region: u32) -> Result<RegionOutcome, GpuError> {
+        let (word, position) = self.region(region)?;
+        let current = word.load(Ordering::Acquire);
+        if current & LIVE_MASK != 0 || ring_state(current) == REOPENING {
+            return Ok(RegionOutcome::NotYet);
+        }
+        let generation = ring_generation(current);
+        // Acquire on success: the end of every slice of the turn before (its release
+        // subtraction) happens before the position is set back to zero. A slice taken
+        // meanwhile changed the word: the exchange fails, and nothing changes.
+        if word
+            .compare_exchange(
+                current,
+                ring_word(REOPENING, generation),
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return Ok(RegionOutcome::NotYet);
+        }
+        // Relaxed: no slice can be taken while the word says reopening, and the release store
+        // below publishes this zero to every slice of the new turn.
+        position.store(0, Ordering::Relaxed);
+        // Release: a slice that raises the count on this word (acquire) sees the position at
+        // zero.
+        word.store(
+            ring_word(OPENED, generation.wrapping_add(1)),
+            Ordering::Release,
+        );
+        Ok(RegionOutcome::Opened)
+    }
+
+    /// Takes a slice of `bytes` of the open region `region`, lends it to `write`, and returns
+    /// its offset: see the module.
+    fn write(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+    ) -> Result<u64, GpuError> {
+        let (word, position) = self.region(region)?;
+        let mut current = word.load(Ordering::Relaxed);
+        loop {
+            if ring_state(current) != OPENED {
+                return Err(GpuError::UsageMismatch {
+                    what: "a slice of a region not open",
+                });
+            }
+            if current & LIVE_MASK == LIVE_MASK {
+                return Err(GpuError::OutOfBounds {
+                    what: "the live slices of a region",
+                });
+            }
+            // Acquire: the slice sees the position its opening set back to zero (published
+            // with release). The exchange holds only on a region open in this generation.
+            match word.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(now) => current = now,
+            }
+        }
+        let live = LiveSlice(word);
+        let mut start = position.load(Ordering::Relaxed);
+        let end = loop {
+            let Some(end) = start
+                .checked_add(bytes)
+                .filter(|&end| end <= self.region_bytes)
+            else {
+                return Err(GpuError::UploadFull {
+                    asked: bytes,
+                    left: self.region_bytes.saturating_sub(start),
+                });
+            };
+            // Relaxed: the count, raised with acquire, already orders this slice after the
+            // opening; the position only has to be taken once, which the exchange proves.
+            match position.compare_exchange_weak(start, end, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break end,
+                Err(now) => start = now,
+            }
+        };
+        let base = u64::from(region) * self.region_bytes;
+        let span = usize::try_from(base + start).unwrap_or(usize::MAX)
+            ..usize::try_from(base + end).unwrap_or(usize::MAX);
+        {
+            let mut held = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(slice) = held.get_mut(span) {
+                write(slice);
+            }
+        }
+        drop(live);
+        Ok(base + start)
+    }
+}
+
+/// The objects and the upload ring of a device opened with `capabilities` and `options`.
 pub(super) fn objects_of(
     capabilities: &GpuCapabilities,
     options: &ObjectOptions,
-) -> ReferenceObjects {
+) -> (ReferenceObjects, ReferenceRing) {
     let profile = capabilities.profile();
-    ReferenceObjects::new(
-        NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
-        QueueMap::of(capabilities).native_count(),
-        &options.sizes(profile),
-        profile.memory.budget_bytes,
+    let sizes = options.sizes(profile);
+    (
+        ReferenceObjects::new(
+            NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
+            QueueMap::of(capabilities).native_count(),
+            &sizes,
+            profile.memory.budget_bytes,
+        ),
+        ReferenceRing::new(&sizes),
     )
 }
 
@@ -64,6 +271,26 @@ impl ObjectBackend for ReferenceDevice {
 
     fn memory(&self) -> MemoryReading {
         self.objects.memory()
+    }
+
+    fn open_upload_region(
+        &self,
+        region: u32,
+        after: Option<NativeWait>,
+    ) -> Result<RegionOutcome, GpuError> {
+        match after {
+            Some(wait) if !self.objects.reached(wait)? => Ok(RegionOutcome::NotYet),
+            _ => self.ring.reopen(region),
+        }
+    }
+
+    fn upload_write(
+        &self,
+        region: u32,
+        bytes: u64,
+        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+    ) -> Result<u64, GpuError> {
+        self.ring.write(region, bytes, write)
     }
 }
 

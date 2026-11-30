@@ -51,8 +51,8 @@ mod settings {
 mod system;
 
 pub use backend::{
-    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NotYet,
-    ObjectBackend, ResourceDesc,
+    CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, ObjectBackend, RegionOutcome, ResourceDesc,
 };
 pub use backend::{DeviceBackend, DeviceOptions, GpuBackend, RuntimeConstraints};
 pub use binding::{SamplerAddress, SamplerDesc, SamplerFilter, ViewDesc, ViewResource};
@@ -67,7 +67,7 @@ pub use memory::kinds::{
     TextureDesc, TextureFormat, TextureUsage,
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId};
-pub use memory::upload_ring::{RegionOutcome, UploadChunk, UploadRing};
+pub use memory::upload_ring::{UploadChunk, UploadRing};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{
