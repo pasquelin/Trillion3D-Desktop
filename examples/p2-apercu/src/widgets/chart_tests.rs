@@ -1473,6 +1473,16 @@ fn a_field_that_proposes_filters_chooses_by_keys_and_keeps_what_is_typed() {
         play(&mut combo, Event::Key(Key::Escape, NONE)),
         ComboIntent::Reverted
     );
+    // A line found holds the words anywhere in it, and is given by its place among all.
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    play(&mut combo, down);
+    play(&mut combo, up);
+    play(&mut combo, Event::Text("sombre"));
+    play(&mut combo, Event::Key(Key::Down, NONE));
+    assert_eq!(
+        play(&mut combo, Event::Key(Key::Enter, NONE)),
+        ComboIntent::Chosen(1)
+    );
 }
 
 #[test]
@@ -1518,6 +1528,16 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
         chosen,
         Intent::Chosen(1),
         "the first line that plays, under the title"
+    );
+    assert!(!button.is_open());
+    // A press on the button while its menu is open closes it.
+    let [press, release] = click(center(rect));
+    button.event(press, (&text, &look), rect, &ENTRIES, bounds);
+    button.event(release, (&text, &look), rect, &ENTRIES, bounds);
+    assert!(button.is_open());
+    assert_eq!(
+        button.event(press, (&text, &look), rect, &ENTRIES, bounds),
+        Intent::Closed
     );
     assert!(!button.is_open());
 }
