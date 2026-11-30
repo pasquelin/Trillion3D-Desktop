@@ -20,7 +20,7 @@ const FACT_WAIT: Duration = Duration::from_secs(30);
 
 /// What `fact` gives, looked for again and again until it gives something; fails, saying `what`
 /// was looked for, past [`FACT_WAIT`].
-fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
+pub(super) fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
     let looked_until = std::time::Instant::now() + FACT_WAIT;
     loop {
         if let Some(found) = fact() {

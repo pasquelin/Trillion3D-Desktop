@@ -540,7 +540,8 @@ impl io::Write for ByteCounter {
             .bytes
             .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
         if self.bytes > self.most {
-            return Err(io::Error::other("past the bound of the measure"));
+            // Never read: an error of a kind alone, boxed only by the serializer that wraps it.
+            return Err(io::ErrorKind::Other.into());
         }
         Ok(buf.len())
     }

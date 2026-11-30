@@ -1120,22 +1120,6 @@ fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
     Ok(())
 }
 
-/// Fixed (structure): a test that waits for the clock waits no longer than this: a bound of
-/// failure, never a measure.
-const CLOCK_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Waits on this thread until `fact` holds: an error once the guard is spent.
-fn until(fact: impl Fn() -> bool) -> Outcome {
-    let give_up = std::time::Instant::now() + CLOCK_GUARD;
-    while !fact() {
-        if std::time::Instant::now() >= give_up {
-            return Err("the fact never came".into());
-        }
-        std::thread::yield_now();
-    }
-    Ok(())
-}
-
 /// The call of `demo.remove` of `agent` under `key`, parked for a person, and its token.
 fn park_removal(
     registry: &Registry,
@@ -1167,7 +1151,9 @@ fn the_nearest_expiry_follows_the_parked_calls() -> Outcome {
     assert!(registry.confirmations_time_left().is_some());
     // The second parked once the clock passed the park of the first: it expires later.
     let ttl_ns = u64::from(settings().confirmation_ttl_ms) * t3dd_base::NS_PER_MS;
-    until(|| registry.clock.now().0.saturating_add(ttl_ns) > first)?;
+    super::endpoint_waits::looked_for("the clock past the first park", || {
+        (registry.clock.now().0.saturating_add(ttl_ns) > first).then_some(())
+    })?;
     park_removal(&registry, &mut agent, "second")?;
     assert_eq!(registry.confirmations.nearest_expiry_ns(), first);
     // The nearest approved, it expires no more: the nearest is the other's.
@@ -1206,7 +1192,9 @@ fn an_expired_confirmation_is_said_resolved() -> Outcome {
     let mut agent = agent_under_confirmation();
     let (asked, token) = park_removal(&registry, &mut agent, "late")?;
     // Its hour come, nothing else happening: it expires when the endpoint asks, at that hour.
-    until(|| registry.confirmations_time_left() == Some(std::time::Duration::ZERO))?;
+    super::endpoint_waits::looked_for("the hour of the expiry", || {
+        (registry.confirmations_time_left() == Some(std::time::Duration::ZERO)).then_some(())
+    })?;
     registry.expire_confirmations();
     assert!(registry.confirmations_time_left().is_none());
     let answered = remember_all(&registry, &mut agent);
