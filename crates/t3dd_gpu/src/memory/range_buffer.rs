@@ -15,13 +15,15 @@
 //! whole, a `min`, a `max` and a test of each piece for no byte, for that cut, so that no
 //! byte leaves twice in one send. A span the image does not hold whole leaves in pieces: its
 //! start only moves on, no mark widens it (marks go to the fresh span), and, at the head of a
-//! send, its place is put last in the list, so that it never holds back the spans after it.
-//! The span leaving goes on to the end of the range before it starts again from its start:
-//! from its mark, a byte waits for at most L − 1 bytes of its range, and at most
-//! (k + 1) × ⌈L ÷ R⌉ sends, L the length of its range, R the fewest bytes a send takes of it
-//! when it is at the head and takes something, k the most other ranges listed meanwhile; a
-//! range alone, ⌈L ÷ R⌉. So the end of a range rewritten at every image leaves too, and no
-//! byte leaves twice unless it was marked again.
+//! send and once it took a byte, its place is put last in the list, so that it never holds
+//! back the spans after it; a head that took nothing keeps its place, and that send changes
+//! nothing. The span leaving goes on to the end of the range before it starts again from its
+//! start: from its mark, a byte waits for at most L − 1 bytes of its range, and at most
+//! (k + 1) × ⌈L ÷ R⌉ useful sends, those where something leaves and that no refusal other
+//! than the room stops; L the length of its range, R the fewest bytes a useful send takes of
+//! it when it is at the head, k the most other ranges listed meanwhile; a range alone,
+//! ⌈L ÷ R⌉. So the end of a range rewritten at every image leaves too, and no byte leaves
+//! twice unless it was marked again.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact; and 72 bytes per range for its send, its two nodes each holding two
@@ -196,23 +198,38 @@ impl Pending {
     /// range only when nothing marked lies after it. So from the mark of a byte, it goes round
     /// at most once: at most L − 1 bytes of the range leave before that byte, L the length of
     /// the range. A lack of room at any of the three calls keeps a rest, and nothing is lost.
-    fn hand_to(&mut self, kept: &[u8], send: &mut SendSpan<'_>) -> Result<bool, GpuError> {
+    fn hand_to(&mut self, kept: &[u8], send: &mut SendSpan<'_>) -> Result<Handed, GpuError> {
         let gone = self.sending;
         if gone.waits() {
             if !leave(&mut self.sending, kept, send)? {
-                return Ok(false);
+                return Ok(Handed::InPart {
+                    took: self.sending.start != gone.start,
+                });
             }
             (self.sending, self.fresh) = self.fresh.around(gone);
             if self.sending.waits() && !leave(&mut self.sending, kept, send)? {
-                return Ok(false);
+                return Ok(Handed::InPart { took: true });
             }
         }
         if self.fresh.waits() {
             self.sending = core::mem::replace(&mut self.fresh, FRESH_EMPTY);
-            return leave(&mut self.sending, kept, send);
+            let first = self.sending.start;
+            if !leave(&mut self.sending, kept, send)? {
+                return Ok(Handed::InPart {
+                    took: gone.waits() || self.sending.start != first,
+                });
+            }
         }
-        Ok(true)
+        Ok(Handed::Whole)
     }
+}
+
+/// What `Pending::hand_to` gives back.
+enum Handed {
+    /// Nothing waits any more.
+    Whole,
+    /// A span taken in part keeps its rest; `took`, whether its first call took a byte.
+    InPart { took: bool },
 }
 
 /// Hands `span` of `kept` to `send`: whether it left whole. Taken in part, its start moves on
@@ -416,9 +433,10 @@ impl RangeBuffer {
     /// its bytes, and forgets what it took: what goes through the upload ring. Per range, the
     /// span leaving first, then the span of the marks since, in the same send. A span taken in
     /// part (the region of the image full) keeps its rest, and the send stops; at the head of
-    /// the send, its place is put last in the list, so that none waits behind a span the image
-    /// does not hold; reached further on, it keeps its place, the head of the next send. A
-    /// `gpu.upload_full` from `send` counts as no byte taken: a lack of room is never a refusal.
+    /// the send and once it took a byte, its place is put last in the list, so that none waits
+    /// behind a span the image does not hold; reached further on, or at the head with nothing
+    /// taken, it keeps its place, the head of the next send. A `gpu.upload_full` from `send`
+    /// counts as no byte taken: a lack of room is never a refusal.
     ///
     /// # Errors
     ///
@@ -427,19 +445,19 @@ impl RangeBuffer {
     pub fn send(&mut self, send: &mut SendSpan<'_>) -> Result<(), GpuError> {
         let mut done = 0;
         let mut outcome = Ok(());
-        let mut in_part = false;
+        let mut in_part_took = false;
         for &node in &self.marked {
             let Some(pending) = self.pending.get_mut(widen(node)) else {
                 done += 1;
                 continue;
             };
             match pending.hand_to(&self.kept, send) {
-                Ok(true) => {
+                Ok(Handed::Whole) => {
                     *pending = NOT_LISTED;
                     done += 1;
                 }
-                Ok(false) => {
-                    in_part = true;
+                Ok(Handed::InPart { took }) => {
+                    in_part_took = took;
                     break;
                 }
                 Err(refused) => {
@@ -448,10 +466,12 @@ impl RangeBuffer {
                 }
             }
         }
-        // Only the head of the send goes last when taken in part: a range reached further on,
-        // the room of the image spent before it, keeps its place, which is then the head, so
-        // that every send that does not serve a range moves one node at least from before it.
-        if in_part
+        // Only the head of the send goes last when taken in part, and only once it took a
+        // byte: a head that took nothing keeps its place and the send changes nothing; a range
+        // reached further on, the room of the image spent before it, keeps its place, which is
+        // then the head. So every useful send that does not serve a range moves one node at
+        // least from before it.
+        if in_part_took
             && done == 0
             && let Some(rest) = self.marked.get_mut(done..)
         {
