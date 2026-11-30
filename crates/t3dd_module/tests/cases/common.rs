@@ -586,6 +586,12 @@ pub fn write_setting(
     service.close_pass(commands);
 }
 
+/// Puts the facts `facts` in the registry of `service` in a pass, then closes it.
+pub fn put_facts(service: &mut SettingsService, commands: &Registry, facts: FactSet) {
+    service.apply(WRITE_INVOCATION, SettingsEntry::Facts(facts));
+    service.close_pass(commands);
+}
+
 /// The owned target of the recipes of a host for the world `world`, of no setting of passes:
 /// what the facade gives at the launch.
 pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {

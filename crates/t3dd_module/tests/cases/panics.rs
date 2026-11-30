@@ -8,8 +8,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Log, Outcome, Step, TRACK, Witness, head_of, install_launch, present, said_host,
-    scheduler, serve, until, witness, world,
+    Heard, Log, Outcome, Step, TRACK, Witness, commands, head_of, install_launch, prepared_host,
+    present, said_host, scheduler, serve, serve_with, settings_service, until, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -64,11 +64,17 @@ struct Fragile {
     held: &'static Held,
     remove: fn(&mut World) -> bool,
     panics_in: PanicsIn,
+    /// The set of settings it declares, if any.
+    set: Option<&'static t3dd_settings::SettingSetDecl>,
 }
 
 impl ModuleDefinition for Fragile {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
+        let mut declared = ModuleDeclarations::new();
+        if let Some(set) = self.set {
+            declared.settings(set);
+        }
+        Ok(declared)
     }
 
     fn prepare(
@@ -184,6 +190,7 @@ static SERVE_FRAGILE: Fragile = Fragile {
     held: &SERVE_HELD,
     remove: remove_serve,
     panics_in: PanicsIn::Serve,
+    set: None,
 };
 static SERVE_LOG: Log = Log::new();
 static SERVE_STEADY: Witness = witness("steady", &SERVE_LOG);
@@ -258,6 +265,7 @@ static INSTALL_FRAGILE: Fragile = Fragile {
     held: &INSTALL_HELD,
     remove: remove_install,
     panics_in: PanicsIn::Install,
+    set: None,
 };
 static INSTALL_LOG: Log = Log::new();
 static INSTALL_STEADY: Witness = witness("steady", &INSTALL_LOG);
@@ -336,6 +344,7 @@ static DOWN_FRAGILE: Fragile = Fragile {
     held: &DOWN_HELD,
     remove: remove_down,
     panics_in: PanicsIn::Serve,
+    set: None,
 };
 static DOWN_LOG: Log = Log::new();
 static DOWN_CHILD: Witness = witness("child", &DOWN_LOG);
@@ -395,6 +404,64 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     assert_eq!(DOWN_HELD.removed.load(Ordering::Relaxed), 1);
     assert!(until(|| DOWN_HELD.thread_ended.load(Ordering::Relaxed) == 1));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+static TUNED_HELD: Held = Held::new();
+fn remove_tuned(_world: &mut World) -> bool {
+    TUNED_HELD.removed.fetch_add(1, Ordering::Relaxed);
+    true
+}
+static TUNED_FRAGILE: Fragile = Fragile {
+    held: &TUNED_HELD,
+    remove: remove_tuned,
+    panics_in: PanicsIn::Serve,
+    set: Some(super::settings::TunedSettings::DECL),
+};
+static P_TUNED_FRAGILE: PresentModule = present("tuned", &[], &TUNED_FRAGILE);
+
+/// Whether the registry of `service` holds the module that declares `tuned.width` on.
+fn tuned_on(service: &t3dd_settings::commands::SettingsService) -> Outcome<bool> {
+    let registry = service.registry();
+    let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup("tuned.width")
+    else {
+        return Err("tuned.width is declared".into());
+    };
+    let provenance = registry
+        .provenance(key, t3dd_settings::Address::Common)
+        .ok_or("tuned.width has its provenance")?;
+    let row = provenance.rows.first().ok_or("one row")?;
+    Ok(row.module_on)
+}
+
+/// A module torn down by a panic is off in the registry of the settings too, as a module
+/// stopped is: a write to its settings says the module is off.
+#[test]
+fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = settings_service(
+        &[("tuned", super::settings::TunedSettings::DECL)],
+        &[],
+        t3dd_settings::FactSet::new(),
+        &[],
+    )?;
+    let mut host = prepared_host(&[&P_TUNED_FRAGILE], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 1);
+    assert!(
+        tuned_on(&service)?,
+        "an installation switches the module on"
+    );
+    TUNED_HELD.opener()?.request_service();
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
+    assert_eq!(host.state_of("tuned"), Some(ModuleState::Off));
+    assert!(!tuned_on(&service)?, "the module torn down is still on");
     scheduler.stop();
     Ok(())
 }
