@@ -1352,7 +1352,7 @@ fn injection_line(state: &InputState) -> Outcome<crate::commands::status::Produc
 #[test]
 fn injected_time_outside_the_window_is_refused() -> Outcome {
     let window_ms = 1;
-    let (mut rings, state) = state_over(
+    let (mut rings, mut state) = state_over(
         RING_RECORDS_LEAST,
         InputInjectSettings {
             time_window_ms: window_ms,
@@ -1414,11 +1414,12 @@ fn injected_time_outside_the_window_is_refused() -> Outcome {
     }
     let slot = state.port.devices()[0].slot();
     assert!(!state.shared.board.is_held(slot, 4));
-    // At the bound of the window, ahead: it passes.
-    let (passed, _) = inject(
-        &state,
-        vec![simulated("key", 5, [1.0, 0.0], Some(before + window))],
-    )?;
+    // Within the window, ahead: it passes. The window widened to its default first, as the
+    // module copies it at a service point, so that no delay of the trial carries the date out;
+    // its exact bound is proved above, without the clock.
+    state.time_window_ms = InputInjectSettings::default().time_window_ms;
+    let ahead = state.clock.now().0 + u64::from(state.time_window_ms) * t3dd_base::NS_PER_MS;
+    let (passed, _) = inject(&state, vec![simulated("key", 5, [1.0, 0.0], Some(ahead))])?;
     assert_eq!(passed.accepted, 1);
     // An event without a time after the refusals: the next boundary hands it over.
     inject(&state, vec![simulated("key", 6, [1.0, 0.0], None)])?;
