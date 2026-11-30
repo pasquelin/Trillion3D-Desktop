@@ -6,9 +6,18 @@
 //!
 //! A press on the chevron folds or unfolds; on the eye, shows or hides; elsewhere, chooses the row
 //! (Shift extends, Command adds). The key that renames asks to rename it; Enter opens it.
+//!
+//! The tree ([`TreeView`]) holds those rows in a view that scrolls: the caller gives its rows one
+//! by one (the branches open laid flat, [`Branches`]), and only the rows in view are read and
+//! drawn, so twenty thousand rows cost what twenty do. The arrows walk the rows (Right enters an
+//! open branch, Left goes back to the parent), Home and End reach the ends, the view follows the
+//! row walked to; Delete, Command A and Command D ask to remove, choose all and duplicate.
 
 use super::pointer::Pointer;
-use super::{ButtonState, Event, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint};
+use super::scroll::Rows;
+use super::{
+    ButtonState, Event, Intent, Key, Look, Rect, ScrollBar, TextField, ToolButton, ToolHost, paint,
+};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::{self, Icon};
 use crate::text::{Cut, Style, Text};
@@ -247,5 +256,222 @@ impl TreeRow {
                 (false, false, None),
             );
         }
+    }
+}
+
+/// The rows of a tree, its open branches laid flat, read one by one: no list is built for them.
+pub(crate) trait Branches {
+    /// The count of rows shown (those under a folded branch are not).
+    fn count(&self) -> usize;
+    /// What the row at `index` shows.
+    fn row(&self, index: usize) -> TreeSpec<'_>;
+}
+
+/// What a tree means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeIntent {
+    /// Nothing to do (the view may have scrolled).
+    None,
+    /// What the row at the index means.
+    Row(usize, RowIntent),
+    /// The menu of the row at the index is asked, or of the tree under its rows.
+    Menu(Option<usize>),
+    /// The rows chosen are to be removed.
+    Remove,
+    /// Every row is to be chosen.
+    ChooseAll,
+    /// The rows chosen are to be duplicated.
+    Duplicate,
+}
+
+/// The state of a tree, kept by the caller with its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TreeView {
+    /// The pixels it is scrolled down.
+    offset: i64,
+    /// Its bar of scrolling.
+    bar: ScrollBar,
+    /// The row the pointer plays on, and its state.
+    under: Option<(usize, TreeRow)>,
+    /// Whether the main button went down on a row and is not up yet: that row keeps the pointer.
+    pressed: bool,
+    /// The row the keys walk from: the one chosen last.
+    lead: Option<usize>,
+}
+
+impl TreeView {
+    /// The rows of `branches` in the view at `rect`, the room of the bar kept at their end.
+    fn rows<B: Branches + ?Sized>(&self, look: &Look, rect: Rect, branches: &B) -> Rows {
+        let rows = Rows {
+            view: Rect::new(rect.x, rect.y, (rect.w - look.scroll_room).max(0), rect.h),
+            pitch: look.control,
+            count: branches.count(),
+            offset: self.offset,
+        };
+        Rows {
+            offset: rows.within(),
+            ..rows
+        }
+    }
+
+    /// The row the keys walk from: the one chosen last.
+    pub(crate) fn lead(&self) -> Option<usize> {
+        self.lead
+    }
+
+    /// The row the key `key` walks to from `from`, of `branches`.
+    fn walk<B: Branches + ?Sized>(branches: &B, from: Option<usize>, key: Key) -> Option<usize> {
+        let last = branches.count().checked_sub(1)?;
+        let from = from.map(|from| from.min(last));
+        match (key, from) {
+            (Key::Home, _) | (Key::Down, None) => Some(0),
+            (Key::End, _) | (Key::Up, None) => Some(last),
+            (Key::Down, Some(from)) => Some((from + 1).min(last)),
+            (Key::Up, Some(from)) => Some(from.saturating_sub(1)),
+            (Key::Right, Some(from)) => {
+                let row = branches.row(from);
+                let child = (from + 1).min(last);
+                (row.branch == Some(true) && branches.row(child).depth > row.depth).then_some(child)
+            }
+            (Key::Left, Some(from)) => {
+                let depth = branches.row(from).depth;
+                (0..from).rev().find(|at| branches.row(*at).depth < depth)
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes `event` for the tree at `rect` showing `branches`.
+    pub(crate) fn event<B: Branches + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        rect: Rect,
+        branches: &B,
+    ) -> TreeIntent {
+        let rows = self.rows(look, rect, branches);
+        self.offset = rows.offset;
+        let content = (rows.content() as f64, rows.offset as f64);
+        if let Intent::Scrolled(place) = self.bar.event(event, look, rect, content) {
+            self.offset = place.round() as i64;
+            return TreeIntent::None;
+        }
+        if self.bar.holds() {
+            return TreeIntent::None;
+        }
+        let rows = self.rows(look, rect, branches);
+        if event.is_pointer() {
+            return self.point(event, look, rows, branches);
+        }
+        self.lead = self.lead.filter(|at| *at < rows.count);
+        let mods = match event {
+            Event::Key(_, mods) => mods,
+            _ => return TreeIntent::None,
+        };
+        match event {
+            Event::Key(Key::Delete | Key::Backspace, _) => return TreeIntent::Remove,
+            Event::Key(Key::Letter('a'), _) if mods.command => return TreeIntent::ChooseAll,
+            Event::Key(Key::Letter('d'), _) if mods.command => return TreeIntent::Duplicate,
+            _ => {}
+        }
+        if let Some(lead) = self.lead {
+            let mut row = TreeRow::default();
+            let spec = branches.row(lead);
+            let intent = row.event(event, look, rows.place(lead), &spec);
+            if intent != RowIntent::None {
+                return TreeIntent::Row(lead, intent);
+            }
+        }
+        let Event::Key(key, _) = event else {
+            return TreeIntent::None;
+        };
+        let Some(to) = Self::walk(branches, self.lead, key) else {
+            return TreeIntent::None;
+        };
+        self.lead = Some(to);
+        self.offset = rows.reveal(to);
+        TreeIntent::Row(
+            to,
+            RowIntent::Choose {
+                extend: mods.shift,
+                add: false,
+            },
+        )
+    }
+
+    /// Takes the pointer `event` over `rows` of `branches`: the row it went down on keeps it
+    /// until it goes up.
+    fn point<B: Branches + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        rows: Rows,
+        branches: &B,
+    ) -> TreeIntent {
+        let (Event::Down(point, _)
+        | Event::Move(point, _)
+        | Event::Up(point, _)
+        | Event::Secondary(point, _)
+        | Event::Wheel(point, _)) = event
+        else {
+            return TreeIntent::None;
+        };
+        let at = rows.at(point);
+        match event {
+            Event::Secondary(..) => {
+                return if rows.view.contains(point) {
+                    TreeIntent::Menu(at)
+                } else {
+                    TreeIntent::None
+                };
+            }
+            Event::Down(..) => self.under = at.map(|index| (index, TreeRow::default())),
+            Event::Move(..) if !self.pressed && self.under.map(|(index, _)| index) != at => {
+                self.under = at.map(|index| (index, TreeRow::default()));
+            }
+            _ => {}
+        }
+        self.pressed = matches!(event, Event::Down(..)) && at.is_some();
+        let Some((index, mut row)) = self.under.filter(|(index, _)| *index < rows.count) else {
+            return TreeIntent::None;
+        };
+        let intent = row.event(event, look, rows.place(index), &branches.row(index));
+        self.under = Some((index, row));
+        if let RowIntent::Choose { .. } = intent {
+            self.lead = Some(index);
+        }
+        match intent {
+            RowIntent::None => TreeIntent::None,
+            intent => TreeIntent::Row(index, intent),
+        }
+    }
+
+    /// Draws the tree at `rect` showing `branches`: only the rows in view, then its bar; the row
+    /// `renamed`, if any, shows the one field of text.
+    pub(crate) fn draw<B: Branches + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        branches: &B,
+        renamed: Option<(usize, &mut TextField)>,
+    ) {
+        let rows = self.rows(look, rect, branches);
+        let mut renamed = renamed;
+        let rest = TreeRow::default();
+        for index in rows.seen() {
+            let state = match &self.under {
+                Some((at, row)) if *at == index => row,
+                _ => &rest,
+            };
+            let field = match renamed.as_mut() {
+                Some((at, field)) if *at == index => Some(&mut **field),
+                _ => None,
+            };
+            let spec = branches.row(index);
+            state.draw(canvas, (text, look), rows.place(index), &spec, field);
+        }
+        let content = (rows.content() as f64, rows.offset as f64);
+        self.bar.draw(canvas, look, rect, content);
     }
 }

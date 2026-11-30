@@ -4,6 +4,7 @@
 //! rows in view are drawn. A narrow table lets go of columns in the order they give, the first
 //! column always kept.
 
+use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -139,11 +140,11 @@ impl Table {
                 span.is_some_and(|(left, width)| x >= left as f32 && x < (left + width) as f32)
             })
         };
-        let row_at = |y: f32| {
-            let row = ((y - body.y as f32 + offset as f32) / look.control as f32).floor();
-            (row >= 0.0)
-                .then_some(row as usize)
-                .filter(|row| *row < cells.rows())
+        let rows = Rows {
+            view: body,
+            pitch: look.control,
+            count: cells.rows(),
+            offset,
         };
         match event {
             Event::Down(point, _) if head.contains(point) => {
@@ -165,7 +166,7 @@ impl Table {
                 };
                 TableIntent::Sort(self.sort)
             }
-            Event::Down(point, _) if body.contains(point) => match row_at(point.1) {
+            Event::Down(point, _) if body.contains(point) => match rows.at(point) {
                 Some(row) if self.chosen == Some(row) => TableIntent::Open(row),
                 Some(row) => {
                     self.chosen = Some(row);
@@ -239,16 +240,14 @@ impl Table {
             }
         }
         let body = Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h);
-        let row_height = look.control;
-        let first = usize::try_from(offset.max(0) / row_height.max(1)).unwrap_or(0);
-        let mut row = first;
-        loop {
-            let index = i64::try_from(row).unwrap_or(i64::MAX);
-            let y = body.y + index * row_height - offset;
-            if row >= cells.rows() || y >= body.bottom() {
-                break;
-            }
-            let line = Rect::new(body.x, y, body.w, row_height);
+        let rows = Rows {
+            view: body,
+            pitch: look.control,
+            count: cells.rows(),
+            offset,
+        };
+        for row in rows.seen() {
+            let line = rows.place(row);
             if self.chosen == Some(row) {
                 paint::rounded(
                     canvas,
@@ -288,7 +287,6 @@ impl Table {
                     );
                 }
             }
-            row += 1;
         }
     }
 }

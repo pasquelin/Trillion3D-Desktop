@@ -2,6 +2,10 @@
 //! Mac draws it: a rounded thumb, faint at rest, full under the pointer or dragged; nothing when
 //! all the content fits. The wheel over the view scrolls it; a press on the thumb drags it; a press
 //! on the track beside the thumb brings the thumb there.
+//!
+//! And the lines of one height in a view that scrolls ([`Rows`]), written once for every list,
+//! table, tree and grid: which lines are in view (the only ones read and drawn), which is under a
+//! point, where one lies, and where to scroll to bring one into view.
 
 use super::{Event, Intent, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -27,6 +31,11 @@ struct Thumb {
 }
 
 impl ScrollBar {
+    /// Whether its thumb is held: the pointer then belongs to the bar, not to the view.
+    pub(crate) fn holds(&self) -> bool {
+        self.grab.is_some()
+    }
+
     /// The thumb of a view at `view` showing `content` pixels from `offset`; `None` when it all
     /// fits.
     fn thumb(look: &Look, view: Rect, content: f64, offset: f64) -> Option<Thumb> {
@@ -149,5 +158,90 @@ impl ScrollBar {
             thumb.length.round() as i64,
         );
         paint::rounded(canvas, rect, rect.w / 2, Some(color), None);
+    }
+}
+
+/// Lines one above the other in a view that scrolls: `count` of them, a line every `pitch`
+/// pixels, the view scrolled down by `offset` pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rows {
+    /// The view.
+    pub(crate) view: Rect,
+    /// The pixels from the top of a line to the top of the next.
+    pub(crate) pitch: i64,
+    /// The count of lines.
+    pub(crate) count: usize,
+    /// The pixels the view is scrolled down.
+    pub(crate) offset: i64,
+}
+
+impl Rows {
+    /// The pitch, never under a pixel.
+    fn step(&self) -> i64 {
+        self.pitch.max(1)
+    }
+
+    /// The top of the line `index` from the top of the first, in pixels.
+    fn top(&self, index: usize) -> i64 {
+        i64::try_from(index)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(self.step())
+    }
+
+    /// The lines in view, wholly or in part: the only ones to read and draw.
+    pub(crate) fn seen(&self) -> std::ops::Range<usize> {
+        let step = self.step();
+        let offset = self.offset.max(0);
+        let line = |pixels: i64| usize::try_from(pixels / step).unwrap_or(usize::MAX);
+        let first = line(offset).min(self.count);
+        let end = line(
+            offset
+                .saturating_add(self.view.h.max(0))
+                .saturating_add(step - 1),
+        );
+        first..end.clamp(first, self.count)
+    }
+
+    /// Where the line `index` lies, its height the pitch.
+    pub(crate) fn place(&self, index: usize) -> Rect {
+        let y = self
+            .view
+            .y
+            .saturating_add(self.top(index))
+            .saturating_sub(self.offset);
+        Rect::new(self.view.x, y, self.view.w, self.step())
+    }
+
+    /// The line under `point`, if the point is in the view and a line is there.
+    pub(crate) fn at(&self, point: (f32, f32)) -> Option<usize> {
+        if !self.view.contains(point) {
+            return None;
+        }
+        let down = f64::from(point.1) - self.view.y as f64 + self.offset as f64;
+        let line = (down / self.step() as f64).floor();
+        (line >= 0.0 && line < self.count as f64).then_some(line as usize)
+    }
+
+    /// The height of all the lines.
+    pub(crate) fn content(&self) -> i64 {
+        self.top(self.count)
+    }
+
+    /// The offset brought within the content.
+    pub(crate) fn within(&self) -> i64 {
+        self.offset.clamp(0, (self.content() - self.view.h).max(0))
+    }
+
+    /// The offset that brings the line `index` wholly into view, moving as little as it can.
+    pub(crate) fn reveal(&self, index: usize) -> i64 {
+        let top = self.top(index);
+        let offset = if top < self.offset {
+            top
+        } else if top.saturating_add(self.step()) > self.offset.saturating_add(self.view.h) {
+            top.saturating_add(self.step()) - self.view.h
+        } else {
+            self.offset
+        };
+        Self { offset, ..*self }.within()
     }
 }

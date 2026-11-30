@@ -48,6 +48,7 @@
 //! | `TabStrip`, `NavList` | tabs; the categories of a window | `event` → `TabIntent`; `Chosen` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
+//! | `TreeView` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
 //! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
@@ -62,7 +63,7 @@
 //! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
 //! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
 //! a select, the list of a file, the proposals of a field); the filter of a list by the words
-//! typed (`combo::Found`).
+//! typed (`combo::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
 //! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
@@ -135,7 +136,7 @@ pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toast::{Toast, ToastIntent};
 pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
-pub(crate) use tree::{RowIntent, TreeRow, TreeSpec};
+pub(crate) use tree::{Branches, RowIntent, TreeIntent, TreeRow, TreeSpec, TreeView};
 pub(crate) use vector::{VectorField, VectorIntent};
 pub(crate) use window::{FloatingWindow, WindowIntent};
 
@@ -398,6 +399,8 @@ pub(crate) struct Look {
     pub(crate) scroll_inset: i64,
     /// The opacity of the thumb of a bar of scrolling at rest, out of 255 (full under the pointer).
     pub(crate) scroll_rest_opacity: u8,
+    /// The room a list that scrolls keeps at its end, for the bar drawn over it.
+    pub(crate) scroll_room: i64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
@@ -562,6 +565,7 @@ impl Look {
             scroll_thumb: (px(6.0), px(24.0)),
             scroll_inset: px(2.0),
             scroll_rest_opacity: 128,
+            scroll_room: px(8.0),
             drag_threshold: (4.0 * scale) as f32,
             shift_factor: 10.0,
             decimal: ',',
