@@ -1,0 +1,402 @@
+//! The demands of the commands as they end (docs/design/core.md §3.7, §9): a switch-on that
+//! fails says it with its invocation; a switch-off during the preparation says both; a second
+//! switch-on posts no second preparation; a requirement that fails fails its dependents with
+//! their own code; and the recipe of the launch, generation 1, compiles without the host.
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use super::common::{
+    Fault, Heard, Log, Outcome, TRACK, Witness, commands, head_of, launch_target, prepared_host,
+    present, said_host, scheduler, serve, until, witness, world,
+};
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_command::{JobPriority, JobStep};
+use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::step::StepTemplate;
+use t3dd_module::{
+    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch, codes,
+};
+use t3dd_tasks::{JobTraits, SteppedJob, TaskContext};
+
+/// Asks `name` on or off for the invocation `invocation`.
+fn ask(host: &ModuleHost, name: &str, on: bool, invocation: u64) -> Outcome {
+    let switch = Switch {
+        on,
+        cascade: false,
+        dry_run: false,
+        invocation,
+    };
+    host.board().request(name, switch)?;
+    Ok(())
+}
+
+static FAILING_LOG: Log = Log::new();
+static FAILING: Witness = Witness {
+    fault: Fault::Prepare,
+    ..witness("failing", &FAILING_LOG)
+};
+static P_FAILING: PresentModule = present("failing", &[], &FAILING);
+
+/// The invocation that asks the failing module on.
+const FAILING_INVOCATION: u64 = 31;
+
+/// A switch-on whose preparation fails says `module.start_failed` with the invocation that
+/// asked it and the code of the failure.
+#[test]
+fn start_failure_is_said_with_its_invocation() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_FAILING], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "failing", true, FAILING_INVOCATION)?;
+    let mut failed = 0;
+    assert!(until(|| {
+        failed += serve(&mut host, &mut ctx).failed;
+        failed > 0
+    }));
+    let said: Vec<[u64; 4]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, said)| [said[0], said[1], said[2], said[3]])
+        .collect();
+    assert_eq!(
+        said,
+        [[
+            0,
+            head_of("failing"),
+            FAILING_INVOCATION,
+            head_of("witness.failed")
+        ]]
+    );
+    assert_eq!(host.state_of("failing"), Some(ModuleState::Off));
+    scheduler.stop();
+    Ok(())
+}
+
+/// What a gated module of the tests counts, and the gate its preparation waits for.
+struct Gate {
+    open: AtomicBool,
+    prepared: AtomicUsize,
+}
+
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            open: AtomicBool::new(false),
+            prepared: AtomicUsize::new(0),
+        }
+    }
+
+    fn open(&self) {
+        self.open.store(true, Ordering::Release);
+    }
+
+    fn prepared(&self) -> usize {
+        self.prepared.load(Ordering::Relaxed)
+    }
+}
+
+/// A module whose preparation waits until its gate opens: while it waits, its preparation is
+/// in flight, whatever the speed of the machine.
+struct Gated {
+    gate: &'static Gate,
+}
+
+impl ModuleDefinition for Gated {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        self.gate.prepared.fetch_add(1, Ordering::Relaxed);
+        while !self.gate.open.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        Ok(Box::new(Opened))
+    }
+}
+
+/// A gated module prepared, then running.
+struct Opened;
+
+impl PreparedModule for Opened {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Opened {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static CROSSED_GATE: Gate = Gate::new();
+static CROSSED: Gated = Gated {
+    gate: &CROSSED_GATE,
+};
+static P_CROSSED: PresentModule = present("crossed", &[], &CROSSED);
+
+/// The invocations that ask the crossed module on, then off.
+const CROSSED_ON: u64 = 32;
+const CROSSED_OFF: u64 = 33;
+
+/// A switch-off asked while the preparation runs ends both demands: the switch-on is said
+/// cancelled with its invocation, then the switch-off said done with its own; the module stays
+/// off.
+#[test]
+fn disable_during_preparation_says_both() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_CROSSED], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "crossed", true, CROSSED_ON)?;
+    serve(&mut host, &mut ctx);
+    assert!(until(|| CROSSED_GATE.prepared() == 1));
+    ask(&host, "crossed", false, CROSSED_OFF)?;
+    serve(&mut host, &mut ctx);
+    CROSSED_GATE.open();
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        heard.said(&commands).len() >= 2
+    }));
+    assert_eq!(host.state_of("crossed"), Some(ModuleState::Off));
+    let head = head_of("crossed");
+    // Two topics: the sorter of the events does not order them between each other.
+    let mut said: Vec<(usize, [u64; 4])> = heard
+        .said(&commands)
+        .iter()
+        .map(|(topic, said)| (*topic, [said[0], said[1], said[2], said[3]]))
+        .collect();
+    said.sort_unstable_by_key(|(topic, _)| *topic);
+    let [(0, failed), (1, stopped)] = said.as_slice() else {
+        return Err(format!("a failure and a stop: {said:?}").into());
+    };
+    assert_eq!(
+        failed,
+        &[
+            0,
+            head,
+            CROSSED_ON,
+            head_of(codes::START_CANCELLED.as_str())
+        ]
+    );
+    assert_eq!(stopped[..3], [0, head, CROSSED_OFF]);
+    assert_eq!(CROSSED_GATE.prepared(), 1);
+    scheduler.stop();
+    Ok(())
+}
+
+/// A job of the background that says it ran.
+struct Behind {
+    ran: Arc<AtomicBool>,
+}
+
+impl SteppedJob for Behind {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.ran.store(true, Ordering::Release);
+        JobStep::Done
+    }
+}
+
+static TWICE_GATE: Gate = Gate::new();
+static TWICE: Gated = Gated { gate: &TWICE_GATE };
+static P_TWICE: PresentModule = present("twice", &[], &TWICE);
+
+/// A module asked off then on again while its preparation runs posts no second preparation:
+/// the one in flight installs it, once, the demand of the moment it ends deciding. (A second
+/// switch-on with nothing between is not even taken: the board plans nothing for a module
+/// starting.)
+#[test]
+fn a_second_enable_posts_no_second_preparation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_TWICE], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "twice", true, 34)?;
+    serve(&mut host, &mut ctx);
+    assert!(until(|| TWICE_GATE.prepared() == 1));
+    // Off, then on again, while the preparation runs: the board takes the switch-on again.
+    ask(&host, "twice", false, 35)?;
+    ask(&host, "twice", true, 36)?;
+    serve(&mut host, &mut ctx);
+    // A job posted after anything this pass posted, as a preparation is: once it ran, any
+    // second preparation would have run before it.
+    let behind = Arc::new(AtomicBool::new(false));
+    scheduler.job_spawner().spawn_job(
+        Box::new(Behind {
+            ran: Arc::clone(&behind),
+        }),
+        JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+        },
+    )?;
+    TWICE_GATE.open();
+    assert!(until(|| behind.load(Ordering::Acquire)));
+    let mut installed = 0;
+    assert!(until(|| {
+        installed += serve(&mut host, &mut ctx).installed;
+        host.state_of("twice") == Some(ModuleState::On)
+    }));
+    assert_eq!((TWICE_GATE.prepared(), installed), (1, 1));
+    scheduler.stop();
+    Ok(())
+}
+
+static PARENT_LOG: Log = Log::new();
+static PARENT: Witness = Witness {
+    fault: Fault::Prepare,
+    ..witness("parent", &PARENT_LOG)
+};
+static KID: Witness = witness("kid", &PARENT_LOG);
+static P_PARENT: PresentModule = present("parent", &[], &PARENT);
+static P_KID: PresentModule = present("kid", &["parent"], &KID);
+
+/// The invocation that asks the kid, and with it its parent, on.
+const KID_INVOCATION: u64 = 36;
+
+/// A requirement whose preparation fails fails the switch-on of the module that requires it:
+/// each says `module.start_failed` with the invocation — the requirement its own code, the
+/// dependent `module.requirement_failed` —, once.
+#[test]
+fn a_failed_requirement_fails_its_dependents() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_PARENT, &P_KID], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.start_failed"])?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "kid", true, KID_INVOCATION)?;
+    let off = |host: &ModuleHost, name| host.state_of(name) == Some(ModuleState::Off);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        off(&host, "parent") && off(&host, "kid")
+    }));
+    // The preparation of the kid, if it was still in flight, ends here: it says nothing more.
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        !host.board().pending()
+    }));
+    let mut said: Vec<[u64; 3]> = heard
+        .said(&commands)
+        .iter()
+        .map(|(_, said)| [said[1], said[2], said[3]])
+        .collect();
+    said.sort_unstable();
+    let mut expected = [
+        [head_of("parent"), KID_INVOCATION, head_of("witness.failed")],
+        [
+            head_of("kid"),
+            KID_INVOCATION,
+            head_of(codes::REQUIREMENT_FAILED.as_str()),
+        ],
+    ];
+    expected.sort_unstable();
+    assert_eq!(said, expected);
+    scheduler.stop();
+    Ok(())
+}
+
+static LAUNCH_LOG: Log = Log::new();
+static LAUNCHED: Witness = witness("launched", &LAUNCH_LOG);
+static P_LAUNCHED: PresentModule = present("launched", &[], &LAUNCHED);
+
+/// The modules on at the launch are generation 1, the generation of the recipe of the launch;
+/// they are installed once it is in force; the recipe of the launch is refused once the host
+/// was lent to a lot.
+#[test]
+fn the_launch_recipe_is_generation_one() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_LAUNCHED], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let target = launch_target(&world)?;
+    let launch = host.launch_recipe(target.clone(), 0)?;
+    assert_eq!(launch.generation(), 1);
+    assert_eq!(host.board().wanted_generation(), 1);
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert_eq!(serve(&mut host, &mut ctx).installed, 1);
+    assert_eq!(host.board().generation_in_force(), 1);
+    let late = host.launch_recipe(target, 0).err().map(|error| error.code);
+    assert_eq!(late, Some(codes::LAUNCH_RECIPE_LATE));
+    scheduler.stop();
+    Ok(())
+}
+
+static ALONE_LOG: Log = Log::new();
+static ALONE: Witness = Witness {
+    shapes_graphs: false,
+    ..witness("alone", &ALONE_LOG)
+};
+static P_ALONE: PresentModule = present("alone", &[], &ALONE);
+
+/// The recipe of the launch is compiled on another thread, the host gone: the graph of steps,
+/// and the graph of service of the main track with node S3 and the trim of the modules added.
+#[test]
+fn graph_recipe_compiles_without_the_host() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let clock = MonotonicClock::start();
+    let mut host = prepared_host(&[&P_ALONE], true, &scheduler, &commands)?;
+    let world = world()?;
+    let recipe = host.launch_recipe(launch_target(&world)?, 0)?;
+    drop(host);
+    let compiler = scheduler.graph_compiler();
+    let alone = ServiceTemplate::main(Arc::clone(&commands), clock)
+        .compile_with(&compiler)?
+        .bind()
+        .map_err(|refused| refused.error)?
+        .graph
+        .node_count();
+    let compiled = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                recipe.compile(
+                    &compiler,
+                    StepTemplate::ordinary(),
+                    ServiceTemplate::main(Arc::clone(&commands), clock),
+                    None,
+                )
+            })
+            .join()
+    })
+    .map_err(|_| "the compilation panicked")??;
+    assert!(compiled.step.is_some());
+    let service = compiled.service.ok_or("the graph of service")?;
+    let nodes = service
+        .bind()
+        .map_err(|refused| refused.error)?
+        .graph
+        .node_count();
+    assert_eq!(nodes, alone + 2, "node S3 and the trim of the modules");
+    scheduler.stop();
+    Ok(())
+}

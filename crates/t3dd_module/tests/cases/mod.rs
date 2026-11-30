@@ -3,6 +3,7 @@
 pub mod blocked;
 pub mod commands;
 pub mod common;
+pub mod demands;
 pub mod facts;
 pub mod generations;
 pub mod host;
