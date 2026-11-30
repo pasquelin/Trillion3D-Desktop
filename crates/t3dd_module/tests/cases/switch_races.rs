@@ -1633,14 +1633,24 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
         .map(|(_, cause)| *cause)
         .collect();
     assert_eq!(recorded, [ChangeCause::Command { invocation: 252 }]);
-    let ends: Vec<(usize, u64, u64)> = heard
+    // Its switch-on cancelled, and its end — it never ran, off as it was: unchanged — said for
+    // 252 with the code its history does not keep. One event of each topic: their order across
+    // topics is not kept.
+    let mut ends: Vec<(usize, u64, u64, u64)> = heard
         .switches(&commands)
         .iter()
-        .filter(|said| said.place == top && said.topic != STOPPED)
-        .map(|said| (said.topic, said.invocation, said.code))
+        .filter(|said| said.place == top)
+        .map(|said| (said.topic, said.invocation, said.cause, said.code))
         .collect();
+    ends.sort_unstable();
     let cancelled = head_of(codes::START_CANCELLED.as_str());
-    assert_eq!(ends, [(START_FAILED, 251, cancelled)]);
+    assert_eq!(
+        ends,
+        [
+            (START_FAILED, 251, 0, cancelled),
+            (STOPPED, 252, CAUSE_COMMAND | UNCHANGED, cancelled)
+        ]
+    );
     // The base, asked off by 252 as well, ends by its own panic: the end of a module that ran
     // and is torn down, whatever withdrew it; its change is said as the panic's, and 252 is
     // answered done, saying its own command.
