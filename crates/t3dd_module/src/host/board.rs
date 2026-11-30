@@ -492,6 +492,9 @@ pub struct ModuleBoard {
     recipe_ready: BoundedQueue<GraphRecipe>,
     recipe_back: BoundedQueue<GraphRecipe>,
     recipes_closed: AtomicBool,
+    /// Whether node S3 waits for a recipe given back, both being out: only then does a recipe
+    /// given back wake it.
+    recipe_awaited: AtomicBool,
     pub(crate) counts: HostCounts,
 }
 
@@ -514,6 +517,7 @@ impl ModuleBoard {
             recipe_ready: BoundedQueue::new(NonZeroUsize::MIN),
             recipe_back: BoundedQueue::new(RECIPES_MADE),
             recipes_closed: AtomicBool::new(false),
+            recipe_awaited: AtomicBool::new(false),
             counts: HostCounts::default(),
         }
     }
@@ -581,9 +585,10 @@ impl ModuleBoard {
         self.recipe_ready.pop()
     }
 
-    /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is told, so that a
-    /// recipe due while none was free is built at its next pass. Once the host is dropped, the
-    /// recipe drops here. A push, a fence and a load, at each compilation, off the frame.
+    /// Gives back a recipe once compiled, for node S3 to fill again; node S3 is woken when it
+    /// waits for it (`await_recipe`), so that a recipe due while none was free is built at its
+    /// next pass. Once the host is dropped, the recipe drops here. A push, a fence and two
+    /// atomic operations, at each compilation, off the frame.
     pub fn give_recipe_back(&self, recipe: GraphRecipe) {
         // One place per recipe the host makes: both may come back before node S3 takes one.
         if self.recipe_back.push(recipe).is_err() {
@@ -594,14 +599,29 @@ impl ModuleBoard {
                 RECIPES_MADE.get()
             );
         }
-        // Paired with the fence of `close_recipes`: either the drop of the host sees this
-        // recipe in its place, or this sees the host dropped.
+        // Paired with the fences of `close_recipes` and `await_recipe`: either the drop of the
+        // host, or node S3 waiting, sees this recipe in its place, or this sees the host
+        // dropped, or node S3 waiting.
         fence(Ordering::SeqCst);
         if self.recipes_closed.load(Ordering::Relaxed) {
             self.drop_recipes();
             return;
         }
-        self.wake();
+        if self.recipe_awaited.swap(false, Ordering::Relaxed) {
+            self.wake();
+        }
+    }
+
+    /// Node S3 found no recipe home: it waits for the next given back, which wakes it. A recipe
+    /// given back meanwhile, seen here, is taken at once.
+    pub(crate) fn await_recipe(&self) -> Option<GraphRecipe> {
+        self.recipe_awaited.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        let back = self.recipe_back.pop();
+        if back.is_some() {
+            self.recipe_awaited.store(false, Ordering::Relaxed);
+        }
+        back
     }
 
     /// The host is dropped: the recipes the board holds drop, and those given back from now

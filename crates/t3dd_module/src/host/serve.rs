@@ -260,8 +260,9 @@ impl ModuleHost {
     }
 
     /// The graph of steps of generation `generation` is installed on the main track: the
-    /// generation in force rises to it, never lower, and node S3 is told when a switch marked
-    /// at most `generation` waits for it. When they are the graphs of the last recipe built,
+    /// generation in force rises to it, never lower, and node S3 is told when a module prepared
+    /// whose switch is marked at most `generation` waits for it — one still in its preparation
+    /// is woken by its outcome. When they are the graphs of the last recipe built,
     /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
     /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
     /// or when the main track is born with these graphs bound.
@@ -281,7 +282,11 @@ impl ModuleHost {
         if generation <= before {
             return;
         }
-        if (0..self.modules.len()).any(|place| self.waits_for_graphs(place, generation)) {
+        let installable = (0..self.modules.len()).any(|place| {
+            matches!(self.modules[place].phase, Phase::Prepared(_))
+                && self.waits_for_graphs(place, generation)
+        });
+        if installable {
             self.board.wake();
         }
     }
@@ -1786,15 +1791,21 @@ impl ModuleHost {
                 .counts
                 .recipe_generation
                 .store(wanted, Ordering::Release);
+            // No wake: `switch_on`, next in this pass, reads the generation in force raised
+            // here; a module still prepared is woken by its outcome.
             self.board.raise_in_force(wanted);
-            self.board.wake();
             return true;
         }
         let began = self.clock.now();
         if !share.may_go(began) {
             return false;
         }
-        let Some(mut recipe) = self.spare.take().or_else(|| self.board.recipe_back()) else {
+        let Some(mut recipe) = self
+            .spare
+            .take()
+            .or_else(|| self.board.recipe_back())
+            .or_else(|| self.board.await_recipe())
+        else {
             // Both recipes are out: the one given back wakes node S3.
             return true;
         };
