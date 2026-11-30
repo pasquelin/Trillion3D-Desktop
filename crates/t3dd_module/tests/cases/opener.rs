@@ -117,6 +117,11 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     assert!(listed(&scheduler, AT_INSTALL));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert!(until(|| !listed(&scheduler, AT_INSTALL)));
+    assert_eq!(
+        NEVER_ASKED.load(Ordering::Relaxed),
+        0,
+        "a thread was never asked"
+    );
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
@@ -412,11 +417,17 @@ static NEVER: TaskKind = TaskKind {
     run: never,
 };
 
-/// A body that returns once asked to stop.
+/// The bodies of `until_asked` that ended at the bound of their wait, never asked to stop:
+/// every test that runs one asserts none did.
+static NEVER_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+/// A body that returns once asked to stop. Bounded: a body never asked ends at the bound of its
+/// wait and counts itself in `NEVER_ASKED`, which fails the test that asserts it nought.
 fn until_asked() -> Box<dyn FnOnce(&DedicatedContext) + Send> {
     Box::new(|context| {
-        // Bounded: a host that never asks fails the test rather than hang it.
-        let _ = until(|| context.should_stop());
+        if !until(|| context.should_stop()) {
+            NEVER_ASKED.fetch_add(1, Ordering::Relaxed);
+        }
     })
 }
 
@@ -571,6 +582,11 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
         .map_err(|_| "the thread that opened panicked")?;
     assert_eq!(opened, Err(TaskError::OwnerRevoked));
     assert!(until(|| !listed(&scheduler, RACING)));
+    assert_eq!(
+        NEVER_ASKED.load(Ordering::Relaxed),
+        0,
+        "a thread was never asked"
+    );
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

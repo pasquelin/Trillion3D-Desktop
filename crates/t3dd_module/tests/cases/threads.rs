@@ -46,8 +46,11 @@ struct Lingers {
     prepared: AtomicUsize,
     /// Whether the threads of its lives may end, once their channel closed.
     release: AtomicBool,
-    /// The ends of its threads.
+    /// The ends of its threads, released.
     ended: AtomicUsize,
+    /// The ends of its threads at the bound of their wait, never released: every test that
+    /// waits for an end asserts none.
+    unreleased: AtomicUsize,
     /// A watch of the thread its last preparation started: what the host reads of it.
     last: Mutex<Option<ThreadWatch>>,
 }
@@ -58,6 +61,7 @@ impl Lingers {
             prepared: AtomicUsize::new(0),
             release: AtomicBool::new(false),
             ended: AtomicUsize::new(0),
+            unreleased: AtomicUsize::new(0),
             last: Mutex::new(None),
         }
     }
@@ -114,11 +118,16 @@ impl ModuleDefinition for Lingering {
             "test-linger",
             Box::new(move |_thread| {
                 // Never its stop: the end of its channel, then the test; bounded, asleep
-                // between two looks.
-                let _ = until(|| {
+                // between two looks, an end at the bound counted apart.
+                let released = until(|| {
                     watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire)
                 });
-                seen.ended.fetch_add(1, Ordering::Relaxed);
+                let count = if released {
+                    &seen.ended
+                } else {
+                    &seen.unreleased
+                };
+                count.fetch_add(1, Ordering::Relaxed);
             }),
         )?;
         *seen.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread.watch());
@@ -222,6 +231,7 @@ fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
         watched(&commands).is_ok_and(|count| count == 0)
     }));
     assert_eq!(CLOSED_SEEN.ended.load(Ordering::Relaxed), 1);
+    assert_eq!(CLOSED_SEEN.unreleased.load(Ordering::Relaxed), 0);
     assert_eq!(outlived(&mut heard, &commands), 0);
     scheduler.stop();
     drop(commands);
