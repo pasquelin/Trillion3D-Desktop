@@ -123,6 +123,8 @@ pub(crate) enum Hit {
     Search(u8),
     /// The field of a colour of the properties, by its place in [`Inputs::colours`].
     Colour(u8),
+    /// The panel of things to place: its search, its categories, its lines.
+    Shelves,
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -276,6 +278,8 @@ pub(crate) struct Inputs {
     /// The vectors of the actor chosen the engine cannot change yet: its position when it has no
     /// shape, its rotation, its scale, its velocity.
     pub(crate) vectors: [widgets::VectorField; 4],
+    /// The panel of things to place.
+    pub(crate) shelves: widgets::Shelves,
 }
 
 /// The room of the words of a search, in bytes.
@@ -295,6 +299,7 @@ impl Inputs {
                 field
             }),
             vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
+            shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
         }
     }
 }

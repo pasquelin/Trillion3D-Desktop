@@ -36,7 +36,7 @@ const NEEDLES: [&str; 8] = [
 /// The files of the frame that still draw controls by hand, and how many calls: to lower as they
 /// move onto the components, never to raise.
 const ALLOWED: [(&str, usize); 4] = [
-    ("panels.rs", 2),
+    ("panels.rs", 1),
     ("shell.rs", 2),
     ("ui.rs", 8),
     ("viewbar.rs", 3),

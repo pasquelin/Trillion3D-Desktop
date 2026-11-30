@@ -285,6 +285,8 @@ struct Running {
     /// the position under way: the actor, where it was, where it is now.
     inputs: Inputs,
     focus: Option<Hit>,
+    /// Whether the pointer was over the panel of things to place.
+    over_shelves: bool,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
@@ -1038,6 +1040,28 @@ impl Running {
         })
     }
 
+    /// Gives `event` to the panel of things to place; a thing taken is placed, if the engine
+    /// places it.
+    fn give_shelves(&mut self, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::Shelves) else {
+            return;
+        };
+        let catalog = panels::Palette(self.language);
+        let intent = self.inputs.shelves.event(
+            event,
+            (&self.text, &self.inputs.look),
+            rect.control(),
+            &catalog,
+        );
+        self.layer_stale = true;
+        self.woken = true;
+        if let widgets::ShelfIntent::Take(category, index) = intent
+            && let Some(action) = panels::placed(category, index)
+        {
+            self.call(action, Source::Button);
+        }
+    }
+
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
     /// commands: a field of the position moves its actor while it changes (no step of undo),
     /// then once more when it is final (one step), or puts it back when the edit is undone; a
@@ -1084,6 +1108,10 @@ impl Running {
                     widgets::ColorIntent::Closed => self.focus = None,
                     _ => {}
                 }
+                return true;
+            }
+            Hit::Shelves => {
+                self.give_shelves(event);
                 return true;
             }
             _ => return false,
@@ -1329,12 +1357,7 @@ impl Running {
         shell::status(&mut paint, zones.status, &state);
         viewbar::tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
         if let Some(rect) = zones.palette {
-            panels::palette(
-                &mut paint,
-                rect,
-                &self.folds,
-                &self.session.editor.filters[0],
-            );
+            panels::palette(&mut paint, rect);
         }
         let mut items = texts.items;
         if let Some(rect) = zones.low {
@@ -1514,6 +1537,7 @@ impl App {
             ui: Ui::new(),
             inputs: Inputs::new(),
             focus: None,
+            over_shelves: false,
             gesture: None,
             button_down: false,
             fullscreen_asked: false,
@@ -1896,6 +1920,17 @@ impl App {
                 let mods = mods_of(running.modifiers);
                 running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
             }
+            (None, Some(at)) => {
+                // The panel of things to place lights the line under the pointer, and lets it
+                // go when the pointer leaves.
+                let over = running.ui.at(at) == Some(Hit::Shelves);
+                if over || running.over_shelves {
+                    running.over_shelves = over;
+                    let mods = mods_of(running.modifiers);
+                    running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                }
+                running.hover();
+            }
             _ => running.hover(),
         }
     }
@@ -1915,7 +1950,13 @@ impl App {
                 (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
             }
         };
-        if running
+        if running.ui.at(cursor) == Some(Hit::Shelves) {
+            let down = -lines * running.inputs.look.control as f32;
+            running.give_shelves(widgets::Event::Wheel(
+                (cursor.0 as f32, cursor.1 as f32),
+                down,
+            ));
+        } else if running
             .zones
             .tree
             .is_some_and(|tree| tree.contains(cursor.0, cursor.1))
@@ -1963,7 +2004,10 @@ impl App {
                     running.give_focused(widgets::Event::FocusLost);
                     running.focus = None;
                 }
-                if let Some(hit @ (Hit::Field(_) | Hit::Search(_) | Hit::Colour(_))) = under {
+                if let Some(
+                    hit @ (Hit::Field(_) | Hit::Search(_) | Hit::Colour(_) | Hit::Shelves),
+                ) = under
+                {
                     running.focus = Some(hit);
                     running.give_focused(widgets::Event::Down(point, mods));
                     return;
@@ -2476,6 +2520,39 @@ impl App {
                 running.give_window(index, widgets::Event::Up(point, mods));
                 Ok(())
             }
+            Gesture::Place(words) => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let rect = running
+                    .ui
+                    .rect_of(Hit::Shelves)
+                    .ok_or("no panel of things to place drawn")?;
+                // Its search, at the start of its bar.
+                let look = &running.inputs.look;
+                let point = (
+                    (rect.x + 2 * look.gap + look.control) as f64,
+                    (rect.y + look.gap + look.control / 2) as f64,
+                );
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.focus != Some(Hit::Shelves) {
+                    return Err("the panel of things to place did not take the focus".to_owned());
+                }
+                let mut sign = [0_u8; 4];
+                for letter in words.chars() {
+                    running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
+                }
+                let mods = widgets::Mods::default();
+                running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
+                self.key(
+                    &Key::Named(winit::keyboard::NamedKey::Enter),
+                    PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+                    None,
+                    KeysTo::Main,
+                );
+                Ok(())
+            }
             Gesture::CloseWindowBySystem(kind) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let index = running
@@ -2793,7 +2870,12 @@ impl App {
 fn play(running: &mut Running, hit: Hit) {
     match hit {
         Hit::Act(action) => running.call(action, Source::Button),
-        Hit::Edge(_) | Hit::Field(_) | Hit::Search(_) | Hit::Colour(_) | Hit::Inert(_) => {}
+        Hit::Edge(_)
+        | Hit::Field(_)
+        | Hit::Search(_)
+        | Hit::Colour(_)
+        | Hit::Shelves
+        | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
             running.layer_stale = true;

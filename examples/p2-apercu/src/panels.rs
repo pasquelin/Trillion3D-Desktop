@@ -9,16 +9,17 @@ use std::fmt::Write as _;
 
 use t3dd_ecs::EntityHandle;
 
-use crate::canvas::{Pixel, mix};
+use crate::canvas::Pixel;
 use crate::command::{Action, Log};
 use crate::icons::Icon;
+use crate::labels::Language;
 use crate::labels::{self, Label};
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
 use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
-use crate::widgets::{Column, ColumnHead, Order, ToolHost, TreeRow, TreeSpec};
+use crate::widgets::{Catalog, Column, ColumnHead, Order, TileSpec, ToolHost, TreeRow, TreeSpec};
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +73,17 @@ const fn placeable(title: Label, help: Label, icon: Icon, tint: Pixel) -> Placea
     }
 }
 
+/// The box, the one thing the engine places now.
+const CUBE: Placeable = Placeable {
+    title: Label::PlaceCube,
+    help: Label::PlaceCubeHelp,
+    icon: Icon::Cube,
+    tint: theme::TINT_SCENE,
+    places: true,
+};
+
 /// The groups of the palette and their rows: the box alone is placed by the engine now.
-const PALETTE: [(Label, &[Placeable]); 2] = [
+const PALETTE: [(Label, &[Placeable]); 7] = [
     (
         Label::GroupBasic,
         &[
@@ -113,13 +123,7 @@ const PALETTE: [(Label, &[Placeable]); 2] = [
                 Icon::Crosshair,
                 theme::TINT_TRIGGER,
             ),
-            Placeable {
-                title: Label::PlaceCube,
-                help: Label::PlaceCubeHelp,
-                icon: Icon::Cube,
-                tint: theme::TINT_SCENE,
-                places: true,
-            },
+            CUBE,
             placeable(
                 Label::PlaceSphere,
                 Label::PlaceSphereHelp,
@@ -160,6 +164,126 @@ const PALETTE: [(Label, &[Placeable]); 2] = [
                 Label::PlaceSpotHelp,
                 Icon::Spotlight,
                 theme::TINT_LIGHT,
+            ),
+        ],
+    ),
+    (
+        Label::GroupShapes,
+        &[
+            CUBE,
+            placeable(
+                Label::PlaceSphere,
+                Label::PlaceSphereHelp,
+                Icon::Sphere,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceCylinder,
+                Label::PlaceCylinderHelp,
+                Icon::Hexagon,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceCone,
+                Label::PlaceConeHelp,
+                Icon::Aperture,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceTorus,
+                Label::PlaceTorusHelp,
+                Icon::Aperture,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlacePlane,
+                Label::PlacePlaneHelp,
+                Icon::Ground,
+                theme::TINT_SCENE,
+            ),
+            placeable(
+                Label::PlaceShapeCapsule,
+                Label::PlaceShapeCapsuleHelp,
+                Icon::Capsule,
+                theme::TINT_SCENE,
+            ),
+        ],
+    ),
+    (
+        Label::GroupVolumes,
+        &[
+            placeable(
+                Label::PlaceTrigger,
+                Label::PlaceTriggerHelp,
+                Icon::Crosshair,
+                theme::TINT_TRIGGER,
+            ),
+            placeable(
+                Label::PlaceConstraint,
+                Label::PlaceConstraintHelp,
+                Icon::Anchor,
+                theme::TINT_TRIGGER,
+            ),
+            placeable(
+                Label::PlaceAudioVolume,
+                Label::PlaceAudioVolumeHelp,
+                Icon::Audio,
+                theme::TINT_AUDIO,
+            ),
+        ],
+    ),
+    (
+        Label::GroupVisualEffects,
+        &[placeable(
+            Label::PlaceParticles,
+            Label::PlaceParticlesHelp,
+            Icon::Sparkle,
+            theme::TINT_EFFECTS,
+        )],
+    ),
+    (
+        Label::GroupAudio,
+        &[
+            placeable(
+                Label::PlaceAmbientSound,
+                Label::PlaceAmbientSoundHelp,
+                Icon::Audio,
+                theme::TINT_AUDIO,
+            ),
+            placeable(
+                Label::PlaceAudioVolume,
+                Label::PlaceAudioVolumeHelp,
+                Icon::Audio,
+                theme::TINT_AUDIO,
+            ),
+        ],
+    ),
+    (
+        Label::GroupCinematic,
+        &[
+            placeable(
+                Label::PlaceSequencePlayer,
+                Label::PlaceSequencePlayerHelp,
+                Icon::Play,
+                theme::TINT_ANIMATION,
+            ),
+            placeable(
+                Label::PlaceCamera,
+                Label::PlaceCameraHelp,
+                Icon::Camera,
+                theme::TINT_CAMERA,
+            ),
+            placeable(
+                Label::PlaceCameraRail,
+                Label::PlaceCameraRailHelp,
+                Icon::Camera,
+                theme::TINT_CAMERA,
+            ),
+            placeable(
+                Label::PlaceCameraCrane,
+                Label::PlaceCameraCraneHelp,
+                Icon::Camera,
+                theme::TINT_CAMERA,
             ),
         ],
     ),
@@ -206,98 +330,67 @@ fn bar(
     rest
 }
 
-/// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`.
-pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, filter: &str) {
-    let language = paint.language;
-    let body = paint.panel(rect, (PanelId::Palette, Label::PanelPlace), true, None);
-    let category = paint.word(Label::Category);
-    let body = bar(
-        paint,
-        (body, PanelId::Palette),
-        None,
-        &[(category, theme::CATEGORY_WIDTH)],
-    );
-    let control = paint.p(theme::CONTROL);
-    let row = paint.p(theme::ROW_STACKED);
-    let inset = paint.p(theme::INSET);
-    let mut y = body.y + paint.p(4.0);
-    for (section, (title, rows)) in (0..).zip(PALETTE.iter()) {
-        if y + control > body.bottom() {
-            return;
-        }
-        if section > 0 {
-            paint.rule(body.x + inset, y, body.width - 2 * inset);
-        }
-        let fold = Fold {
-            panel: PanelId::Palette,
-            section,
-        };
-        let open = folds.open(PanelId::Palette, section);
-        paint.section(
-            Rect::new(body.x, y, body.width, control),
-            Hit::Fold(fold),
-            *title,
-            open,
-            None,
-        );
-        y += control;
-        if !open {
-            continue;
-        }
-        for entry in rows
-            .iter()
-            .filter(|entry| holds(entry.title.text(language), filter))
-        {
-            if y + row > body.bottom() - paint.p(theme::RADIUS_LARGE) {
-                return;
-            }
-            let line = Rect::new(body.x + inset, y, body.width - 2 * inset, row);
-            placeable_row(paint, line, entry);
-            y += row;
-        }
+/// The things to place, by category, as the panel of categories reads them.
+pub(crate) struct Palette(pub(crate) Language);
+
+impl Catalog for Palette {
+    fn categories(&self) -> usize {
+        PALETTE.len()
+    }
+
+    fn title(&self, category: usize) -> &str {
+        PALETTE
+            .get(category)
+            .map_or("", |(title, _)| title.text(self.0))
+    }
+
+    fn count(&self, category: usize) -> usize {
+        PALETTE.get(category).map_or(0, |(_, rows)| rows.len())
+    }
+
+    fn item(&self, category: usize, index: usize) -> TileSpec<'_> {
+        let entry = PALETTE.get(category).and_then(|(_, rows)| rows.get(index));
+        entry.map_or(
+            TileSpec {
+                kind: (Icon::Cube, theme::TINT_GROUP),
+                title: "",
+                sentence: "",
+            },
+            |entry| TileSpec {
+                kind: (entry.icon, entry.tint),
+                title: entry.title.text(self.0),
+                sentence: entry.help.text(self.0),
+            },
+        )
     }
 }
 
-/// A row of the palette: its tile, its title, its line of help.
-fn placeable_row(paint: &mut Paint<'_>, line: Rect, entry: &Placeable) {
-    if entry.places {
-        paint.note(line, Hit::Act(Action::CreateBox));
-    }
-    let tile = paint.p(theme::TILE);
-    let inset = paint.p(theme::INSET);
-    let tile_rect = Rect::new(
-        line.x + inset,
-        line.y + (line.height - tile) / 2,
-        tile,
-        tile,
-    );
-    let ground = mix(theme::PANEL, entry.tint, theme::TILE_SHARE);
-    paint.round(tile_rect, theme::RADIUS_MIDDLE, ground);
-    if !entry.places {
-        paint.note_inert(line);
-    }
-    let ink = entry.tint;
-    paint.icon_in(entry.icon, tile_rect, theme::ICON_BAR, ink);
-    let x = tile_rect.right() + inset + paint.p(4.0);
-    let room = line.right() - x;
-    let half = line.height / 2;
-    let title_ink = theme::TEXT;
-    let title = paint.word(entry.title);
-    paint.write(
-        (x, line.y + paint.p(4.0), half - paint.p(2.0)),
-        Style::Row,
-        title_ink,
-        title,
-        room,
-    );
-    let help = paint.word(entry.help);
-    let help_ink = theme::MUTED;
-    paint.write(
-        (x, line.y + half, half - paint.p(6.0)),
-        Style::Mini,
-        help_ink,
-        help,
-        room,
+/// What taking the thing at `category`, `index` of the palette plays, if the engine places it.
+pub(crate) fn placed(category: usize, index: usize) -> Option<Action> {
+    PALETTE
+        .get(category)
+        .and_then(|(_, rows)| rows.get(index))
+        .filter(|entry| entry.places)
+        .map(|_| Action::CreateBox)
+}
+
+/// The count of the categories of the palette.
+pub(crate) const PALETTE_CATEGORIES: usize = PALETTE.len();
+
+/// Paints the palette of what to place (§3.1 rule 5, `CategoryPanel`) at `rect`: its head, then
+/// the panel of categories (its search, a section per category, a line per thing).
+pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
+    let body = paint.panel(rect, (PanelId::Palette, Label::PanelPlace), true, None);
+    paint.note(body, Hit::Shelves);
+    let look = paint.inputs.look;
+    let placeholder = paint.word(Label::Search);
+    let catalog = Palette(paint.language);
+    paint.inputs.shelves.draw(
+        paint.canvas,
+        (paint.text, &look),
+        body.control(),
+        &catalog,
+        placeholder,
     );
 }
 

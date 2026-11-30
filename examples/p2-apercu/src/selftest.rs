@@ -125,6 +125,9 @@ pub(crate) enum Gesture {
     SystemMenu(Row),
     /// The button of the system that closes the window of settings, as the system reports it.
     CloseSettingsBySystem,
+    /// Clicks the search of the panel of things to place, types these words, walks down to the
+    /// first line found and takes it with Enter.
+    Place(&'static str),
     /// Presses this part of this window of the editor, as the mouse would.
     InWindow(WindowKind, Part),
     /// The button of the system that closes this window of the editor.
@@ -533,6 +536,13 @@ impl SelfTest {
                 Gesture::Setting("settings.scope", None),
                 Expect::Played("preview.setting.clear"),
             ),
+            // The panel of things to place: searched, its line found taken with Enter places it;
+            // undone.
+            step(
+                Gesture::Place("Cube"),
+                Expect::Played("preview.entity.create"),
+            ),
+            step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
