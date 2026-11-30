@@ -584,5 +584,12 @@ fn initial_state_keys_follow_the_manifest() -> Outcome {
         assert_eq!(&value, expected, "{profile:?}");
         assert_eq!(origin, t3dd_module::INITIAL_STATE_ORIGIN);
     }
+    // The registry of the settings reads it as given by the manifest: it begins as the
+    // registry looks for, then names the key of the manifest.
+    assert!(
+        t3dd_module::INITIAL_STATE_ORIGIN
+            .starts_with(t3dd_settings::commands::MANIFEST_ORIGIN_PREFIX)
+    );
+    assert_eq!(t3dd_module::INITIAL_STATE_ORIGIN, "manifest: initial-state");
     Ok(())
 }

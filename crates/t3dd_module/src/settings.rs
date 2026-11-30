@@ -2,6 +2,7 @@
 //! (`docs/design/core.md` §9): read by the host from its own sets, at node S3.
 
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::MANIFEST_ORIGIN_PREFIX;
 use t3dd_settings::{KeyedSetting, SettingChoice, Settings};
 
 /// Whether a module present is switched on at the launch of its host.
@@ -32,9 +33,40 @@ impl InitialChoice {
     }
 }
 
-/// Fixed (format): where the default of a key of `module.*.initial_state` comes from: the key
-/// `initial-state` of the manifest of its module, never a constant.
-pub const INITIAL_STATE_ORIGIN: &str = "manifest: initial-state";
+/// Fixed (format): the key of the manifest of a module that gives the default of its key of
+/// `module.*.initial_state`, as the text of that default names it after its beginning.
+const INITIAL_STATE_KEY: &str = " initial-state";
+
+/// Where the default of a key of `module.*.initial_state` comes from: the key `initial-state`
+/// of the manifest of its module, never a constant. Built at compile time on the beginning the
+/// registry of the settings reads (`MANIFEST_ORIGIN_PREFIX`), written there only.
+pub const INITIAL_STATE_ORIGIN: &str = match core::str::from_utf8(&INITIAL_STATE_ORIGIN_BYTES) {
+    Ok(text) => text,
+    Err(_) => panic!("the origin of the initial state is not a text"),
+};
+
+/// The bytes of `INITIAL_STATE_ORIGIN`: the beginning, then the key.
+const INITIAL_STATE_ORIGIN_BYTES: [u8; MANIFEST_ORIGIN_PREFIX.len() + INITIAL_STATE_KEY.len()] =
+    joined(MANIFEST_ORIGIN_PREFIX, INITIAL_STATE_KEY);
+
+/// The bytes of `first` then those of `second`, at compile time: `N` is the sum of their
+/// lengths, which the type of the result checks.
+const fn joined<const N: usize>(first: &str, second: &str) -> [u8; N] {
+    let mut out = [0; N];
+    let (first, second) = (first.as_bytes(), second.as_bytes());
+    let mut at = 0;
+    while at < first.len() {
+        out[at] = first[at];
+        at += 1;
+    }
+    let mut from = 0;
+    while from < second.len() {
+        out[at] = second[from];
+        at += 1;
+        from += 1;
+    }
+    out
+}
 
 /// The settings `module.*` of the host of the modules that this crate declares.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
