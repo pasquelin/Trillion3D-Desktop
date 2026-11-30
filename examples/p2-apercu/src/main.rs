@@ -24,6 +24,9 @@ mod editor;
 mod engine_settings;
 #[cfg(target_os = "macos")]
 mod font;
+// The guard: no control drawn by hand outside the components.
+#[cfg(all(test, target_os = "macos"))]
+mod guard;
 #[cfg(target_os = "macos")]
 mod history;
 #[cfg(target_os = "macos")]
