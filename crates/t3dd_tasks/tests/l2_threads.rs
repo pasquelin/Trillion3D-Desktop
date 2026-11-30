@@ -1511,21 +1511,40 @@ fn wait_inside_task_refused() {
         let mut config = quiet_config();
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(2);
+        // Each family takes its own band: the service takes no task of a frame.
+        config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Arc::new(Scheduler::start(&config, &one_level(4))?);
         let release = Arc::new(AtomicBool::new(false));
         let let_go = LetGo(Arc::clone(&release));
         // The task the wait below would wait for: held on a worker of service.
         let held = hold(&scheduler, Band::Deferred, &release)?;
         let threads = scheduler.thread_list().len();
-        for band in [Band::Frame, Band::Service] {
+        for (band, family) in [(Band::Frame, "t3dd-frame"), (Band::Service, "t3dd-service")] {
             let answer = AttachAnswer::default();
-            let (owned, noted) = (Arc::clone(&scheduler), Arc::clone(&answer));
+            let ran_on = Arc::new(Mutex::new(None));
+            let (owned, noted, noted_on) = (
+                Arc::clone(&scheduler),
+                Arc::clone(&answer),
+                Arc::clone(&ran_on),
+            );
             let asking = scheduler.spawn_boxed(
                 band,
                 TaskTraits::default(),
-                Box::new(move |_| ask_attach(&owned, &noted)),
+                Box::new(move |_| {
+                    if let Ok(mut ran_on) = noted_on.lock() {
+                        *ran_on = std::thread::current().name().map(str::to_owned);
+                    }
+                    ask_attach(&owned, &noted);
+                }),
             )?;
             assert!(until(|| scheduler.is_finished(asking)));
+            let ran_on: Option<String> = ran_on.lock().ok().and_then(|name| name.clone());
+            assert!(
+                ran_on
+                    .as_deref()
+                    .is_some_and(|name| name.starts_with(family)),
+                "the task of the band {band:?} ran on {ran_on:?}"
+            );
             assert_eq!(
                 answer_of(&answer),
                 Some(Err(TaskError::WaitInsideTask)),
