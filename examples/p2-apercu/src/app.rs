@@ -1527,6 +1527,7 @@ impl App {
                             .log
                             .last()
                             .map(|line| (line.text.clone(), line.refused)),
+                        logged: running.log.version,
                         view: fingerprint,
                         panels,
                         tool_moves: running.session.editor.moving,

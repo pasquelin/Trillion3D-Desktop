@@ -35,6 +35,10 @@ use crate::widgets::{
     WindowIntent,
 };
 
+/// The value of the frame that says where the values of the window go: the whole project, or the
+/// scene open alone.
+const SCOPE: &str = "settings.scope";
+
 /// The size the window opens at, in points: the editor of the style's.
 const SIZE: (f64, f64) = (760.0, 540.0);
 
@@ -726,6 +730,10 @@ impl Config {
     /// being edited.
     pub(crate) fn sync(&mut self, session: &Session) {
         let language = self.language;
+        let scope = Samples::rank(SCOPE).and_then(|rank| session.samples.value(rank));
+        if let Some(Value::Choice(scope)) = scope {
+            self.scope = usize::from(*scope);
+        }
         for (index, row) in self.rows.iter_mut().enumerate() {
             if row.staged.is_some() || self.focus == Some(Focus::Row(index)) {
                 continue;
@@ -1105,8 +1113,13 @@ impl Config {
         // them.
         if let Some(rects) = layout.scopes {
             for (index, rect) in rects.into_iter().enumerate() {
-                if self.scope_buttons[index].event(event, rect) == Intent::Pressed {
+                if self.scope_buttons[index].event(event, rect) == Intent::Pressed
+                    && index != self.scope
+                {
+                    // Where the values go is a value of the frame: its command writes it.
                     self.scope = index;
+                    let call = (SCOPE.to_owned(), Some(index.to_string()));
+                    return ConfigIntent::Calls(vec![call], false);
                 }
             }
         }

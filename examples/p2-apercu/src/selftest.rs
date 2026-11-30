@@ -164,6 +164,8 @@ pub(crate) struct Seen {
     pub(crate) look: Option<Look>,
     /// The last line of the log of the commands, and whether it was refused.
     pub(crate) last: Option<(String, bool)>,
+    /// How many times the log changed.
+    pub(crate) logged: u64,
     /// A fingerprint of what the view shows.
     pub(crate) view: Option<u64>,
     /// The panels shown, by their places.
@@ -215,6 +217,8 @@ enum Expect {
     ViewChanged,
     /// Images of the view the same as the view noted.
     ViewBack,
+    /// Images after the log noted a new line of this command, played and not refused.
+    Played(&'static str),
     /// The preview asked to quit.
     Quit,
 }
@@ -423,6 +427,15 @@ impl SelfTest {
                 Gesture::Setting("general.language", None),
                 Expect::OpeningLanguage,
             ),
+            // Where the values of the window go, written by its command.
+            step(
+                Gesture::Setting("settings.scope", Some("1")),
+                Expect::Played("preview.setting.set"),
+            ),
+            step(
+                Gesture::Setting("settings.scope", None),
+                Expect::Played("preview.setting.clear"),
+            ),
             step(command(KeyCode::KeyQ), Expect::Quit),
         ]);
         Self {
@@ -630,6 +643,16 @@ impl SelfTest {
             Expect::Refused => refused_last && !seen.making,
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
+            Expect::Played(name) => {
+                let new = self
+                    .before
+                    .as_ref()
+                    .is_some_and(|before| seen.logged > before.logged);
+                new && seen
+                    .last
+                    .as_ref()
+                    .is_some_and(|(text, refused)| !refused && text.starts_with(name))
+            }
             Expect::Language(language) => seen.language == language,
             Expect::OpeningLanguage => seen.language == seen.opening_language,
             Expect::ViewNoted => {
@@ -713,6 +736,7 @@ mod tests {
             layout: Ok(()),
             look: None,
             last: None,
+            logged: 0,
             view: None,
             panels: [true, true, true, true, false],
             tool_moves: true,
