@@ -1178,6 +1178,84 @@ mod tests {
         }
     }
 
+    /// `full_guard_keeps_the_set_it_refuses` (§3.10, P4): under Metal 3, which has no places of
+    /// pools, a device of one queue opened with `gpu.pools.max_per_queue` at the low bound of its
+    /// declaration, one (the least its type holds), has a guard of one set. Two pools let go in
+    /// flight: the first set goes to the guard; the second, refused by the guard full, is kept
+    /// until the end of the process, its commands counted; both are counted as sets let go in
+    /// flight. The GPU let go, the next service point gives the first back; the second stays
+    /// kept. Metal 3 is the path of every adapter at the floor; on a machine without one, said
+    /// skipped.
+    #[test]
+    fn full_guard_keeps_the_set_it_refuses() {
+        /// The pools let go in flight: one more than the guard holds.
+        const LET_GO: usize = 2;
+        let Some((adapter, api)) = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal3)
+        else {
+            return;
+        };
+        let sizes = options(api).pools;
+        let lowest = OpenOptions {
+            queues: NonZeroUsize::MIN,
+            pools: PoolSizes {
+                max_per_queue: NonZeroUsize::MIN,
+                ..sizes
+            },
+            ..options(api)
+        };
+        let mut opened = open(adapter, &lowest).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let guard = device.pool_home().in_flight_parts();
+        let commands = crate::encode::commands_kept_on_this_thread();
+        let mut held = Vec::with_capacity(LET_GO);
+        let mut watched = Vec::with_capacity(LET_GO);
+        let mut last = 0;
+        for _ in 0..LET_GO {
+            let mut pool = device.create_pool(queue).must();
+            let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            held.push(batch.hold_on_gpu(device));
+            let mut batches = vec![batch];
+            let mut spent = Vec::with_capacity(batches.len());
+            last = device.submit(&mut batches, &[], &mut spent).must();
+            let spent = spent.pop().must();
+            watched.push(spent.watch());
+            pool.recycle(spent).must();
+            drop(pool);
+        }
+        assert_eq!(
+            (
+                guard.sets(),
+                crate::encode::commands_kept_on_this_thread() - commands
+            ),
+            (u64::try_from(LET_GO).must(), 1),
+            "both counted as let go in flight, the one the guard refused kept"
+        );
+        for event in &held {
+            event.setSignaledValue(1);
+        }
+        wait_until("the GPU never reached the last value", || {
+            device.completed(queue) >= last
+        });
+        opened.service.service(&opened.device).must();
+        for object in &watched[0] {
+            wait_until("held by the guard past the service point", || {
+                object.load().is_none()
+            });
+        }
+        assert!(
+            watched[1].iter().all(|object| object.load().is_some()),
+            "the set the guard refused given back"
+        );
+        assert_eq!(
+            crate::encode::commands_kept_on_this_thread() - commands,
+            1,
+            "kept again"
+        );
+        drop(opened);
+        drop(held);
+    }
+
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
     /// holding a background pool, and a frame pool that took a spare one, lets them go as it
     /// unwinds; the service point after puts them back in their reservoirs, and the worker's own
