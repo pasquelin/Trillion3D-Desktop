@@ -19,6 +19,7 @@ use t3dd_command::JobStep;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
 use super::board::ModuleBoard;
+use super::serve::drop_caught;
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule};
 use crate::facts::FactOutbox;
@@ -52,13 +53,25 @@ pub(crate) struct Outcomes {
     pub(crate) board: Arc<ModuleBoard>,
 }
 
+impl Drop for Outcomes {
+    /// The outcomes not taken — what the modules prepared, offered or kept — drop caught, on
+    /// whichever thread lets the queue go last.
+    fn drop(&mut self) {
+        while let Some(outcome) = self.results.pop() {
+            drop_caught(outcome);
+        }
+    }
+}
+
 impl Outcomes {
     /// Gives `outcome` of the module `name` and wakes whoever waits.
     fn give(&self, name: ModuleName, outcome: Outcome) {
         // One place per module present, one preparation at most in flight per module: the
         // queue is never full. Were it so, the outcome is said and dropped, and the module
         // stays in its preparation until it is asked again.
-        if self.results.push(outcome).is_err() {
+        if let Err(lost) = self.results.push(outcome) {
+            // What the module made drops caught.
+            drop_caught(lost);
             t3dd_journal::journal!(
                 error,
                 "module",
@@ -149,7 +162,8 @@ impl SteppedJob for PrepareJob {
             Err(error) if error.code == codes::BLOCKED => context.blocked.take(),
             _ => None,
         };
-        drop(context);
+        // What the module kept and did not take, or offered and failed, drops caught.
+        drop_caught(context);
         self.given = true;
         self.outcomes.give(
             self.present.name,
@@ -172,6 +186,9 @@ impl SteppedJob for PrepareJob {
 
 impl Drop for PrepareJob {
     fn drop(&mut self) {
+        // What the module made among the inputs — what a blocked life kept, the places of the
+        // offers it may take — drops caught, run or refused.
+        drop_caught(self.inputs.take_module_values());
         if self.given {
             return;
         }

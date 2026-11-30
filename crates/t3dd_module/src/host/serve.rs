@@ -142,14 +142,24 @@ enum OfferWait {
 }
 
 /// Calls `call`, catching a panic: `None` when it panicked. Without a panic, a call.
-fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
+pub(super) fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
     catch_unwind(AssertUnwindSafe(call)).ok()
 }
 
 /// Drops `value`, which holds what the code of a module made, catching a panic of its drop:
 /// a drop that panics leaves nothing to undo.
-fn drop_caught<T>(value: T) {
+pub(super) fn drop_caught<T>(value: T) {
     let _ = caught(move || drop(value));
+}
+
+/// Empties the places of the offers of a module, each dropped caught: the last hold on a place
+/// drops the value the module made. Nothing allocated.
+pub(super) fn drop_offers(offered: &mut [Option<Arc<OfferPlace>>]) {
+    for slot in offered {
+        if let Some(place) = slot.take() {
+            drop_caught(place);
+        }
+    }
 }
 
 impl ModuleHost {
@@ -1164,6 +1174,7 @@ impl ModuleHost {
             // A new life of the module: its handles carry its number, never given before.
             let Some(next) = next_life(self.lives) else {
                 self.modules[place].starting = true;
+                drop_caught(inputs);
                 return Err(lives_exhausted(name));
             };
             self.lives = next;
@@ -1172,6 +1183,8 @@ impl ModuleHost {
         }
         let instance = self.modules[place].instance;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
+            // What a blocked life kept drops here, caught.
+            drop_caught(inputs);
             return Err(EngineError::new(
                 t3dd_tasks::codes::STOPPING,
                 t3dd_base::message!("no scheduler is given to the host of the modules"),
@@ -1291,7 +1304,7 @@ impl ModuleHost {
                 module.phase = Phase::Prepared(prepared);
                 // Each place at the rank of its offer among those the module declares: a search
                 // of the names, once per preparation.
-                module.offered.fill(None);
+                drop_offers(&mut module.offered);
                 for (name, value) in offered {
                     let rank = module
                         .declarations
@@ -1627,7 +1640,10 @@ impl ModuleHost {
                 match undeclared_withheld(&module.declarations, &output) {
                     // Never stopped: it has done nothing yet but its installation, which the
                     // host undoes.
-                    Some(capability) => Err(capability_unknown(name, capability)),
+                    Some(capability) => {
+                        drop_caught(running);
+                        Err(capability_unknown(name, capability))
+                    }
                     None => Ok(running),
                 }
             }),
@@ -2017,7 +2033,7 @@ impl ModuleHost {
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.
         if let Some(module) = self.modules.get_mut(place) {
-            module.offered.fill(None);
+            drop_offers(&mut module.offered);
             module.was_blocked = false;
         }
         if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {

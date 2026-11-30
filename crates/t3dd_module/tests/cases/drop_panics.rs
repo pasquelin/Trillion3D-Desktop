@@ -1,21 +1,26 @@
-//! A prepared value whose drop panics, dropped by the host without being installed — the
-//! outcome of a module asked off while it prepares, a switch-on cancelled, a launch that
-//! failed —: the panic is caught, the host goes on.
+//! A value a module made whose drop panics, dropped by the host — a prepared value not
+//! installed (the outcome of a module asked off while it prepares, a switch-on cancelled, a
+//! launch that failed), an offer as its life ends, a running value whose installation is
+//! refused, what a blocked life kept when its next preparation is refused —: the panic is
+//! caught, the host goes on, and the other modules run.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Fault, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands, prepare_every,
-    prepared_host, present, scheduler, serve, serve_only, serve_until, until, values, witness,
-    world,
+    DIRECTORY, Fault, Inert, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands,
+    hold_job_places, install_launch, prepare_every, prepared_host, present, scheduler, serve,
+    serve_only, serve_until, until, values, witness, world,
 };
+use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, codes,
+    PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
+    codes,
 };
 
-/// A prepared value whose drop counts itself, then panics.
+/// A value of a module whose drop counts itself, then panics.
 struct Bomb {
     drops: &'static AtomicUsize,
 }
@@ -23,7 +28,7 @@ struct Bomb {
 impl Drop for Bomb {
     fn drop(&mut self) {
         self.drops.fetch_add(1, Ordering::Relaxed);
-        panic!("the drop of the prepared value panics on purpose");
+        panic!("the drop of the value of the module panics on purpose");
     }
 }
 
@@ -40,10 +45,16 @@ impl PreparedModule for Bomb {
     }
 }
 
-/// A module whose preparation, behind its gate when it has one, gives a `Bomb`.
+impl RunningModule for Bomb {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// A module whose preparation gives a `Bomb`; with a gate, it says it began, then waits behind
+/// the latch.
 struct Fused {
-    gate: Option<&'static Latch>,
-    began: &'static AtomicBool,
+    gate: Option<(&'static Latch, &'static AtomicBool)>,
     drops: &'static AtomicUsize,
 }
 
@@ -56,9 +67,9 @@ impl ModuleDefinition for Fused {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.began.store(true, Ordering::Release);
-        if let Some(gate) = self.gate {
-            gate.pass()?;
+        if let Some((latch, began)) = self.gate {
+            began.store(true, Ordering::Release);
+            latch.pass()?;
         }
         Ok(Box::new(Bomb { drops: self.drops }))
     }
@@ -68,8 +79,7 @@ static LATE_GATE: Latch = Latch::new();
 static LATE_BEGAN: AtomicBool = AtomicBool::new(false);
 static LATE_DROPS: AtomicUsize = AtomicUsize::new(0);
 static LATE: Fused = Fused {
-    gate: Some(&LATE_GATE),
-    began: &LATE_BEGAN,
+    gate: Some((&LATE_GATE, &LATE_BEGAN)),
     drops: &LATE_DROPS,
 };
 static P_LATE: PresentModule = present("fused_late", &[], &LATE);
@@ -106,11 +116,9 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     Ok(())
 }
 
-static CANCELLED_BEGAN: AtomicBool = AtomicBool::new(false);
 static CANCELLED_DROPS: AtomicUsize = AtomicUsize::new(0);
 static CANCELLED: Fused = Fused {
     gate: None,
-    began: &CANCELLED_BEGAN,
     drops: &CANCELLED_DROPS,
 };
 static P_CANCELLED: PresentModule = present("fused_cancelled", &[], &CANCELLED);
@@ -141,11 +149,9 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     Ok(())
 }
 
-static FIRST_BEGAN: AtomicBool = AtomicBool::new(false);
 static FIRST_DROPS: AtomicUsize = AtomicUsize::new(0);
 static FIRST: Fused = Fused {
     gate: None,
-    began: &FIRST_BEGAN,
     drops: &FIRST_DROPS,
 };
 static P_FIRST: PresentModule = present("fused_first", &[], &FIRST);
@@ -171,6 +177,211 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     );
     assert_eq!(FIRST_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(host.board().state_of("fused_first"), Some(ModuleState::Off));
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// The offer of the module that offers a bomb.
+const BOMB_OFFER: &str = "test.bomb";
+
+/// A module that offers a `Bomb`, and runs as `Inert`.
+struct Offering {
+    drops: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for Offering {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.offers(BOMB_OFFER);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context.offer(BOMB_OFFER, Box::new(Bomb { drops: self.drops }))?;
+        Ok(Box::new(Inert))
+    }
+}
+
+static OFFERING_DROPS: AtomicUsize = AtomicUsize::new(0);
+static OFFERING: Offering = Offering {
+    drops: &OFFERING_DROPS,
+};
+static P_OFFERING: PresentModule = present("bomb_offering", &[], &OFFERING);
+static STEADY_LOG: Log = Log::new();
+static STEADY: Witness = witness("bomb_steady", &STEADY_LOG);
+static P_STEADY: PresentModule = present("bomb_steady", &[], &STEADY);
+
+/// A module stopped whose offer, which no lease holds, drops with its life: the drop of the
+/// value it offered panics; node S3 goes on, and the other module runs.
+#[test]
+fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_OFFERING, &P_STEADY], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    ask(&host, "bomb_offering", false, 81)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "bomb_offering",
+        ModuleState::Off
+    ));
+    assert_eq!(OFFERING_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(serve(&mut host, &mut ctx).failed, 0);
+    assert_eq!(host.board().state_of("bomb_steady"), Some(ModuleState::On));
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A capability the module withholds without declaring it.
+const UNDECLARED: &str = "test_undeclared_card";
+
+/// A module whose installation gives a `Bomb` to run while it withholds a capability it does
+/// not declare: the installation is refused.
+struct Withholding {
+    drops: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for Withholding {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Self { drops: self.drops }))
+    }
+}
+
+impl PreparedModule for Withholding {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        output.withhold_capability(UNDECLARED);
+        Ok(Box::new(Bomb { drops: self.drops }))
+    }
+}
+
+static WITHHOLDING_DROPS: AtomicUsize = AtomicUsize::new(0);
+static WITHHOLDING: Withholding = Withholding {
+    drops: &WITHHOLDING_DROPS,
+};
+static P_WITHHOLDING: PresentModule = present("bomb_withholding", &[], &WITHHOLDING);
+static BESIDE_LOG: Log = Log::new();
+static BESIDE: Witness = witness("bomb_beside", &BESIDE_LOG);
+static P_BESIDE: PresentModule = present("bomb_beside", &[], &BESIDE);
+
+/// An installation refused for a capability withheld and not declared drops the value it gave
+/// to run, whose drop panics: the switch-on fails, node S3 goes on, and the other module runs.
+#[test]
+fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let report = serve(&mut host, &mut ctx);
+    assert_eq!((report.installed, report.failed), (1, 1), "{report:?}");
+    assert_eq!(WITHHOLDING_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        host.board().state_of("bomb_withholding"),
+        Some(ModuleState::Off)
+    );
+    assert_eq!(host.board().state_of("bomb_beside"), Some(ModuleState::On));
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A module whose preparation keeps a `Bomb` and says itself blocked, handing the test what
+/// asks its service.
+struct KeepsBomb {
+    drops: &'static AtomicUsize,
+    requester: &'static Mutex<Option<ServiceRequester>>,
+}
+
+impl ModuleDefinition for KeepsBomb {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *self
+            .requester
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
+        Err(context.blocked(
+            "test_bomb_card",
+            t3dd_base::message!("no card of the tests"),
+            Some(Box::new(Bomb { drops: self.drops })),
+        ))
+    }
+}
+
+static KEEPS_DROPS: AtomicUsize = AtomicUsize::new(0);
+static KEEPS_REQUESTER: Mutex<Option<ServiceRequester>> = Mutex::new(None);
+static KEEPS: KeepsBomb = KeepsBomb {
+    drops: &KEEPS_DROPS,
+    requester: &KEEPS_REQUESTER,
+};
+static P_KEEPS: PresentModule = present("bomb_keeper", &[], &KEEPS);
+static NEAR_LOG: Log = Log::new();
+static NEAR: Witness = witness("bomb_near", &NEAR_LOG);
+static P_NEAR: PresentModule = present("bomb_near", &[], &NEAR);
+
+/// A blocked module asks its service while the table of the jobs of the scheduler is full: the
+/// job of its next preparation is refused and dropped with what the module kept, whose drop
+/// panics; node S3 goes on, the module goes off, and the other module runs.
+#[test]
+fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_KEEPS, &P_NEAR], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    assert!(matches!(
+        host.board().state_of("bomb_keeper"),
+        Some(ModuleState::Blocked { .. })
+    ));
+    let requester = KEEPS_REQUESTER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the blocked module handed no requester")?;
+    // Every place of the table of the jobs held: its next preparation is refused.
+    let held = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
+    requester.request();
+    let report = serve(&mut host, &mut ctx);
+    drop(held);
+    assert_eq!(report.failed, 1, "{report:?}");
+    assert_eq!(KEEPS_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(host.board().state_of("bomb_keeper"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("bomb_near"), Some(ModuleState::On));
+    drop(requester);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())

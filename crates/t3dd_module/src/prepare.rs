@@ -88,6 +88,12 @@ impl PrepareInputs {
         }
     }
 
+    /// Takes what a module made among the inputs — what its blocked life kept, the places of
+    /// the offers it may take —, so that the host drops it caught. Nothing allocated.
+    pub(crate) fn take_module_values(&mut self) -> (Option<Box<dyn Any + Send>>, Vec<OfferToTake>) {
+        (self.kept.take(), core::mem::take(&mut self.to_take))
+    }
+
     /// The facts as they were when the preparation was posted.
     pub(crate) fn facts(&self) -> &FactSet {
         &self.facts
