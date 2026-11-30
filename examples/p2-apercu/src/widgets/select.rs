@@ -26,9 +26,10 @@ impl Select {
         self.list.is_open()
     }
 
-    /// What the pointer looks like over it.
+    /// What the pointer looks like over it: the arrow, as over a list of the system, played or
+    /// not.
     pub(crate) fn cursor(&self) -> Cursor {
-        Cursor::hand(self.disabled)
+        Cursor::Default
     }
 
     /// Opens the list under the field at `rect`, `chosen` lit, at a press on the field, or at

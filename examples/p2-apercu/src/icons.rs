@@ -198,10 +198,10 @@ pub(crate) enum Icon {
     Minus,
     /// Back to the default: a turning arrow round a point.
     Reset,
-    /// Proportions kept: a closed padlock.
-    Lock,
-    /// Proportions free: an open padlock.
-    LockOpen,
+    /// Proportions kept: two links of a chain joined.
+    Link,
+    /// Proportions free: two links of a chain, struck through.
+    LinkOff,
 }
 
 impl Icon {
@@ -293,8 +293,8 @@ impl Icon {
         Self::Check,
         Self::Minus,
         Self::Reset,
-        Self::Lock,
-        Self::LockOpen,
+        Self::Link,
+        Self::LinkOff,
     ];
 }
 
@@ -967,19 +967,15 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[8.5, 14.25], [10.0, 14.25]]),
             Path(&[[14.0, 14.25], [15.5, 14.25]]),
         ],
-        Icon::Lock => &[
-            Frame([5.5, 10.5, 18.5, 20.5], 2.0),
-            Path(&[[8.0, 10.5], [8.0, 7.5]]),
-            Arc([12.0, 7.5], 4.0, 180.0, 360.0),
-            Path(&[[16.0, 7.5], [16.0, 10.5]]),
-            Dot([12.0, 15.5], 1.3),
+        Icon::Link => &[
+            Frame([2.5, 8.0, 11.5, 16.0], 4.0),
+            Frame([12.5, 8.0, 21.5, 16.0], 4.0),
+            Path(&[[8.0, 12.0], [16.0, 12.0]]),
         ],
-        Icon::LockOpen => &[
-            Frame([5.5, 10.5, 18.5, 20.5], 2.0),
-            Path(&[[16.0, 10.5], [16.0, 7.5]]),
-            Arc([12.0, 7.5], 4.0, 180.0, 360.0),
-            Path(&[[8.0, 7.5], [8.0, 6.5]]),
-            Dot([12.0, 15.5], 1.3),
+        Icon::LinkOff => &[
+            Frame([2.5, 8.0, 11.5, 16.0], 4.0),
+            Frame([12.5, 8.0, 21.5, 16.0], 4.0),
+            Path(&[[3.0, 3.0], [21.0, 21.0]]),
         ],
         Icon::Trash => &[
             Path(&[[4.0, 6.5], [20.0, 6.5]]),

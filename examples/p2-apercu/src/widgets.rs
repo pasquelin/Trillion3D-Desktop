@@ -465,6 +465,8 @@ pub(crate) struct Look {
     pub(crate) control: i64,
     /// The height of a button in a row of a list.
     pub(crate) control_inline: i64,
+    /// The side of a button of a rail of panels, and of its glyph.
+    pub(crate) rail_button: (i64, i64),
     /// The side of a box to check.
     pub(crate) tick: i64,
     /// The width and the height of a switch.
@@ -635,6 +637,16 @@ pub(crate) struct Look {
     pub(crate) palette_swatch: i64,
     /// The height of a line with a tile (a picture, a title, a sentence).
     pub(crate) tile_row: i64,
+    /// The side of the tile of such a line, and of its glyph.
+    pub(crate) tile_mark: (i64, i64),
+    /// The space between two lines of a list of things under a head.
+    pub(crate) row_gap: i64,
+    /// The space the ground of a row of a tree keeps clear above and under it.
+    pub(crate) row_clear: i64,
+    /// The space such a list keeps at its start and at its end, besides the room of its bar.
+    pub(crate) list_inset: (i64, i64),
+    /// The space under the last line of a section, above the rule of the next.
+    pub(crate) section_foot: i64,
     /// The side of a tile of a grid, and its least and greatest.
     pub(crate) tile: (i64, i64, i64),
     /// How much of the color of its kind the ground of a tile takes, out of 255.
@@ -689,6 +701,7 @@ impl Look {
             disabled_opacity: DISABLED_OPACITY,
             control: px(theme::CONTROL),
             control_inline: px(theme::CONTROL_INLINE),
+            rail_button: (px(36.0), px(22.0)),
             tick: px(16.0),
             toggle: (px(theme::TOGGLE_WIDTH), px(16.0)),
             radius_small: px(theme::RADIUS_SMALL),
@@ -771,7 +784,12 @@ impl Look {
             dialog_width: px(420.0),
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),
-            tile_row: px(44.0),
+            tile_row: px(48.0),
+            tile_mark: (px(32.0), px(18.0)),
+            row_gap: px(4.0),
+            row_clear: px(1.0),
+            list_inset: (px(12.0), px(4.0)),
+            section_foot: px(8.0),
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
             ghost_hover: theme::GHOST_HOVER,

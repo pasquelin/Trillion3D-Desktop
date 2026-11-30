@@ -29,6 +29,9 @@ pub(crate) enum ToolHost {
     Header,
     /// A row of a list: smaller, a glyph of 14.
     Row,
+    /// A rail of panels, and what lines up with it (the full screen at the end of the head of the
+    /// window): 36 points, a glyph of 22.
+    Rail,
 }
 
 /// The state of a button, kept by the caller.
@@ -136,6 +139,7 @@ impl ToolButton {
             ToolHost::Bar => (look.control, look.glyph_bar),
             ToolHost::Header => (look.control, look.glyph_row),
             ToolHost::Row => (look.control_inline, look.glyph_row),
+            ToolHost::Rail => look.rail_button,
         }
     }
 

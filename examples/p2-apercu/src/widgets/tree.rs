@@ -1,10 +1,11 @@
 //! A row of a tree or a list: from its start, its indent (12 points a level), a chevron 12 points
-//! wide for a branch (down open, right folded), its glyph (14, tinted by its kind), its name (12,
-//! cut with an ellipsis; renamed in place by the one field of text), a suffix in monospace muted,
-//! and the eye that shows or hides it at the end. The row chosen is on the soft accent, small
-//! corners; a row takes no ground under the pointer; a row hidden is muted.
+//! wide for a branch (down open, right folded) in the ink of the name, its glyph (14, tinted by its
+//! kind), its name (12, cut with an ellipsis; renamed in place by the one field of text) and the
+//! glyph 8 points apart, a suffix in monospace muted right after the name, and the eye that shows
+//! or hides it at the end. The row chosen is on the soft accent, small corners, a point clear of
+//! the rows above and under; a row takes no ground under the pointer; a row hidden is muted.
 //!
-//! A press on the chevron folds or unfolds; on the eye, shows or hides; elsewhere, chooses the row
+//! A press on the chevron folds or unfolds at once; on the eye, shows or hides; elsewhere, chooses the row
 //! (Shift extends, Command adds). The key that renames asks to rename it; Enter opens it.
 //!
 //! The tree ([`ScrolledTree`]) holds those rows in a view that scrolls: the caller gives its rows one
@@ -13,7 +14,6 @@
 //! open branch, Left goes back to the parent), Home and End reach the ends, the view follows the
 //! row walked to; Delete, Command A and Command D ask to remove, choose all and duplicate.
 
-use super::pointer::Pointer;
 use super::scroll::{Rows, Scroller};
 use super::{
     ButtonState, Event, Intent, Key, Look, Mods, Rect, TextField, ToolButton, ToolHost, paint,
@@ -68,8 +68,6 @@ pub(crate) enum RowIntent {
 /// The state of a row, kept by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TreeRow {
-    /// The pointer over the chevron.
-    chevron: Pointer,
     /// The eye.
     eye: ButtonState,
     /// The button at its end.
@@ -120,7 +118,7 @@ impl TreeRow {
         };
         let action = button(action);
         let eye = button(spec.shown.is_some());
-        let name_x = glyph.right() + look.gap / 2;
+        let name_x = glyph.right() + look.gap;
         RowParts {
             chevron,
             glyph,
@@ -137,11 +135,11 @@ impl TreeRow {
         if spec.suffix.is_empty() {
             return (name.w, None);
         }
-        let width = text.width(Style::Readout, spec.suffix);
+        let width = text.width(Style::Value, spec.suffix);
         if width > name.w {
             return (name.w, None);
         }
-        ((name.w - width - look.gap).max(0), Some(width))
+        ((name.w - width - look.gap / 2).max(0), Some(width))
     }
 
     /// Whether the name of the row at `rect` showing `spec` is cut to fit: its whole name is then
@@ -190,8 +188,8 @@ impl TreeRow {
         {
             return RowIntent::Show(!shown);
         }
-        if let Some(open) = spec.branch
-            && self.chevron.click(event, parts.chevron)
+        if let (Some(open), Event::Down(point, _)) = (spec.branch, event)
+            && parts.chevron.contains(point)
         {
             return RowIntent::Fold(!open);
         }
@@ -240,7 +238,9 @@ impl TreeRow {
     ) {
         let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
-            paint::chosen(canvas, look, rect, look.radius_small);
+            let clear = look.row_clear.min(rect.h / 2);
+            let ground = Rect::new(rect.x, rect.y + clear, rect.w, rect.h - 2 * clear);
+            paint::chosen(canvas, look, ground, look.radius_small);
         }
         let hidden = spec.shown == Some(false);
         let ink = if hidden { look.muted } else { look.text };
@@ -257,7 +257,7 @@ impl TreeRow {
                 parts.chevron.x,
                 rect.y + (rect.h - side) / 2,
                 side,
-                look.muted,
+                look.text,
             );
         }
         if let Some((icon, tint)) = spec.icon {
@@ -276,17 +276,7 @@ impl TreeRow {
             );
         }
         let (room, suffix) = Self::name_room(text, look, parts.name, spec);
-        if let Some(width) = suffix {
-            let top = text.centred(Style::Readout, rect.y, rect.h);
-            text.draw(
-                canvas,
-                (parts.name.right() - width, top),
-                Style::Readout,
-                look.muted,
-                spec.suffix,
-            );
-        }
-        match rename {
+        let named = match rename {
             Some(field) => {
                 let room = Rect::new(
                     parts.name.x,
@@ -295,6 +285,8 @@ impl TreeRow {
                     rect.h - 2 * look.edge,
                 );
                 field.draw(canvas, text, look, room, "");
+                // Renamed, the name alone: no suffix after the field.
+                None
             }
             None => {
                 let top = text.centred(Style::Row, rect.y, rect.h);
@@ -312,7 +304,20 @@ impl TreeRow {
                     let middle = top + text.line_height(Style::Row) / 2;
                     canvas.fill(parts.name.x, middle, end - parts.name.x, look.edge, ink);
                 }
+                Some(end)
             }
+        };
+        // The suffix right after the name, quiet unless the row is chosen.
+        if let (Some(named), Some(_)) = (named, suffix) {
+            let top = text.centred(Style::Value, rect.y, rect.h);
+            let quiet = if spec.chosen { look.text } else { look.muted };
+            text.draw(
+                canvas,
+                (named + look.gap / 2, top),
+                Style::Value,
+                quiet,
+                spec.suffix,
+            );
         }
         if let (Some(eye), Some(shown)) = (parts.eye, spec.shown) {
             let icon = if shown { Icon::Eye } else { Icon::EyeOff };

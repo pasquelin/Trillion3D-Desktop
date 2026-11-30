@@ -79,17 +79,79 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
         ) = (disabled, disabled, disabled, disabled);
         let wanted = Cursor::hand(disabled);
         assert_eq!(
-            [
-                slider.cursor(),
-                toggle.cursor(),
-                select.cursor(),
-                color.cursor()
-            ],
-            [wanted; 4]
+            [slider.cursor(), toggle.cursor(), color.cursor()],
+            [wanted; 3]
         );
+        // A list to choose from keeps the arrow, as the lists of the system do and the web
+        // editor's do, played or not.
+        assert_eq!(select.cursor(), Cursor::Default);
     }
     assert_eq!(Cursor::hand(true), Cursor::NotAllowed);
     assert_eq!(Cursor::hand(false), Cursor::Pointer);
+}
+
+#[test]
+fn a_button_of_a_rail_is_36_points_with_a_glyph_of_22_and_lights_whole_under_the_pointer() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = ToolButton::rect(&look, ToolHost::Rail, (2, 2));
+    assert_eq!((rect.w, rect.h), (36, 36));
+    assert_eq!(ToolButton::sizes(&look, ToolHost::Rail).1, 22);
+    let mut state = ButtonState::default();
+    state.event(Event::Move(center(rect), NONE), rect);
+    let mut canvas = canvas(40, 40);
+    canvas.fill(0, 0, 40, 40, look.panel);
+    ToolButton::draw_kept(
+        &mut canvas,
+        (&text, &look),
+        (ToolHost::Rail, crate::icons::Icon::Reset),
+        (rect.x, rect.y),
+        &state,
+        (false, false, None),
+    );
+    assert_eq!(
+        canvas.pixel(rect.x + look.radius_middle, rect.y + 1),
+        Some(look.elevated)
+    );
+    assert_eq!(
+        canvas.pixel(rect.right() - 1 - look.radius_middle, rect.bottom() - 2),
+        Some(look.elevated)
+    );
+    assert_eq!(
+        canvas.pixel(rect.right(), rect.y + rect.h / 2),
+        Some(look.panel)
+    );
+}
+
+#[test]
+fn the_items_of_a_bar_give_the_hand_not_allowed_or_the_arrow_over_a_rule() {
+    let lines: [MenuEntry<'static>; 0] = [];
+    let list = |disabled| {
+        ToolItem::List(ToolList {
+            icon: None,
+            value: "4,0 m/s",
+            lines: &lines,
+            disabled,
+        })
+    };
+    let items = [
+        ToolItem::button(crate::icons::Icon::Reset, false, false),
+        ToolItem::button(crate::icons::Icon::Reset, false, true),
+        list(false),
+        list(true),
+        ToolItem::Separator,
+    ];
+    let cursors: Vec<Cursor> = (0..6).map(|at| Toolbar::item_cursor(&items, at)).collect();
+    assert_eq!(
+        cursors,
+        [
+            Cursor::Pointer,
+            Cursor::NotAllowed,
+            Cursor::Pointer,
+            Cursor::NotAllowed,
+            Cursor::Default,
+            Cursor::Default
+        ]
+    );
 }
 
 #[test]
@@ -998,6 +1060,37 @@ fn a_section_folds_by_its_row_and_turns_by_its_switch() {
         head.event(Event::Up((100.0, 90.0), NONE), row, &look, &spec),
         Intent::None
     );
+}
+
+#[test]
+fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value_as_a_row() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let row = Rect::new(0, 0, 300, look.control);
+    let spec = SectionSpec {
+        title: "Atmosphère",
+        aside: "100 m",
+        enable: None,
+    };
+    let mut canvas = canvas(300, 40);
+    canvas.fill(0, 0, 300, 40, look.panel);
+    SectionHead::new(true).draw(&mut canvas, &text, &look, row, &spec);
+    let inked = |columns: std::ops::Range<i64>, ink: crate::canvas::Pixel| {
+        columns
+            .into_iter()
+            .any(|x| (0..row.h).any(|y| canvas.pixel(x, y) == Some(ink)))
+    };
+    let chevron = look.field_padding..look.field_padding + look.glyph_row;
+    assert!(inked(chevron.clone(), look.text), "the chevron in the text");
+    assert!(!inked(chevron, look.muted), "not muted");
+    // The value at the end, in the size of a row: it starts where that width puts it.
+    let start = row.right() - look.field_padding - text.width(Style::Row, spec.aside);
+    let grey = |columns: std::ops::Range<i64>| {
+        columns.into_iter().any(|x| {
+            (0..row.h).any(|y| canvas.pixel(x, y).is_some_and(|pixel| pixel != look.panel))
+        })
+    };
+    assert!(!grey(start - look.gap..start), "nothing before the value");
+    assert!(grey(start..start + 3), "the value starts there");
 }
 
 #[test]

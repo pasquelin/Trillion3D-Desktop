@@ -300,12 +300,59 @@ fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates
 }
 
 #[test]
+fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_end() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 420, look.control));
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true).with_defaults([0.0, 0.0, 1.0]);
+    let mut play = |vector: &mut VectorField, point| {
+        click(point)
+            .into_iter()
+            .map(|event| vector.event_line(event, &line, &spec, (&look, &text)))
+            .find(|intent| *intent != VectorIntent::None)
+            .unwrap_or(VectorIntent::None)
+    };
+    let (link, reset) = (center(line.action(&look, 0)), center(line.action(&look, 1)));
+    // The values take the control, the link and the button of the defaults the column at the end.
+    let mut canvas = canvas(460, look.control as u32);
+    canvas.fill(0, 0, 460, look.control, look.panel);
+    vector.draw_line(&mut canvas, (&text, &look), &spec, &line);
+    assert_ne!(
+        canvas.pixel(line.control.x + look.edge, look.control / 2),
+        Some(look.panel),
+        "the first value starts the control"
+    );
+    assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::Pointer);
+    assert_eq!(vector.cursor_line(&look, &line, link), Cursor::Pointer);
+    assert_eq!(play(&mut vector, link), VectorIntent::Locked(true));
+    assert_eq!(play(&mut vector, reset), VectorIntent::Reset);
+    assert_eq!(vector.values(), [0.0, 0.0, 1.0]);
+    // Nothing differs now: the button is not played.
+    assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::NotAllowed);
+    assert_eq!(play(&mut vector, reset), VectorIntent::None);
+    let mut after = super::test_kit::canvas(460, look.control as u32);
+    after.fill(0, 0, 460, look.control, look.panel);
+    vector.draw_line(&mut after, (&text, &look), &spec, &line);
+    let button = line.action(&look, 1);
+    let seen = |canvas: &Canvas| {
+        (button.x..button.right())
+            .flat_map(|x| (button.y..button.bottom()).map(move |y| (x, y)))
+            .map(|(x, y)| canvas.pixel(x, y))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        seen(&canvas) != seen(&after),
+        "the button fades when nothing differs"
+    );
+}
+
+#[test]
 fn a_vector_shows_an_axis_whose_values_differ_and_cannot_be_played_whole() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.01, 2);
     let rect = Rect::new(0, 0, 330, look.control);
     let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
-    let mut drawn = |vector: &mut VectorField| {
+    let drawn = |vector: &mut VectorField| {
         let mut canvas = canvas(330, look.control as u32);
         vector.draw(&mut canvas, &text, &look, &spec, rect);
         canvas.bytes().to_vec()
@@ -1204,6 +1251,50 @@ fn a_row_of_a_tree_keeps_the_space_of_a_line_of_a_list_not_of_a_tab() {
 }
 
 #[test]
+fn a_tree_row_keeps_the_spaces_of_the_web_editor() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let parts = TreeRow::parts(&look, rect, (&ROW, None));
+    assert_eq!(
+        parts.name.x - parts.glyph.right(),
+        look.gap,
+        "8 between glyph and name"
+    );
+    let mut canvas = canvas(300, look.control as u32);
+    canvas.fill(0, 0, 300, look.control, look.panel);
+    TreeRow::default().draw(&mut canvas, (&text, &look), rect, &ROW, None);
+    let at = |x: i64, y: i64| canvas.pixel(x, y);
+    // The ground of the row chosen keeps a point clear above and under it.
+    let middle = parts.name.right() - 2;
+    assert_eq!(at(middle, look.row_clear - 1), Some(look.panel));
+    assert_eq!(at(middle, look.row_clear), Some(look.accent_soft));
+    assert_eq!(at(middle, look.control - look.row_clear), Some(look.panel));
+    // The chevron in the ink of the name: lighter somewhere than the muted ink can be.
+    let muted = look.muted[..3].iter().copied().max().unwrap_or(0);
+    let chevron = (parts.chevron.x..parts.chevron.right()).any(|x| {
+        (0..look.control).any(|y| {
+            at(x, y).is_some_and(|pixel| pixel[..3].iter().all(|channel| *channel > muted))
+        })
+    });
+    assert!(chevron, "the chevron in the text");
+    // The suffix right after the name, half a gap after it, not at the end of the row.
+    let after = parts.name.x + text.width(Style::Row, ROW.name) + look.gap / 2;
+    let inked = |columns: std::ops::Range<i64>| {
+        columns.into_iter().any(|x| {
+            (0..look.control).any(|y| {
+                at(x, y).is_some_and(|pixel| pixel[..3].iter().all(|channel| *channel > 0x60))
+            })
+        })
+    };
+    let width = text.width(Style::Value, ROW.suffix);
+    assert!(inked(after..after + width), "the suffix after the name");
+    assert!(
+        !inked(after + width + look.gap..parts.name.right()),
+        "nothing at the end of the room"
+    );
+}
+
+#[test]
 fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
     let look = Look::chart(1.0);
     let rect = Rect::new(0, 0, 300, look.control);
@@ -1212,10 +1303,14 @@ fn a_tree_row_folds_shows_chooses_and_asks_to_be_renamed() {
         (look.row_padding + look.indent + look.glyph_small / 2) as f32,
         (look.control / 2) as f32,
     );
-    row.event(Event::Down(chevron, NONE), &look, rect, &ROW);
+    // The chevron folds at the press, as the web editor's does; the release does nothing more.
+    assert_eq!(
+        row.event(Event::Down(chevron, NONE), &look, rect, &ROW),
+        RowIntent::Fold(true)
+    );
     assert_eq!(
         row.event(Event::Up(chevron, NONE), &look, rect, &ROW),
-        RowIntent::Fold(true)
+        RowIntent::None
     );
     let eye = (
         (rect.right() - look.row_padding - look.control_inline / 2) as f32,
