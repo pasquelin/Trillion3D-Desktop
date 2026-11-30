@@ -1,0 +1,337 @@
+//! The lanes of a frame slot (`docs/design/frame.md` §3.6, §3.9): what the steps of a
+//! lot publish, the lanes of the records in the order of the world's blocks. Where each step's
+//! segment ends in them is the slot's own index of its steps (`FrameSlot::steps`), the one
+//! index of the slot.
+//!
+//! Two families of lanes. The **transforms**: every entity a step changed, what the graphics
+//! card reads. The **display sets**: only the entities of the two sets the output treats
+//! apart, those the processor interpolates (`CpuInterpolated`) and those it presents late
+//! (`LatePresented`), and those that enter or leave one: what the processor reads, so that
+//! its cost follows these sets, never the world.
+//!
+//! A lane is never copied: the closing node of the step exchanges the case where the
+//! publication wrote against a lane of the slot (a vector and its account), and the case gets
+//! the lane's former buffer, with its capacity, for its next round. A slot grows a lane only past its
+//! highest mark, counted; it never shrinks but by `release_capacity`, off the frame.
+
+use core::ops::Range;
+
+use t3dd_alloc::FrameBuffer;
+
+use super::channel::SlotChannels;
+use super::record::TransformRecord;
+use super::settings_copy::SlotSettings;
+use crate::clock::{RealAnchor, SimClock};
+use crate::ring::SlotStep;
+
+/// One family of lanes of a slot: the lanes in use, and those kept with their capacity past
+/// them.
+#[derive(Default)]
+pub struct Lanes {
+    lanes: Vec<FrameBuffer<TransformRecord>>,
+    used: usize,
+    grown: u64,
+}
+
+impl core::fmt::Debug for Lanes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Lanes")
+            .field("lanes", &self.lanes.len())
+            .field("used", &self.used)
+            .field("grown", &self.grown)
+            .finish()
+    }
+}
+
+impl Lanes {
+    /// Exchanges `case` against the next lane of the slot: the records of `case` become a
+    /// lane of the step under way, and `case` gets the former buffer of that lane, to be
+    /// emptied before its next writing. Past the highest mark of the slot, a lane is made
+    /// under the account of `case`, counted (`grown`): one allocation, off the steady state.
+    #[inline]
+    pub fn exchange(&mut self, case: &mut FrameBuffer<TransformRecord>) {
+        if self.used == self.lanes.len() {
+            self.grow(case);
+        }
+        if let Some(lane) = self.lanes.get_mut(self.used) {
+            core::mem::swap(lane, case);
+            self.used += 1;
+        }
+    }
+
+    /// The cold path of `exchange`: one more lane than ever before, made with the capacity of
+    /// `case`, which it gets in the exchange: one allocation, and the case keeps its room, so
+    /// that the walk that fills it next never grows it again. The room past what is kept goes
+    /// back off the frame (`FrameSlot::release_capacity`).
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, case: &FrameBuffer<TransformRecord>) {
+        self.lanes
+            .push(FrameBuffer::new(case.account(), case.capacity()));
+        self.grown += 1;
+    }
+
+    /// The lanes made past the highest mark since the slot was made.
+    pub fn grown(&self) -> u64 {
+        self.grown
+    }
+
+    /// The lanes in use, every step of the slot together: where the segment of the step under
+    /// way ends.
+    pub fn used(&self) -> u32 {
+        u32::try_from(self.used).unwrap_or(u32::MAX)
+    }
+
+    /// The lanes of `range`, a segment of the slot's index: none past those in use.
+    pub fn segment(&self, range: Range<u32>) -> &[FrameBuffer<TransformRecord>] {
+        let end = (range.end as usize).min(self.used);
+        let start = (range.start as usize).min(end);
+        self.lanes.get(start..end).unwrap_or(&[])
+    }
+
+    /// Starts again empty, the lanes kept with their capacity.
+    #[inline]
+    fn restart(&mut self) {
+        self.used = 0;
+    }
+
+    /// Empties every lane and gives back its capacity above `keep` records; returns the bytes
+    /// given back. Off the frame (node S5), on a slot at rest, whose records no stage reads
+    /// any more: the lanes stay, for the next lot.
+    fn release_capacity(&mut self, keep: usize) -> usize {
+        self.restart();
+        let mut given = 0;
+        for lane in &mut self.lanes {
+            lane.recycle();
+            given += lane.release_capacity(keep);
+        }
+        given
+    }
+}
+
+/// What the steps of a slot published: the two families of lanes, the rows they published
+/// sheared, the lanes of the typed channels of the modules, the sets of settings the
+/// preparation of the render reads that advanced, and the real anchor of the lot under way.
+/// Where each step ends in them is the slot's index (`FrameSlot::steps`).
+#[derive(Debug)]
+pub struct SlotPublication {
+    transforms: Lanes,
+    sets: Lanes,
+    sheared: u64,
+    /// Whether the step under way is a complete publication.
+    complete: bool,
+    real: Option<RealAnchor>,
+    channels: SlotChannels,
+    settings: SlotSettings,
+}
+
+/// The end of a step's segments in the two families of lanes, as the slot's index keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SegmentEnds {
+    /// The lanes of the transforms in use when the step closed.
+    pub transforms: u32,
+    /// The lanes of the display sets in use when the step closed.
+    pub sets: u32,
+}
+
+/// A step the slot holds, as its consumers read it.
+#[derive(Clone, Copy)]
+pub struct PublishedStep<'s> {
+    /// The step and its instants.
+    pub clock: SimClock,
+    /// The real anchor of the lot that played it, when the conductor gave one: what the
+    /// delay of the step is measured from.
+    pub real: Option<RealAnchor>,
+    /// Its rank among the steps of the slot, from zero: what its values in a channel are
+    /// read by (`SlotChannels::of_step`).
+    pub rank: usize,
+    /// The lanes of every entity it changed, in the order of the blocks.
+    pub transforms: &'s [FrameBuffer<TransformRecord>],
+    /// The lanes of the entities of the display sets it changed, and of those that entered or
+    /// left one.
+    pub sets: &'s [FrameBuffer<TransformRecord>],
+    /// Whether it is a complete publication, which opens a run of publications: its consumer
+    /// replaces its whole state of the track by it before taking its records.
+    pub complete: bool,
+}
+
+/// The steps of a slot, in their order, as their consumers read them (`FrameSlot::steps`):
+/// each read from the slot's index of steps, with its segments of the lanes the slot
+/// published. Walks the index once, without allocating.
+#[derive(Clone, Debug)]
+pub struct PublishedSteps<'s> {
+    index: core::slice::Iter<'s, SlotStep>,
+    publication: &'s SlotPublication,
+    rank: usize,
+    /// Where the segments of the step before end: where those of the next one start.
+    before: SegmentEnds,
+}
+
+impl<'s> PublishedSteps<'s> {
+    /// The steps of `index`, whose segments are in the lanes of `publication`.
+    #[inline]
+    pub(crate) fn new(index: &'s [SlotStep], publication: &'s SlotPublication) -> Self {
+        Self {
+            index: index.iter(),
+            publication,
+            rank: 0,
+            before: SegmentEnds::default(),
+        }
+    }
+}
+
+impl<'s> Iterator for PublishedSteps<'s> {
+    type Item = PublishedStep<'s>;
+
+    #[inline]
+    fn next(&mut self) -> Option<PublishedStep<'s>> {
+        let step = self.index.next()?;
+        let before = core::mem::replace(&mut self.before, step.ends);
+        let rank = self.rank;
+        self.rank += 1;
+        Some(PublishedStep {
+            clock: step.clock,
+            real: step.real,
+            rank,
+            transforms: self
+                .publication
+                .transforms()
+                .segment(before.transforms..step.ends.transforms),
+            sets: self.publication.sets().segment(before.sets..step.ends.sets),
+            complete: step.complete,
+        })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.index.size_hint()
+    }
+}
+
+impl ExactSizeIterator for PublishedSteps<'_> {}
+
+impl SlotPublication {
+    /// The publication of a slot of `steps` steps, the index of each channel reserved for them
+    /// when its lane is made.
+    pub fn new(steps: usize) -> Self {
+        Self {
+            transforms: Lanes::default(),
+            sets: Lanes::default(),
+            sheared: 0,
+            complete: false,
+            real: None,
+            channels: SlotChannels::new(steps),
+            settings: SlotSettings::default(),
+        }
+    }
+
+    /// The lanes of the transforms.
+    pub fn transforms(&self) -> &Lanes {
+        &self.transforms
+    }
+
+    /// The lanes of the transforms, to exchange the cases of the step under way.
+    pub fn transforms_mut(&mut self) -> &mut Lanes {
+        &mut self.transforms
+    }
+
+    /// The lanes of the display sets.
+    pub fn sets(&self) -> &Lanes {
+        &self.sets
+    }
+
+    /// The lanes of the display sets, to exchange the cases of the step under way.
+    pub fn sets_mut(&mut self) -> &mut Lanes {
+        &mut self.sets
+    }
+
+    /// The rows the steps of the slot published sheared, by their nearest decomposition: each
+    /// row once per step that published it.
+    pub fn sheared_rows(&self) -> u64 {
+        self.sheared
+    }
+
+    /// Counts `rows` more rows published sheared: by the closing node of a step.
+    #[inline]
+    pub(crate) fn count_sheared(&mut self, rows: u64) {
+        self.sheared = self.sheared.saturating_add(rows);
+    }
+
+    /// Marks the step under way a complete publication: by the closing node of a step, which
+    /// writes it with the entry of the step.
+    #[inline]
+    pub(crate) fn mark_complete(&mut self) {
+        self.complete = true;
+    }
+
+    /// The real anchor of the lot under way, when the conductor gave it at its launch: each
+    /// step closed keeps it in the slot's index.
+    pub fn real_anchor(&self) -> Option<RealAnchor> {
+        self.real
+    }
+
+    /// Sets the real anchor of the lot under way: at the launch of each lot of steps. A lot
+    /// that adds its steps to a slot already published gives its own; the steps closed before
+    /// keep theirs.
+    #[inline]
+    pub fn set_real_anchor(&mut self, real: RealAnchor) {
+        self.real = Some(real);
+    }
+
+    /// The lanes of the typed channels.
+    pub fn channels(&self) -> &SlotChannels {
+        &self.channels
+    }
+
+    /// The same, for a module to write what its step publishes.
+    pub fn channels_mut(&mut self) -> &mut SlotChannels {
+        &mut self.channels
+    }
+
+    /// The sets of settings the preparation of the render reads, those that advanced marked.
+    pub fn settings(&self) -> &SlotSettings {
+        &self.settings
+    }
+
+    /// The same, for the extraction to write (`SettingsExtraction::extract`).
+    pub fn settings_mut(&mut self) -> &mut SlotSettings {
+        &mut self.settings
+    }
+
+    /// Closes the step under way in the lanes: where its segments end, the end of its values
+    /// in each channel, and whether it is a complete publication. By the slot's index alone
+    /// (`FrameSlot::close_tick`).
+    #[inline]
+    pub(crate) fn close_step(&mut self) -> (SegmentEnds, bool) {
+        self.channels.close_step();
+        let ends = SegmentEnds {
+            transforms: self.transforms.used(),
+            sets: self.sets.used(),
+        };
+        (ends, core::mem::take(&mut self.complete))
+    }
+
+    /// Starts again empty, when a lot of steps takes a free slot: the lanes kept with their
+    /// capacity, no anchor. `keep_settings`: a slot a stage that may skip did not read, whose
+    /// copies of the settings that stage still needs.
+    #[inline]
+    pub(crate) fn restart(&mut self, keep_settings: bool) {
+        self.transforms.restart();
+        self.sets.restart();
+        self.sheared = 0;
+        self.complete = false;
+        self.real = None;
+        self.channels.restart();
+        if !keep_settings {
+            self.settings.restart();
+        }
+    }
+
+    /// Empties the publication and gives back the capacity of each lane above `keep` records;
+    /// returns the bytes given back. Off the frame, on a slot at rest (node S5): its lanes stay.
+    pub(crate) fn release_capacity(&mut self, keep: usize) -> usize {
+        let given = self.transforms.release_capacity(keep) + self.sets.release_capacity(keep);
+        self.restart(false);
+        given
+    }
+}
