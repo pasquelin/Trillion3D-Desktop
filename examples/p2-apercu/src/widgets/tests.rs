@@ -155,6 +155,73 @@ fn the_items_of_a_bar_give_the_hand_not_allowed_or_the_arrow_over_a_rule() {
 }
 
 #[test]
+fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_web_editor() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
+    assert_eq!(rect.h, 40);
+    let tools = [Tool::new(crate::icons::Icon::Reset)];
+    let mut head = PanelHead::new(tools.len());
+    // The close last, 6 from the end; a rule 4 before it; the tool 4 before the rule.
+    let (side, middle) = (look.control, (rect.h / 2) as f32);
+    let close = (rect.right() - 6 - side / 2) as f32;
+    let rule = rect.right() - 6 - side - 4 - look.edge;
+    let tool = (rule - 4 - side / 2) as f32;
+    assert_eq!(
+        PanelHead::cursor_at(&look, rect, &tools, (close, middle)),
+        Cursor::Pointer
+    );
+    assert_eq!(
+        PanelHead::cursor_at(&look, rect, &tools, (tool, middle)),
+        Cursor::Pointer
+    );
+    assert_eq!(
+        PanelHead::cursor_at(&look, rect, &tools, (100.0, middle)),
+        Cursor::Default
+    );
+    let play = |head: &mut PanelHead, at: f32| {
+        click((at, middle))
+            .into_iter()
+            .map(|event| head.event(event, &look, rect, &tools))
+            .find(|intent| *intent != PanelHeadIntent::None)
+            .unwrap_or(PanelHeadIntent::None)
+    };
+    assert_eq!(play(&mut head, tool), PanelHeadIntent::Tool(0));
+    assert_eq!(play(&mut head, close), PanelHeadIntent::Close);
+    // Drawn: the close lit under the pointer, the rule, the title from 12.
+    head.event(Event::Move((close, middle), NONE), &look, rect, &tools);
+    let mut canvas = canvas_at(&look);
+    head.draw(&mut canvas, (&text, &look), rect, ("Problèmes", &tools));
+    let close_x = rect.right() - 6 - side;
+    assert_eq!(
+        canvas.pixel(close_x + side / 2, (rect.h - side) / 2 + 1),
+        Some(look.elevated)
+    );
+    assert_eq!(canvas.pixel(rule, rect.h / 2), Some(look.border));
+    let inked = |columns: std::ops::Range<i64>| {
+        columns
+            .into_iter()
+            .any(|x| (0..rect.h).any(|y| canvas.pixel(x, y) != Some(look.panel)))
+    };
+    assert!(!inked(0..12), "nothing before the title");
+    assert!(inked(12..16), "the title at 12");
+    // Moved away, the close is clear again.
+    head.event(Event::Move((100.0, middle), NONE), &look, rect, &tools);
+    let mut canvas = canvas_at(&look);
+    head.draw(&mut canvas, (&text, &look), rect, ("Problèmes", &tools));
+    assert_eq!(
+        canvas.pixel(close_x + side / 2, (rect.h - side) / 2 + 1),
+        Some(look.panel)
+    );
+}
+
+/// A canvas of a head of a panel, filled with the panel.
+fn canvas_at(look: &Look) -> Canvas {
+    let mut canvas = canvas(300, 40);
+    canvas.fill(0, 0, 300, 40, look.panel);
+    canvas
+}
+
+#[test]
 fn the_keys_held_are_added_one_by_one_and_taken_away_the_same() {
     let all = Mods::NONE
         .with_shift(true)
