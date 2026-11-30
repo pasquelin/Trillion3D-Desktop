@@ -566,6 +566,11 @@ fn empty_seen() -> Seen {
 /// The texts of the properties, written in their rooms when they change.
 pub(crate) struct DetailTexts {
     values: [String; 12],
+    /// How far the properties are scrolled down, in pixels.
+    pub(crate) offset: i64,
+    /// Whether the end of the properties was in view when they were last painted: they scroll no
+    /// further down.
+    pub(crate) end_seen: bool,
 }
 
 /// The room of a value, in bytes.
@@ -575,6 +580,8 @@ impl DetailTexts {
     pub(crate) fn new() -> Self {
         Self {
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
+            offset: 0,
+            end_seen: true,
         }
     }
 }
@@ -615,9 +622,10 @@ pub(crate) fn details(
         body.width,
         body.height - paint.p(theme::RADIUS_LARGE),
     );
+    texts.end_seen = false;
     let mut lines = Lines {
         area,
-        y: area.y + paint.p(4.0),
+        y: area.y + paint.p(4.0) - texts.offset,
         control,
         inset,
         gap,
@@ -657,12 +665,13 @@ pub(crate) fn details(
                     let sky = paint.word(Label::PhysicalSky);
                     lines.select(paint, Label::FieldBackground, sky);
                     let none = paint.word(Label::NoneChosen);
-                    lines.select(paint, Label::FieldSky, none);
+                    lines.asset(paint, Label::FieldSky, none);
                     lines.colour(paint, Label::FieldBackgroundColour, theme::VIEWPORT, 1);
                 }
                 _ => {}
             }
         }
+        texts.end_seen = true;
         return;
     };
     let [name, hex, ..] = &mut texts.values;
@@ -728,6 +737,7 @@ pub(crate) fn details(
             }
         }
     }
+    texts.end_seen = true;
 }
 
 /// The fields of a position: a step of one centimetre a point dragged (ten with Shift), two
@@ -787,20 +797,23 @@ impl Lines<'_> {
             return false;
         }
         self.title_holds = holds(paint.word(title), self.filter);
-        if !section.is_multiple_of(8) {
-            paint.rule(self.area.x, self.y, self.area.width);
+        // A head scrolled above the top of the panel is passed, not drawn.
+        if self.y >= self.area.y {
+            if !section.is_multiple_of(8) {
+                paint.rule(self.area.x, self.y, self.area.width);
+            }
+            let fold = Fold {
+                panel: PanelId::Properties,
+                section,
+            };
+            paint.section(
+                Rect::new(self.area.x, self.y, self.area.width, self.control),
+                Hit::Fold(fold),
+                title,
+                open,
+                switch,
+            );
         }
-        let fold = Fold {
-            panel: PanelId::Properties,
-            section,
-        };
-        paint.section(
-            Rect::new(self.area.x, self.y, self.area.width, self.control),
-            Hit::Fold(fold),
-            title,
-            open,
-            switch,
-        );
         self.y += self.control;
         true
     }
@@ -819,7 +832,35 @@ impl Lines<'_> {
             self.control,
         );
         self.y += self.control + self.gap;
+        // A line scrolled above the top of the panel is passed, not drawn.
+        if line.y < self.area.y {
+            return None;
+        }
         Some(paint.property(line, name))
+    }
+
+    /// A line whose value is a file of the project: its field, its three buttons; inert while
+    /// the engine sets no file there (its list would float: it waits for the field to give it).
+    fn asset(&mut self, paint: &mut Paint<'_>, name: Label, empty: &str) {
+        let Some(row) = self.next(paint, name) else {
+            return;
+        };
+        paint.note_inert(row);
+        let spec = crate::widgets::AssetSpec {
+            kind: (Icon::Cloud, theme::TINT_DATA),
+            name: None,
+            missing: false,
+            empty,
+            missing_word: "",
+            playable: [false; 3],
+        };
+        paint.inputs.asset.draw(
+            paint.canvas,
+            paint.text,
+            &paint.inputs.look,
+            row.control(),
+            &spec,
+        );
     }
 
     /// A line whose value is a text; dim when not in the engine yet.
@@ -864,8 +905,17 @@ impl Lines<'_> {
 
     /// A line whose value is a colour: the field of the colour `place` of the controls.
     fn colour(&mut self, paint: &mut Paint<'_>, name: Label, colour: Pixel, place: u8) {
+        let line = Rect::new(
+            self.area.x + self.inset,
+            self.y,
+            self.area.width - 2 * self.inset,
+            self.control,
+        );
         if let Some(row) = self.next(paint, name) {
             paint.colour(row, place, colour);
+            // The button that puts back the default, at the end of the line: played only when
+            // the colour is not its default.
+            paint.reset(line, colour != theme::VIEWPORT && place == 1);
         }
     }
 

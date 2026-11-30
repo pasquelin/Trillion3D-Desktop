@@ -280,6 +280,8 @@ pub(crate) struct Inputs {
     pub(crate) vectors: [widgets::VectorField; 4],
     /// The panel of things to place.
     pub(crate) shelves: widgets::Shelves,
+    /// The field of the file of the sky of the scene.
+    pub(crate) asset: widgets::AssetField,
 }
 
 /// The room of the words of a search, in bytes.
@@ -300,6 +302,7 @@ impl Inputs {
             }),
             vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
+            asset: widgets::AssetField::new(),
         }
     }
 }
@@ -682,6 +685,16 @@ impl Paint<'_> {
             self.note_inert(rect);
         }
         widgets::Toggle::default().draw(self.canvas, &self.inputs.look, rect.control(), on);
+    }
+
+    /// The button that puts back the default at the end of the line of property at `line`,
+    /// played only when the value `differs` from its default (inert until then).
+    pub(crate) fn reset(&mut self, line: Rect, differs: bool) {
+        let look = self.inputs.look;
+        let parts = widgets::PropertyLine::at(&look, line.control());
+        let at = parts.action(&look, look.line_actions - 1);
+        self.note_inert(Rect::new(at.x, at.y, at.w, at.h));
+        widgets::ResetButton::default().draw(self.canvas, &look, at, differs);
     }
 
     /// A line of property (§3.3) at `rect`: the component of a line, its name drawn; the room

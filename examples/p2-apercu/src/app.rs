@@ -1950,7 +1950,20 @@ impl App {
                 (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
             }
         };
-        if running.ui.at(cursor) == Some(Hit::Shelves) {
+        if running
+            .zones
+            .properties
+            .is_some_and(|rect| rect.contains(cursor.0, cursor.1))
+        {
+            // The properties scroll, no further down than their end.
+            let step = (lines * running.inputs.look.control as f32) as i64;
+            let details = &mut running.details;
+            if step > 0 || !details.end_seen {
+                details.offset = (details.offset - step).max(0);
+                running.layer_stale = true;
+                running.woken = true;
+            }
+        } else if running.ui.at(cursor) == Some(Hit::Shelves) {
             let down = -lines * running.inputs.look.control as f32;
             running.give_shelves(widgets::Event::Wheel(
                 (cursor.0 as f32, cursor.1 as f32),
