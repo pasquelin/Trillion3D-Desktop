@@ -12,6 +12,7 @@ use t3dd_frame::interp::{
 };
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_frame::ring::FrameSlot;
+use t3dd_frame::settings::FrameInterpolationSettings;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
 /// The track of the tests.
@@ -387,6 +388,89 @@ fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
     // The latest state, without delay.
     interpolation.sample(far_past, InterpolationMode::Latest, &mut out);
     assert_eq!(by_instance(&out, 1)[0], [4.0, 0.0, 0.0]);
+    // Made without the setting: the steps its declaration gives by default, never none.
+    let mut fresh = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    fresh.apply(&slot_of(
+        0,
+        &[
+            vec![record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
+            vec![record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
+        ],
+    ));
+    fresh.sample(far_past, InterpolationMode::Extrapolate, &mut out);
+    let ahead = f64::from(FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_DEFAULT);
+    assert_eq!(
+        by_instance(&out, 1)[0],
+        [4.0 * (1.0 + ahead).min(5.0), 0.0, 0.0]
+    );
+}
+
+#[test]
+fn interpolation_shows_the_last_state_as_published() {
+    // A turn and a move whose slide, taken to its end, would not give back the bits of the
+    // last state.
+    let turned = Quat::from_axis_angle(
+        Vec3::from_array([0.267_261_24, 0.534_522_5, 0.801_783_7]),
+        1.234,
+    );
+    let first = record(0, flags::CPU_IN, [0.1, 0.2, 0.3], Quat::IDENTITY);
+    let last = record(0, 0, [0.7, -1.9, 2.3], turned);
+    let mut interpolation = CpuInterpolation::new(TRACK, account(), 1, SLOT_STEPS);
+    let mut out = FrameBuffer::new(account(), 1);
+    interpolation.apply(&slot_of(0, &[vec![first], vec![last]]));
+    let published = InterpolatedTransform {
+        instance: 0,
+        position: last.position(),
+        rotation: last.rotation(),
+        scale: last.scale(),
+    };
+    // The last state itself, copied: in the modes that show it, and at the end of its step.
+    for (mode, tau) in [
+        (InterpolationMode::Latest, SimInstant(STEP)),
+        (InterpolationMode::FollowSim, SimInstant(STEP)),
+        (InterpolationMode::Interpolate, SimInstant(2 * STEP)),
+    ] {
+        let at = DisplayInstant { tau, fraction: 1.0 };
+        interpolation.sample(at, mode, &mut out);
+        assert_eq!(out.first(), Some(&published), "{mode:?}");
+    }
+}
+
+#[test]
+fn interpolation_queues_only_its_set_and_counts_its_queue() {
+    let account = declare_account("test.frame.l4.queue").unwrap_or_else(|_| panic!("an account"));
+    let reserved = || account.stats().reserved_bytes;
+    let before = reserved();
+    let mut interpolation = CpuInterpolation::new(TRACK, account, 1, 1);
+    let made = reserved() - before;
+    let record_bytes = size_of::<TransformRecord>() as u64;
+    assert!(made >= record_bytes, "its queue is counted: {made}");
+    // A step whose display sets hold one record of the set it follows and many of the set
+    // presented late alone: only the first is queued, and the queue does not grow.
+    let late = (1..=64).map(|instance| {
+        TransformRecord::new(
+            instance,
+            flags::LATE_MEMBER | flags::LATE_IN,
+            WorldPosition::ORIGIN,
+            Quat::IDENTITY,
+            Vec3::ONE,
+        )
+    });
+    let mixed: Vec<TransformRecord> =
+        core::iter::once(record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY))
+            .chain(late)
+            .collect();
+    interpolation.apply(&slot_of(0, &[mixed]));
+    assert_eq!(reserved() - before, made);
+    // Many records of its set: the queue grows, and its account with it; all given back when
+    // it falls.
+    let own: Vec<TransformRecord> = (0..64)
+        .map(|instance| record(instance, flags::CPU_IN, [0.0; 3], Quat::IDENTITY))
+        .collect();
+    interpolation.apply(&slot_of(1, &[own]));
+    assert!(reserved() - before >= made + 63 * record_bytes);
+    drop(interpolation);
+    assert_eq!(reserved(), before);
 }
 
 #[test]

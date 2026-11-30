@@ -56,11 +56,20 @@ pub(crate) mod errors {
         )
     }
 
+    /// An instant asked before any step is kept.
+    pub(crate) fn nothing_kept(at: SimInstant) -> FrameError {
+        EngineError::new(
+            codes::INSTANT_NOT_KEPT,
+            message!("the instant {at} ns is asked before any state is kept", at = at.0;
+                     hint = "ask an instant once a slot of the track has been applied"),
+        )
+    }
+
     /// The instants asked are not in increasing order.
     pub(crate) fn instants_out_of_order(before: SimInstant, after: SimInstant) -> FrameError {
         EngineError::new(
             codes::INSTANT_NOT_KEPT,
-            message!("the instant {after} ns comes after {before} ns: a step passed is not kept", before = before.0, after = after.0;
+            message!("the instant {after} ns, given after {before} ns, is earlier: a step passed is not kept", before = before.0, after = after.0;
                      hint = "give the instants of an image in increasing order"),
         )
     }
