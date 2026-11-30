@@ -49,7 +49,12 @@ fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
     let mut raw = stepped.raw()?;
     let mut messages = hello(&stepped.token);
     let id = 1;
-    push_call(&mut messages, id, "command.get_catalog", r#"{"format":"full"}"#);
+    push_call(
+        &mut messages,
+        id,
+        "command.get_catalog",
+        r#"{"format":"full"}"#,
+    );
     send_raw(&mut raw, &messages)?;
     let start = Instant::now();
     stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;

@@ -484,7 +484,12 @@ fn a_client_that_reads_nothing_is_cut() -> Outcome {
     // A greeting, then calls whose answers are far larger than the buffers, never read.
     let mut messages = hello(&stepped.token);
     for id in 0..8 {
-        push_call(&mut messages, id, "command.get_catalog", r#"{"format":"full"}"#);
+        push_call(
+            &mut messages,
+            id,
+            "command.get_catalog",
+            r#"{"format":"full"}"#,
+        );
     }
     send_raw(&mut raw, &messages)?;
     // The fact: an answer waits unread, its deadline the bound of the setting.
