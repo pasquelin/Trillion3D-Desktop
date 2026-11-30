@@ -8,7 +8,9 @@
 //! buttons of a header), 16 (buttons of a toolbar), 22 (rails), 32 (an empty panel). Color: `muted`
 //! at rest, `text` when hovered or active. The caller gives the size in pixels of the screen.
 //!
-//! Drawing an icon allocates nothing; its cost is its pixels times its shapes.
+//! Drawing an icon allocates nothing. Through an [`IconCache`] (the one [`crate::text::Text`]
+//! holds), an icon seen again costs its pixels alone; drawn without it, its pixels times its
+//! shapes.
 
 use crate::canvas::{Canvas, Pixel, mix};
 
@@ -22,7 +24,7 @@ const STROKE: f32 = 2.0;
 const HALF: f32 = 0.5;
 
 /// An icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Icon {
     /// Add.
     Plus,
@@ -993,30 +995,161 @@ fn shapes(icon: Icon) -> &'static [Shape] {
 /// `y`. Only the pixels inside the clip of the canvas are measured and drawn. The alpha of
 /// `color` is not read: the icon is laid as much as it covers, opaque. No allocation.
 pub(crate) fn draw(canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, color: Pixel) {
+    let raster = Raster::new(icon, size);
+    blend(canvas, (x, y), size, color, |column, row| {
+        raster.covered(column, row)
+    });
+}
+
+/// An icon at a side in pixels, ready to say how much of each of its pixels it covers.
+struct Raster {
+    /// Its shapes.
+    shapes: &'static [Shape],
+    /// Pixels per unit.
+    scale: f32,
+    /// Half the stroke, in pixels.
+    half_stroke: f32,
+}
+
+impl Raster {
+    /// `icon` at `size` pixels.
+    fn new(icon: Icon, size: i64) -> Self {
+        let scale = size as f32 / GRID;
+        Self {
+            shapes: shapes(icon),
+            scale,
+            half_stroke: STROKE * scale / 2.0,
+        }
+    }
+
+    /// How much of the pixel at `column`, `row` of its square it covers, 0 to 255.
+    fn covered(&self, column: i64, row: i64) -> u8 {
+        let point = [
+            (column as f32 + HALF) / self.scale,
+            (row as f32 + HALF) / self.scale,
+        ];
+        let coverage = self
+            .shapes
+            .iter()
+            .map(|shape| coverage(*shape, point, self.scale, self.half_stroke))
+            .fold(0.0, f32::max);
+        (coverage * f32::from(u8::MAX)).round() as u8
+    }
+}
+
+/// Mixes `color` into the square of `size` pixels at `x`, `y` of `canvas`, each pixel by what
+/// `covered` gives for its column and row in the square; nothing outside the canvas.
+fn blend(
+    canvas: &mut Canvas,
+    (x, y): (i64, i64),
+    size: i64,
+    color: Pixel,
+    covered: impl Fn(i64, i64) -> u8,
+) {
     if size <= 0 {
         return;
     }
-    let shapes = shapes(icon);
-    // Pixels per unit, and half the stroke in pixels.
-    let scale = size as f32 / GRID;
-    let half_stroke = STROKE * scale / 2.0;
     let rows = (y.max(0)..(y + size).min(i64::from(canvas.height()))).map(|row| row - y);
     for row in rows {
         let Some((left, pixels)) = canvas.span_mut(y + row, x, size) else {
             continue;
         };
-        let unit_y = (row as f32 + HALF) / scale;
         for (column, pixel) in (left - x..).zip(pixels) {
-            let point = [(column as f32 + HALF) / scale, unit_y];
-            let coverage = shapes
-                .iter()
-                .map(|shape| coverage(*shape, point, scale, half_stroke))
-                .fold(0.0, f32::max);
-            if coverage > 0.0 {
-                let amount = (coverage * f32::from(u8::MAX)).round() as u8;
+            let amount = covered(column, row);
+            if amount > 0 {
                 *pixel = mix(*pixel, color, amount);
             }
         }
+    }
+}
+
+/// Default (setting): the icons a cache of icons holds (each icon and side in pixels apart)
+/// before it forgets them all: some hundred icons of the window at four or five sizes.
+pub(crate) const CACHE_ICONS: usize = 512;
+
+/// Default (setting): the bytes of coverage a cache of icons holds before it forgets them all
+/// (1 MiB: the icons of a screen at the density 2 fill about half of it).
+pub(crate) const CACHE_ICON_BYTES: usize = 1 << 20;
+
+/// The coverage of each icon drawn at each side in pixels, rasterized once and then only mixed:
+/// an icon seen again costs its pixels, never its shapes. Bounded: past its count of icons or its
+/// bytes it forgets them all; it forgets them all too when the density changes. Its room is
+/// reserved when it is made, so that filling it allocates nothing.
+pub(crate) struct IconCache {
+    /// Where the coverage of each icon at each side starts in `coverage`.
+    starts: std::collections::HashMap<(Icon, i64), usize>,
+    /// The coverage of the icons, one byte a pixel, row after row.
+    coverage: Vec<u8>,
+    /// The icons it holds at most.
+    most_icons: usize,
+    /// The bytes it holds at most.
+    most_bytes: usize,
+}
+
+impl IconCache {
+    /// A cache of at most `most_icons` icons and `most_bytes` bytes, its room reserved. Off the
+    /// images.
+    pub(crate) fn new(most_icons: usize, most_bytes: usize) -> Self {
+        Self {
+            starts: std::collections::HashMap::with_capacity(most_icons),
+            coverage: Vec::with_capacity(most_bytes),
+            most_icons,
+            most_bytes,
+        }
+    }
+
+    /// Forgets every icon, keeping its room.
+    pub(crate) fn clear(&mut self) {
+        self.starts.clear();
+        self.coverage.clear();
+    }
+
+    /// The icons it holds.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// Draws `icon` as [`draw`] does, its coverage taken from the cache (rasterized and kept the
+    /// first time). An icon larger than all its bytes is drawn without being kept.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        icon: Icon,
+        (x, y): (i64, i64),
+        size: i64,
+        color: Pixel,
+    ) {
+        let Ok(side) = usize::try_from(size) else {
+            return;
+        };
+        let bytes = side * side;
+        if size == 0 || bytes > self.most_bytes {
+            draw(canvas, icon, x, y, size, color);
+            return;
+        }
+        let start = match self.starts.get(&(icon, size)) {
+            Some(start) => *start,
+            None => {
+                if self.starts.len() >= self.most_icons
+                    || self.coverage.len() + bytes > self.most_bytes
+                {
+                    self.clear();
+                }
+                let start = self.coverage.len();
+                let raster = Raster::new(icon, size);
+                let rows = (0..size).flat_map(|row| (0..size).map(move |column| (column, row)));
+                self.coverage
+                    .extend(rows.map(|(column, row)| raster.covered(column, row)));
+                self.starts.insert((icon, size), start);
+                start
+            }
+        };
+        let coverage = &self.coverage[start..start + bytes];
+        blend(canvas, (x, y), size, color, |column, row| {
+            let at = usize::try_from(row * size + column).unwrap_or(usize::MAX);
+            coverage.get(at).copied().unwrap_or(0)
+        });
     }
 }
 
@@ -1171,6 +1304,38 @@ mod tests {
             assert!(inked > 20, "{icon:?}: {inked} pixels");
             assert!(partial > 0, "{icon:?} has smoothed edges");
         }
+    }
+
+    #[test]
+    fn an_icon_kept_draws_as_drawn_and_again_with_no_allocation_within_its_bounds() {
+        const BLACK: Pixel = rgb(0, 0, 0);
+        const INK: Pixel = rgb(200, 120, 40);
+        // Bounds of three icons: a fourth forgets them all.
+        let mut cache = IconCache::new(3, 3 * 32 * 32);
+        for icon in [Icon::Cube, Icon::Settings, Icon::Close] {
+            let mut drawn = canvas(64, 64, BLACK);
+            draw(&mut drawn, icon, 10, -4, 32, INK);
+            let mut kept = canvas(64, 64, BLACK);
+            cache.draw(&mut kept, icon, (10, -4), 32, INK);
+            assert!(kept.bytes() == drawn.bytes(), "{icon:?} as drawn");
+        }
+        assert_eq!(cache.len(), 3);
+        // Seen again: no shape rasterized, nothing allocated.
+        let mut again = canvas(64, 64, BLACK);
+        let counted = allocation_counter::measure(|| {
+            for icon in [Icon::Cube, Icon::Settings, Icon::Close] {
+                cache.draw(&mut again, icon, (0, 0), 32, INK);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        // A fourth: all forgotten, the new one kept, still no allocation.
+        let counted =
+            allocation_counter::measure(|| cache.draw(&mut again, Icon::Trash, (0, 0), 32, INK));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(cache.len(), 1);
+        // Larger than all its bytes: drawn, never kept.
+        cache.draw(&mut again, Icon::Trash, (0, 0), 60, INK);
+        assert_eq!(cache.len(), 1);
     }
 
     #[test]

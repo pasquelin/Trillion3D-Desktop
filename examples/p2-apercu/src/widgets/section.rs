@@ -7,7 +7,7 @@ use super::pointer::Pointer;
 use super::tick::Toggle;
 use super::{Cursor, Event, Intent, Look, Rect};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// What a head shows.
@@ -101,7 +101,7 @@ impl SectionHead {
             Icon::ChevronRight
         };
         let left = row.x + look.field_padding;
-        icons::draw(
+        text.icon(
             canvas,
             chevron,
             left,

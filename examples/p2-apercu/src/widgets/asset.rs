@@ -16,7 +16,7 @@ use super::{
     ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint,
 };
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// Fixed (format): the bytes a search holds.
@@ -330,7 +330,7 @@ impl AssetField {
         paint::field_frame(canvas, look, field, disabled, None);
         let side = look.glyph_row;
         let mut x = field.x + look.field_padding;
-        icons::draw(
+        text.icon(
             canvas,
             spec.kind.0,
             x,
@@ -341,7 +341,7 @@ impl AssetField {
         x += side + look.gap;
         let chevron = look.glyph_small;
         let chevron_x = field.right() - look.field_padding - chevron;
-        icons::draw(
+        text.icon(
             canvas,
             Icon::ChevronDown,
             chevron_x,

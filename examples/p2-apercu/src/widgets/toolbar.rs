@@ -14,7 +14,7 @@ use super::surface::Surface;
 use super::tooltip::Placement;
 use super::{ButtonState, Event, Intent, Look, MenuButton, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// A tool of a bar.
@@ -458,7 +458,7 @@ impl Toolbar {
         let (_, glyph) = ToolButton::sizes(look, self.host);
         let mut x = rect.x + look.field_padding;
         if let Some(icon) = list.icon {
-            icons::draw(
+            text.icon(
                 canvas,
                 icon,
                 x,
@@ -480,7 +480,7 @@ impl Toolbar {
             (chevron - look.gap / 2 - x).max(0),
             Cut::End,
         );
-        icons::draw(
+        text.icon(
             canvas,
             Icon::ChevronDown,
             chevron,

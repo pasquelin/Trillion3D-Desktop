@@ -11,7 +11,7 @@
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// A column of a table.
@@ -211,7 +211,7 @@ impl ColumnHead {
                     Order::Up => Icon::ChevronUp,
                     Order::Down => Icon::ChevronDown,
                 };
-                icons::draw(
+                text.icon(
                     canvas,
                     icon,
                     end + look.gap / 2,

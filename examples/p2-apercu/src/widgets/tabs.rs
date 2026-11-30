@@ -22,7 +22,7 @@ use super::scroll::{Rows, Scroller};
 use super::surface::Surface;
 use super::{Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// A tab.
@@ -379,7 +379,7 @@ impl TabStrip {
             let mut x = place.tab.x + look.tab_padding;
             if let Some(icon) = tab.icon {
                 let side = look.glyph_row;
-                icons::draw(
+                text.icon(
                     canvas,
                     icon,
                     x,
@@ -413,7 +413,7 @@ impl TabStrip {
                 paint::disc(canvas, center, close.w as f32 / 2.0, look.elevated);
             }
             let side = look.glyph_small;
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::Close,
                 close.x + (close.w - side) / 2,
@@ -699,13 +699,13 @@ impl NavList {
                     Icon::ChevronRight
                 };
                 let side = look.glyph_small;
-                icons::draw(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
                 x += side + look.gap / 2;
             }
             let (icon, label) = page.answer;
             if let Some(icon) = icon {
                 let side = look.glyph_row;
-                icons::draw(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
                 x += side + look.gap;
             }
             let top = text.centred(Style::Row, line.y, line.h);

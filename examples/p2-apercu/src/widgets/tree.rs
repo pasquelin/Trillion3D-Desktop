@@ -17,7 +17,7 @@ use super::pointer::Pointer;
 use super::scroll::{Rows, Scroller};
 use super::{ButtonState, Event, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// What a row shows.
@@ -232,7 +232,7 @@ impl TreeRow {
             } else {
                 Icon::ChevronRight
             };
-            icons::draw(
+            text.icon(
                 canvas,
                 chevron,
                 parts.chevron.x,
@@ -247,7 +247,7 @@ impl TreeRow {
             } else {
                 tint.unwrap_or(look.muted)
             };
-            icons::draw(
+            text.icon(
                 canvas,
                 icon,
                 parts.glyph.x,

@@ -5,7 +5,7 @@
 
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// The engine of one answer out of `count`, the places of the answers given by the caller.
@@ -161,7 +161,7 @@ impl Segmented {
                 place.x + look.button_padding
             };
             if let Some(icon) = icon {
-                icons::draw(
+                text.icon(
                     canvas,
                     *icon,
                     x,

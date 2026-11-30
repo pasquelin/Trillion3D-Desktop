@@ -21,7 +21,7 @@ use super::empty::Align;
 use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// A line of a list.
@@ -878,7 +878,7 @@ fn draw_line(
     if columns.ticks {
         if item.tick == Some(true) {
             let side = look.glyph_small;
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::Check,
                 x + (look.glyph_row - side) / 2,
@@ -895,14 +895,14 @@ fn draw_line(
                 Some(tint) if !is_lit => look.faded(tint, item.disabled),
                 _ => ink,
             };
-            icons::draw(canvas, icon, x, glyph_top, look.glyph_row, color);
+            text.icon(canvas, icon, x, glyph_top, look.glyph_row, color);
         }
         x += column;
     }
     let mut end = row.right() - look.field_padding;
     if columns.arrows {
         if opens {
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::ChevronRight,
                 end - look.glyph_row,

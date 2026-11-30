@@ -41,6 +41,7 @@ use skrifa::MetadataProvider;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::font;
+use crate::icons::{CACHE_ICON_BYTES, CACHE_ICONS, Icon, IconCache};
 use direct::{CharGlyph, Chars, is_direct};
 use glyphs::{GlyphKey, Glyphs, MAX_COORDS, SUBPIXEL_STEPS, digest_coords};
 use layouts::Layouts;
@@ -385,6 +386,9 @@ pub(crate) struct Text {
     text_scale: f32,
     /// Per style: the height of the line and the distance from its top to the line of base.
     lines: [(i64, i64); STYLES.len()],
+    /// The icons drawn, kept by icon and side next to the glyphs, forgotten with them when the
+    /// density changes. In a cell: drawing takes the text shared and fills it.
+    icons: RefCell<IconCache>,
 }
 
 impl Text {
@@ -442,7 +446,24 @@ impl Text {
             scale: 0.0,
             text_scale: DEFAULT_TEXT_SCALE,
             lines: [(0, 0); STYLES.len()],
+            icons: RefCell::new(IconCache::new(CACHE_ICONS, CACHE_ICON_BYTES)),
         }
+    }
+
+    /// Draws `icon` in `color`, its square of `size` pixels at `x`, `y`: rasterized the first
+    /// time at that side, then only mixed. No allocation.
+    pub(crate) fn icon(
+        &self,
+        canvas: &mut Canvas,
+        icon: Icon,
+        x: i64,
+        y: i64,
+        size: i64,
+        color: Pixel,
+    ) {
+        self.icons
+            .borrow_mut()
+            .draw(canvas, icon, (x, y), size, color);
     }
 
     /// Whether the font was read (else the font of dots draws).
@@ -564,6 +585,7 @@ impl Text {
     /// Empties the caches, measures the lines and lays out and rasterizes the signs of the
     /// interface again.
     fn reset(&mut self) {
+        self.icons.get_mut().clear();
         let Some(smooth) = &self.smooth else {
             for (index, look) in STYLES.iter().enumerate() {
                 let dot = self.dot(look.style);

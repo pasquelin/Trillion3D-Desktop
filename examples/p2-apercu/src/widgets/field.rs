@@ -7,7 +7,7 @@
 use super::edit::Edit;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// The kind of a field.
@@ -292,7 +292,7 @@ impl TextField {
         let inner = self.inner(rect, look);
         if self.kind == FieldKind::Search {
             let side = look.glyph_row;
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::Search,
                 rect.x + look.field_padding,
@@ -309,7 +309,7 @@ impl TextField {
             } else {
                 look.muted
             };
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::Close,
                 button.x + (button.w - side) / 2,

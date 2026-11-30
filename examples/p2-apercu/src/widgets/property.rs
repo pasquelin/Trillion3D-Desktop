@@ -9,7 +9,7 @@
 use super::empty::{Align, draw_lines, lines_height};
 use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
 /// Where the parts of a line of property lie.
@@ -68,7 +68,7 @@ impl PropertyLine {
         let mut x = self.label.x;
         if let Some(icon) = icon {
             let side = look.glyph_row;
-            icons::draw(
+            text.icon(
                 canvas,
                 icon,
                 x,

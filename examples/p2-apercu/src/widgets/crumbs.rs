@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 use super::choice::Choice;
 use super::{Event, Intent, Key, Look, Rect};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::text::{Style, Text};
 
 /// Fixed (format): what stands for the folders left out at the start.
@@ -106,7 +106,7 @@ impl Crumbs {
         let first = Self::first(text, look, rect, items);
         let chevron = |canvas: &mut Canvas, x: i64| {
             let side = look.glyph_small;
-            icons::draw(
+            text.icon(
                 canvas,
                 Icon::ChevronRight,
                 x + look.gap / 2,
