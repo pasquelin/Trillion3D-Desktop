@@ -233,8 +233,11 @@ impl TextureDesc {
     /// The bytes of its texels packed without padding, every level, layer and sample: what it
     /// holds, not what an API lays it out in.
     pub fn packed_bytes(&self) -> u64 {
-        let mut texels: u64 = 0;
-        for level in 0..self.mips {
+        // Past the bits of an extent, every level is one texel: those levels are counted at
+        // once, so that a count of levels never walks more than the bits of an extent.
+        let walked = self.mips.min(u32::BITS);
+        let mut texels = u64::from(self.mips - walked);
+        for level in 0..walked {
             let side = |extent: u32| u64::from(extent.checked_shr(level).unwrap_or(0).max(1));
             texels = texels.saturating_add(side(self.width).saturating_mul(side(self.height)));
         }

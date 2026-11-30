@@ -12,9 +12,10 @@
 //! lends the slice to that function for the time of the call. An upload takes its exact bytes,
 //! at an offset the realization aligns on `GpuLimits::upload_align_bytes`; nothing is kept from
 //! one upload to the next. What a slice pays here: one atomic load, one indirect call to the
-//! realization, which calls the function once (a second indirect call); in the realization, one compare-exchange for the count of the live slices,
-//! one for the position, one subtraction at the end; never anything per byte, no message, no
-//! copy, no allocation, no lock on the path of an image.
+//! realization, which calls the function once (a second indirect call); in the realization,
+//! one compare-exchange for the count of the live slices, one for the position, one
+//! subtraction at the end; never anything per byte, no message, no copy, no allocation, no
+//! lock on the path of an image.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -26,6 +27,7 @@ use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
+use crate::retire::widen;
 use crate::settings::memory::ObjectSizes;
 
 /// Fixed (structure): a region not open yet.
@@ -128,7 +130,7 @@ impl UploadRing {
 
     fn region(&self, region: u32) -> Result<&Region, GpuError> {
         self.regions
-            .get(usize::try_from(region).unwrap_or(usize::MAX))
+            .get(widen(region))
             .ok_or(GpuError::OutOfBounds {
                 what: "a region of the upload ring",
             })
@@ -147,7 +149,9 @@ impl UploadRing {
             });
         }
         let held = self.region(region)?;
-        held.after.store(point.value, Ordering::Release);
+        // Relaxed: published by the release store of the state below.
+        held.after.store(point.value, Ordering::Relaxed);
+        // Release: an opening that reads the seal (acquire) reads the value written above.
         held.state.store(SEALED, Ordering::Release);
         Ok(())
     }
@@ -162,6 +166,7 @@ impl UploadRing {
     /// the region.
     pub fn check_rewrite(&self, region: u32, offset: u64, bytes: u64) -> Result<(), GpuError> {
         let held = self.region(region)?;
+        // Acquire: a seal read shows everything done before it (release).
         if held.state.load(Ordering::Acquire) != OPEN {
             return Err(GpuError::RegionSubmitted);
         }
@@ -184,7 +189,8 @@ impl GpuDevice {
     /// is alive (the realization's proof); otherwise changes nothing and waits for nothing. A
     /// region open for its image already is left as it is, its position and its slices kept,
     /// without calling the realization. At the service point only, by one thread: one atomic
-    /// load, and one indirect call for a region never submitted or sealed.
+    /// load; for a region never submitted or sealed, one indirect call (and, sealed, one load
+    /// of its seal), and one store once it opened.
     ///
     /// # Errors
     ///
@@ -198,12 +204,15 @@ impl GpuDevice {
             OPEN => return Ok(RegionOutcome::Opened),
             SEALED => Some(NativeWait {
                 queue: objects.queues.native(QueueRole::Main),
-                value: held.after.load(Ordering::Acquire),
+                // Relaxed: read after the acquire load of the seal, written after it.
+                value: held.after.load(Ordering::Relaxed),
             }),
             _ => None,
         };
         let outcome = self.backend_ref().open_upload_region(region, after)?;
         if outcome == RegionOutcome::Opened {
+            // Release: a slice that reads the region open (acquire) finds it open in the
+            // realization too.
             held.state.store(OPEN, Ordering::Release);
         }
         Ok(outcome)
@@ -212,8 +221,8 @@ impl GpuDevice {
     /// Takes exactly `bytes` from the open region `region`, at an offset the realization aligns
     /// on `GpuLimits::upload_align_bytes`, and lends them to `write` for the time of the call:
     /// the bytes are not initialized, `write` writes those it sends. No chunk is kept from one
-    /// upload to the next. From any thread,
-    /// without a lock; what it pays is in the documentation of the module.
+    /// upload to the next. From any thread, without a lock; what it pays is in the
+    /// documentation of the module.
     ///
     /// # Errors
     ///
@@ -227,6 +236,8 @@ impl GpuDevice {
     ) -> Result<UploadChunk, GpuError> {
         let ring = &self.objects.upload;
         let held = ring.region(region)?;
+        // Acquire: a region read open here is open in the realization too (its opening was
+        // stored with release after the realization opened it).
         if held.state.load(Ordering::Acquire) != OPEN {
             return Err(GpuError::UsageMismatch {
                 what: "a chunk of a region not open",

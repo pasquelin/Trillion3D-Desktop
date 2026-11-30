@@ -5,6 +5,8 @@
 //! range allocates nothing on the processor, and the array is touched only as far as it is
 //! used.
 
+use crate::retire::widen;
+
 /// Fixed (structure): the subdivisions of a class of a power of two, as a power of two: sixteen
 /// lists per class, a range at most 1/16 larger than the one asked.
 const SUBDIVISION_BITS: u32 = 4;
@@ -361,11 +363,6 @@ impl SubAllocator {
         entry.previous_free = NONE;
         entry.next_free = NONE;
     }
-}
-
-/// An index of the arrays.
-fn widen(index: u32) -> usize {
-    usize::try_from(index).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]

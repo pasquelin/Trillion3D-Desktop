@@ -1,6 +1,7 @@
 //! The heaps of a device and the resources made in them. A durable resource under
 //! `gpu.heap.dedicated_min_bytes` lives in a block of `gpu.heap.block_bytes` the device makes
-//! itself, sub-allocated in a constant time without allocating on the processor; from that
+//! itself, sub-allocated in a constant time per block tried, without allocating on the
+//! processor once the block is open; from that
 //! size on, it has an allocation of its own; a resource placed by its owner lives at the offset
 //! of a heap the owner made, its aliasing the owner's (the render graph's). Every resource
 //! carries the account of the module that asks it.
@@ -16,7 +17,7 @@ use std::sync::{Mutex, PoisonError};
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_collections::{NameId, intern};
 
-use t3dd_base::HasErrorCode;
+use t3dd_base::{HasErrorCode, RawHandle};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, NativePlacement, NativeSlot, ResourceDesc,
@@ -28,7 +29,7 @@ use crate::memory::kinds::{
 use crate::memory::suballoc::{Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, HeapId, TextureId};
-use crate::retire::{Backing, HeapInfo, ResourceInfo, RetiredKind};
+use crate::retire::{Backing, HeapInfo, ObjectSlots, ResourceInfo, RetiredKind, widen};
 use crate::settings::memory::ObjectSizes;
 
 /// Fixed (format): the account of the blocks a device makes itself, and the name each block
@@ -121,7 +122,7 @@ impl HeapBlocks {
     pub(crate) fn heap_of(&self, block: u32) -> Option<HeapId> {
         let set = self.lock();
         set.open
-            .get(usize::try_from(block).ok()?)
+            .get(widen(block))
             .and_then(|slot| slot.open())
             .map(|open| open.heap)
     }
@@ -213,8 +214,8 @@ impl GpuDevice {
         desc: &BufferDesc,
         at: Option<Placement>,
     ) -> Result<BufferId, GpuError> {
-        let objects = &self.objects;
-        let index = objects.buffers.take()?;
+        let buffers = &self.objects.buffers;
+        let index = buffers.take()?;
         let made = self.place(ResourceDesc::Buffer(desc), desc.kind, at, |at| {
             CreateRequest::Buffer {
                 desc,
@@ -222,28 +223,15 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
-        match made {
-            Ok((native, backing, taken)) => {
-                objects.budget.take(taken);
-                let handle = objects.buffers.publish(
-                    index,
-                    native,
-                    ResourceInfo {
-                        bytes: desc.bytes,
-                        kind: desc.kind,
-                        account: desc.account,
-                        name: desc.name,
-                        backing,
-                        taken,
-                    },
-                );
-                Ok(BufferId::from_raw(handle))
-            }
-            Err(error) => {
-                objects.buffers.put_back(index);
-                Err(error)
-            }
-        }
+        self.publish_resource(buffers, index, made, |backing, taken| ResourceInfo {
+            bytes: desc.bytes,
+            kind: desc.kind,
+            account: desc.account,
+            name: desc.name,
+            backing,
+            taken,
+        })
+        .map(BufferId::from_raw)
     }
 
     /// Makes a texture of `desc`, as `create_buffer` makes a buffer; a view on it awaiting its
@@ -257,30 +245,41 @@ impl GpuDevice {
         desc: &TextureDesc,
         at: Option<Placement>,
     ) -> Result<TextureId, GpuError> {
-        let objects = &self.objects;
-        let index = objects.textures.take()?;
+        let textures = &self.objects.textures;
+        let index = textures.take()?;
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
+        self.publish_resource(textures, index, made, |backing, taken| ResourceInfo {
+            bytes: desc.packed_bytes(),
+            kind: desc.kind,
+            account: desc.account,
+            name: desc.name,
+            backing,
+            taken,
+        })
+        .map(TextureId::from_raw)
+    }
+
+    /// Publishes in the slot `index` of `slots` the resource `made` gave, described by `info`
+    /// from its backing and what the engine took for it, which is counted (one atomic add,
+    /// only for an allocation of its own); a refusal gives the slot back.
+    fn publish_resource(
+        &self,
+        slots: &ObjectSlots<ResourceInfo>,
+        index: u32,
+        made: Result<(NativeSlot, Backing, u64), GpuError>,
+        info: impl FnOnce(Backing, u64) -> ResourceInfo,
+    ) -> Result<RawHandle, GpuError> {
         match made {
             Ok((native, backing, taken)) => {
-                objects.budget.take(taken);
-                let handle = objects.textures.publish(
-                    index,
-                    native,
-                    ResourceInfo {
-                        bytes: desc.packed_bytes(),
-                        kind: desc.kind,
-                        account: desc.account,
-                        name: desc.name,
-                        backing,
-                        taken,
-                    },
-                );
-                Ok(TextureId::from_raw(handle))
+                if taken != 0 {
+                    self.objects.budget.take(taken);
+                }
+                Ok(slots.publish(index, native, info(backing, taken)))
             }
             Err(error) => {
-                objects.textures.put_back(index);
+                slots.put_back(index);
                 Err(error)
             }
         }
@@ -445,7 +444,7 @@ impl GpuDevice {
                 set.ranges.give(range);
                 match set
                     .open
-                    .get(usize::try_from(range.block).unwrap_or(usize::MAX))
+                    .get(widen(range.block))
                     .and_then(|slot| slot.open())
                 {
                     Some(block) => block.heap,
