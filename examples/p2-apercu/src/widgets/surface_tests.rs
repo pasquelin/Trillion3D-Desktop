@@ -109,6 +109,50 @@ fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened
 }
 
 #[test]
+fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_arrows_change_a_closed_one()
+ {
+    let field = Rect::new(10, 10, 200, 24);
+    let [down, up] = click(center(field));
+    // A button with a menu: open at the press; a press on it open closes it, its release does
+    // not open it again.
+    let mut button = MenuButton::default();
+    assert_eq!(button.event_button(down, field, &ENTRIES), Intent::Opened);
+    assert_eq!(button.event_button(up, field, &ENTRIES), Intent::None);
+    assert_eq!(button.event_button(down, field, &ENTRIES), Intent::Closed);
+    assert_eq!(button.event_button(up, field, &ENTRIES), Intent::None);
+    assert!(!button.is_open());
+    // A press away closes it and is not swallowed: the host plays it on what is under it.
+    button.event_button(down, field, &ENTRIES);
+    let away = Event::Down((500.0, 500.0), NONE);
+    assert_eq!(button.event_button(away, field, &ENTRIES), Intent::Closed);
+    // A select: the same; the wheel over it closed changes nothing; the arrows with the focus
+    // change its value without opening it.
+    let options = (&OPTIONS[..], 1);
+    let mut select = Select::default();
+    assert_eq!(select.event_field(down, field, options), Intent::Opened);
+    select.event_field(up, field, options);
+    assert_eq!(select.event_field(down, field, options), Intent::Closed);
+    assert_eq!(select.event_field(up, field, options), Intent::None);
+    let wheel = Event::Wheel(center(field), 30.0);
+    assert_eq!(select.event_field(wheel, field, options), Intent::None);
+    let key = |key| Event::Key(key, NONE);
+    assert_eq!(
+        select.event_field(key(Key::Down), field, options),
+        Intent::Chosen(2)
+    );
+    assert_eq!(
+        select.event_field(key(Key::Up), field, options),
+        Intent::Chosen(0)
+    );
+    let last = (&OPTIONS[..], OPTIONS.len() - 1);
+    assert_eq!(
+        select.event_field(key(Key::Down), field, last),
+        Intent::None
+    );
+    assert!(!select.is_open());
+}
+
+#[test]
 fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let field = Rect::new(10, 0, 200, look.control);

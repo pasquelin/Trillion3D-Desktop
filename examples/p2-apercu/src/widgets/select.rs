@@ -4,6 +4,7 @@
 //! surface of its own ([`Select::surface`]).
 
 use super::menu::{Choices, Level, Lines, Menu};
+use super::menu_button::opens_at;
 use super::surface::Surface;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -35,24 +36,23 @@ impl Select {
     }
 
     /// Opens the list under the field at `rect`, `chosen` lit, at a press on the field, or at
-    /// Enter, Space or an arrow when it has the focus.
-    fn open(&mut self, event: Event<'_>, rect: Rect, chosen: usize) -> Intent {
-        let opens = match event {
-            Event::Key(Key::Enter | Key::Space | Key::Down | Key::Up, _) => true,
-            Event::Down(point, _) => rect.contains(point),
-            _ => false,
-        };
-        if opens {
-            self.list.open_under(rect, Some(chosen));
-            Intent::Opened
-        } else {
-            Intent::None
+    /// Enter or Space when it has the focus; the arrows change the choice among `count` without
+    /// opening it.
+    fn open(&mut self, event: Event<'_>, rect: Rect, (chosen, count): (usize, usize)) -> Intent {
+        match event {
+            Event::Key(Key::Down, _) if chosen + 1 < count => Intent::Chosen(chosen + 1),
+            Event::Key(Key::Up, _) if chosen > 0 && chosen < count => Intent::Chosen(chosen - 1),
+            _ if opens_at(event, rect) => {
+                self.list.open_under(rect, Some(chosen));
+                Intent::Opened
+            }
+            _ => Intent::None,
         }
     }
 
     /// Takes `event` of the window the field at `rect` is in, its list of `options` (`chosen`
-    /// chosen) in a surface of its own: closed, a press on it or Enter, Space or an arrow opens
-    /// it; open, the keys
+    /// chosen) in a surface of its own: closed, a press on it or Enter or Space opens it, an arrow
+    /// changes the choice; open, the keys
     /// go to the list, and a press, the wheel or the loss of the focus there close it. Gives
     /// [`Intent::Opened`], [`Intent::Chosen`] or [`Intent::Closed`].
     pub(crate) fn event_field(
@@ -78,7 +78,7 @@ impl Select {
         if self.list.is_open() {
             return self.list.event_opener(event, lines);
         }
-        self.open(event, rect, chosen)
+        self.open(event, rect, (chosen, lines.count()))
     }
 
     /// What its open list of `options` opens over the content, hanging from the field where it

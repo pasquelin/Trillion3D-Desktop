@@ -1422,12 +1422,10 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     let [down, up] = click(center(list));
     assert_eq!(
         bar.event(down, (&text, &look), at, &items),
-        ToolIntent::None
+        ToolIntent::Opened(2),
+        "a list opens at the press"
     );
-    assert_eq!(
-        bar.event(up, (&text, &look), at, &items),
-        ToolIntent::Opened(2)
-    );
+    assert_eq!(bar.event(up, (&text, &look), at, &items), ToolIntent::None);
     let Some(surface) = bar.surface((Level::List, Rect::default()), (&text, &look), &items) else {
         panic!("its lines open over the content");
     };
@@ -1470,12 +1468,12 @@ fn a_tool_with_modes_opens_them_at_its_right_in_a_column_at_a_click_or_at_a_righ
     let mut bar = Toolbar::new(free.len(), ToolHost::Bar, Lay::Column);
     let tool = item_center(&look, at, 1, None);
     let [down, up] = click(tool);
-    bar.event(down, (&text, &look), at, &free);
     assert_eq!(
-        bar.event(up, (&text, &look), at, &free),
+        bar.event(down, (&text, &look), at, &free),
         ToolIntent::Opened(1),
-        "no mode armed: a click opens its modes"
+        "no mode armed: a press opens its modes"
     );
+    bar.event(up, (&text, &look), at, &free);
     let Some(surface) = bar.surface((Level::List, Rect::default()), (&text, &look), &free) else {
         panic!("its modes open");
     };
@@ -1793,8 +1791,8 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     );
     let mut button = MenuButton::default();
     let [down, up] = click(center(rect));
-    button.event_button(down, rect, &ENTRIES);
-    assert_eq!(button.event_button(up, rect, &ENTRIES), Intent::Opened);
+    assert_eq!(button.event_button(down, rect, &ENTRIES), Intent::Opened);
+    button.event_button(up, rect, &ENTRIES);
     button.event_button(Event::Key(Key::Down, NONE), rect, &ENTRIES);
     let chosen = button.event_button(Event::Key(Key::Enter, NONE), rect, &ENTRIES);
     assert_eq!(

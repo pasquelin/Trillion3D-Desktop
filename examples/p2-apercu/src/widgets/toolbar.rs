@@ -10,6 +10,7 @@
 //! tooltip that names it.
 
 use super::menu::{Level, MenuEntry};
+use super::menu_button::opens_at;
 use super::surface::Surface;
 use super::tooltip::Placement;
 use super::{ButtonState, Event, Intent, Look, MenuButton, Rect, ToolButton, ToolHost, paint};
@@ -268,27 +269,31 @@ impl Toolbar {
                 break;
             };
             state.button_mut().disabled = item.disabled();
-            let opens_aside = matches!(
-                (item, event),
-                (ToolItem::Tool(tool), Event::Secondary(point, _))
-                    if tool.has_modes() && !tool.disabled && rect.contains(point)
-            );
-            if opens_aside {
+            // A list opens at the press on it, as a desktop does; the modes of a tool armed at
+            // the press of the second button.
+            let opens = !item.disabled()
+                && match (item, event) {
+                    (ToolItem::List(_), _) => opens_at(event, rect),
+                    (ToolItem::Tool(tool), Event::Secondary(point, _)) => {
+                        tool.has_modes() && rect.contains(point)
+                    }
+                    (ToolItem::Tool(tool), _) => {
+                        tool.has_modes() && !tool.mode_armed && opens_at(event, rect)
+                    }
+                    (ToolItem::Separator, _) => false,
+                };
+            let pressed = state.button_mut().event(event, rect) == Intent::Pressed;
+            if opens {
+                // The release of the press that opens it is no click of the button.
+                state.button_mut().event(Event::FocusLost, rect);
                 state.open_from(rect, beside);
                 return ToolIntent::Opened(index);
             }
-            if state.button_mut().event(event, rect) != Intent::Pressed {
-                continue;
-            }
-            match item {
-                ToolItem::Tool(tool) if !tool.has_modes() || tool.mode_armed => {
-                    return ToolIntent::Pressed(index);
-                }
-                ToolItem::Tool(_) | ToolItem::List(_) => {
-                    state.open_from(rect, beside);
-                    return ToolIntent::Opened(index);
-                }
-                ToolItem::Separator => {}
+            if pressed
+                && let ToolItem::Tool(tool) = item
+                && (!tool.has_modes() || tool.mode_armed)
+            {
+                return ToolIntent::Pressed(index);
             }
         }
         ToolIntent::None
