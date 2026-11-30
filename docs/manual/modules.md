@@ -85,7 +85,8 @@ have finished). Everything else is decided by the host and comes with the answer
 - switched off: the module and, with `cascade`, the modules asked on that require it, in the
   reverse order; each stops, its systems stop playing in the same lot;
 - nothing to do — the module was already as asked —: `unchanged`;
-- refused: `module.required` while modules asked on require it (the answer names them; ask the
+- refused: `module.required` while modules asked on require it (the answer and the dry run
+  name them in the reverse order of the start, the order of a switch-off; ask the
   cascade, or switch them off first), `module.blocked` when the module is asked on and waits,
   blocked (the answer gives the capability and the reason), `command.permission_denied` when
   a module the switch would change — a requirement, or a dependent taken by `cascade` — needs

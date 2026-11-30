@@ -993,7 +993,9 @@ impl ModuleBoard {
         if let Some(flag) = reached.get_mut(place) {
             *flag = true;
         }
+        // In the reverse order of the sort, as the answer names them: the order of a switch-off.
         let dependents: Vec<usize> = (0..self.entries.len())
+            .rev()
             .filter(|&at| at != place && reached[at])
             .collect();
         if !cascade && !dependents.is_empty() {

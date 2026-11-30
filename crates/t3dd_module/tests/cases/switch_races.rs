@@ -775,15 +775,17 @@ static NAMED_BLOCKS: Blocks = Blocks {
 static P_NAMED_BASE: PresentModule = present("named_base", &[], &PLAIN);
 static P_NAMED_TOP: PresentModule = present("named_top", &["named_base"], &PLAIN);
 static P_NAMED_BLOCKED: PresentModule = present("named_blocked", &[], &NAMED_BLOCKS);
+static P_NAMED_SIDE: PresentModule = present("named_side", &["named_base"], &PLAIN);
 
 /// The final answer names what the host decided: the modules switched on, in order, with the
-/// state of each; the modules that require one a switch-off would stop; the capability and the
-/// reason a blocked module misses; « nothing to do » as unchanged.
+/// state of each; the modules that require one a switch-off would stop, in the reverse order
+/// of the sort, as its dry run names them; the capability and the reason a blocked module
+/// misses; « nothing to do » as unchanged.
 #[test]
 fn the_final_answer_names_what_the_host_decided() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(
-        &[&P_NAMED_BASE, &P_NAMED_TOP, &P_NAMED_BLOCKED],
+        &[&P_NAMED_BASE, &P_NAMED_TOP, &P_NAMED_BLOCKED, &P_NAMED_SIDE],
         false,
         &scheduler,
     )?;
@@ -812,13 +814,33 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
             ["on".to_owned(), "on".to_owned()].as_slice()
         )
     );
+    ask(&host, "named_side", true, 130)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "named_side",
+        ModuleState::On
+    ));
+    // The two dependents, by decreasing place: the order of a switch-off.
+    let mut by: Vec<(usize, &str)> = ["named_top", "named_side"]
+        .iter()
+        .map(|&name| Ok((host.board().place_of(name).ok_or(name)?, name)))
+        .collect::<Outcome<Vec<_>>>()?;
+    by.sort_unstable_by(|left, right| right.cmp(left));
+    let by: Vec<&str> = by.iter().map(|&(_, name)| name).collect();
+    let planned = host
+        .board()
+        .plan("named_base", switch(false, 0))
+        .err()
+        .ok_or("the dry run of a switch-off under dependents is refused")?;
+    assert!(planned.to_string().contains(&by.join(", ")), "{planned}");
     ask(&host, "named_base", false, 132)?;
     ask(&host, "named_top", true, 133)?;
     ask(&host, "named_blocked", true, 134)?;
     assert!(rest(&mut host, &mut ctx));
     let required = outcome(&commands, 132)?;
     assert_eq!(required.code, codes::REQUIRED.as_str());
-    assert_eq!(required.required_by, ["named_top"]);
+    assert_eq!(required.required_by, by);
     assert_eq!(outcome(&commands, 133)?.status, "unchanged");
     assert!(serve_until(
         &mut host,
