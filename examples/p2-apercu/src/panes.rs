@@ -1,6 +1,7 @@
 //! The windows of the system the editor opens over its main window (DEC-275): the window of
-//! settings, and the surfaces without a frame that a control opens (to come: a list, a picker). Each is a window of the system with its own surface: the
-//! system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
+//! settings, and the surfaces without a frame that a control opens (to come: a list, a picker).
+//! Each is a window of the system with its own surface, presented through the one device of
+//! [`Gpu`]: the system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
 //! editor's head (`window_head`), not the system's bar of title; what it holds is drawn by the
 //! same components as the main window, into its own canvas, and presented through the same bridge
 //! to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a place and a size.
@@ -15,7 +16,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
-use crate::presenter::{self, Presenter, Shown};
+use crate::presenter::{Gpu, Presenter, Shown};
 use crate::widgets;
 
 /// The sort of a window of the system.
@@ -81,7 +82,7 @@ impl Pane {
     /// points of the window it opens over). Off the images: it makes a window, a device and a
     /// surface.
     pub(crate) fn open(
-        event_loop: &ActiveEventLoop,
+        (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         kind: PaneKind,
         place: Place<'_>,
         size: (f64, f64),
@@ -136,8 +137,6 @@ impl Pane {
             // What only shows (a tooltip) lets the pointer through to what is under it.
             let _ = window.set_cursor_hittest(false);
         }
-        let adapter = presenter::choose_adapter()?;
-        let opened = presenter::open_device(&adapter)?;
         let size = window.inner_size();
         let extent = LayerExtent {
             width: size.width.max(1),
@@ -147,7 +146,7 @@ impl Pane {
             .window_handle()
             .map_err(|error| format!("the handle of a window of the system: {error}"))?;
         let pixels = pixel_count(extent.width, extent.height);
-        let presenter = Presenter::new(opened, &handle, extent, pixels, main)?;
+        let presenter = Presenter::new(gpu, &handle, extent, pixels, main)?;
         Ok(Self {
             window,
             presenter,
@@ -155,6 +154,12 @@ impl Pane {
             stale: true,
             cursor: None,
         })
+    }
+
+    /// It closes: its window and its surface end, what its presenter holds on the device is let
+    /// go.
+    pub(crate) fn close(self, gpu: &mut Gpu) -> Result<(), String> {
+        self.presenter.close(gpu)
     }
 
     /// Its identity among the windows of the loop.
@@ -170,14 +175,14 @@ impl Pane {
 
     /// Readies its canvas at the size of the window (its surface follows a change of size); the
     /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
-    pub(crate) fn begin(&mut self, main: MainThreadMarker) -> Result<(), String> {
+    pub(crate) fn begin(&mut self, gpu: &mut Gpu, main: MainThreadMarker) -> Result<(), String> {
         let size = self.window.inner_size();
         let extent = LayerExtent {
             width: size.width.max(1),
             height: size.height.max(1),
         };
         if extent != self.presenter.extent() {
-            self.presenter.resize(extent, main)?;
+            self.presenter.resize(gpu, extent, main)?;
         }
         let extent = self.presenter.extent();
         self.canvas.resize(extent.width, extent.height);
@@ -185,8 +190,8 @@ impl Pane {
     }
 
     /// Presents what its canvas holds; it is no longer stale once presented.
-    pub(crate) fn present(&mut self) -> Result<(), String> {
-        match self.presenter.present(self.canvas.bytes())? {
+    pub(crate) fn present(&mut self, gpu: &mut Gpu) -> Result<(), String> {
+        match self.presenter.present(gpu, self.canvas.bytes())? {
             Shown::Presented => self.stale = false,
             Shown::NoImage | Shown::InFlight => {}
         }

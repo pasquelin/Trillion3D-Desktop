@@ -37,7 +37,7 @@ use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
-use crate::presenter::{self, Presenter, Shown};
+use crate::presenter::{self, Gpu, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::session::{Host, PanelId, Session};
@@ -329,6 +329,9 @@ struct Running {
     modifiers: ModifiersState,
     occluded: bool,
     proxy: EventLoopProxy<Wake>,
+    /// The one device every window presents through: last, so that it ends after every
+    /// presenter.
+    gpu: Gpu,
 }
 
 impl Running {
@@ -451,7 +454,11 @@ impl Running {
             },
             (Some(_), false) => {
                 self.config = None;
-                self.settings_pane = None;
+                if let Some(pane) = self.settings_pane.take()
+                    && let Err(message) = pane.close(&mut self.gpu)
+                {
+                    eprintln!("p2-apercu: {message}");
+                }
             }
             (Some(config), true) => {
                 config.sync(&self.session);
@@ -471,7 +478,7 @@ impl Running {
 
     /// The window of the system of the settings: its frame and its title the system's, its
     /// content the size of the style's window, centred over the editor.
-    fn open_settings_pane(&self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
+    fn open_settings_pane(&mut self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
         let kind = PaneKind::Window {
             title: Label::SetTitle.text(self.language),
             least: crate::theme::SETTINGS_WINDOW_LEAST,
@@ -479,7 +486,7 @@ impl Running {
         let size = crate::theme::SETTINGS_WINDOW;
         let zoom = self.zoom;
         Pane::open(
-            event_loop,
+            (event_loop, &mut self.gpu),
             kind,
             Place::Centred(&self.window),
             (size.0 * zoom, size.1 * zoom),
@@ -506,7 +513,7 @@ impl Running {
         let (Some(pane), Some(config)) = (self.settings_pane.as_mut(), self.config.as_mut()) else {
             return Ok(());
         };
-        pane.begin(main_marker()?)?;
+        pane.begin(&mut self.gpu, main_marker()?)?;
         let bounds = pane.bounds();
         config.resize(bounds, &self.text, &self.inputs.look);
         config.draw(&mut pane.canvas, (&self.text, &self.inputs.look), bounds);
@@ -520,7 +527,7 @@ impl Running {
                 bounds,
             );
         }
-        pane.present()
+        pane.present(&mut self.gpu)
     }
 
     /// The language the line of the language of the window of settings asks: the one the editor
@@ -1278,7 +1285,7 @@ impl App {
             .create_window(attributes)
             .map_err(|error| format!("the window: {error}"))?;
         let adapter = presenter::choose_adapter()?;
-        let opened = presenter::open_device(&adapter)?;
+        let mut gpu = Gpu::open(&adapter)?;
         let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
@@ -1293,7 +1300,7 @@ impl App {
         let handle = window
             .window_handle()
             .map_err(|error| format!("the handle of the window: {error}"))?;
-        let presenter = Presenter::new(opened, &handle, extent, largest_pixels, main)?;
+        let presenter = Presenter::new(&mut gpu, &handle, extent, largest_pixels, main)?;
         let period_ms = screen_period_ms(&window);
         let rate_hz = window
             .current_monitor()
@@ -1367,6 +1374,7 @@ impl App {
             settings_pane: None,
             config_page: self.options.settings,
             proxy: self.proxy.clone(),
+            gpu,
         })
     }
 
@@ -1392,7 +1400,9 @@ impl App {
             return Ok(());
         };
         if extent != running.presenter.extent() {
-            running.presenter.resize(extent, main_marker()?)?;
+            running
+                .presenter
+                .resize(&mut running.gpu, extent, main_marker()?)?;
             running.layer_stale = true;
         }
         let now = Instant::now();
@@ -1502,7 +1512,11 @@ impl App {
             .then(|| space::fingerprint(&running.frame, view));
         // A window covered is given no image by the system: the image composed is not presented.
         let shown = if on_screen {
-            Some(running.presenter.present(running.frame.bytes())?)
+            Some(
+                running
+                    .presenter
+                    .present(&mut running.gpu, running.frame.bytes())?,
+            )
         } else {
             None
         };
@@ -2286,7 +2300,7 @@ impl App {
             extent.width,
             extent.height,
             running.adapter_name,
-            api_name(running.presenter.api()),
+            api_name(running.gpu.api()),
             self.stats.in_flight,
             self.stats.no_image,
             running.session.swarm.entities(),
