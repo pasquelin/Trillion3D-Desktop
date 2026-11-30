@@ -127,7 +127,7 @@ impl FrameSlot {
     /// The index of its steps, in their order: the clock of each, the anchor of its lot, and
     /// the end of its segments in the lanes of the slot.
     #[inline]
-    pub fn segment_ends(&self) -> &[SlotStep] {
+    pub fn step_index(&self) -> &[SlotStep] {
         &self.steps
     }
 

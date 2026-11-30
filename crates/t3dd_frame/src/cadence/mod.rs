@@ -138,7 +138,7 @@ impl OutputCadence {
     /// `taken`: from the instant each was due, under the real anchor of the lot that played it,
     /// to `taken`. A step without an anchor measures nothing. One record per step.
     pub fn take_slot(&mut self, slot: &FrameSlot, taken: Nanos) {
-        for step in slot.segment_ends() {
+        for step in slot.step_index() {
             if let Some(real) = step.real {
                 let due = real.real_at(step.clock.start);
                 self.meter.record(taken.0.saturating_sub(due.0));

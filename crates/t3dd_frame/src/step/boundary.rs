@@ -202,7 +202,7 @@ impl ExclusiveTask for BoundaryNode {
         let later = lot
             .slot
             .as_ref()
-            .is_some_and(|slot| !slot.segment_ends().is_empty());
+            .is_some_and(|slot| !slot.step_index().is_empty());
         let clock = write_clock(&mut lot.world, self.clock, &lot.plan, later);
         if let Some(families) = &self.families {
             families.open(&mut lot.world, clock, lot.plan.step.duration_ns, boundary);
