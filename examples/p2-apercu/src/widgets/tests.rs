@@ -699,6 +699,34 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
         Some(raised),
         "raised under the pointer"
     );
+    // With a glyph before its word: the glyph where the word was, the word after it, and the
+    // width counts it.
+    let glyph = Rect::new(
+        rect.x + look.button_padding,
+        rect.y + (rect.h - look.glyph_row) / 2,
+        look.glyph_row,
+        look.glyph_row,
+    );
+    let inked = |canvas: &Canvas| {
+        (glyph.x..glyph.right())
+            .flat_map(|x| (glyph.y..glyph.bottom()).map(move |y| (x, y)))
+            .filter(|(x, y)| canvas.pixel(*x, *y) != Some(raised))
+            .count()
+    };
+    let mut plain = MenuButton::default();
+    plain.event_button(Event::Move(center(rect), NONE), rect, &lines);
+    canvas.fill(0, 0, 200, 40, look.chassis);
+    plain.draw_flat_with(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (Some(crate::icons::Icon::Folder), ""),
+    );
+    assert!(inked(&canvas) > 0, "the glyph is drawn at the start");
+    assert_eq!(
+        MenuButton::flat_width(&text, &look, (true, "Mon projet")),
+        MenuButton::width(&text, &look, "Mon projet") + look.glyph_row + look.gap / 2
+    );
 }
 
 #[test]

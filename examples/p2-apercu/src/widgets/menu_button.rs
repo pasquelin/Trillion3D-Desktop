@@ -153,7 +153,7 @@ impl MenuButton {
             ("", ButtonKind::Neutral),
             &self.button,
         );
-        self.draw_words(canvas, (text, look), rect, (label, look.text));
+        self.draw_words(canvas, (text, look), rect, (None, label, look.text));
     }
 
     /// Draws the button at `rect` with `label` flat, as a button of the title bar (the choice of
@@ -166,6 +166,18 @@ impl MenuButton {
         rect: Rect,
         label: &str,
     ) {
+        self.draw_flat_with(canvas, (text, look), rect, (None, label));
+    }
+
+    /// Draws the button at `rect` flat as [`Self::draw_flat`] does, `icon` before `label` if
+    /// given, in the ink of the word.
+    pub(crate) fn draw_flat_with(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (icon, label): (Option<Icon>, &str),
+    ) {
         let raised = !self.button.disabled && (self.button.lit() || self.menu.is_open());
         let ink = if raised {
             let ground = mix(look.chassis, look.elevated, look.ghost_hover);
@@ -174,22 +186,46 @@ impl MenuButton {
         } else {
             look.muted
         };
-        self.draw_words(canvas, (text, look), rect, (label, ink));
+        self.draw_words(canvas, (text, look), rect, (icon, label, ink));
     }
 
-    /// Draws `label` in `ink` at the start of the button at `rect`, and its chevron at its end.
+    /// The width of the flat button of `label`, with a glyph before it if `icon`, its chevron
+    /// counted.
+    pub(crate) fn flat_width(text: &Text, look: &Look, (icon, label): (bool, &str)) -> i64 {
+        let glyph = if icon {
+            look.glyph_row + look.gap / 2
+        } else {
+            0
+        };
+        Self::width(text, look, label) + glyph
+    }
+
+    /// Draws `icon` if any then `label` in `ink` at the start of the button at `rect`, and its
+    /// chevron at its end.
     fn draw_words(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (label, ink): (&str, Pixel),
+        (icon, label, ink): (Option<Icon>, &str, Pixel),
     ) {
         let side = look.glyph_small;
         let chevron = rect.right() - look.button_padding - side;
         let ink = look.faded(ink, self.button.disabled);
         let style = look.button_style;
-        let left = rect.x + look.button_padding;
+        let mut left = rect.x + look.button_padding;
+        if let Some(icon) = icon {
+            let glyph = look.glyph_row;
+            text.icon(
+                canvas,
+                icon,
+                left,
+                rect.y + (rect.h - glyph) / 2,
+                glyph,
+                ink,
+            );
+            left += glyph + look.gap / 2;
+        }
         let top = text.centred(style, rect.y, rect.h);
         text.draw_within(
             canvas,
