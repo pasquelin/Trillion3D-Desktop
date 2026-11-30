@@ -386,3 +386,57 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
+
+/// A module whose installation gives a `Bomb` to run.
+struct RunsBomb {
+    drops: &'static AtomicUsize,
+}
+
+impl ModuleDefinition for RunsBomb {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Self { drops: self.drops }))
+    }
+}
+
+impl PreparedModule for RunsBomb {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(Box::new(Bomb { drops: self.drops }))
+    }
+}
+
+static RUNNING_DROPS: AtomicUsize = AtomicUsize::new(0);
+static RUNNING: RunsBomb = RunsBomb {
+    drops: &RUNNING_DROPS,
+};
+static P_RUNNING: PresentModule = present("bomb_running", &[], &RUNNING);
+
+/// A host dropped without its stop while a module runs whose value panics as it drops: the
+/// panic is caught, nothing leaves the drop of the host, and the board goes with it.
+#[test]
+fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_RUNNING], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    assert_eq!(host.board().state_of("bomb_running"), Some(ModuleState::On));
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    assert_eq!(RUNNING_DROPS.load(Ordering::Relaxed), 1);
+    Ok(())
+}
