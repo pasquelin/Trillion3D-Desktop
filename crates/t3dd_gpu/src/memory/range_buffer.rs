@@ -310,13 +310,21 @@ impl RangeBuffer {
         core::mem::size_of_val(&*self.pending) + self.marked.capacity() * size_of::<u32>()
     }
 
-    /// Destroys its buffer on `device`; its ranges go with it.
+    /// Destroys its buffer on `device`. Done, it is emptied at once, without allocating: its
+    /// copy, its spans and its list given back to the processor, every range of before refused
+    /// by `gpu.stale_handle`, nothing left to send.
     ///
     /// # Errors
     ///
-    /// What `destroy` refuses.
-    pub fn destroy(self, device: &GpuDevice) -> Result<(), GpuError> {
-        device.destroy(DeviceObject::Buffer(self.buffer))
+    /// What `destroy` refuses (`gpu.retire_full`: destroy again after the next service point):
+    /// the buffer stays whole, written and sent as before.
+    pub fn destroy(&mut self, device: &GpuDevice) -> Result<(), GpuError> {
+        device.destroy(DeviceObject::Buffer(self.buffer))?;
+        self.ranges = SubAllocator::new(0, 0);
+        self.kept = Box::default();
+        self.pending = Box::default();
+        self.marked = Vec::new();
+        Ok(())
     }
 }
 

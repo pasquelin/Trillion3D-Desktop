@@ -1013,6 +1013,20 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
 }
 
+/// Takes every place of the queue of retirements of `device` by the views of a texture of its
+/// own, destroyed: two service points give them back.
+fn fill_the_retire_queue(device: &GpuDevice) {
+    let texture = device
+        .create_texture(&own_texture(device), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    for _ in 0..device.objects.sizes.retire_capacity {
+        let view = view_of(device, ViewResource::Texture(texture));
+        device
+            .destroy(DeviceObject::View(view))
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+}
+
 #[test]
 fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
     let mut options = DeviceOptions::default();
@@ -1027,17 +1041,7 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(device.memory_report().blocks, 1);
-    // Every place of the queue of retirements taken, by the views of a texture of its own.
-    let texture = device
-        .create_texture(&own_texture(&device), None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let capacity = device.objects.sizes.retire_capacity;
-    for _ in 0..capacity {
-        let view = view_of(&device, ViewResource::Texture(texture));
-        device
-            .destroy(DeviceObject::View(view))
-            .unwrap_or_else(|error| panic!("destroyed: {error}"));
-    }
+    fill_the_retire_queue(&device);
     // The block cannot be destroyed: it stays open, and nothing is counted as given back.
     assert_eq!(
         device.trim(false),
@@ -1874,6 +1878,53 @@ fn the_memory_of_a_range_is_what_its_doc_says() {
         sent.push((offset, length_of(bytes)))
     });
     assert_eq!(sent, vec![(new.offset(), SHORT_RANGE_BYTES)]);
+}
+
+#[test]
+fn a_refused_range_buffer_destruction_can_be_tried_again() {
+    let mut options = DeviceOptions::default();
+    options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
+    let device = device(&options);
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    send_all(&mut ranges, &mut |_, _| {});
+    fill_the_retire_queue(&device);
+    // Refused: the buffer stays whole, written and sent as before.
+    assert!(matches!(
+        ranges.destroy(&device),
+        Err(GpuError::RetireFull { .. })
+    ));
+    ranges
+        .write(range, 0, &[1; 4])
+        .unwrap_or_else(|error| panic!("written after the refusal: {error}"));
+    let mut sent = Vec::new();
+    send_all(&mut ranges, &mut |offset, bytes| {
+        sent.push((offset, bytes.to_vec()))
+    });
+    assert_eq!(sent, vec![(range.offset(), vec![1; 4])]);
+    // The queue passed: destroyed again, it is emptied, its ranges of before refused.
+    device.serve_objects();
+    device.serve_objects();
+    ranges
+        .destroy(&device)
+        .unwrap_or_else(|error| panic!("destroyed again: {error}"));
+    assert_eq!(
+        ranges.write(range, 0, &[2; 4]),
+        Err(GpuError::StaleHandle { object: "range" })
+    );
+    assert_eq!(ranges.pending_bytes(), 0);
+    assert_eq!(ranges.send_reserve_bytes(), 0);
+    // The buffer of the card given back once every queue passed it.
+    pass_every_queue(&device);
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(
+        device.buffer_state(ranges.buffer()),
+        ResourceState::AwaitingResidency
+    );
 }
 
 #[test]
