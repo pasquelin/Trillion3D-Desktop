@@ -29,7 +29,7 @@
 //! causality of the fences before it: stronger than the rule of the language. A play that
 //! passes thus proves, alone, nothing that rests on the fences of the protocol — the rest that
 //! announces against the task that puts a body back: for that, the proof written by hand with
-//! the rules of the language alone, in the account of the lot, is what holds. It proves what
+//! the rules of the language alone, above the protocol in `table`, is what holds. It proves what
 //! does not rest on that strength: the exchanges of the flag, the count of the tokens and
 //! their bound, the turn that comes again, the place taken, which needs no fence. And every
 //! interleaving it plays is one the language allows: a fault it finds is real, and each rule

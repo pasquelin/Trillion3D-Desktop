@@ -351,7 +351,8 @@ pub(crate) trait OverflowShelf {
     fn push_shelf(&self, token: u64) -> Result<(), u64>;
     /// Takes the oldest token of the shelf.
     fn pop_shelf(&self) -> Option<u64>;
-    /// Keeps `token` in the list: never full, a place or a lane being there once at most.
+    /// Keeps `token` in the list: never full, a place, a lane or the retirement being there
+    /// once at most.
     fn push_list(&self, token: u64);
     /// Takes the oldest token of the list.
     fn pop_list(&self) -> Option<u64>;

@@ -1177,7 +1177,9 @@ pub(crate) fn announce<A: Atomics>(announced: &A::U64, now: u64) -> bool {
 /// installation that comes after this reading, so with a greater number; a body of a number at
 /// most this one left its cell before, and the newcomer cannot read it. No fence: the
 /// installation that replaces a body the newcomer read takes the cell after the newcomer let it
-/// go, and the task comes after that installation.
+/// go, and a task posted by it, or whose lowering of the flag follows its exchange, comes after
+/// it and reads this announcement. A task already running may read the announcements without
+/// that installation, but its own participant is counted, and announced before it.
 #[inline]
 pub(crate) fn announce_taken<A: Atomics>(announced: &A::U64, epoch: &A::U64) {
     announced.store(epoch.load(Ordering::Acquire), Ordering::Release);
@@ -1237,14 +1239,13 @@ pub(crate) fn run_retirement(shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
+    use core::ops::Range;
     use core::sync::atomic::Ordering;
 
     use t3dd_base::NanoDuration;
 
     use super::{GraphSlot, locate, segment_size};
     use crate::fixed::{TaskKind, TaskPayload};
-    use core::ops::Range;
-
     use crate::graph::{
         ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
         NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
