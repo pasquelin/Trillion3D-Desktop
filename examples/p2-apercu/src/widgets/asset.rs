@@ -308,7 +308,7 @@ impl AssetField {
         if self.pointer.click(event, field)
             || matches!(event, Event::Key(Key::Enter | Key::Space, _))
         {
-            self.search.set("");
+            self.search.replace("");
             self.search.start(search, look, text, search.x as f32);
             self.list.open_under(search, None);
             return AssetIntent::Opened;

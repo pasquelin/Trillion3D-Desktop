@@ -757,6 +757,19 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
         play(&mut asset, Event::Down((390.0, 390.0), NONE)),
         AssetIntent::Closed
     );
+    // A search typed then Escape: opened again, the list starts with no search.
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    play(&mut asset, Event::Text("sa"));
+    play(&mut asset, Event::Key(Key::Escape, NONE));
+    for event in click(center(field)) {
+        play(&mut asset, event);
+    }
+    let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
+        panic!("open");
+    };
+    assert_eq!(surface.size.1, head + lines, "the four files, never « sa »");
 }
 
 #[test]
