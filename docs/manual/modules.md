@@ -194,7 +194,10 @@ then fails with `module.earlier_thread_alive` or `module.offer_held`.
 
 **Reading the host.** `module.list` gives every module of the engine: its state (absent,
 off, on, starting, stopping, blocked), its domains of commands, the modules it requires, the
-facts it needs and, when it is blocked, the capability it misses. `module.describe` gives one
+facts it needs and, when it is blocked, the capability it misses. A module is shown `starting`
+only while it is asked on and not running yet. A module no longer asked on — its start failed,
+a command or a cascade switched it off, or the host stops — is shown `stopping` until what it
+was doing ends, then `off`. `module.describe` gives one
 module: its state and the cause of its last change, its place and rank, what it requires and
 what requires it, the systems, commands, settings, journal channels and memory accounts it
 declares, and its load fingerprint. `module.list_changes` gives the changes of state and their
