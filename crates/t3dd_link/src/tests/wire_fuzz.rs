@@ -1,8 +1,14 @@
 //! `malformed_wire_never_panics`: bytes drawn from a seed written here, and the bytes of real
-//! messages cut and flipped, through every reader of the wire.
+//! messages cut and flipped, through every reader of the wire. `malformed_wire_is_refused_by_its_fault`:
+//! messages of a wrong structure — a value of the wrong type, a number past its bounds, a
+//! header nested past what the reader of JSON descends, a length past the bound — each refused
+//! by its fault.
 
 use crate::ClientCall;
-use crate::wire::{self, Hello, WIRE};
+use crate::wire::{self, Hello, WIRE, WireFault};
+
+/// Fixed (structure): a depth of nesting past the one the reader of JSON descends.
+const DEEPER_THAN_READ: usize = 200;
 
 /// Fixed (structure): the seed of the draws, written so that a failure replays.
 const SEED: u64 = 0x005e_ed0f_114b;
@@ -73,4 +79,59 @@ fn malformed_wire_never_panics() {
         read_all(&real);
         real[at] = !real[at];
     }
+}
+
+#[test]
+fn malformed_wire_is_refused_by_its_fault() {
+    let refused = |header: &str| wire::read_to_host(header.as_bytes()).err();
+    // A value of the wrong type, or a number past its bounds: refused by the field, with the
+    // number of the call when it reads.
+    assert_eq!(
+        refused(r#"{"kind":"call","id":"x","name":"a"}"#),
+        Some((WireFault::BadField("id"), None))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"call","id":18446744073709551616,"name":"a"}"#),
+        Some((WireFault::BadField("id"), None))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"call","id":1,"name":"a","wait_ms":1e300}"#),
+        Some((WireFault::BadField("wait_ms"), Some(1)))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"call","id":1,"name":"a","track":-1}"#),
+        Some((WireFault::BadField("track"), Some(1)))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"call","id":1,"name":"a","track":65536}"#),
+        Some((WireFault::BadField("track"), Some(1)))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"call","id":1,"name":7}"#),
+        Some((WireFault::BadField("name"), Some(1)))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"hello","wire":"t3dd.link.v1"}"#),
+        Some((WireFault::BadField("token"), None))
+    );
+    assert_eq!(
+        refused(r#"{"kind":"hello","wire":"t3dd.link.v1","token":"t","resume":-1}"#),
+        Some((WireFault::BadField("resume"), None))
+    );
+    // A header nested past what the reader descends: refused, the stack never past its depth.
+    let deep = "[".repeat(DEEPER_THAN_READ);
+    assert_eq!(refused(&deep), Some((WireFault::NotAnObject, None)));
+    assert_eq!(
+        wire::read_to_client(deep.as_bytes()),
+        Err(WireFault::NotAnObject)
+    );
+    // A length past the bound: refused from its prefix alone, before any byte of it.
+    let mut prefix = Vec::new();
+    wire::prefix(&mut prefix, u32::MAX);
+    assert_eq!(
+        wire::whole_message(&prefix, crate::MESSAGE_BYTES_LEAST),
+        Some(Err(WireFault::TooLarge {
+            bytes: u64::from(u32::MAX)
+        }))
+    );
 }
