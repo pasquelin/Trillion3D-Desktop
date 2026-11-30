@@ -22,6 +22,7 @@
 //!   title of a section is drawn in capitals, spaced by the style; a text too wide is cut between
 //!   clusters of characters with an ellipsis, at its end or, for a path, at its start ([`Cut`]).
 
+mod direct;
 mod glyphs;
 mod layouts;
 
@@ -40,7 +41,8 @@ use skrifa::MetadataProvider;
 
 use crate::canvas::{Canvas, Pixel};
 use crate::font;
-use glyphs::{GlyphKey, Glyphs, SUBPIXEL_STEPS, digest_coords};
+use direct::{CharGlyph, Chars, is_direct};
+use glyphs::{GlyphKey, Glyphs, MAX_COORDS, SUBPIXEL_STEPS, digest_coords};
 use layouts::Layouts;
 
 /// A style of text: its size in points and its weight.
@@ -137,6 +139,9 @@ struct Look {
     case: Case,
     /// The space between two of its letters, in ems.
     tracking: f32,
+    /// Whether it draws a readout that changes at every image: glyph by glyph, with no layout,
+    /// when all its characters allow it (see the module `direct`).
+    direct: bool,
 }
 
 /// A look of `points` and `weight` in the sans-serif, digits proportional, as written.
@@ -149,6 +154,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
         tabular: false,
         case: Case::AsWritten,
         tracking: 0.0,
+        direct: false,
     }
 }
 
@@ -156,6 +162,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
 const STYLES: [Look; 12] = [
     Look {
         tabular: true,
+        direct: true,
         ..look(Style::Mini, 10.0, Weight::Regular)
     },
     look(Style::Label, 11.0, Weight::Regular),
@@ -171,15 +178,18 @@ const STYLES: [Look; 12] = [
     Look {
         family: Family::Mono,
         tabular: true,
+        direct: true,
         ..look(Style::Value, 12.0, Weight::Regular)
     },
     Look {
         family: Family::Mono,
         tabular: true,
+        direct: true,
         ..look(Style::Readout, 10.0, Weight::Regular)
     },
     Look {
         tabular: true,
+        direct: true,
         ..look(Style::Figures, 11.0, Weight::Regular)
     },
     Look {
@@ -305,6 +315,9 @@ impl<'t> Fitted<'t> {
 /// Default (setting): the lines laid out the cache holds, every style counted apart.
 pub(crate) const CACHE_LAYOUTS: usize = 2048;
 
+/// Default (setting): the characters of the direct styles kept (every style counted apart).
+pub(crate) const CACHE_DIRECT: usize = 1024;
+
 /// Default (setting): the hinting instances kept (a font at a size and a weight each).
 pub(crate) const CACHE_HINTERS: usize = 64;
 
@@ -339,6 +352,8 @@ struct Smooth {
     layouts: Layouts,
     /// The glyphs drawn.
     glyphs: Glyphs,
+    /// The characters of the direct styles.
+    chars: Chars,
     /// A text put in capitals before it is laid out.
     capitals: String,
     /// The coverage of a text lighter than what is under it, by its coverage as rasterized.
@@ -397,6 +412,7 @@ impl Text {
                 variable,
                 layouts: Layouts::new(CACHE_LAYOUTS),
                 glyphs: Glyphs::new(CACHE_GLYPHS, CACHE_COVERAGE_BYTES, CACHE_HINTERS),
+                chars: Chars::new(CACHE_DIRECT),
                 capitals: String::new(),
                 light: coverage_curve(LIGHT_TEXT_GAMMA),
             })),
@@ -482,6 +498,7 @@ impl Text {
             let mut smooth = smooth.borrow_mut();
             smooth.layouts.clear();
             smooth.glyphs.clear();
+            smooth.chars.clear();
         }
         for (index, look) in STYLES.iter().enumerate() {
             let mut smooth = smooth.borrow_mut();
@@ -700,8 +717,12 @@ impl Text {
             return (at, kept as f32 * advance);
         };
         let look = STYLES[place(style)];
+        let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
-        let place = smooth.place(&look, self.sizes(&look), text);
+        if look.direct && text.chars().all(is_direct) {
+            return smooth.keep_direct(&look, sizes, text, room, cut);
+        }
+        let place = smooth.place(&look, sizes, text);
         let layout = smooth.layouts.get(place);
         let (shown_at, used) = keep_clusters(layout, room, cut);
         (source_index(text, shown_at, look.case), used)
@@ -732,6 +753,9 @@ impl Text {
         let look = STYLES[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
+        if look.direct && pieces.iter().all(|piece| piece.chars().all(is_direct)) {
+            return smooth.lay_direct(&look, sizes, pieces, x, target);
+        }
         let mut pen = x;
         for piece in pieces {
             if piece.is_empty() {
@@ -767,6 +791,158 @@ struct Sizes {
 }
 
 impl Smooth {
+    /// Makes sure the character `character` of `look` is in the table of the direct line, laid
+    /// out alone by Parley the first time (its glyph, its font, its advance).
+    fn hold(&mut self, look: &Look, sizes: Sizes, character: char) {
+        let style = place(look.style);
+        if self.chars.holds(style, character) {
+            return;
+        }
+        let mut alone = [0; 4];
+        let at = self.place(look, sizes, character.encode_utf8(&mut alone));
+        let layout = self.layouts.get(at);
+        let mut held = CharGlyph {
+            font: None,
+            glyph: 0,
+            advance: layout.full_width(),
+            size: 0,
+            coords: [0; MAX_COORDS],
+            count: 0,
+            digest: 0,
+        };
+        let first = layout.lines().next().and_then(|line| {
+            line.items().find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => Some(run),
+                PositionedLayoutItem::InlineBox(_) => None,
+            })
+        });
+        if let Some(run) = first
+            && let Some(glyph) = run.positioned_glyphs().next()
+        {
+            let shaped = run.run();
+            let font = shaped.font();
+            held.font = Some((font.data.clone(), font.index));
+            held.glyph = glyph.id;
+            held.size = shaped.font_size().to_bits();
+            for (into, coord) in held.coords.iter_mut().zip(shaped.normalized_coords()) {
+                *into = coord.to_bits();
+                held.count += 1;
+            }
+            held.digest = digest_coords(held.coords[..held.count].iter().copied());
+        }
+        self.chars.keep(style, character, held);
+    }
+
+    /// See [`Text::lay`], for a text of `look` whose characters are all direct: glyph by glyph
+    /// from the table, with no layout. No allocation once its characters are held.
+    fn lay_direct(
+        &mut self,
+        look: &Look,
+        sizes: Sizes,
+        pieces: [&str; 2],
+        x: f32,
+        mut target: Option<(&mut Canvas, i64, Pixel)>,
+    ) -> f32 {
+        let style = place(look.style);
+        let mut pen = x;
+        for character in pieces.iter().flat_map(|piece| piece.chars()) {
+            self.hold(look, sizes, character);
+            let Self {
+                chars,
+                glyphs,
+                light,
+                ..
+            } = self;
+            let Some(held) = chars.get(style, character) else {
+                continue;
+            };
+            if let Some((canvas, baseline, color)) = target.as_mut()
+                && let Some((data, index)) = &held.font
+            {
+                let left = pen.floor();
+                let step =
+                    (((pen - left) * SUBPIXEL_STEPS as f32) as usize).min(SUBPIXEL_STEPS - 1);
+                let key = GlyphKey {
+                    font: data.id(),
+                    index: *index,
+                    glyph: held.glyph,
+                    size: held.size,
+                    coords: held.digest,
+                    step: step as u8,
+                };
+                let bits = held.coords[..held.count].iter().copied();
+                if let Some((bitmap, coverage)) = glyphs.get(key, (data, *index), bits)
+                    && bitmap.width > 0
+                {
+                    blend(
+                        canvas,
+                        (
+                            left as i64 + i64::from(bitmap.left),
+                            *baseline + i64::from(bitmap.top),
+                        ),
+                        bitmap.width as usize,
+                        coverage,
+                        *color,
+                        light,
+                    );
+                }
+            }
+            pen += held.advance;
+        }
+        pen - x
+    }
+
+    /// See [`Text::keep`], for a text of `look` whose characters are all direct: character by
+    /// character from the table.
+    fn keep_direct(
+        &mut self,
+        look: &Look,
+        sizes: Sizes,
+        text: &str,
+        room: f32,
+        cut: Cut,
+    ) -> (usize, f32) {
+        let style = place(look.style);
+        let mut used = 0.0;
+        let mut kept = match cut {
+            Cut::End => 0,
+            Cut::Start => text.len(),
+        };
+        let mut take = |smooth: &mut Self, at: usize, character: char| {
+            smooth.hold(look, sizes, character);
+            let advance = smooth
+                .chars
+                .get(style, character)
+                .map_or(0.0, |held| held.advance);
+            if used + advance > room {
+                return false;
+            }
+            used += advance;
+            kept = match cut {
+                Cut::End => at + character.len_utf8(),
+                Cut::Start => at,
+            };
+            true
+        };
+        match cut {
+            Cut::End => {
+                for (at, character) in text.char_indices() {
+                    if !take(self, at, character) {
+                        break;
+                    }
+                }
+            }
+            Cut::Start => {
+                for (at, character) in text.char_indices().rev() {
+                    if !take(self, at, character) {
+                        break;
+                    }
+                }
+            }
+        }
+        (kept, used)
+    }
+
     /// The place of the line of `text` in `look` at `sizes`, laid out on first use. Off the
     /// images when new: the shaping and the layout allocate.
     fn place(&mut self, look: &Look, sizes: Sizes, text: &str) -> usize {
