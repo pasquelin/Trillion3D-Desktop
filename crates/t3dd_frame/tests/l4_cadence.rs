@@ -437,20 +437,27 @@ struct Stage {
 }
 
 impl Stage {
-    /// A stage locked at 120 Hz, D measured from steps taken `TAKEN_NS` after they were due.
+    /// A stage locked at 120 Hz, D measured from steps taken `TAKEN_NS` after they were due,
+    /// that has shown the images of the steps 90 to 100, the last at the start of step 100:
+    /// each shows the step just published, which ends at its start.
     fn locked() -> Self {
         let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(16));
         for _ in 0..16 {
             cadence.meter_mut().record(TAKEN_NS);
         }
-        Self {
+        let mut stage = Self {
             cadence,
             interpolation: CpuInterpolation::new(TrackId::from_raw(0), account(), 1, 4),
             case: FrameBuffer::new(account(), 1),
             out: FrameBuffer::new(account(), 1),
             next: 0,
             last: None,
+        };
+        for tick in 90..=100_u64 {
+            let tau = stage.show(tick * STEP_NS, "locked");
+            assert_eq!(tau, step_clock(tick - 1).end);
         }
+        stage
     }
 
     /// The display changes to `hz` at the real instant `now`.
@@ -495,12 +502,7 @@ fn interpolation_blend_from_a_locked_display_starves_no_image() {
     // after it.
     let sweep = TAKEN_NS / 10;
     for phase in (sweep..=STEP_NS).step_by(sweep as usize) {
-        // Locked: each image shows the step just published, which ends at its start.
         let mut stage = Stage::locked();
-        for tick in 90..=100_u64 {
-            let tau = stage.show(tick * STEP_NS, "locked");
-            assert_eq!(tau, step_clock(tick - 1).end);
-        }
         // To 144 Hz: no image starved, none going back nor repeated, the blend ended.
         let first = 100 * STEP_NS + phase;
         stage.display(144.0, first);
@@ -522,9 +524,6 @@ fn interpolation_blend_from_a_locked_display_starves_no_image() {
         // A second change of display during the blend from a locked one, to 100 Hz: the
         // blend that follows takes over from the image the first one placed.
         let mut stage = Stage::locked();
-        for tick in 90..=100_u64 {
-            let _ = stage.show(tick * STEP_NS, "locked");
-        }
         stage.display(144.0, first);
         for at in 0..3_u64 {
             let _ = stage.show(first + at * image, &what);
