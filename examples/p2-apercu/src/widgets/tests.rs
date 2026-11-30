@@ -149,8 +149,9 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
     };
     let mut english = Look::chart(1.0);
     english.decimal = '.';
-    // In English a comma is no number: the value of before comes back, never 1 nor 1000.
-    assert_eq!(typed(&english, "1,000"), [Intent::Cancelled(3.0)]);
+    // In English a comma is no number: refused as typed, the value of before stays, never 1 nor
+    // 1000.
+    assert_eq!(typed(&english, "1,000"), [Intent::Committed(3.0)]);
     assert_eq!(
         typed(&english, "1.5"),
         [Intent::Changed(1.5), Intent::Committed(1.5)]
@@ -207,7 +208,9 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
             "{typed} from 3"
         );
     }
-    for typed in ["1/0", "/=0", "2*", "abc", "3)", "(3"] {
+    // Letters are refused as typed: the value of before stays.
+    assert_eq!(committed("abc"), Some(Intent::Committed(3.0)));
+    for typed in ["1/0", "/=0", "2*", "3)", "(3"] {
         assert_eq!(
             committed(typed),
             Some(Intent::Cancelled(3.0)),
