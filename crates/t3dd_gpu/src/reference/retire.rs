@@ -605,11 +605,12 @@ impl ReferenceObjects {
         Ok(Footprint { bytes, align: 1 })
     }
 
-    /// The budget and the bytes held by heaps and resources of their own allocation.
+    /// The budget and the bytes held by heaps and resources of their own allocation: what the
+    /// reference backend itself allocated, always said.
     pub(super) fn memory(&self) -> MemoryReading {
         MemoryReading {
             budget_bytes: self.budget.load(Ordering::Relaxed),
-            used_bytes: self.used.load(Ordering::Relaxed),
+            used_bytes: Some(self.used.load(Ordering::Relaxed)),
         }
     }
 

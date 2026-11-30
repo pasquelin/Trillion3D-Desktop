@@ -128,8 +128,9 @@ pub struct Footprint {
 pub struct MemoryReading {
     /// The memory the system lets the engine keep resident, in bytes.
     pub budget_bytes: u64,
-    /// What the process holds of it, in bytes.
-    pub used_bytes: u64,
+    /// What the process holds of it, in bytes; `None` while the system does not say it, never
+    /// a zero that would pass for a reading. What the engine took, it counts itself.
+    pub used_bytes: Option<u64>,
 }
 
 /// The objects of a device: made, retired, released after the counters, and read. No method

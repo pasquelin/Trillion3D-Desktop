@@ -2,11 +2,16 @@
 //! before every queue passed it, a view keeps its resource, a heap its placed resources, and a
 //! case holds the neutral value of its sort before it is taken again.
 
+use core::any::Any;
+
 use t3dd_alloc::declare_account;
 use t3dd_collections::intern;
 
-use crate::backend::DeviceOptions;
-use crate::backend::objects::NativeQueue;
+use crate::backend::objects::{
+    CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NotYet, ObjectBackend,
+    ResourceDesc,
+};
+use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
@@ -14,9 +19,10 @@ use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, TextureDesc,
     TextureFormat, TextureUsage,
 };
+use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
-use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict};
+use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
 use crate::queue::QueueRole;
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
@@ -24,8 +30,8 @@ use crate::reference::{
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::system::GpuSystem;
 
-/// A device of the reference backend on a simulated adapter of Vulkan's column.
-fn device(options: &DeviceOptions) -> GpuDevice {
+/// The reference backend over one simulated adapter of Vulkan's column.
+fn reference_backend() -> ReferenceBackend {
     let adapter = simulated_adapter(
         AdapterId(1),
         AdapterKind::Discrete,
@@ -33,11 +39,122 @@ fn device(options: &DeviceOptions) -> GpuDevice {
         simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
     )
     .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"));
-    let mut system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![adapter])), None)
-        .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));
+    ReferenceBackend::new(vec![adapter])
+}
+
+/// A device of `backend`, opened on its one adapter with `options`.
+fn device_on(backend: Box<dyn GpuBackend>, options: &DeviceOptions) -> GpuDevice {
+    let mut system = GpuSystem::new(backend, None)
+        .unwrap_or_else(|error| panic!("the backend lists its adapter: {error}"));
     system
         .open(AdapterId(1), options)
         .unwrap_or_else(|error| panic!("the device opens: {error}"))
+}
+
+/// A device of the reference backend on a simulated adapter of Vulkan's column.
+fn device(options: &DeviceOptions) -> GpuDevice {
+    device_on(Box::new(reference_backend()), options)
+}
+
+/// A realization for the tests: the reference backend, whose footprints are padded and
+/// aligned to `align`, as an API may give them, and whose memory in use is left unread when
+/// `unread` says so, as an API may leave it.
+struct Probe {
+    inner: ReferenceBackend,
+    align: u64,
+    unread: bool,
+}
+
+impl GpuBackend for Probe {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
+        self.inner.adapters()
+    }
+
+    fn open(
+        &mut self,
+        adapter: AdapterId,
+        capabilities: &GpuCapabilities,
+        options: &DeviceOptions,
+    ) -> Result<Box<dyn DeviceBackend>, GpuError> {
+        Ok(Box::new(ProbeDevice {
+            inner: self.inner.open(adapter, capabilities, options)?,
+            align: self.align,
+            unread: self.unread,
+        }))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A device of `Probe`: every call goes to the reference device it opened, but the two
+/// readings `Probe` changes.
+struct ProbeDevice {
+    inner: Box<dyn DeviceBackend>,
+    align: u64,
+    unread: bool,
+}
+
+impl DeviceBackend for ProbeDevice {
+    fn as_any(&self) -> &dyn Any {
+        self.inner.as_any()
+    }
+}
+
+impl ObjectBackend for ProbeDevice {
+    fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
+        self.inner.create(request)
+    }
+
+    fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
+        self.inner.retire(slot)
+    }
+
+    fn release(&self, slot: NativeSlot) -> Result<(), NotYet> {
+        self.inner.release(slot)
+    }
+
+    fn service(&self) {
+        self.inner.service();
+    }
+
+    fn is_ready(&self, slot: NativeSlot) -> bool {
+        self.inner.is_ready(slot)
+    }
+
+    fn completed(&self, queue: NativeQueue) -> u64 {
+        self.inner.completed(queue)
+    }
+
+    fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
+        let footprint = self.inner.footprint(resource)?;
+        Ok(Footprint {
+            bytes: footprint.bytes.next_multiple_of(self.align),
+            align: footprint.align.max(self.align),
+        })
+    }
+
+    fn memory(&self) -> MemoryReading {
+        let reading = self.inner.memory();
+        MemoryReading {
+            used_bytes: reading.used_bytes.filter(|_| !self.unread),
+            ..reading
+        }
+    }
+}
+
+/// A device of `Probe`, its footprints aligned to `align`, its memory in use unread when
+/// `unread` says so.
+fn probe_device(align: u64, unread: bool) -> GpuDevice {
+    device_on(
+        Box::new(Probe {
+            inner: reference_backend(),
+            align,
+            unread,
+        }),
+        &DeviceOptions::default(),
+    )
 }
 
 /// Options whose compute queue is native: four native queues.
@@ -385,7 +502,11 @@ fn memory_pressure_trims() {
                 .unwrap_or_else(|error| panic!("a buffer: {error}"))
         })
         .collect();
-    let used = device.backend_ref().memory().used_bytes;
+    let used = device
+        .backend_ref()
+        .memory()
+        .used_bytes
+        .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
     // Between the two thresholds: a warning.
     realization.set_budget(used * 1_000 / 900);
     let report = device.serve_objects();
@@ -406,7 +527,91 @@ fn memory_pressure_trims() {
     assert_eq!(report.released, 1, "the block retires and is released");
     assert_eq!(report.waiting, 0);
     assert_eq!(device.memory_report().blocks, 0);
-    assert!(device.backend_ref().memory().used_bytes < used);
+    assert!(
+        device
+            .backend_ref()
+            .memory()
+            .used_bytes
+            .is_some_and(|now| now < used)
+    );
+}
+
+/// Fixed (test): an alignment of a resource in a heap larger than a byte, as an API gives it.
+const PROBE_ALIGN: u64 = 256;
+
+#[test]
+fn placed_resources_follow_the_footprint() {
+    let device = probe_device(PROBE_ALIGN, false);
+    let mut taken = Vec::new();
+    for bytes in [100, 300, 1, 4_096] {
+        let desc = buffer_desc(bytes);
+        let buffer = device
+            .create_buffer(&desc, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let footprint = device
+            .backend_ref()
+            .footprint(ResourceDesc::Buffer(&desc))
+            .unwrap_or_else(|error| panic!("a footprint: {error}"));
+        taken.push((buffer, footprint));
+    }
+    let mut ranges: Vec<_> = taken
+        .iter()
+        .map(|&(buffer, footprint)| {
+            let placement = device
+                .resource(DeviceObject::Buffer(buffer))
+                .and_then(|entry| entry.placement)
+                .unwrap_or_else(|| panic!("a small buffer is in a block"));
+            (placement.offset, footprint.bytes)
+        })
+        .collect();
+    ranges.sort_unstable();
+    for &(offset, _) in &ranges {
+        assert!(
+            offset.is_multiple_of(PROBE_ALIGN),
+            "{offset} follows the alignment"
+        );
+    }
+    for pair in ranges.windows(2) {
+        assert!(
+            pair[0].0 + pair[0].1 <= pair[1].0,
+            "{pair:?}: each takes its whole footprint"
+        );
+    }
+    let footprints: u64 = taken.iter().map(|(_, footprint)| footprint.bytes).sum();
+    assert_eq!(device.memory_report().block_taken_bytes, footprints);
+}
+
+#[test]
+fn budget_unread_is_said_unread() {
+    let device = probe_device(1, true);
+    assert_eq!(device.memory_status().used_bytes, None);
+    let own_bytes = 8 << 20;
+    let own = device
+        .create_buffer(&buffer_desc(own_bytes), None)
+        .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
+    device
+        .create_buffer(&buffer_desc(4_096), None)
+        .unwrap_or_else(|error| panic!("a buffer in a block: {error}"));
+    let ring = device.upload_ring();
+    let ring_bytes = ring.region_bytes() * u64::from(ring.regions());
+    let taken = device.memory_status().taken_bytes;
+    assert_eq!(
+        taken,
+        ring_bytes + own_bytes + device.objects.sizes.block_bytes,
+        "the engine counts the ring, the buffer of its own and the block"
+    );
+    // What the engine took fills the budget: critical, though the system said nothing.
+    reference(&device).set_budget(taken);
+    let report = device.serve_objects();
+    assert_eq!(report.budget.pressure, Some(MemoryPressure::Critical));
+    let status = device.memory_status();
+    assert_eq!(status.used_bytes, None, "unread, never a zero");
+    assert_eq!(device.memory_report().used_bytes, None);
+    device
+        .destroy(DeviceObject::Buffer(own))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.memory_status().taken_bytes, taken - own_bytes);
 }
 
 #[test]

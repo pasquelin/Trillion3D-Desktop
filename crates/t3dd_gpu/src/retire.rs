@@ -478,6 +478,12 @@ impl DeviceObjects {
             })?,
         };
         let requests = NonZeroUsize::new(widen(sizes.retire_capacity)).unwrap_or(NonZeroUsize::MIN);
+        let upload = UploadRing::new(backend, &sizes, ring)?;
+        let budget = MemoryBudget::new(
+            capabilities.profile().memory.budget_bytes,
+            &options.objects.memory,
+        );
+        budget.take(upload.bytes());
         Ok(Self {
             queues: QueueMap::of(capabilities),
             buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers),
@@ -486,11 +492,8 @@ impl DeviceObjects {
             views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots),
             samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots),
             blocks: HeapBlocks::new(&sizes)?,
-            budget: MemoryBudget::new(
-                capabilities.profile().memory.budget_bytes,
-                &options.objects.memory,
-            ),
-            upload: UploadRing::new(backend, &sizes, ring)?,
+            budget,
+            upload,
             dedicated_min: AtomicU64::new(sizes.dedicated_min_bytes),
             retiring: BoundedQueue::new(requests),
             aside: BoundedQueue::new(requests),
@@ -651,16 +654,18 @@ impl GpuDevice {
         match request.kind {
             RetiredKind::Buffer => {
                 if let Some(info) = objects.buffers.release(handle) {
-                    self.give_backing(info.backing);
+                    self.give_backing(info);
                 }
             }
             RetiredKind::Texture => {
                 if let Some(info) = objects.textures.release(handle) {
-                    self.give_backing(info.backing);
+                    self.give_backing(info);
                 }
             }
             RetiredKind::Heap => {
-                objects.heaps.release(handle);
+                if let Some(info) = objects.heaps.release(handle) {
+                    objects.budget.give(info.bytes);
+                }
             }
             RetiredKind::View => {
                 if let Some(view) = objects.views.release(handle) {

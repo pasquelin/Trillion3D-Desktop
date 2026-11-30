@@ -6,7 +6,8 @@
 //! carries the account of the module that asks it.
 //!
 //! What each creation pays: off the frame, one indirect call for the footprint, one for the
-//! creation, and, for a sub-allocated resource, the lock of the blocks (never taken in a frame)
+//! creation, one atomic add for the bytes the engine took (a heap, a resource of its own
+//! allocation), and, for a sub-allocated resource, the lock of the blocks (never taken in a frame)
 //! and two bit searches; a new block costs one more creation and its free lists. No lock and
 //! no allocation in a frame: the frame reads the word of state of a handle only.
 
@@ -157,6 +158,7 @@ impl GpuDevice {
                 block,
             },
         );
+        objects.budget.take(desc.bytes);
         Ok((HeapId::from_raw(handle), native))
     }
 
@@ -185,6 +187,9 @@ impl GpuDevice {
         });
         match made {
             Ok((native, backing)) => {
+                if backing == Backing::Own {
+                    objects.budget.take(desc.bytes);
+                }
                 let handle = objects.buffers.publish(
                     index,
                     native,
@@ -224,6 +229,9 @@ impl GpuDevice {
         });
         match made {
             Ok((native, backing)) => {
+                if backing == Backing::Own {
+                    objects.budget.take(desc.packed_bytes());
+                }
                 let handle = objects.textures.publish(
                     index,
                     native,
@@ -350,12 +358,15 @@ impl GpuDevice {
         }
     }
 
-    /// Gives back the memory a resource released held: its range in its block, or its place
-    /// in its heap. At the service point.
-    pub(crate) fn give_backing(&self, backing: Backing) {
+    /// Gives back the memory the resource `info` released held: its own allocation, its range
+    /// in its block, or its place in its heap. At the service point.
+    pub(crate) fn give_backing(&self, info: ResourceInfo) {
         let objects = &self.objects;
-        let heap = match backing {
-            Backing::Own => return,
+        let heap = match info.backing {
+            Backing::Own => {
+                objects.budget.give(info.bytes);
+                return;
+            }
             Backing::Placed { heap, .. } => heap,
             Backing::Block(range) => {
                 let mut set = objects.blocks.lock();

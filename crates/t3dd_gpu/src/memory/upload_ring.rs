@@ -115,6 +115,11 @@ impl UploadRing {
         self.region_bytes
     }
 
+    /// The bytes of the whole ring, every region.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.region_bytes.saturating_mul(u64::from(self.regions()))
+    }
+
     /// The chunks refused for want of room since the opening.
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)

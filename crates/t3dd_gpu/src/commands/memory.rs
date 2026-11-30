@@ -89,8 +89,10 @@ pub enum MemoryGroup {
 pub struct MemoryReport {
     /// The budget the system gives, as last read.
     pub budget_bytes: u64,
-    /// What the process holds of it.
-    pub used_bytes: u64,
+    /// What the process holds of it, as the system says it; `None` while it does not.
+    pub used_bytes: Option<u64>,
+    /// What the engine took itself: its heaps and its resources of their own allocation.
+    pub taken_bytes: u64,
     /// The pressure.
     pub pressure: MemoryPressure,
     /// The blocks of the device's own, open.
@@ -123,6 +125,7 @@ impl GpuDevice {
         MemoryReport {
             budget_bytes: status.budget_bytes,
             used_bytes: status.used_bytes,
+            taken_bytes: status.taken_bytes,
             pressure: status.pressure,
             blocks,
             block_bytes: self.objects.blocks.block_bytes(),
