@@ -27,7 +27,7 @@ use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,
 };
-use crate::memory::range_buffer::{PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
+use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
@@ -1986,6 +1986,13 @@ const WRITTEN_AT: u64 = 40;
 /// Fixed (test): the bytes of the range taken in its place, short of where the first was
 /// written.
 const SHORT_RANGE_BYTES: u64 = 16;
+
+#[test]
+fn the_pending_spans_of_a_node_are_aligned_on_their_size() {
+    // Aligned on their size, a power of two: a mark touches one line of cache, never two.
+    assert!(PENDING_BYTES.is_power_of_two());
+    assert_eq!(PENDING_ALIGN, PENDING_BYTES);
+}
 
 #[test]
 fn the_memory_of_a_range_is_what_its_doc_says() {

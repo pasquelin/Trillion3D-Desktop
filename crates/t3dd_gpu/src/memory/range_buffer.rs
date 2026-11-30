@@ -106,12 +106,26 @@ impl Span {
 /// its start only moves on, nothing widens it; it is also the state of the node, `start > end`
 /// not in the list of the ranges marked, `start == end` listed with nothing leaving. `fresh`,
 /// the span of the marks since it left: empty, it is `FRESH_EMPTY`, so that a mark widens it
-/// without a branch. No default: a state of zeros would read as listed.
+/// without a branch. No default: a state of zeros would read as listed. Aligned on
+/// `PENDING_ALIGN_BYTES`, its size, so that a mark touches one line of cache, never two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(align(32))]
 struct Pending {
     sending: Span,
     fresh: Span,
 }
+
+/// Fixed (structure): the alignment of `Pending`, in bytes: its size, its two spans of 16
+/// bytes. A block of a power of two of bytes, aligned on its size, lies within one line of
+/// cache of any size from it up; every line of cache known is at least this long.
+const PENDING_ALIGN_BYTES: usize = 32;
+
+// The attribute above cannot name the constant: the size must be the one it names, which
+// keeps 72 bytes per range; that the alignment agrees is a test.
+const _: () = assert!(
+    size_of::<Pending>() == PENDING_ALIGN_BYTES,
+    "what waits of a node takes PENDING_ALIGN_BYTES"
+);
 
 /// The bytes of a span, as the doc of the module counts them.
 #[cfg(test)]
@@ -119,6 +133,9 @@ pub(crate) const SPAN_BYTES: usize = size_of::<Span>();
 /// The bytes of what waits of one node, its two spans, as the doc of the module counts them.
 #[cfg(test)]
 pub(crate) const PENDING_BYTES: usize = size_of::<Pending>();
+/// The alignment of what waits of one node.
+#[cfg(test)]
+pub(crate) const PENDING_ALIGN: usize = align_of::<Pending>();
 
 /// Fixed (format): the fresh span with no byte, whose bounds a `min` and a `max` replace at
 /// the first mark.
