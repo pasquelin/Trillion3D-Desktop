@@ -195,9 +195,9 @@ impl ModuleHost {
     /// the two recipes the host makes now; the target is kept for every later recipe. The
     /// room of the ranks of the sets a pass changes, and the table of the module that declares
     /// each, are reserved here for the `set_count` sets of the registry of the settings, so
-    /// that no service lot allocates them. Called by the
-    /// facade after `prepare_all` and the freeze of the settings, before any lot, the host
-    /// not lent; the recipe comes back by `ModuleBoard::give_recipe_back`.
+    /// that no service lot allocates them. Called by the facade after `prepare_all` and the
+    /// freeze of the settings, before any lot, the host not lent; the recipe comes back by
+    /// `ModuleBoard::give_recipe_back`.
     ///
     /// # Errors
     ///
