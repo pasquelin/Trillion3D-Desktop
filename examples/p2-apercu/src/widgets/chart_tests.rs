@@ -1008,6 +1008,31 @@ const ROW: TreeSpec<'static> = TreeSpec {
 };
 
 #[test]
+fn a_narrow_tree_row_leaves_out_its_suffix_rather_than_draw_it_over_its_glyph() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = TreeSpec {
+        suffix: ".gltf-binaire",
+        ..ROW
+    };
+    let row = TreeRow::default();
+    let narrow = Rect::new(0, 0, 90, look.control);
+    let parts = TreeRow::parts(&look, narrow, (&spec, None));
+    let mut with = canvas(90, look.control as u32);
+    row.draw(&mut with, (&text, &look), narrow, &spec, None);
+    let mut without = canvas(90, look.control as u32);
+    row.draw(
+        &mut without,
+        (&text, &look),
+        narrow,
+        &TreeSpec { suffix: "", ..spec },
+        None,
+    );
+    let glyph_same = (parts.glyph.x..parts.glyph.right())
+        .all(|x| (0..narrow.h).all(|y| with.pixel(x, y) == without.pixel(x, y)));
+    assert!(glyph_same, "the glyph is not drawn over");
+}
+
+#[test]
 fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(0, 0, 300, look.control);

@@ -189,8 +189,12 @@ impl ColumnHead {
         let spans = Self::spans(columns, rect);
         let style = look.menu_style;
         let top = text.centred(style, rect.y, rect.h);
+        // The titles cut at the head, as the lines are at the body: columns kept past its width
+        // write nothing beyond it.
+        let before = paint::clip(canvas, rect);
         for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
-            let Some((left, width)) = spans[index] else {
+            // A column of no width writes nothing, never its title on its neighbour.
+            let Some((left, width)) = spans[index].filter(|(_, width)| *width > 0) else {
                 continue;
             };
             let room = (width - 2 * look.field_padding - look.glyph_small).max(0);
@@ -221,6 +225,7 @@ impl ColumnHead {
                 );
             }
         }
+        canvas.restore(before);
     }
 }
 

@@ -1124,6 +1124,24 @@ const HEADS: [Column<'static>; 3] = [
 ];
 
 #[test]
+fn a_head_of_columns_kept_wider_than_its_room_writes_nothing_past_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let kept = |title| Column {
+        title,
+        width: 120,
+        drops: 0,
+        numeric: false,
+    };
+    let columns = [kept("Nom du fichier"), kept("Taille"), kept("Modifié le")];
+    let rect = Rect::new(0, 0, 150, look.control);
+    let mut canvas = canvas(400, look.control as u32);
+    let ground = canvas.pixel(399, 0);
+    ColumnHead::default().draw(&mut canvas, &text, &look, rect, &columns);
+    let past = (rect.right()..400).all(|x| (0..rect.h).all(|y| canvas.pixel(x, y) == ground));
+    assert!(past, "nothing past its head");
+}
+
+#[test]
 fn a_head_of_columns_sorts_only_on_the_title_released_and_gives_the_room_of_each_column() {
     // The cycle of the orders is played through the table, in chart_tests.rs.
     let look = Look::chart(1.0);
