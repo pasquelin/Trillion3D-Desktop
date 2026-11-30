@@ -10,8 +10,9 @@ use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Envelope, Grants, Registry, RegistryBuilder,
     Status,
 };
-use t3dd_module::commands::{ChangeList, ModuleDescription, ModuleList};
-use t3dd_module::{ModuleHost, PresentModule, codes};
+use t3dd_ecs::AuthorityCheck;
+use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
+use t3dd_module::{ModuleHost, PresentModule, Switch, codes};
 
 static LOG: Log = Log::new();
 static CORE: Witness = witness("core_part", &LOG);
@@ -148,5 +149,38 @@ fn module_list_and_describe_read_the_board() -> Outcome {
     assert_eq!(unknown.error_code(), Some(codes::UNKNOWN));
     let changes: ChangeList = result(&registry, "module.list_changes", r#"{"after":"0"}"#)?;
     assert!(changes.changes.is_empty());
+    Ok(())
+}
+
+/// `module.status` reads the host: a switch accepted raises the generation wanted, graphs said
+/// in force and refused, a mode of authority waited; nothing in flight with no recipe built.
+#[test]
+fn module_status_reads_the_host() -> Outcome {
+    let (registry, mut host) = registry()?;
+    let before: HostStatus = result(&registry, "module.status", "{}")?;
+    assert_eq!(before, HostStatus::default());
+    let switch = Switch {
+        on: true,
+        cascade: false,
+        dry_run: false,
+        invocation: 4,
+    };
+    host.board().request("top_part", switch)?;
+    host.graphs_in_force(1);
+    host.graphs_refused(2, codes::GRAPHS_REFUSED);
+    host.board().authority_waits(AuthorityCheck::Remote);
+    let status: HostStatus = result(&registry, "module.status", "{}")?;
+    assert_eq!(
+        (
+            status.wanted_generation,
+            status.generation_in_force,
+            status.refused_generation,
+            status.refused_code.as_str(),
+            status.authority_waited.as_str(),
+            status.authority_refused,
+            status.in_flight,
+        ),
+        (3, 1, 2, "module.graphs_refused", "remote", false, false)
+    );
     Ok(())
 }

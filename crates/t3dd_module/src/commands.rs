@@ -15,9 +15,9 @@ use crate::host::{ChangeCause, ModuleBoard, ModuleChange, RecordedState};
 use crate::output::LeftOver;
 
 pub use set::{
-    AccountEntry, BLOCKED, ChangeEntry, ChangeList, ChangesArgs, DisableArgs, ModuleDescription,
-    ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET, START_FAILED, STARTED,
-    STOP_CANCELLED, STOP_LEFT_OVER, STOPPED, Switched, UNBLOCKED,
+    AccountEntry, BLOCKED, BlockedEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs,
+    HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET,
+    START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER, STOPPED, Switched, UNBLOCKED,
 };
 
 /// The board of the modules, published with the registry of the commands.
@@ -142,6 +142,52 @@ pub(crate) fn say_stop_cancelled(
         name,
         (invocation, name_head(code.as_str())),
     );
+}
+
+/// What `module.status` reads on `board`.
+fn status_of(board: &ModuleBoard) -> HostStatus {
+    use core::sync::atomic::Ordering::Acquire;
+    let counts = &board.counts;
+    let wanted = board.wanted_generation();
+    let in_force = board.generation_in_force();
+    let recipe = counts.recipe_generation.load(Acquire);
+    let refused = counts.refused_generation.load(Acquire);
+    let code = *counts
+        .refused_code
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let blocked = board
+        .entries
+        .iter()
+        .filter_map(|entry| match board.state_of(entry.name.0) {
+            Some(crate::state::ModuleState::Blocked { capability }) => Some(BlockedEntry {
+                module: entry.name.0.to_owned(),
+                capability: capability.to_owned(),
+                capability_head: name_head(capability),
+            }),
+            _ => None,
+        })
+        .collect();
+    HostStatus {
+        wanted_generation: wanted,
+        generation_in_force: in_force,
+        in_flight: recipe > in_force && recipe > refused,
+        recipe_generation: recipe,
+        refused_generation: refused,
+        refused_code: code
+            .map(|code| code.as_str().to_owned())
+            .unwrap_or_default(),
+        authority_waited: board
+            .authority_waited()
+            .map(|mode| format!("{mode:?}").to_lowercase())
+            .unwrap_or_default(),
+        authority_refused: counts.authority_refused.load(Acquire),
+        host_not_lent: counts.not_lent.load(Acquire),
+        settings_missed: counts.missed_lots.load(Acquire),
+        service_overran: counts.overran.load(Acquire),
+        threads_watched: counts.waiting_threads.load(Acquire),
+        blocked,
+    }
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
@@ -629,6 +675,78 @@ mod set {
             changes: texts_of(&modules),
             ..Plan::default()
         })
+    }
+
+    /// A module waiting, blocked, as `module.status` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.blocked_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BlockedEntry {
+        /// The module.
+        #[reflect(trusted)]
+        pub module: String,
+        /// The capability it misses.
+        #[reflect(trusted)]
+        pub capability: String,
+        /// The head of the hash of the name of the capability: the second word of
+        /// `module.blocked`.
+        pub capability_head: u64,
+    }
+
+    /// What `module.status` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.status_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct HostStatus {
+        /// The generation of the set of modules wanted.
+        pub wanted_generation: u64,
+        /// The generation of the graphs of steps in force on the main track.
+        pub generation_in_force: u64,
+        /// Whether a recipe of graphs is out, built and neither in force nor refused yet.
+        pub in_flight: bool,
+        /// The generation of the last recipe built.
+        pub recipe_generation: u64,
+        /// The generation of the last graphs refused, 0 for none, and the code of the refusal.
+        pub refused_generation: u64,
+        /// See `refused_generation`.
+        #[reflect(trusted)]
+        pub refused_code: String,
+        /// The mode of authority the main world waits for, empty for none, and whether its last
+        /// compilation was refused.
+        #[reflect(trusted)]
+        pub authority_waited: String,
+        /// See `authority_waited`.
+        pub authority_refused: bool,
+        /// The lots of the main track that came without the host, and those of them that took
+        /// sets changed, told since or still to be told.
+        pub host_not_lent: u64,
+        /// See `host_not_lent`.
+        pub settings_missed: u64,
+        /// The steps of modules that lasted past the share of their lot.
+        pub service_overran: u64,
+        /// The threads of stopped modules still watched.
+        pub threads_watched: u32,
+        /// The modules waiting, blocked, with what they miss.
+        pub blocked: Vec<BlockedEntry>,
+    }
+
+    /// The state of the host of the modules: generations, graphs in flight or refused, faults.
+    ///
+    /// The generations wanted and in force, whether a recipe of graphs is out, the last graphs
+    /// refused with their code, the mode of authority waited, the lots that came without the
+    /// host, the steps of modules past their share, the threads of stopped modules still
+    /// watched, and each module blocked with the name of the capability it misses and the head
+    /// of its hash, which `module.blocked` carries. Read without a lock on the frame path.
+    #[command(
+        name = "module.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn module_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<HostStatus, CommandError> {
+        Ok(super::status_of(board_of(ctx.registry())?))
     }
 
     /// The words of an event of the domain: the place of the module, its subject, then the
