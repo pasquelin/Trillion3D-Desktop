@@ -223,7 +223,15 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
             r#"{"name":"guard_part"}"#,
             dry_run,
         )?;
+        refused(
+            &mut gate,
+            "module.disable",
+            r#"{"name":"guard_part","cascade":false}"#,
+            dry_run,
+        )?;
     }
+    // Nothing was deposited: a deposit would have given the host work.
+    assert!(!host.board().pending(), "a refused switch was deposited");
     // A module that needs no scope is deposited: done at once, with the number of its
     // invocation, which `module.get_switch_outcome` takes; the host decides it at its pass.
     let switched = gate.answer(CallRequest::json(
@@ -235,14 +243,7 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
         .ok_or("the answer of a switch")?;
     assert!(answer.modules.is_empty(), "{answer:?}");
     assert_ne!(answer.invocation, 0, "{answer:?}");
-    for dry_run in [true, false] {
-        refused(
-            &mut gate,
-            "module.disable",
-            r#"{"name":"guard_part","cascade":false}"#,
-            dry_run,
-        )?;
-    }
+    assert!(host.board().pending(), "the deposit gave the host its work");
     drop(gate);
     assert!(closed(host), "the host kept its board");
     Ok(())
