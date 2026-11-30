@@ -173,6 +173,17 @@ t3dd_base::error_code!(
     /// main one: the nodes of the modules live in the graph of service of the main track only.
     pub RECIPE_NOT_MAIN = "module.recipe_not_main"
 );
+t3dd_base::error_code!(
+    /// A switch refused because too many wait already: no place is free in the reserve of the
+    /// requests, or `module.switch_requests_per_module` requests of the same sense wait on the
+    /// module. Asked again once the module has ended its switch, it goes.
+    pub SWITCHES_BUSY = "module.switches_busy"
+);
+t3dd_base::error_code!(
+    /// A switch refused because the host of the modules stopped, or was dropped: nothing more
+    /// is switched.
+    pub HOST_STOPPED = "module.host_stopped"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -213,6 +224,8 @@ pub static ALL: &[&ErrorCode] = &[
     &LAUNCH_RECIPE_LATE,
     &NOT_A_TRACK_LOT,
     &RECIPE_NOT_MAIN,
+    &SWITCHES_BUSY,
+    &HOST_STOPPED,
 ];
 
 #[cfg(test)]

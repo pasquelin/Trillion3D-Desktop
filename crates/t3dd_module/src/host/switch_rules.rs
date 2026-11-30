@@ -1,0 +1,1719 @@
+//! The decider of the switches: one decider, the host, applies each request taken from the
+//! queue whole, with the view of every module, which nobody else writes. No atomic, no thread:
+//! two entries — apply a request, and an event of the host (an act done, an outcome, a failure,
+//! a panic, the stop of the host, its drop) — each of which gives back, in buffers made when
+//! the host is born, the answers to say, the modules whose demand changed, the acts to do and
+//! the modules whose published state changed, which the host carries out.
+//!
+//! **The rules**, R(X) being X and its requirements at any depth whose demand is withdrawn, in
+//! the order of the sort, and D(X) the dependents of X at any depth whose demand is posed;
+//! « runs »: the phase on.
+//!
+//! Switch X on: (i) X asked and running: started, unchanged; (ii) X asked and blocked: refused
+//! `module.blocked`, with its capability and its reason; (iii) a module of R(X) needs `admin`
+//! and the request has not the bit: refused `command.permission_denied`, naming it; (iv) X not
+//! running and its list holding already the bound of switch-ons: refused
+//! `module.switches_busy`; (v) else each module of R(X) asked on, in order, the switch-offs
+//! waiting on them undone (`module.stop_cancelled`), the outcome naming those of R(X) that do
+//! not run; (vi) then X running: started, unchanged; else the request joins the list of X.
+//!
+//! Switch X off: (i) X not asked and off: stopped, unchanged; (ii) D(X) not empty without
+//! `cascade`: refused `module.required`, naming D(X) — a dependent running with its demand
+//! withdrawn does not count, its stop is due already; (iii) a module whose demand would change
+//! (X, and D(X) under `cascade`) needs `admin` and the request has not the bit: refused
+//! `command.permission_denied`; (iv) X not off and its list holding already the bound of
+//! switch-offs: refused `module.switches_busy`; (v) else X and, under `cascade`, D(X), in the
+//! reverse order, their demand withdrawn, the switch-ons waiting on them undone
+//! (`module.start_cancelled`), the outcome naming those that run or prepare; (vi) then X off:
+//! stopped, unchanged; else the request joins the list of X.
+//!
+//! **The acts answer the lists**: an installation, started for each switch-on waiting; a stop,
+//! or the end of a module that had not run, stopped for each switch-off waiting; a failure,
+//! start failed with its code for each switch-on waiting, and requirement failed for those
+//! waiting on the dependents it fails. A preparation that says it blocked answers nothing.
+//!
+//! **The invariant D**: a module asked on has its requirements asked on. It holds by the
+//! rules: a switch-on asks R(X) at any depth; a switch-off is refused under a dependent asked,
+//! save `cascade`, which withdraws D(X) at any depth; a failure withdraws every dependent at any
+//! depth before the first stop. It is checked as a debug assertion.
+
+use super::board::StateByte;
+use super::history::ChangeCause;
+use super::switch_outcomes::{OutcomeHead, SwitchDecision, SwitchKind, SwitchRequest};
+
+/// Fixed (structure): no place, the end of a list.
+const NO_PLACE: u32 = u32::MAX;
+
+/// Where a module is, as the decider knows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RulePhase {
+    /// Nothing prepared, nothing installed.
+    Off,
+    /// Its preparation runs.
+    Preparing,
+    /// Prepared, waiting for its installation.
+    Prepared,
+    /// Its preparation said it blocked.
+    Blocked,
+    /// Installed and running.
+    On,
+}
+
+/// The heads of the codes the decider answers with, hashed once when the host is born.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RuleCodes {
+    pub(crate) start_cancelled: u64,
+    pub(crate) stop_cancelled: u64,
+    pub(crate) required: u64,
+    pub(crate) permission_denied: u64,
+    pub(crate) switches_busy: u64,
+    pub(crate) host_stopped: u64,
+    pub(crate) blocked: u64,
+    pub(crate) requirement_failed: u64,
+    pub(crate) panicked: u64,
+    pub(crate) unavailable: u64,
+}
+
+/// An end: its cause and the head of its code, 0 for none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Ending {
+    pub(crate) cause: ChangeCause,
+    pub(crate) code: u64,
+}
+
+/// What a module waiting blocked misses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct BlockedBy {
+    /// The head of the hash of the capability.
+    pub(crate) capability: u64,
+    /// The rank of the reason in the table of the reasons, plus one; 0 for none.
+    pub(crate) reason: u64,
+    /// Whether the reason could not be kept.
+    pub(crate) not_kept: bool,
+}
+
+/// One module, as the decider keeps it.
+#[derive(Clone)]
+struct RuleModule {
+    asked: bool,
+    phase: RulePhase,
+    /// The invocation that last changed its demand, 0 for the host.
+    asked_by: u64,
+    /// The end of a switch-on failed while it prepares: what its outcome records.
+    fall: Option<Ending>,
+    /// An end the decider imposed, whose act is not done yet.
+    ending: Option<Ending>,
+    /// The requests waiting on it, in the order they came, and their counts by sense.
+    first: u32,
+    last: u32,
+    enables: u32,
+    disables: u32,
+    blocked: BlockedBy,
+    needs_admin: bool,
+    requires: Box<[usize]>,
+    required_by: Box<[usize]>,
+}
+
+/// What the decider keeps of the request of one place, from its application to its answer.
+#[derive(Clone)]
+struct PlaceDecision {
+    invocation: u64,
+    kind: SwitchKind,
+    /// The modules its outcome names, one bit per module.
+    named: Box<[u64]>,
+    /// The next request waiting on the same module.
+    next: u32,
+}
+
+/// An act the host does for the decider: an end it imposed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Act {
+    /// Stop the module running.
+    Stop(usize),
+    /// End the module prepared or blocked, which never ran.
+    EndUnstarted(usize),
+    /// Leave the preparation that runs: its outcome drops when it comes.
+    LeavePreparation(usize),
+    /// Drop the module running whose code panicked, without its `stop`.
+    TearDown(usize),
+}
+
+/// An answer to say: the place, and the head of its outcome; the bits are the decider's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Answered {
+    pub(crate) place: u32,
+    pub(crate) invocation: u64,
+    pub(crate) head: OutcomeHead,
+}
+
+/// What one entry of the decider gives the host to carry out, in buffers made at its birth.
+#[derive(Clone)]
+pub(crate) struct Effects {
+    /// The answers, in the order to say them.
+    pub(crate) answers: Vec<Answered>,
+    /// The modules whose demand changed: the generation wanted rises, and they are marked.
+    pub(crate) wanted: Vec<usize>,
+    /// The acts to do, in order; each, once done, is told back.
+    pub(crate) acts: Vec<Act>,
+    /// The modules whose published state changed.
+    pub(crate) changed: Vec<usize>,
+    /// The modules touched by the entry, whose published state is looked at, by flag.
+    touched: Vec<bool>,
+}
+
+impl Effects {
+    /// Buffers for `places` places and `modules` modules.
+    pub(crate) fn with_room(places: usize, modules: usize) -> Self {
+        Self {
+            answers: Vec::with_capacity(places),
+            wanted: Vec::with_capacity(modules),
+            // One entry ends each module once at most.
+            acts: Vec::with_capacity(modules),
+            changed: Vec::with_capacity(modules),
+            touched: vec![false; modules],
+        }
+    }
+
+    /// Empties them, keeping their room.
+    pub(crate) fn clear(&mut self) {
+        self.answers.clear();
+        self.wanted.clear();
+        self.acts.clear();
+        self.changed.clear();
+        self.touched.fill(false);
+    }
+}
+
+/// An event of the host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HostEvent {
+    /// The preparation of the module is posted.
+    PreparationPosted(usize),
+    /// The module asked on is prepared.
+    Prepared(usize),
+    /// The preparation of the module asked on said it blocked.
+    Blocked { module: usize, by: BlockedBy },
+    /// The module blocked is prepared again.
+    Unblocked(usize),
+    /// The outcome of the preparation of a module no longer asked on came, and dropped.
+    PreparationEnded(usize),
+    /// The preparation of the module asked on fell, with the code of head `code`.
+    Fell { module: usize, code: u64 },
+    /// A switch-on of a module not running failed with the code of head `code`: its post was
+    /// refused, its preparation fell, its installation was refused, its graphs were refused,
+    /// what it waits for outlived its time. What it held is dropped already.
+    StartFailed { module: usize, code: u64 },
+    /// The module is installed.
+    Installed(usize),
+    /// The module running stopped.
+    Stopped(usize),
+    /// The module prepared or blocked, which never ran, ended.
+    EndedUnstarted(usize),
+    /// The preparation of the module was left: its outcome drops when it comes.
+    PreparationLeft(usize),
+    /// The code of the module running panicked.
+    Panicked(usize),
+    /// The module whose code panicked is dropped.
+    TornDown(usize),
+    /// The host stops: every request deposited was applied.
+    HostStops,
+    /// The host is dropped without its stop: the values of the module are dropped.
+    ModuleDropped(usize),
+}
+
+/// A fault posed by the exhaustive test, to show its checks find it. Outside the tests none is
+/// ever posed: each place that names one reads `false` at compile time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RuleFault {
+    /// RF1: a switch-on undone is left without its answer.
+    UndoneLeftUnanswered,
+    /// RF2: a switch-off under a dependent asked is not refused.
+    DisableUnderDependent,
+    /// RF3: the stops go in the order of the sort.
+    StopsInStartOrder,
+    /// RF4: a switch-on asks the module alone, not its requirements.
+    EnableWithoutRequirements,
+    /// RF5: the stop of the host does not say the state it changes.
+    StopNotPublished,
+    /// RF6: two switch-ons joined are answered once.
+    JoinedAnsweredOnce,
+    /// RF7: a switch-on of a module running is left in its list.
+    EnableOfRunningLeft,
+    /// RF8: a switch-off of a module that never ran is left in its list.
+    DisableOfOffLeft,
+    /// RF9: the refusal counts the dependents running.
+    RefusalCountsRunning,
+    /// RF10: a switch-on without `admin` asks a requirement that needs it.
+    AdminRequirementSwitched,
+    /// RF11: the requirements are asked on one level only.
+    RequirementsOneLevel,
+    /// RF12: the cascade goes one level only.
+    CascadeOneLevel,
+    /// RF13: a failure withdraws one level only.
+    FailureOneLevel,
+    /// RF14: a switch-on of a module blocked joins its list.
+    BlockedJoined,
+    /// RF15: a cascade without `admin` withdraws a dependent that needs it.
+    CascadeWithoutAdmin,
+    /// RF16: the bound counts the requests of both senses.
+    BoundBothSenses,
+}
+
+/// The decider.
+#[derive(Clone)]
+pub(crate) struct SwitchRules {
+    modules: Vec<RuleModule>,
+    places: Vec<PlaceDecision>,
+    codes: RuleCodes,
+    /// `module.switch_requests_per_module`: the most requests of one sense waiting on a module.
+    bound: u32,
+    /// The published state of each module, as the host wrote it last.
+    published: Vec<StateByte>,
+    /// The modules reached by a walk, by flag, and the stack of the walk: made at birth.
+    reach: Vec<bool>,
+    stack: Vec<usize>,
+    #[cfg(test)]
+    fault: Option<RuleFault>,
+    /// Whether the stop of the host was decided, for the fault that mutes what it publishes.
+    #[cfg(test)]
+    host_stopped: bool,
+}
+
+impl SwitchRules {
+    /// The decider of the modules linked by `links` (what each requires, what requires each,
+    /// in the order of the sort), each needing the scope `admin` to be switched as
+    /// `needs_admin` says, for a reserve of `places` places, `bound` requests of one sense per
+    /// module, answering with the codes `codes`. Every module off, not asked.
+    pub(crate) fn new(
+        links: &[(Vec<usize>, Vec<usize>)],
+        needs_admin: &[bool],
+        places: usize,
+        bound: u32,
+        codes: RuleCodes,
+    ) -> Self {
+        let count = links.len();
+        let words = count.div_ceil(u64::BITS as usize);
+        let modules = links
+            .iter()
+            .enumerate()
+            .map(|(at, (requires, required_by))| RuleModule {
+                asked: false,
+                phase: RulePhase::Off,
+                asked_by: 0,
+                fall: None,
+                ending: None,
+                first: NO_PLACE,
+                last: NO_PLACE,
+                enables: 0,
+                disables: 0,
+                blocked: BlockedBy::default(),
+                needs_admin: needs_admin.get(at).copied().unwrap_or(false),
+                requires: requires.clone().into_boxed_slice(),
+                required_by: required_by.clone().into_boxed_slice(),
+            })
+            .collect();
+        Self {
+            modules,
+            places: (0..places)
+                .map(|_| PlaceDecision {
+                    invocation: 0,
+                    kind: SwitchKind::Enable,
+                    named: vec![0; words].into_boxed_slice(),
+                    next: NO_PLACE,
+                })
+                .collect(),
+            codes,
+            bound,
+            published: vec![StateByte::Off; count],
+            reach: vec![false; count],
+            stack: Vec::with_capacity(count.saturating_add(1)),
+            #[cfg(test)]
+            fault: None,
+            #[cfg(test)]
+            host_stopped: false,
+        }
+    }
+
+    /// The same decider, with `fault` posed.
+    #[cfg(test)]
+    pub(crate) fn with_fault(mut self, fault: RuleFault) -> Self {
+        self.fault = Some(fault);
+        self
+    }
+
+    /// Whether `fault` is posed.
+    #[cfg(test)]
+    fn faulty(&self, fault: RuleFault) -> bool {
+        self.fault == Some(fault)
+    }
+
+    /// Whether the fault that mutes what the stop of the host publishes is posed, the stop
+    /// decided.
+    #[cfg(test)]
+    fn stop_muted(&self) -> bool {
+        self.host_stopped && self.faulty(RuleFault::StopNotPublished)
+    }
+
+    /// Never, outside the tests.
+    #[cfg(not(test))]
+    #[inline(always)]
+    const fn stop_muted(&self) -> bool {
+        false
+    }
+
+    /// Whether `fault` is posed: never, outside the tests.
+    #[cfg(not(test))]
+    #[inline(always)]
+    const fn faulty(&self, _fault: RuleFault) -> bool {
+        false
+    }
+
+    // --- What the host reads.
+
+    /// The modules.
+    pub(crate) fn len(&self) -> usize {
+        self.modules.len()
+    }
+
+    /// Whether the module at `module` is asked on.
+    pub(crate) fn asked(&self, module: usize) -> bool {
+        self.modules.get(module).is_some_and(|it| it.asked)
+    }
+
+    /// The phase of the module at `module`.
+    pub(crate) fn phase(&self, module: usize) -> RulePhase {
+        self.modules
+            .get(module)
+            .map_or(RulePhase::Off, |it| it.phase)
+    }
+
+    /// What the module at `module`, blocked, misses.
+    pub(crate) fn blocked_by(&self, module: usize) -> BlockedBy {
+        self.modules
+            .get(module)
+            .map(|it| it.blocked)
+            .unwrap_or_default()
+    }
+
+    /// The bits of the modules the outcome of the request at `place` names.
+    pub(crate) fn named(&self, place: u32) -> &[u64] {
+        self.place(place).map_or(&[], |it| &it.named)
+    }
+
+    /// The state to publish for the module at `module`: a function of the decider's state.
+    /// Asked on: on, starting (off, preparing, prepared) or blocked. Not asked: off when off;
+    /// starting for a fall kept whose outcome has not come and on which no switch-off waits;
+    /// stopping otherwise.
+    pub(crate) fn published(&self, module: usize) -> StateByte {
+        let Some(it) = self.modules.get(module) else {
+            return StateByte::Off;
+        };
+        match (it.asked, it.phase) {
+            (true, RulePhase::On) => StateByte::On,
+            (true, RulePhase::Blocked) => StateByte::Blocked,
+            (true, _) => StateByte::Starting,
+            (false, RulePhase::Off) => StateByte::Off,
+            (false, RulePhase::Preparing) if it.fall.is_some() && it.disables == 0 => {
+                StateByte::Starting
+            }
+            (false, _) => StateByte::Stopping,
+        }
+    }
+
+    /// The cause of a change of the module at `module` the host records: the end imposed, or
+    /// the command that last changed its demand, or the start of the host.
+    pub(crate) fn cause_of_change(&self, module: usize) -> ChangeCause {
+        let Some(it) = self.modules.get(module) else {
+            return ChangeCause::HostStart;
+        };
+        if let Some(ending) = it.ending {
+            return ending.cause;
+        }
+        match it.asked_by {
+            0 => ChangeCause::HostStart,
+            invocation => ChangeCause::Command { invocation },
+        }
+    }
+
+    /// The fall kept for the module at `module`, preparing: what the outcome records.
+    pub(crate) fn fall(&self, module: usize) -> Option<Ending> {
+        self.modules.get(module).and_then(|it| it.fall)
+    }
+
+    /// The next stop due, in the reverse order of the sort: a module not asked, running,
+    /// prepared or blocked, with no end imposed on it in flight.
+    pub(crate) fn next_stop(&self) -> Option<usize> {
+        let due = |at: usize| {
+            self.modules.get(at).is_some_and(|it| {
+                !it.asked
+                    && it.ending.is_none()
+                    && matches!(
+                        it.phase,
+                        RulePhase::On | RulePhase::Prepared | RulePhase::Blocked
+                    )
+            })
+        };
+        if self.faulty(RuleFault::StopsInStartOrder) {
+            return (0..self.modules.len()).find(|&at| due(at));
+        }
+        (0..self.modules.len()).rev().find(|&at| due(at))
+    }
+
+    /// The next start due from `from` on, in the order of the sort: a module asked, off, to
+    /// prepare; or asked, prepared, every requirement running, to install.
+    pub(crate) fn next_start(&self, from: usize) -> Option<(usize, Start)> {
+        (from..self.modules.len()).find_map(|at| {
+            let it = self.modules.get(at)?;
+            if !it.asked || it.ending.is_some() {
+                return None;
+            }
+            match it.phase {
+                RulePhase::Off => Some((at, Start::Prepare)),
+                RulePhase::Prepared if self.requirements_run(at) => Some((at, Start::Install)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Whether every module the module at `module` requires runs.
+    fn requirements_run(&self, module: usize) -> bool {
+        self.modules.get(module).is_some_and(|it| {
+            it.requires
+                .iter()
+                .all(|&required| self.phase(required) == RulePhase::On)
+        })
+    }
+
+    /// The decision kept for `place`.
+    fn place(&self, place: u32) -> Option<&PlaceDecision> {
+        self.places.get(usize::try_from(place).ok()?)
+    }
+
+    /// The decision kept for `place`, to write.
+    fn place_mut(&mut self, place: u32) -> Option<&mut PlaceDecision> {
+        self.places.get_mut(usize::try_from(place).ok()?)
+    }
+
+    // --- The entries.
+
+    /// Applies the request of `invocation` in `place`, `request` its word: the rules of its
+    /// kind, with the view of every module.
+    pub(crate) fn apply(&mut self, place: u32, invocation: u64, request: u64, out: &mut Effects) {
+        out.clear();
+        let request = SwitchRequest::of_word(request);
+        let Some(decision) = self.place_mut(place) else {
+            return;
+        };
+        decision.invocation = invocation;
+        decision.kind = request.kind;
+        decision.next = NO_PLACE;
+        decision.named.fill(0);
+        let module = usize::try_from(request.module).unwrap_or(usize::MAX);
+        if module >= self.modules.len() {
+            let head = self.failed(request.kind, self.codes.unavailable);
+            self.answer(place, head, out);
+            return;
+        }
+        match request.kind {
+            SwitchKind::Enable => self.enable(place, module, request.admin, out),
+            SwitchKind::Disable => self.disable(place, module, false, request.admin, out),
+            SwitchKind::DisableCascade => self.disable(place, module, true, request.admin, out),
+            SwitchKind::Reopen => {
+                let head = self.failed(request.kind, self.codes.unavailable);
+                self.answer(place, head, out);
+            }
+        }
+        self.settle(out);
+    }
+
+    /// Refuses the request of `invocation` in `place`, taken once the host stopped:
+    /// `module.host_stopped`, nothing applied.
+    pub(crate) fn refuse_stopped(
+        &mut self,
+        place: u32,
+        invocation: u64,
+        request: u64,
+        out: &mut Effects,
+    ) {
+        out.clear();
+        let request = SwitchRequest::of_word(request);
+        if let Some(decision) = self.place_mut(place) {
+            decision.invocation = invocation;
+            decision.kind = request.kind;
+            decision.next = NO_PLACE;
+            decision.named.fill(0);
+        }
+        let head = self.failed(request.kind, self.codes.host_stopped);
+        self.answer(place, head, out);
+    }
+
+    /// An event of the host.
+    pub(crate) fn event(&mut self, event: HostEvent, out: &mut Effects) {
+        out.clear();
+        match event {
+            HostEvent::PreparationPosted(module) | HostEvent::Unblocked(module) => {
+                self.set_phase(module, RulePhase::Preparing, out);
+            }
+            HostEvent::Prepared(module) => {
+                if let Some(it) = self.modules.get_mut(module) {
+                    // Asked on again since a fall of this preparation: the fall is forgotten.
+                    it.fall = None;
+                }
+                self.set_phase(module, RulePhase::Prepared, out);
+            }
+            HostEvent::Blocked { module, by } => {
+                if let Some(it) = self.modules.get_mut(module) {
+                    it.fall = None;
+                    it.blocked = by;
+                }
+                self.set_phase(module, RulePhase::Blocked, out);
+            }
+            HostEvent::PreparationEnded(module) => self.preparation_ended(module, out),
+            HostEvent::Fell { module, code } => {
+                if let Some(it) = self.modules.get_mut(module) {
+                    it.fall = None;
+                }
+                self.set_phase(module, RulePhase::Off, out);
+                self.start_failed(module, code, out);
+            }
+            HostEvent::StartFailed { module, code } => {
+                self.start_failed(module, code, out);
+            }
+            HostEvent::Installed(module) => self.installed(module, out),
+            HostEvent::Stopped(module) | HostEvent::TornDown(module) => {
+                self.ended(module, false, out);
+            }
+            HostEvent::EndedUnstarted(module) | HostEvent::PreparationLeft(module) => {
+                self.ended(module, true, out);
+            }
+            HostEvent::Panicked(module) => self.panicked(module, out),
+            HostEvent::HostStops => self.host_stops(out),
+            HostEvent::ModuleDropped(module) => self.dropped(module, out),
+        }
+        self.settle(out);
+    }
+
+    // --- The rules of a request.
+
+    /// Switch the module at `x` on.
+    fn enable(&mut self, place: u32, x: usize, admin: bool, out: &mut Effects) {
+        let kind = SwitchKind::Enable;
+        let (asked, phase) = (self.asked(x), self.phase(x));
+        if asked && phase == RulePhase::On {
+            let head = self.unchanged(kind, ChangeCause::Command { invocation: 0 });
+            self.answer(place, head, out);
+            return;
+        }
+        if asked && phase == RulePhase::Blocked && !self.faulty(RuleFault::BlockedJoined) {
+            let by = self.blocked_by(x);
+            let mut head = self.failed(kind, self.codes.blocked);
+            head.capability = by.capability;
+            head.reason = by.reason;
+            head.reason_not_kept = by.not_kept;
+            self.name(place, x);
+            self.answer(place, head, out);
+            return;
+        }
+        self.walk_requirements(x);
+        if !admin && !self.faulty(RuleFault::AdminRequirementSwitched) {
+            let needs =
+                (0..self.modules.len()).find(|&at| self.reach[at] && self.modules[at].needs_admin);
+            if let Some(module) = needs {
+                self.name(place, module);
+                let head = self.failed(kind, self.codes.permission_denied);
+                self.answer(place, head, out);
+                return;
+            }
+        }
+        if phase != RulePhase::On && self.busy(x, kind) {
+            self.name(place, x);
+            let head = self.failed(kind, self.codes.switches_busy);
+            self.answer(place, head, out);
+            return;
+        }
+        let invocation = self.place(place).map_or(0, |it| it.invocation);
+        for module in 0..self.modules.len() {
+            if !self.reach[module] {
+                continue;
+            }
+            self.modules[module].asked = true;
+            self.modules[module].asked_by = invocation;
+            out.wanted.push(module);
+            self.touch(module, out);
+            if self.modules[module].phase != RulePhase::On {
+                self.name(place, module);
+            }
+            let cancelled = self.codes.stop_cancelled;
+            self.undo(module, SwitchKind::Disable, cancelled, out);
+        }
+        if self.phase(x) == RulePhase::On && !self.faulty(RuleFault::EnableOfRunningLeft) {
+            let head = self.unchanged(kind, ChangeCause::Command { invocation });
+            self.answer(place, head, out);
+            return;
+        }
+        self.join(place, x, kind);
+        self.touch(x, out);
+    }
+
+    /// Switch the module at `x` off, with `cascade` or not.
+    fn disable(&mut self, place: u32, x: usize, cascade: bool, admin: bool, out: &mut Effects) {
+        let kind = if cascade {
+            SwitchKind::DisableCascade
+        } else {
+            SwitchKind::Disable
+        };
+        let (asked, phase) = (self.asked(x), self.phase(x));
+        if !asked && phase == RulePhase::Off {
+            let head = self.unchanged(kind, ChangeCause::Command { invocation: 0 });
+            self.answer(place, head, out);
+            return;
+        }
+        self.walk_dependents(x);
+        let dependents = (0..self.modules.len()).any(|at| at != x && self.reach[at]);
+        if dependents && !cascade && !self.faulty(RuleFault::DisableUnderDependent) {
+            for at in 0..self.modules.len() {
+                if at != x && self.reach[at] {
+                    self.name(place, at);
+                }
+            }
+            let head = self.failed(kind, self.codes.required);
+            self.answer(place, head, out);
+            return;
+        }
+        if !cascade {
+            self.reach.fill(false);
+            if let Some(flag) = self.reach.get_mut(x) {
+                *flag = true;
+            }
+        }
+        if !admin && !self.faulty(RuleFault::CascadeWithoutAdmin) {
+            let needs = (0..self.modules.len())
+                .find(|&at| self.reach[at] && self.modules[at].needs_admin && (at != x || asked));
+            if let Some(module) = needs {
+                self.name(place, module);
+                let head = self.failed(kind, self.codes.permission_denied);
+                self.answer(place, head, out);
+                return;
+            }
+        }
+        if phase != RulePhase::Off && self.busy(x, kind) {
+            self.name(place, x);
+            let head = self.failed(kind, self.codes.switches_busy);
+            self.answer(place, head, out);
+            return;
+        }
+        let invocation = self.place(place).map_or(0, |it| it.invocation);
+        for module in (0..self.modules.len()).rev() {
+            if !self.reach[module] {
+                continue;
+            }
+            if self.modules[module].asked {
+                self.modules[module].asked = false;
+                self.modules[module].asked_by = invocation;
+                out.wanted.push(module);
+            }
+            self.touch(module, out);
+            if self.modules[module].phase != RulePhase::Off {
+                self.name(place, module);
+            }
+            let cancelled = self.codes.start_cancelled;
+            self.undo(module, SwitchKind::Enable, cancelled, out);
+        }
+        if self.phase(x) == RulePhase::Off && !self.faulty(RuleFault::DisableOfOffLeft) {
+            let head = self.unchanged(kind, ChangeCause::Command { invocation });
+            self.answer(place, head, out);
+            return;
+        }
+        self.join(place, x, kind);
+        self.touch(x, out);
+    }
+
+    /// Whether the list of the module at `x` holds the bound of requests of the sense of
+    /// `kind` already.
+    fn busy(&self, x: usize, kind: SwitchKind) -> bool {
+        let Some(it) = self.modules.get(x) else {
+            return false;
+        };
+        let held = if self.faulty(RuleFault::BoundBothSenses) {
+            it.enables.saturating_add(it.disables)
+        } else if kind == SwitchKind::Enable {
+            it.enables
+        } else {
+            it.disables
+        };
+        held >= self.bound
+    }
+
+    /// Marks in `reach` the module at `x` and its requirements at any depth whose demand is
+    /// withdrawn (R(X)). Nothing allocated.
+    fn walk_requirements(&mut self, x: usize) {
+        self.reach.fill(false);
+        self.stack.clear();
+        self.stack.push(x);
+        let one_level = self.faulty(RuleFault::RequirementsOneLevel);
+        let alone = self.faulty(RuleFault::EnableWithoutRequirements);
+        while let Some(at) = self.stack.pop() {
+            let Some(it) = self.modules.get(at) else {
+                continue;
+            };
+            if !it.asked
+                && let Some(flag) = self.reach.get_mut(at)
+            {
+                *flag = true;
+            }
+            if alone || (one_level && at != x) {
+                continue;
+            }
+            for &required in &it.requires {
+                if !self.reach.get(required).copied().unwrap_or(true) {
+                    self.stack.push(required);
+                }
+            }
+        }
+    }
+
+    /// Marks in `reach` the module at `x` and its dependents at any depth whose demand is
+    /// posed (D(X), with X). Nothing allocated.
+    fn walk_dependents(&mut self, x: usize) {
+        self.reach.fill(false);
+        self.stack.clear();
+        if let Some(flag) = self.reach.get_mut(x) {
+            *flag = true;
+        }
+        self.stack.push(x);
+        let one_level = self.faulty(RuleFault::CascadeOneLevel);
+        let running = self.faulty(RuleFault::RefusalCountsRunning);
+        while let Some(at) = self.stack.pop() {
+            if one_level && at != x {
+                continue;
+            }
+            let Some(it) = self.modules.get(at) else {
+                continue;
+            };
+            for &dependent in &it.required_by {
+                let counted = self
+                    .modules
+                    .get(dependent)
+                    .is_some_and(|dep| dep.asked || (running && dep.phase == RulePhase::On));
+                if counted && !self.reach.get(dependent).copied().unwrap_or(true) {
+                    if let Some(flag) = self.reach.get_mut(dependent) {
+                        *flag = true;
+                    }
+                    self.stack.push(dependent);
+                }
+            }
+        }
+    }
+
+    // --- The rules of an event.
+
+    /// Sets the phase of the module at `module`.
+    fn set_phase(&mut self, module: usize, phase: RulePhase, out: &mut Effects) {
+        if let Some(it) = self.modules.get_mut(module) {
+            it.phase = phase;
+        }
+        self.touch(module, out);
+    }
+
+    /// The module at `module` is installed: started for each switch-on waiting.
+    fn installed(&mut self, module: usize, out: &mut Effects) {
+        self.set_phase(module, RulePhase::On, out);
+        let cause = self.cause_of_change(module);
+        self.answer_list(module, Some(SwitchDecision::Done), cause, 0, out);
+    }
+
+    /// The module at `module` ended: stopped, or, `unstarted`, without having run. Its list is
+    /// answered: each switch-off said stopped, each switch-on said failed with the code of the
+    /// end imposed, or cancelled.
+    fn ended(&mut self, module: usize, unstarted: bool, out: &mut Effects) {
+        let ending = self.modules.get_mut(module).and_then(|it| {
+            it.phase = RulePhase::Off;
+            it.ending.take()
+        });
+        self.touch(module, out);
+        let cause = ending.map_or_else(|| self.cause_of_change(module), |end| end.cause);
+        let code = ending.map_or(self.codes.start_cancelled, |end| end.code);
+        self.answer_ends(module, cause, code, unstarted, out);
+    }
+
+    /// The outcome of the preparation of the module at `module`, no longer asked on, dropped:
+    /// it is off. A fall kept is the end recorded; the switch-offs waiting are said done after.
+    fn preparation_ended(&mut self, module: usize, out: &mut Effects) {
+        let fall = self.modules.get_mut(module).and_then(|it| {
+            it.phase = RulePhase::Off;
+            it.ending = None;
+            it.fall.take()
+        });
+        self.touch(module, out);
+        let cause = fall.map_or_else(|| self.cause_of_change(module), |end| end.cause);
+        let code = fall.map_or(self.codes.start_cancelled, |end| end.code);
+        self.answer_ends(module, cause, code, true, out);
+    }
+
+    /// Answers the list of the module at `module`, ended for `cause`: switch-offs said stopped
+    /// (unchanged when it had not run), switch-ons said failed with `code`.
+    fn answer_ends(
+        &mut self,
+        module: usize,
+        cause: ChangeCause,
+        code: u64,
+        unstarted: bool,
+        out: &mut Effects,
+    ) {
+        let mut at = self.modules.get(module).map_or(NO_PLACE, |it| it.first);
+        while at != NO_PLACE {
+            let Some(decision) = self.place(at) else {
+                break;
+            };
+            let (kind, next) = (decision.kind, decision.next);
+            let head = if kind.sense() == super::switch_outcomes::SwitchSense::Off {
+                OutcomeHead {
+                    unchanged: unstarted,
+                    ..self.done(kind, cause)
+                }
+            } else {
+                OutcomeHead {
+                    cause: kind_of(cause),
+                    ..self.failed(kind, code)
+                }
+            };
+            self.answer(at, head, out);
+            at = next;
+        }
+        self.empty_list(module);
+    }
+
+    /// The switch-on of the module at `module`, not running, failed with `code`: it and its
+    /// dependents at any depth asked lose their demand; switch-ons waiting are said failed —
+    /// with `code` on it, `module.requirement_failed` on its dependents; a module preparing
+    /// keeps the fall for its outcome; a dependent prepared or blocked is ended by an act.
+    fn start_failed(&mut self, module: usize, code: u64, out: &mut Effects) {
+        let failure = Ending {
+            cause: ChangeCause::Failure,
+            code,
+        };
+        self.fail_one(module, failure, out);
+        self.walk_failed(module);
+        let required = Ending {
+            cause: ChangeCause::Failure,
+            code: self.codes.requirement_failed,
+        };
+        for dependent in 0..self.modules.len() {
+            if dependent == module || !self.reach[dependent] {
+                continue;
+            }
+            match self.phase(dependent) {
+                RulePhase::Prepared | RulePhase::Blocked => {
+                    self.withdraw(dependent, out);
+                    if let Some(it) = self.modules.get_mut(dependent) {
+                        it.ending = Some(required);
+                    }
+                    out.acts.push(Act::EndUnstarted(dependent));
+                }
+                _ => self.fail_one(dependent, required, out),
+            }
+        }
+    }
+
+    /// The module at `module`, not running, fails with `failure`: its demand withdrawn, its
+    /// switch-ons said failed; preparing, it keeps the fall; else it is off, its switch-offs
+    /// said done.
+    fn fail_one(&mut self, module: usize, failure: Ending, out: &mut Effects) {
+        self.withdraw(module, out);
+        let preparing = self.phase(module) == RulePhase::Preparing;
+        if preparing {
+            if let Some(it) = self.modules.get_mut(module) {
+                it.fall = Some(failure);
+            }
+            self.answer_list(module, None, failure.cause, failure.code, out);
+            return;
+        }
+        self.set_phase(module, RulePhase::Off, out);
+        if let Some(it) = self.modules.get_mut(module) {
+            it.ending = None;
+        }
+        self.answer_ends(module, failure.cause, failure.code, true, out);
+    }
+
+    /// Withdraws the demand of the module at `module`, by the host.
+    fn withdraw(&mut self, module: usize, out: &mut Effects) {
+        if let Some(it) = self.modules.get_mut(module)
+            && it.asked
+        {
+            it.asked = false;
+            it.asked_by = 0;
+            out.wanted.push(module);
+        }
+        self.touch(module, out);
+    }
+
+    /// Marks in `reach` the dependents at any depth of the module at `x` that a failure takes:
+    /// asked on, or running.
+    fn walk_failed(&mut self, x: usize) {
+        self.reach.fill(false);
+        self.stack.clear();
+        self.stack.push(x);
+        let one_level = self.faulty(RuleFault::FailureOneLevel);
+        while let Some(at) = self.stack.pop() {
+            if one_level && at != x {
+                continue;
+            }
+            let Some(it) = self.modules.get(at) else {
+                continue;
+            };
+            for &dependent in &it.required_by {
+                let taken = self
+                    .modules
+                    .get(dependent)
+                    .is_some_and(|dep| dep.asked || dep.phase != RulePhase::Off);
+                if taken && !self.reach.get(dependent).copied().unwrap_or(true) {
+                    if let Some(flag) = self.reach.get_mut(dependent) {
+                        *flag = true;
+                    }
+                    self.stack.push(dependent);
+                }
+            }
+        }
+    }
+
+    /// The code of the module running at `module` panicked: every dependent at any depth loses
+    /// its demand before the first stop; the acts, in the reverse order: the dependents running
+    /// stopped, those prepared or blocked ended, `module.requirement_failed`; those off or
+    /// preparing fail at once; then the module torn down, `module.panicked`.
+    fn panicked(&mut self, module: usize, out: &mut Effects) {
+        if self.phase(module) != RulePhase::On {
+            return;
+        }
+        self.walk_failed(module);
+        let required = Ending {
+            cause: ChangeCause::Failure,
+            code: self.codes.requirement_failed,
+        };
+        for dependent in (0..self.modules.len()).rev() {
+            if dependent == module || !self.reach[dependent] {
+                continue;
+            }
+            match self.phase(dependent) {
+                RulePhase::On => {
+                    self.withdraw(dependent, out);
+                    if let Some(it) = self.modules.get_mut(dependent) {
+                        it.ending = Some(required);
+                    }
+                    out.acts.push(Act::Stop(dependent));
+                }
+                RulePhase::Prepared | RulePhase::Blocked => {
+                    self.withdraw(dependent, out);
+                    if let Some(it) = self.modules.get_mut(dependent) {
+                        it.ending = Some(required);
+                    }
+                    out.acts.push(Act::EndUnstarted(dependent));
+                }
+                RulePhase::Off | RulePhase::Preparing => {
+                    self.fail_one(dependent, required, out);
+                }
+            }
+        }
+        self.withdraw(module, out);
+        if let Some(it) = self.modules.get_mut(module) {
+            it.ending = Some(Ending {
+                cause: ChangeCause::Failure,
+                code: self.codes.panicked,
+            });
+        }
+        out.acts.push(Act::TearDown(module));
+    }
+
+    /// The host stops, every request deposited applied: every module loses its demand; the
+    /// acts, in the reverse order: a module running stopped, one prepared or blocked ended, a
+    /// preparation left; a module off has its list answered at once — switch-ons cancelled,
+    /// switch-offs done, the first giving the cause.
+    fn host_stops(&mut self, out: &mut Effects) {
+        #[cfg(test)]
+        {
+            self.host_stopped = true;
+        }
+        let stop = Ending {
+            cause: ChangeCause::HostStop,
+            code: self.codes.start_cancelled,
+        };
+        for module in (0..self.modules.len()).rev() {
+            if self.modules[module].asked {
+                self.modules[module].asked = false;
+                out.wanted.push(module);
+            }
+            self.touch(module, out);
+            let act = match self.phase(module) {
+                RulePhase::On => Some(Act::Stop(module)),
+                RulePhase::Prepared | RulePhase::Blocked => Some(Act::EndUnstarted(module)),
+                RulePhase::Preparing => Some(Act::LeavePreparation(module)),
+                RulePhase::Off => None,
+            };
+            match act {
+                Some(act) => {
+                    let fall = self.modules[module].fall.take();
+                    self.modules[module].ending = Some(fall.unwrap_or(Ending {
+                        cause: self.end_cause(module, stop.cause),
+                        code: stop.code,
+                    }));
+                    out.acts.push(act);
+                }
+                None => {
+                    let cause = self.end_cause(module, stop.cause);
+                    self.answer_ends(module, cause, stop.code, true, out);
+                }
+            }
+        }
+    }
+
+    /// The cause of the end of the module at `module`: the first switch-off waiting on it, or
+    /// `otherwise`.
+    fn end_cause(&self, module: usize, otherwise: ChangeCause) -> ChangeCause {
+        let first = self.modules.get(module).map_or(NO_PLACE, |it| it.first);
+        let mut at = first;
+        while at != NO_PLACE {
+            let Some(decision) = self.place(at) else {
+                break;
+            };
+            if decision.kind.sense() == super::switch_outcomes::SwitchSense::Off {
+                return ChangeCause::Command {
+                    invocation: decision.invocation,
+                };
+            }
+            at = decision.next;
+        }
+        otherwise
+    }
+
+    /// The host is dropped without its stop: the module at `module`, its values dropped, is
+    /// off; switch-ons waiting refused `module.host_stopped`, switch-offs said done, the first
+    /// giving the cause.
+    fn dropped(&mut self, module: usize, out: &mut Effects) {
+        let cause = self.end_cause(module, ChangeCause::HostStop);
+        if let Some(it) = self.modules.get_mut(module) {
+            it.asked = false;
+            it.phase = RulePhase::Off;
+            it.fall = None;
+            it.ending = None;
+        }
+        self.touch(module, out);
+        let code = self.codes.host_stopped;
+        self.answer_ends(module, cause, code, true, out);
+    }
+
+    // --- The lists.
+
+    /// Puts the request at `place` at the end of the list of the module at `module`.
+    fn join(&mut self, place: u32, module: usize, kind: SwitchKind) {
+        let Some(last) = self.modules.get(module).map(|it| it.last) else {
+            return;
+        };
+        if let Some(decision) = self.place_mut(place) {
+            decision.next = NO_PLACE;
+        }
+        if last == NO_PLACE {
+            self.modules[module].first = place;
+        } else if let Some(previous) = self.place_mut(last) {
+            previous.next = place;
+        }
+        let it = &mut self.modules[module];
+        it.last = place;
+        if kind == SwitchKind::Enable {
+            it.enables = it.enables.saturating_add(1);
+        } else {
+            it.disables = it.disables.saturating_add(1);
+        }
+    }
+
+    /// Empties the list of the module at `module`.
+    fn empty_list(&mut self, module: usize) {
+        if let Some(it) = self.modules.get_mut(module) {
+            it.first = NO_PLACE;
+            it.last = NO_PLACE;
+            it.enables = 0;
+            it.disables = 0;
+        }
+    }
+
+    /// Answers the requests of the sense of `kind` waiting on the module at `module`, failed
+    /// with `code`, and takes them out of its list; the others stay, in their order.
+    fn undo(&mut self, module: usize, kind: SwitchKind, code: u64, out: &mut Effects) {
+        let sense = kind.sense();
+        let mut at = self.modules.get(module).map_or(NO_PLACE, |it| it.first);
+        let mut kept_last = NO_PLACE;
+        let mut kept_first = NO_PLACE;
+        let (mut enables, mut disables) = (0_u32, 0_u32);
+        while at != NO_PLACE {
+            let Some(decision) = self.place(at) else {
+                break;
+            };
+            let (its, next) = (decision.kind, decision.next);
+            if its.sense() == sense {
+                if !self.faulty(RuleFault::UndoneLeftUnanswered) {
+                    let head = self.failed(its, code);
+                    self.answer(at, head, out);
+                }
+            } else {
+                if kept_last == NO_PLACE {
+                    kept_first = at;
+                } else if let Some(previous) = self.place_mut(kept_last) {
+                    previous.next = at;
+                }
+                kept_last = at;
+                if its == SwitchKind::Enable {
+                    enables += 1;
+                } else {
+                    disables += 1;
+                }
+            }
+            at = next;
+        }
+        if let Some(last) = self.place_mut(kept_last) {
+            last.next = NO_PLACE;
+        }
+        if let Some(it) = self.modules.get_mut(module) {
+            it.first = kept_first;
+            it.last = kept_last;
+            it.enables = enables;
+            it.disables = disables;
+        }
+    }
+
+    /// Answers each request waiting on the module at `module`: `decision` for all — done or
+    /// unchanged — or, `None`, the switch-ons failed with `code`, the switch-offs left.
+    fn answer_list(
+        &mut self,
+        module: usize,
+        decision: Option<SwitchDecision>,
+        cause: ChangeCause,
+        code: u64,
+        out: &mut Effects,
+    ) {
+        match decision {
+            Some(_) => {
+                let mut at = self.modules.get(module).map_or(NO_PLACE, |it| it.first);
+                let mut first = true;
+                while at != NO_PLACE {
+                    let Some(place) = self.place(at) else {
+                        break;
+                    };
+                    let (kind, next) = (place.kind, place.next);
+                    let head = self.done(kind, cause);
+                    if first || !self.faulty(RuleFault::JoinedAnsweredOnce) {
+                        self.answer(at, head, out);
+                    }
+                    first = false;
+                    at = next;
+                }
+                self.empty_list(module);
+            }
+            None => self.undo(module, SwitchKind::Enable, code, out),
+        }
+    }
+
+    // --- The answers.
+
+    /// Names the module at `module` in the outcome of `place`.
+    fn name(&mut self, place: u32, module: usize) {
+        let word = module / u64::BITS as usize;
+        let bit = module % u64::BITS as usize;
+        if let Some(slot) = self
+            .place_mut(place)
+            .and_then(|decision| decision.named.get_mut(word))
+        {
+            *slot |= 1 << bit;
+        }
+    }
+
+    /// The head of a request of `kind` applied, for `cause`.
+    fn done(&self, kind: SwitchKind, cause: ChangeCause) -> OutcomeHead {
+        OutcomeHead {
+            kind,
+            decision: SwitchDecision::Done,
+            cause: kind_of(cause),
+            unchanged: false,
+            reason_not_kept: false,
+            code: 0,
+            capability: 0,
+            reason: 0,
+        }
+    }
+
+    /// The head of a request of `kind` with nothing to do.
+    fn unchanged(&self, kind: SwitchKind, cause: ChangeCause) -> OutcomeHead {
+        OutcomeHead {
+            decision: SwitchDecision::Unchanged,
+            unchanged: true,
+            ..self.done(kind, cause)
+        }
+    }
+
+    /// The head of a request of `kind` refused or failed with the code of head `code`.
+    fn failed(&self, kind: SwitchKind, code: u64) -> OutcomeHead {
+        OutcomeHead {
+            decision: SwitchDecision::Failed,
+            code,
+            ..self.done(kind, ChangeCause::Command { invocation: 0 })
+        }
+    }
+
+    /// Answers the request at `place` with `head`.
+    fn answer(&mut self, place: u32, head: OutcomeHead, out: &mut Effects) {
+        let invocation = self.place(place).map_or(0, |it| it.invocation);
+        out.answers.push(Answered {
+            place,
+            invocation,
+            head,
+        });
+    }
+
+    /// The published state of the module at `module` is looked at, at the end of the entry.
+    fn touch(&self, module: usize, out: &mut Effects) {
+        if let Some(flag) = out.touched.get_mut(module) {
+            *flag = true;
+        }
+    }
+
+    /// The end of an entry: each module touched whose published state changed is said
+    /// changed; the invariant D is checked.
+    fn settle(&mut self, out: &mut Effects) {
+        for module in 0..self.modules.len() {
+            if !out.touched.get(module).copied().unwrap_or(false) {
+                continue;
+            }
+            let now = self.published(module);
+            if let Some(last) = self.published.get_mut(module)
+                && *last != now
+            {
+                *last = now;
+                if !self.stop_muted() {
+                    out.changed.push(module);
+                }
+            }
+        }
+        debug_assert!(
+            self.demands_hold(),
+            "a module asked on has its requirements asked on"
+        );
+    }
+
+    /// Whether every module asked on has its requirements asked on (the invariant D).
+    pub(crate) fn demands_hold(&self) -> bool {
+        self.modules
+            .iter()
+            .all(|it| !it.asked || it.requires.iter().all(|&required| self.asked(required)))
+    }
+
+    /// Whether a request waits on the module at `module`.
+    pub(crate) fn has_waiting(&self, module: usize) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|it| it.first != NO_PLACE)
+    }
+}
+
+/// How a module is started.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Start {
+    /// Post its preparation.
+    Prepare,
+    /// Install it.
+    Install,
+}
+
+/// The kind of `cause`, as the head of an outcome carries it.
+fn kind_of(cause: ChangeCause) -> u8 {
+    u8::try_from(cause.kind_number()).unwrap_or(u8::MAX)
+}
+
+#[cfg(test)]
+#[path = "switch_rules_reference.rs"]
+mod reference;
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::reference::{CODES, Letter, TestHost};
+    use super::{Effects, Ending, HostEvent, RuleFault, RulePhase, SwitchRules};
+    use crate::host::board::StateByte;
+    use crate::host::history::ChangeCause;
+    use crate::host::switch_outcomes::{SwitchDecision, SwitchKind, SwitchRequest};
+
+    /// The bound of the requests of one sense per module in the batteries: the lowest of the
+    /// setting, so that rule (iv) plays in the suites.
+    const BOUND: u32 = 2;
+
+    /// A request for the module at `module`.
+    const fn ask(module: usize, kind: SwitchKind, admin: bool) -> Letter {
+        Letter::Ask {
+            module,
+            kind,
+            admin,
+        }
+    }
+
+    /// Switch on, off, off with `cascade`, each with `admin`.
+    const fn on(module: usize) -> Letter {
+        ask(module, SwitchKind::Enable, true)
+    }
+    const fn off(module: usize) -> Letter {
+        ask(module, SwitchKind::Disable, true)
+    }
+    const fn cascade(module: usize) -> Letter {
+        ask(module, SwitchKind::DisableCascade, true)
+    }
+
+    /// (B1) Two modules, B (1) requiring A (0), A needing `admin`.
+    fn two_modules(fault: Option<RuleFault>) -> TestHost {
+        TestHost::new(&[vec![], vec![0]], &[true, false], BOUND, fault)
+    }
+
+    /// (B2) Three modules in a chain: C (2) requires B (1), which requires A (0).
+    fn chain(fault: Option<RuleFault>) -> TestHost {
+        TestHost::new(&[vec![], vec![0], vec![1]], &[false; 3], BOUND, fault)
+    }
+
+    /// (B3) Two modules, B (1) requiring A (0), B needing `admin`, A not.
+    fn admin_dependent(fault: Option<RuleFault>) -> TestHost {
+        TestHost::new(&[vec![], vec![0]], &[false, true], BOUND, fault)
+    }
+
+    /// `host` with the modules at `running` switched on, at rest.
+    fn started(mut host: TestHost, running: &[usize]) -> TestHost {
+        for &module in running {
+            host.play(on(module));
+        }
+        host.rest_and_check();
+        host
+    }
+
+    /// Every suite of `letters` of length 1 to `depth` from `start`, each followed to its rest
+    /// and checked: their count.
+    fn explore(start: &TestHost, letters: &[Letter], depth: usize) -> u64 {
+        let mut count = 0;
+        for &letter in letters {
+            let mut next = start.clone();
+            next.play(letter);
+            let mut rest = next.clone();
+            rest.rest_and_check();
+            count += 1;
+            if depth > 1 {
+                count += explore(&next, letters, depth - 1);
+            }
+        }
+        count
+    }
+
+    /// The letters of (B1).
+    fn two_modules_letters() -> Vec<Letter> {
+        vec![
+            on(0),
+            on(1),
+            ask(1, SwitchKind::Enable, false),
+            off(0),
+            cascade(0),
+            off(1),
+            Letter::Pass,
+            Letter::Prepared,
+            Letter::Fell,
+            Letter::Panic(0),
+            Letter::HostStop,
+        ]
+    }
+
+    /// The letters of (B2).
+    fn chain_letters() -> Vec<Letter> {
+        vec![
+            on(0),
+            on(1),
+            on(2),
+            off(0),
+            off(1),
+            off(2),
+            cascade(0),
+            cascade(1),
+            Letter::Pass,
+            Letter::Prepared,
+            Letter::Fell,
+            Letter::BlockedOutcome,
+            Letter::Unblocked,
+            Letter::Panic(0),
+            Letter::Panic(1),
+            Letter::HostStop,
+        ]
+    }
+
+    /// The letters of (B3).
+    fn admin_dependent_letters() -> Vec<Letter> {
+        vec![
+            on(0),
+            on(1),
+            off(0),
+            cascade(0),
+            ask(0, SwitchKind::DisableCascade, false),
+            off(1),
+            Letter::Pass,
+            Letter::Prepared,
+            Letter::Fell,
+            Letter::HostStop,
+        ]
+    }
+
+    /// Fixed (test): the suites of (B1), (B2) and (B3) from each of their starts, as the
+    /// exhaustive test counts them.
+    const TWO_MODULES_SUITES: u64 = 177_155;
+    /// See `TWO_MODULES_SUITES`.
+    const CHAIN_SUITES: u64 = 69_904;
+    /// See `TWO_MODULES_SUITES`.
+    const ADMIN_DEPENDENT_SUITES: u64 = 11_110;
+
+    /// (B1): three starts, every suite of length at most 5.
+    #[test]
+    fn every_suite_of_two_modules_is_that_of_the_reference() {
+        let began = Instant::now();
+        let letters = two_modules_letters();
+        let mut count = 0;
+        for running in [&[][..], &[0], &[0, 1]] {
+            let start = started(two_modules(None), running);
+            let suites = explore(&start, &letters, 5);
+            assert_eq!(suites, TWO_MODULES_SUITES);
+            count += suites;
+        }
+        println!("B1: {count} suites in {:?}", began.elapsed());
+    }
+
+    /// (B2): four starts, every suite of length at most 4.
+    #[test]
+    fn every_suite_of_a_chain_is_that_of_the_reference() {
+        let began = Instant::now();
+        let letters = chain_letters();
+        let mut count = 0;
+        for running in [&[][..], &[0], &[0, 1], &[0, 1, 2]] {
+            let start = started(chain(None), running);
+            let suites = explore(&start, &letters, 4);
+            assert_eq!(suites, CHAIN_SUITES);
+            count += suites;
+        }
+        println!("B2: {count} suites in {:?}", began.elapsed());
+    }
+
+    /// (B3): three starts, every suite of length at most 4.
+    #[test]
+    fn every_suite_of_an_admin_dependent_is_that_of_the_reference() {
+        let began = Instant::now();
+        let letters = admin_dependent_letters();
+        let mut count = 0;
+        for running in [&[][..], &[0], &[0, 1]] {
+            let start = started(admin_dependent(None), running);
+            let suites = explore(&start, &letters, 4);
+            assert_eq!(suites, ADMIN_DEPENDENT_SUITES);
+            count += suites;
+        }
+        println!("B3: {count} suites in {:?}", began.elapsed());
+    }
+
+    /// A decider of one module, alone, and its buffers.
+    fn one_module() -> (SwitchRules, Effects) {
+        let places = 3;
+        let rules = SwitchRules::new(&[(vec![], vec![])], &[false], places, BOUND, CODES);
+        (rules, Effects::with_room(places, 1))
+    }
+
+    /// The word of a request of `kind` for the one module.
+    fn word(kind: SwitchKind) -> u64 {
+        SwitchRequest {
+            module: 0,
+            kind,
+            admin: true,
+        }
+        .word()
+    }
+
+    /// A switch-on failed by the host while its preparation runs: its request is said failed at
+    /// once, the module keeps the fall and says it starts until the outcome comes, which ends
+    /// it.
+    #[test]
+    fn a_failure_imposed_on_a_preparation_keeps_its_fall() {
+        let (mut rules, mut out) = one_module();
+        assert_eq!(rules.len(), 1);
+        rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
+        assert!(out.answers.is_empty(), "the switch-on waits on its module");
+        rules.event(HostEvent::PreparationPosted(0), &mut out);
+        rules.event(
+            HostEvent::StartFailed {
+                module: 0,
+                code: 42,
+            },
+            &mut out,
+        );
+        let answered: Vec<(u64, SwitchDecision, u64)> = out
+            .answers
+            .iter()
+            .map(|it| (it.invocation, it.head.decision, it.head.code))
+            .collect();
+        assert_eq!(answered, [(1, SwitchDecision::Failed, 42)]);
+        let fall = Ending {
+            cause: ChangeCause::Failure,
+            code: 42,
+        };
+        assert_eq!(rules.fall(0), Some(fall));
+        assert_eq!(rules.published(0), StateByte::Starting);
+        rules.event(HostEvent::PreparationEnded(0), &mut out);
+        assert_eq!(
+            (rules.phase(0), rules.published(0)),
+            (RulePhase::Off, StateByte::Off)
+        );
+    }
+
+    /// The drop of the host answers the list of each module: a switch-on refused
+    /// `module.host_stopped`; a request taken once the host stopped is refused alike.
+    #[test]
+    fn the_drop_of_the_host_answers_every_request() {
+        let (mut rules, mut out) = one_module();
+        rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::ModuleDropped(0), &mut out);
+        let codes: Vec<(u64, u64)> = out
+            .answers
+            .iter()
+            .map(|it| (it.invocation, it.head.code))
+            .collect();
+        assert_eq!(codes, [(1, CODES.host_stopped)]);
+        assert!(!rules.asked(0));
+        rules.refuse_stopped(1, 2, word(SwitchKind::Disable), &mut out);
+        let codes: Vec<(u64, u64)> = out
+            .answers
+            .iter()
+            .map(|it| (it.invocation, it.head.code))
+            .collect();
+        assert_eq!(codes, [(2, CODES.host_stopped)]);
+    }
+
+    /// Plays `letters` from `host`, then its rest and the checks.
+    fn suite(mut host: TestHost, letters: &[Letter]) {
+        for &letter in letters {
+            host.play(letter);
+        }
+        host.rest_and_check();
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing waits for ever")]
+    fn an_undone_request_left_unanswered_is_found() {
+        let host = two_modules(Some(RuleFault::UndoneLeftUnanswered));
+        suite(host, &[on(0), off(0), on(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a module asked on has its requirements asked on")]
+    fn a_disable_under_an_asked_dependent_is_found() {
+        let host = started(two_modules(Some(RuleFault::DisableUnderDependent)), &[0, 1]);
+        suite(host, &[off(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "no module runs without its requirements")]
+    fn stops_in_the_start_order_are_found() {
+        let host = started(two_modules(Some(RuleFault::StopsInStartOrder)), &[0, 1]);
+        suite(host, &[cascade(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a module asked on has its requirements asked on")]
+    fn an_enable_without_its_requirements_is_found() {
+        let host = two_modules(Some(RuleFault::EnableWithoutRequirements));
+        suite(host, &[on(1), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the state published is the state")]
+    fn a_state_not_published_at_the_stop_of_the_host_is_found() {
+        let host = started(two_modules(Some(RuleFault::StopNotPublished)), &[0]);
+        suite(host, &[Letter::HostStop]);
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing waits for ever")]
+    fn a_joined_enable_answered_once_is_found() {
+        let host = two_modules(Some(RuleFault::JoinedAnsweredOnce));
+        suite(host, &[on(0), on(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing waits for ever")]
+    fn an_enable_of_a_running_module_left_in_its_list_is_found() {
+        let host = started(two_modules(Some(RuleFault::EnableOfRunningLeft)), &[0]);
+        suite(host, &[off(0), on(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing waits for ever")]
+    fn a_disable_of_a_module_that_never_ran_left_in_its_list_is_found() {
+        let host = two_modules(Some(RuleFault::DisableOfOffLeft));
+        suite(host, &[on(0), off(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the demands are those of the reference")]
+    fn a_refusal_counting_running_dependents_is_found() {
+        let host = started(two_modules(Some(RuleFault::RefusalCountsRunning)), &[0, 1]);
+        suite(host, &[off(1), off(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the demands are those of the reference")]
+    fn an_admin_requirement_switched_without_admin_is_found() {
+        let host = started(two_modules(Some(RuleFault::AdminRequirementSwitched)), &[0]);
+        suite(
+            host,
+            &[off(0), ask(1, SwitchKind::Enable, false), Letter::Pass],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a module asked on has its requirements asked on")]
+    fn requirements_asked_on_one_level_only_are_found() {
+        let host = chain(Some(RuleFault::RequirementsOneLevel));
+        suite(host, &[on(2), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a module asked on has its requirements asked on")]
+    fn a_cascade_on_one_level_only_is_found() {
+        let host = started(chain(Some(RuleFault::CascadeOneLevel)), &[0, 1, 2]);
+        suite(host, &[cascade(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a module asked on has its requirements asked on")]
+    fn a_failure_on_one_level_only_is_found() {
+        let host = started(chain(Some(RuleFault::FailureOneLevel)), &[0, 1, 2]);
+        suite(host, &[Letter::Panic(0), Letter::Pass]);
+    }
+
+    #[test]
+    #[should_panic(expected = "each answer is that of the reference")]
+    fn an_enable_of_a_blocked_module_joined_is_found() {
+        let host = chain(Some(RuleFault::BlockedJoined));
+        suite(host, &[on(0), Letter::Pass, Letter::BlockedOutcome, on(0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the demands are those of the reference")]
+    fn a_cascade_without_admin_over_an_admin_dependent_is_found() {
+        let host = started(
+            admin_dependent(Some(RuleFault::CascadeWithoutAdmin)),
+            &[0, 1],
+        );
+        suite(
+            host,
+            &[ask(0, SwitchKind::DisableCascade, false), Letter::Pass],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the demands are those of the reference")]
+    fn a_bound_counting_both_senses_is_found() {
+        let host = two_modules(Some(RuleFault::BoundBothSenses));
+        suite(host, &[on(0), Letter::Pass, off(0), off(0), on(0)]);
+    }
+}

@@ -38,6 +38,14 @@ mod switch_outcomes;
     )
 )]
 mod switch_queue;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the host applies the requests in the step of the lot that wires it"
+    )
+)]
+mod switch_rules;
 mod waiting;
 
 use std::num::NonZeroUsize;
