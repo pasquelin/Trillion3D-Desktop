@@ -843,7 +843,8 @@ static P_KEPT_APART: PresentModule = present("kept_apart", &[], &KEPT_APART);
 
 /// The commands never take a place kept for the reopening: one module present, its reserve
 /// 2 × 1 × k + 1 places; 2 × k switches deposited without a pass take every place the
-/// commands may take, and the next is refused `module.switches_busy`, its message giving 2 × k.
+/// commands may take, and the next is refused `module.switches_busy`, its message giving 2 × k
+/// and saying what holds them.
 #[test]
 fn a_command_never_takes_a_place_kept_for_the_reopening() -> Outcome {
     let values = values();
@@ -863,6 +864,11 @@ fn a_command_never_takes_a_place_kept_for_the_reopening() -> Outcome {
     let text = refused.to_string();
     assert!(
         text.contains(&format!("the {for_commands} places")),
+        "{text}"
+    );
+    // A place is held from its deposit to the end of its wait: the message names both.
+    assert!(
+        text.contains("by switches not answered yet or whose answer is not read yet"),
         "{text}"
     );
     drop(held);

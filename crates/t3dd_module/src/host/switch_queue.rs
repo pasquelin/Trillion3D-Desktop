@@ -647,8 +647,10 @@ impl<A: QueueAtomics> SwitchQueue<A> {
         }
     }
 
-    /// Gives back the place of `used`, one the commands take: the word (count + 1, free),
-    /// released, then the rank back in the list of the free places — never in the other order.
+    /// Gives back the place of `used`: the word (count + 1, free), released, then — for a place
+    /// the commands take — the rank back in the list of the free places, never in the other
+    /// order. A place kept apart for the reopening stays with its module: it never enters the
+    /// list the commands take from.
     pub(crate) fn give_back(&self, used: PlaceUse) {
         let Some(place) = self.place(used.rank) else {
             return;
@@ -657,7 +659,9 @@ impl<A: QueueAtomics> SwitchQueue<A> {
             PlaceWord::new(used.count.wrapping_add(1), PlaceState::Free).0,
             Ordering::Release,
         );
-        let _ = self.free.push(used.rank);
+        if usize::try_from(used.rank).is_ok_and(|rank| rank < self.for_commands) {
+            let _ = self.free.push(used.rank);
+        }
     }
 
     // --- The readers' side.
@@ -824,6 +828,33 @@ mod tests {
             "a refused place is not taken"
         );
         assert!(queue.take_place().is_some(), "the host gave the place back");
+    }
+
+    /// A place kept apart for the reopening, given back, stays out of the list the commands
+    /// take from: two places, one kept apart; once the commands hold theirs, giving back the
+    /// one kept apart frees nothing for them, its word written free all the same.
+    #[test]
+    fn a_reopening_place_given_back_never_enters_the_free_list() {
+        let Some(two) = NonZeroUsize::new(2) else {
+            panic!("two is not zero");
+        };
+        let queue = SwitchQueue::<Hardware>::new(two, 1, 1);
+        assert_eq!(queue.for_commands(), 1);
+        let Some(held) = queue.take_place() else {
+            panic!("the place of the commands is free");
+        };
+        assert_eq!(held.rank, 0);
+        let kept_apart = PlaceUse { rank: 1, count: 0 };
+        queue.give_back(kept_apart);
+        assert!(
+            queue.take_place().is_none(),
+            "a place kept apart entered the list of the free places"
+        );
+        assert_eq!(
+            queue.read_by_invocation(kept_apart.rank, 0, &mut [0]),
+            PlaceRead::Elsewhere,
+            "its word is free"
+        );
     }
 }
 

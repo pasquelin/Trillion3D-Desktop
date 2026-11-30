@@ -1267,7 +1267,7 @@ fn reserve_busy(name: &str, places: usize) -> EngineError {
     EngineError::new(
         codes::SWITCHES_BUSY,
         t3dd_base::message!(
-            "the switch of the module {module} is refused: the {places} places the commands take for the switches are all held by switches not answered yet, or whose answer is not read yet",
+            "the switch of the module {module} is refused: the {places} places the commands take for the switches are all held, by switches not answered yet or whose answer is not read yet",
             module = name,
             places = places;
             hint = "try again once the modules switching have finished"

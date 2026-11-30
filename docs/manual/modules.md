@@ -134,7 +134,9 @@ next launch:
 - `module.switch_requests_per_module` (4, from 2 to 64): the switches of one sense that may
   wait on one module. The commands have twice this value per module present of places for their
   requests; the reserve keeps one more place per module apart, for the reopening of that
-  module, which no command takes. A value that would make the reserve larger than 65 536
+  module, which no command takes. A place is held from the deposit of its request to the end
+  of its wait: a switch that finds every place of the commands held, by switches not answered
+  yet or whose answer is not read yet, is refused `module.switches_busy`. A value that would make the reserve larger than 65 536
   places is refused when the host is born (`module.reserve_too_large`), the message giving the
   largest value admitted.
 - `module.switch_outcomes_kept` (1 024, from 64 to 1 048 576): the records the ring of the
