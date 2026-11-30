@@ -227,6 +227,12 @@ impl NumberField {
         self.field.is_editing()
     }
 
+    /// Its window got the focus back: typed, it keeps the keys with all its text selected
+    /// ([`TextField::focus_back`]).
+    pub(crate) fn focus_back(&mut self) {
+        self.field.focus_back();
+    }
+
     /// What is seen of it: its value, and the face of its text (edited, its caret and its
     /// selection). Two equal faces draw the same.
     pub(super) fn face(&self) -> NumberFace {

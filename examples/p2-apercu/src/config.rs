@@ -1745,6 +1745,20 @@ impl Config {
         ConfigIntent::None
     }
 
+    /// The window got the focus back, after an alert or from another application: the field that
+    /// held the keys keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    pub(crate) fn focus_back(&mut self) {
+        match self.focus {
+            Some(Focus::Search) => self.search.focus_back(),
+            Some(Focus::Row(index)) => match self.rows.get_mut(index).map(|row| &mut row.control) {
+                Some(Control::Text(field)) => field.focus_back(),
+                Some(Control::Number(field, _)) => field.focus_back(),
+                _ => {}
+            },
+            None => {}
+        }
+    }
+
     /// The control that had the focus loses it (what was typed stays, waiting).
     fn lose_focus(&mut self, text: &Text, look: &Look) {
         match self.focus.take() {
@@ -2755,6 +2769,11 @@ mod tests {
             "{:?}",
             config.items
         );
+        // The window given the focus back (an alert closed): the search keeps the keys, all its
+        // text selected, and what is typed then replaces it.
+        config.focus_back();
+        let _ = config.event(Event::Text("max_"), setup, &session);
+        assert_eq!(config.search.text(), "max_", "typed over the whole search");
         // Escape leaves the search, then closes the window.
         let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
         let intent = config.event(Event::Key(Key::Escape, mods), setup, &session);

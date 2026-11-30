@@ -2036,7 +2036,8 @@ impl Running {
                 .iter_mut()
                 .find(|window| window.kind == WindowKind::Modules)
             {
-                window.pane.stale = true;
+                // The focus back to it, its field that held the keys all selected (18.15).
+                window.focus_back();
                 bring_front(&window.pane.window, self.quiet);
             }
             if drop {
@@ -2063,8 +2064,10 @@ impl Running {
         let Some(config) = self.config.as_mut() else {
             return;
         };
-        if config.answer(drop, &self.session) == ConfigIntent::Close {
-            self.call(Action::Settings(false), Source::Button);
+        match config.answer(drop, &self.session) {
+            ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
+            // Kept: the focus back to it, its field that held the keys all selected (18.15).
+            _ => config.focus_back(),
         }
     }
 
@@ -3940,6 +3943,16 @@ impl App {
                 self.draw_settings_or_fail(event_loop);
             }
             WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
+            // The focus back to the window (an alert over it closed, the application came back
+            // in front): its field that held the keys keeps them, all its text selected (18.15).
+            WindowEvent::Focused(true) => {
+                if let Some(config) = running.config.as_mut() {
+                    config.focus_back();
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+            }
             _ => {}
         }
     }
@@ -4142,6 +4155,12 @@ impl App {
                 self.draw_window_or_fail(event_loop, index);
             }
             WindowEvent::RedrawRequested => self.draw_window_or_fail(event_loop, index),
+            // The focus back to the window: as the window of settings (18.15).
+            WindowEvent::Focused(true) => {
+                if let Some(window) = running.windows.get_mut(index) {
+                    window.focus_back();
+                }
+            }
             _ => {}
         }
     }

@@ -276,6 +276,56 @@ fn typing_a_number_then_enter_gives_it() {
 }
 
 #[test]
+fn a_field_given_the_focus_back_selects_all_its_text_and_typing_replaces_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 200, look.control);
+    let inside = (40.0, 20.0);
+    // A field being typed in, its caret after what was typed.
+    let mut field = TextField::new(FieldKind::Text, "", 64);
+    for event in [
+        Event::Down(inside, NONE),
+        Event::Up(inside, NONE),
+        Event::Text("abc"),
+    ] {
+        let _ = field.event(event, rect, &look, &text);
+    }
+    field.focus_back();
+    assert!(field.is_editing(), "it keeps the keys");
+    assert_eq!(
+        field.event(Event::Text("x"), rect, &look, &text),
+        Intent::Edited
+    );
+    assert_eq!(field.text(), "x", "all of it was selected");
+    // A field that did not hold the keys does not take them.
+    let mut idle = TextField::new(FieldKind::Text, "kept", 64);
+    idle.focus_back();
+    assert!(!idle.is_editing());
+    assert_eq!(
+        idle.event(Event::Text("x"), rect, &look, &text),
+        Intent::None
+    );
+    assert_eq!(idle.text(), "kept");
+    // The field of a number typed the same.
+    let spec = NumberSpec::new(0.1, 2);
+    let mut number = NumberField::new(3.0);
+    let _ = play_number(
+        &mut number,
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::End, NONE),
+            Event::Text("4"),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    number.focus_back();
+    let intents = play_number(&mut number, &[Event::Text("7")], &spec, &look, &text);
+    assert_eq!(intents, vec![Intent::Changed(7.0)]);
+}
+
+#[test]
 fn a_drag_moves_the_value_by_its_step_per_point_and_shift_by_ten() {
     let look = Look::chart(1.0);
     let text = text(1.0);

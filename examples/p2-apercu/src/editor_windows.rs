@@ -243,6 +243,17 @@ enum Content {
     },
 }
 
+impl Content {
+    /// Its field that held the keys keeps them, all its text selected.
+    fn focus_back(&mut self) {
+        match self {
+            Self::Modules { search, .. } => search.focus_back(),
+            Self::NewDocument { name, .. } => name.field.focus_back(),
+            Self::Licences { .. } => {}
+        }
+    }
+}
+
 /// A window of the editor open.
 #[derive(Debug)]
 pub(crate) struct EditorWindow {
@@ -472,6 +483,13 @@ impl EditorWindow {
             modules: MODULES.map(|module| module.on),
             content,
         })
+    }
+
+    /// It got the focus back, after an alert or from another application: the field that held
+    /// the keys keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    pub(crate) fn focus_back(&mut self) {
+        self.content.focus_back();
+        self.pane.stale = true;
     }
 
     /// The modules on are now `modules`: drawn again if it shows them and they changed.
@@ -1324,6 +1342,40 @@ mod tests {
         assert_eq!(words[5].0, "Requires: Landscape");
         assert_eq!(words[4].1, "Required by: Foliage");
         assert!(words[0].0.is_empty() && words[0].1.is_empty());
+    }
+
+    #[test]
+    fn the_search_of_the_modules_given_the_focus_back_is_typed_over_whole() {
+        use super::{Content, Event, FieldKind, Rect, ScrollBar, TextField, Toggle};
+        use crate::text::Text;
+        use crate::widgets::{Look, Mods};
+        let text = Text::load(std::path::Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let rect = Rect::new(0, 0, 300, look.control);
+        let inside = (40.0, 10.0);
+        let mut search = TextField::new(FieldKind::Search, "", 64);
+        for event in [
+            Event::Down(inside, Mods::NONE),
+            Event::Up(inside, Mods::NONE),
+            Event::Text("land"),
+        ] {
+            let _ = search.event(event, rect, &look, &text);
+        }
+        let mut content = Content::Modules {
+            search,
+            shown: Vec::new(),
+            switches: vec![Toggle::default(); 1],
+            captions: Vec::new(),
+            offset: 0,
+            bar: ScrollBar::default(),
+        };
+        // The alert of a module switched off closed: the window has the focus back.
+        content.focus_back();
+        let Content::Modules { search, .. } = &mut content else {
+            panic!("the modules")
+        };
+        let _ = search.event(Event::Text("fol"), rect, &look, &text);
+        assert_eq!(search.text(), "fol", "all of the search was selected");
     }
 
     #[test]

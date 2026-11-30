@@ -250,6 +250,16 @@ impl TextField {
         self.edit.select_all();
     }
 
+    /// Its window got the focus back (an alert closed, the application came back in front): if
+    /// it held the keys, it keeps them with all its text selected, so that typing at once
+    /// replaces it all (`docs/specs/editeur.md`, 18.15). A field not edited stays so.
+    pub(crate) fn focus_back(&mut self) {
+        if self.editing {
+            self.selecting = false;
+            self.edit.select_all();
+        }
+    }
+
     /// Replaces its text while it is edited, all of it selected (a value stepped by a key).
     pub(crate) fn replace(&mut self, text: &str) {
         self.edit.set(text);
