@@ -315,6 +315,8 @@ struct Running {
     /// Whether a window of the editor lost the focus since the last turn of the loop: whether
     /// the application is still the active one is read again.
     focus_lost: bool,
+    /// The window of the editor that last said it took the focus, while it holds it.
+    focused: Option<WindowId>,
     /// The bars of tools over the view, and the bar the pointer was over, if one.
     tools: ViewTools,
     over_tools: Option<view_tools::Bar>,
@@ -589,6 +591,11 @@ impl Running {
                 return Some((Owner::Tools(bar), surface, false));
             }
         }
+        let catalog = panels::Palette(self.language);
+        let all = Label::CategoryAll.text(self.language);
+        if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
+            return Some((Owner::Shelves, surface, false));
+        }
         let colour = (0..)
             .zip(self.inputs.colours.iter())
             .find_map(|(place, field)| {
@@ -771,6 +778,16 @@ impl Running {
                 let ask = self.tools.event_surface(bar, event, &look, (state, size));
                 self.play_tools(ask);
             }
+            Some(Owner::Shelves) => {
+                let catalog = panels::Palette(self.language);
+                let all = Label::CategoryAll.text(self.language);
+                let look = self.inputs.look;
+                let intent = self
+                    .inputs
+                    .shelves
+                    .event_surface(event, &look, (&catalog, all), size);
+                self.take_shelf(intent);
+            }
             None => {}
         }
         self.surface.touch();
@@ -831,6 +848,14 @@ impl Running {
                 let tools = &mut self.tools;
                 self.surface.draw((&mut self.gpu, main), |canvas, size| {
                     tools.draw_surface(bar, canvas, setup, (state, size));
+                })
+            }
+            Some(Owner::Shelves) => {
+                let catalog = panels::Palette(self.language);
+                let all = Label::CategoryAll.text(self.language);
+                let shelves = &self.inputs.shelves;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    shelves.draw_surface(canvas, setup, (&catalog, all), size);
                 })
             }
             None => Ok(()),
@@ -1383,12 +1408,22 @@ impl Running {
             return;
         };
         let catalog = panels::Palette(self.language);
-        let intent = self.inputs.shelves.event(
+        let all = Label::CategoryAll.text(self.language);
+        let intent = self.inputs.shelves.event_listed(
             event,
             (&self.text, &self.inputs.look),
             rect.control(),
-            &catalog,
+            (&catalog, all),
         );
+        self.take_shelf(intent);
+    }
+
+    /// What the panel of things to place meant: drawn again only when what it shows changed; a
+    /// thing taken is placed, if the engine places it.
+    fn take_shelf(&mut self, intent: widgets::ShelfIntent) {
+        if intent == widgets::ShelfIntent::None {
+            return;
+        }
         self.layer_stale = true;
         self.woken = true;
         if let widgets::ShelfIntent::Take(category, index) = intent
@@ -2008,6 +2043,7 @@ impl App {
             readout_changed: true,
             surface: SurfaceHost::default(),
             focus_lost: false,
+            focused: None,
             tools: ViewTools::new(),
             over_tools: None,
             tool_tip: None,
@@ -2225,6 +2261,7 @@ impl App {
                         tip: tip_asked(running.tip_sources()).is_some(),
                         lists: running.inputs.list_chosen,
                         speed: running.tools.number_chosen(view_tools::SPEED),
+                        category: running.inputs.shelves.shown(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -3023,16 +3060,16 @@ impl App {
         if self.options.settings.is_some() || self.self_test.is_some() {
             return;
         }
-        let drawn = self
-            .running
-            .as_ref()
-            .is_some_and(|running| running.composed > 0);
+        let drawn = self.running.as_ref().is_some_and(|running| {
+            running.composed > 0 && !running.layer_stale && running.showing()
+        });
         let Some(name) = self.options.open.take_if(|_| drawn) else {
             return;
         };
         let gesture = match name.split_once('.') {
             Some(("view", item)) => view_tools::ViewTools::item_named(item)
                 .map(|(bar, index)| Gesture::ClickTool(bar, index)),
+            Some(("palette", "category")) => Some(Gesture::Categories),
             _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
         };
         let played = gesture
@@ -3126,6 +3163,23 @@ impl App {
                 running.give_window(index, widgets::Event::Move(point, mods));
                 running.give_window(index, widgets::Event::Down(point, mods));
                 running.give_window(index, widgets::Event::Up(point, mods));
+                Ok(())
+            }
+            Gesture::Categories => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let rect = running
+                    .ui
+                    .rect_of(Hit::Shelves)
+                    .ok_or("no panel of things to place drawn")?;
+                // Its list, at the end of its bar.
+                let look = &running.inputs.look;
+                let point = (
+                    (rect.right() - look.gap - look.control / 2) as f64,
+                    (rect.y + look.gap + look.control / 2) as f64,
+                );
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::Place(words) => {
@@ -3819,10 +3873,16 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        // A window of the editor let the focus go: to another of its windows, or to another
-        // application; read once the events of this turn are given.
-        if let (WindowEvent::Focused(false), Some(running)) = (&event, self.running.as_mut()) {
-            running.focus_lost = true;
+        // The window of the editor that had the focus let it go: to another of its windows, or
+        // to another application; read once the events of this turn are given. An application
+        // never active (opened behind another) has nothing to leave.
+        if let (WindowEvent::Focused(focused), Some(running)) = (&event, self.running.as_mut()) {
+            if *focused {
+                running.focused = Some(id);
+            } else if running.focused == Some(id) {
+                running.focused = None;
+                running.focus_lost = true;
+            }
         }
         let surface = self
             .running

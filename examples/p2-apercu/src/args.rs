@@ -60,7 +60,7 @@ Options:
                      its list or its picker opens in a window of its own (general.theme…);
                      without, press that control of the main window: view.add, view.light,
                      view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
-                     view.scale, details.background, quality.<rank>, outliner.order,
+                     view.scale, palette.category, details.background, quality.<rank>, outliner.order,
                      generation.family, generation.operation, game.view, scene.view or
                      scene.interface
   --window <name>    open a window of the editor at the opening: modules, new-document or

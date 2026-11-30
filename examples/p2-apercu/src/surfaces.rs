@@ -33,6 +33,8 @@ pub(crate) enum Owner {
     Asset(u8),
     /// The list of an item of a bar of tools over the view.
     Tools(crate::view_tools::Bar),
+    /// The list of the categories of the panel of things to place.
+    Shelves,
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of

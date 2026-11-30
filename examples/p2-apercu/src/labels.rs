@@ -699,6 +699,8 @@ pub(crate) enum Label {
     ModeTerrain,
     ModePlants,
     SurfaceFlat,
+    // The list of the categories of the panel of things to place: every category.
+    CategoryAll,
 }
 
 impl Label {
@@ -1230,6 +1232,7 @@ impl Label {
             L::ModeTerrain => ["Paysage", "Landscape", "Landschaft", "Paisaje", "लैंडस्केप", "Lanskap", "Paesaggio", "地形", "랜드스케이프", "Paisagem", "Ландшафт", "Peyzaj", "Cảnh quan", "地形", "منظر طبيعي"],
             L::ModePlants => ["Feuillage", "Foliage", "Blattwerk", "Follaje", "वनस्पति", "Vegetasi", "Fogliame", "フォリッジ", "폴리지", "Folhagem", "Растительность", "Bitki örtüsü", "Thảm thực vật", "植被", "النباتات"],
             L::SurfaceFlat => ["À plat", "Upright", "Aufrecht", "Vertical", "सीधा", "Tegak lurus", "Dritto", "立っている", "수직", "Na vertical", "Вертикально", "Düz", "Thẳng đứng", "直立", "قائم"],
+            L::CategoryAll => ["Toutes", "All", "Alle", "Todas", "सभी", "Semua", "Tutte", "すべて", "전체", "Todas", "Все", "Tümü", "Tất cả", "全部", "الكل"],
         }
     }
 }

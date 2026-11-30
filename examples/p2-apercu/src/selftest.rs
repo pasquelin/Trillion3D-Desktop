@@ -162,6 +162,8 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// Clicks the list of the categories at the end of the bar of the panel of things to place.
+    Categories,
     /// Clicks the item of this place of this bar of tools over the view.
     ClickTool(Bar, usize),
     /// The application passes to the background (another comes in front), as the system says
@@ -236,6 +238,8 @@ pub(crate) struct Seen {
     pub(crate) lists: [usize; crate::panels::LISTS],
     /// The line chosen in the list of the speed of the camera of the bar of the view.
     pub(crate) speed: Option<usize>,
+    /// The category the panel of things to place shows (none: all of them).
+    pub(crate) category: Option<usize>,
 }
 
 /// What a step waits for once its order is given.
@@ -298,6 +302,8 @@ enum Expect {
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
     /// line.
     Speed(usize),
+    /// Images where the panel of things to place shows this category (none: all of them).
+    Category(Option<usize>),
     /// The preview asked to quit.
     Quit,
 }
@@ -767,6 +773,13 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
             ),
+            // The list of the categories of the panel of things to place: one chosen, then all.
+            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(Gesture::ChooseInSurface(2), Expect::Category(Some(1))),
+            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(Gesture::Categories, Expect::Surface(Some(Owner::Shelves))),
+            step(Gesture::ChooseInSurface(0), Expect::Category(None)),
             // The panel of things to place: searched, its line found taken with Enter places it;
             // undone.
             step(
@@ -991,6 +1004,7 @@ impl SelfTest {
             Expect::Tip(shown) => seen.tip == shown,
             Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
             Expect::Speed(line) => seen.speed == Some(line),
+            Expect::Category(shown) => seen.category == shown,
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1110,6 +1124,7 @@ mod tests {
             tip: false,
             lists: [0; crate::panels::LISTS],
             speed: None,
+            category: None,
         }
     }
 

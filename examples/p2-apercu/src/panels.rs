@@ -1270,11 +1270,12 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
     let placeholder = paint.word(Label::Search);
     let catalog = Palette(paint.language);
-    paint.inputs.shelves.draw(
+    let all = paint.word(Label::CategoryAll);
+    paint.inputs.shelves.draw_listed(
         paint.canvas,
         (paint.text, &look),
         body.control(),
-        &catalog,
+        (&catalog, all),
         placeholder,
     );
 }
