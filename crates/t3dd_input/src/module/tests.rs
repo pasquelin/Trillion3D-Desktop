@@ -1645,7 +1645,7 @@ fn status_tells_the_injection_queue() -> Outcome {
         &state,
         vec![
             simulated("key", 20, [1.0, 0.0], Some(at)),
-            simulated("key", 21, [1.0, 0.0], Some(at - 1_000)),
+            simulated("key", 21, [1.0, 0.0], Some(at.saturating_sub(1_000))),
         ],
     )?;
     let last_before = second.injections.last().copied().ok_or("a number")?;
