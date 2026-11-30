@@ -53,6 +53,9 @@ pub(crate) struct BarState<'a> {
     pub(crate) values: [&'a str; 5],
 }
 
+/// The last items of the bar of the view: the rule, Play and Stop.
+const PLAY_ITEMS: usize = 3;
+
 /// Paints the column of tools and the bar beside it over `view` (§4.11): `surface`, an edge,
 /// rounded, 8 points from the edges of the view.
 pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) {
@@ -122,6 +125,7 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
                     accented: armed && action == Some(Action::ToolMove),
                     active: armed,
                     inert: action.is_none(),
+                    tone: None,
                 };
                 let hit = action.map_or(Hit::Inert(0), Hit::Act);
                 paint.tool(rect, hit, icon, ToolHost::Bar, tool);
@@ -152,16 +156,16 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
     let small = paint.p(theme::ICON_BAR);
     let tiny = paint.p(theme::ICON_TINY);
     let gap = paint.p(theme::GAP);
-    let widths: Vec<i64> = bar
-        .iter()
-        .map(|item| match item {
-            Item::Separator => separator,
-            Item::Tool(..) => button,
-            Item::Choice(_, words) => {
-                pad + small + gap + paint.width(Style::Label, words) + gap + tiny + pad
-            }
-        })
-        .collect();
+    let widths = bar.map(|item| match item {
+        Item::Separator => separator,
+        Item::Tool(..) => button,
+        Item::Choice(_, words) => {
+            pad + small + gap + paint.width(Style::Label, words) + gap + tiny + pad
+        }
+    });
+    // Play and Stop, with the rule before them, always end the bar: the lists before them give
+    // way first when the view is narrow.
+    let tail: i64 = widths[widths.len() - PLAY_ITEMS..].iter().sum();
     let width = widths.iter().sum::<i64>() + 2 * pad;
     let strip = Rect::new(
         frame.right() + inset,
@@ -174,7 +178,13 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
     }
     paint.edged(strip, theme::RADIUS_LARGE, theme::SURFACE, theme::BORDER);
     let mut x = strip.x + pad;
-    for (item, item_width) in bar.into_iter().zip(widths) {
+    let tail_from = bar.len() - PLAY_ITEMS;
+    let mut giving_way = false;
+    for (index, (item, item_width)) in bar.into_iter().zip(widths).enumerate() {
+        if index < tail_from && (giving_way || x + item_width > strip.right() - pad - tail) {
+            giving_way = true;
+            continue;
+        }
         if x + item_width > strip.right() {
             break;
         }
@@ -188,13 +198,14 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
                 theme::BORDER,
             ),
             Item::Tool(icon, _) => {
-                let ground = if icon == Icon::Play {
-                    theme::SUCCESS
-                } else {
-                    theme::MUTED
+                // Play and Stop: the engine does not play a game yet.
+                let tone = (icon == Icon::Play).then_some(theme::SUCCESS);
+                let tool = Tool {
+                    inert: true,
+                    tone,
+                    ..Tool::default()
                 };
-                paint.note_inert(rect);
-                paint.icon_in(icon, rect, theme::ICON_BAR, ground);
+                paint.tool(rect, Hit::Inert(0), icon, ToolHost::Bar, tool);
             }
             Item::Choice(icon, words) => {
                 paint.note_inert(rect);

@@ -327,6 +327,8 @@ pub(crate) struct Tool {
     pub(crate) accented: bool,
     /// Not in the engine yet: dim, and the mouse does nothing on it.
     pub(crate) inert: bool,
+    /// The color of its glyph, if not the one of its state (Play in the green of success).
+    pub(crate) tone: Option<Pixel>,
 }
 
 impl Paint<'_> {
@@ -477,7 +479,11 @@ impl Paint<'_> {
             (host, icon),
             at,
             &button,
-            (state.active, state.accented || look == Look::Pressed, None),
+            (
+                state.active,
+                state.accented || look == Look::Pressed,
+                state.tone,
+            ),
         );
     }
 
