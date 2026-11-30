@@ -1,0 +1,125 @@
+//! The command line of the preview: every value it runs with has a default here, and each one can
+//! be changed by an argument (the preview does not go through the registry of settings).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Default: the width of the window at its opening, in points (logical pixels).
+const DEFAULT_WIDTH_POINTS: f64 = 1280.0;
+
+/// Default: the height of the window at its opening, in points (logical pixels).
+const DEFAULT_HEIGHT_POINTS: f64 = 800.0;
+
+/// The help the preview prints for `--help`.
+const USAGE: &str = "\
+p2-apercu: a window that shows a test card drawn on the processor and presented through Metal.
+
+Usage: p2-apercu [options]
+
+Options:
+  --seconds <n>      close by itself after n seconds (exit code 0)
+  --snapshot <path>  at the end, write the last image composed to <path> (BMP)
+  --width <points>   width of the window at its opening, in points (default 1280)
+  --height <points>  height of the window at its opening, in points (default 800)
+  --help             print this help
+
+In the window: Escape or Cmd+Q closes it.";
+
+/// What the preview runs with.
+#[derive(Debug, Clone)]
+pub(crate) struct Options {
+    /// Close by itself after that many seconds, if given.
+    pub(crate) seconds: Option<f64>,
+    /// Where to write the last image composed, at the end, if given.
+    pub(crate) snapshot: Option<PathBuf>,
+    /// The width of the window at its opening, in points.
+    pub(crate) width_points: f64,
+    /// The height of the window at its opening, in points.
+    pub(crate) height_points: f64,
+}
+
+/// What the command line asks.
+#[derive(Debug)]
+pub(crate) enum Parsed {
+    /// Run with these options.
+    Run(Options),
+    /// Print the help and stop.
+    Help,
+}
+
+/// The help text.
+pub(crate) fn usage() -> &'static str {
+    USAGE
+}
+
+/// Reads the arguments (the program's name already taken off).
+pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
+    let mut options = Options {
+        seconds: None,
+        snapshot: None,
+        width_points: DEFAULT_WIDTH_POINTS,
+        height_points: DEFAULT_HEIGHT_POINTS,
+    };
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        let name = argument.to_string_lossy().into_owned();
+        match name.as_str() {
+            "--help" | "-h" => return Ok(Parsed::Help),
+            "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
+            "--width" => options.width_points = positive(&name, arguments.next())?,
+            "--height" => options.height_points = positive(&name, arguments.next())?,
+            "--snapshot" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a path"))?;
+                options.snapshot = Some(PathBuf::from(path));
+            }
+            _ => return Err(format!("unknown argument: {name} (see --help)")),
+        }
+    }
+    Ok(Parsed::Run(options))
+}
+
+/// The value of `name`: a finite number above zero.
+fn positive(name: &str, value: Option<OsString>) -> Result<f64, String> {
+    let value = value.ok_or_else(|| format!("{name} needs a number"))?;
+    let text = value.to_string_lossy();
+    match text.parse::<f64>() {
+        Ok(number) if number.is_finite() && number > 0.0 => Ok(number),
+        _ => Err(format!("{name} needs a number above zero, not {text}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<OsString> {
+        line.split_whitespace().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn defaults_and_values_are_read() {
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("no argument runs with the defaults");
+        };
+        assert_eq!(options.seconds, None);
+        assert_eq!(options.width_points, DEFAULT_WIDTH_POINTS);
+        let Ok(Parsed::Run(options)) = parse(words("--seconds 5 --snapshot out.bmp --width 640"))
+        else {
+            panic!("the arguments are read");
+        };
+        assert_eq!(options.seconds, Some(5.0));
+        assert_eq!(options.snapshot, Some(PathBuf::from("out.bmp")));
+        assert_eq!(options.width_points, 640.0);
+    }
+
+    #[test]
+    fn wrong_arguments_are_refused() {
+        assert!(parse(words("--seconds")).is_err());
+        assert!(parse(words("--seconds -1")).is_err());
+        assert!(parse(words("--seconds nan")).is_err());
+        assert!(parse(words("--frobnicate")).is_err());
+        assert!(matches!(parse(words("--help")), Ok(Parsed::Help)));
+    }
+}

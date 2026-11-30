@@ -1,0 +1,33 @@
+//! A preview, provisional: a real window that shows a test card composed on the processor and
+//! presented through the engine's bridge to Metal (`t3dd_metal_bridge`). It lives on a branch of
+//! its own and gives way to the example of the window of P2 once that one exists.
+//!
+//! Its values are named constants and arguments of its command line: it does not go through the
+//! registry of settings of the engine. `--help` lists the arguments.
+
+#[cfg(target_os = "macos")]
+mod app;
+#[cfg(target_os = "macos")]
+mod args;
+#[cfg(target_os = "macos")]
+mod canvas;
+#[cfg(target_os = "macos")]
+mod card;
+#[cfg(target_os = "macos")]
+mod presenter;
+#[cfg(target_os = "macos")]
+mod snapshot;
+
+use std::process::ExitCode;
+
+#[cfg(target_os = "macos")]
+fn main() -> ExitCode {
+    app::run()
+}
+
+/// Elsewhere than on macOS, the bridge to Metal is empty: the preview says so and stops.
+#[cfg(not(target_os = "macos"))]
+fn main() -> ExitCode {
+    eprintln!("p2-apercu: runs on macOS only (the bridge to Metal)");
+    ExitCode::FAILURE
+}

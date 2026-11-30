@@ -1,0 +1,23 @@
+[package]
+name = "p2-apercu"
+description = "Preview, provisional: a real window whose test card is composed on the processor and presented through the engine's bridge to Metal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P2"
+design = "docs/design/gpu.md"
+
+# The window library the design chose, and the handle of the window the bridge borrows.
+[dependencies]
+winit = { workspace = true }
+raw-window-handle = { workspace = true }
+
+# The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
+[target.'cfg(target_os = "macos")'.dependencies]
+t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
+
+[lints]
+workspace = true
