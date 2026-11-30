@@ -42,8 +42,9 @@ pub(super) const CODES: RuleCodes = RuleCodes {
 const FELL: u64 = 11;
 /// The capability a preparation that blocks misses, in the test.
 const MISSED: u64 = 12;
-/// The reason it gives, by its rank plus one.
-const REASON: u64 = 1;
+/// The reason the module at 0 gives, by its rank plus one; the module at each next place gives
+/// the next one, so that a decider writing one fixed rank, or another module's, is seen.
+const REASON: u64 = 3;
 
 /// An answer, as both the decider and the reference say it, compared (I5): the exact kind of
 /// the request, the decision, the code, the bit « unchanged », the modules named, the
@@ -97,7 +98,10 @@ struct Reference {
     fall: Vec<Option<(ChangeCause, u64)>>,
     /// The end imposed on each module, until its act is told back.
     imposed: Vec<Option<Imposed>>,
+    /// The capability each module last blocked on, and the reason it gave, by its rank plus
+    /// one: as the outcome of its preparation told them.
     blocked: Vec<u64>,
+    reasons: Vec<u64>,
     waiting: Vec<Waiting>,
     answers: BTreeMap<u64, Said>,
     /// The acts the entry being told decides, in their order: taken by the host of the test
@@ -152,9 +156,10 @@ impl Reference {
         capability: u64,
     ) {
         let (decision, code, unchanged) = head;
-        // A refusal of a module blocked carries the reason its preparation gave, kept.
+        // A refusal of a module blocked carries the reason its preparation gave, kept: that of
+        // the module it names.
         let reason = if code == CODES.blocked {
-            (REASON, false)
+            (named.first().map_or(0, |&at| self.reasons[at]), false)
         } else {
             (0, false)
         };
@@ -659,6 +664,7 @@ impl Reference {
             // the switch-on is taken up again with this preparation, and the fall forgotten.
             HostEvent::Blocked { module, by } => {
                 self.blocked[module] = by.capability;
+                self.reasons[module] = by.reason;
                 self.fall[module] = None;
             }
             HostEvent::Prepared(module) => self.fall[module] = None,
@@ -844,6 +850,7 @@ impl TestHost {
                 fall: vec![None; count],
                 imposed: vec![None; count],
                 blocked: vec![0; count],
+                reasons: vec![0; count],
                 waiting: Vec::new(),
                 answers: BTreeMap::new(),
                 acts: Vec::new(),
@@ -1447,7 +1454,7 @@ impl TestHost {
                     self.held[module].phase = RulePhase::Blocked;
                     let by = BlockedBy {
                         capability: MISSED,
-                        reason: REASON,
+                        reason: u64::try_from(module).map_or(REASON, |rank| REASON + rank),
                         not_kept: false,
                     };
                     self.tell(HostEvent::Blocked { module, by });
