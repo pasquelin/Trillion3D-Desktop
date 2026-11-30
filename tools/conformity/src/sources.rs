@@ -22,7 +22,7 @@ const CODE_FOLDER: &str = "src/";
 const RUST_EXTENSION: &str = ".rs";
 /// The folder of its templates, and the extensions of a template.
 const TEMPLATE_FOLDER: &str = "templates/";
-const TEMPLATE_EXTENSIONS: [&str; 2] = [".md", ".txt"];
+const TEMPLATE_EXTENSIONS: &[&str] = &[".md", ".txt"];
 
 /// The source at `$path`, relative to the package, with the fingerprint of the bytes of
 /// `$file` when the binary was built: a constant of its own each, so that no evaluation at
@@ -36,7 +36,7 @@ macro_rules! source {
 
 /// Each source, relative to the package, with the fingerprint of the bytes it had when the
 /// binary was built.
-const SOURCES: [(&str, u64); 25] = [
+const SOURCES: &[(&str, u64)] = &[
     source!("Cargo.toml", "../Cargo.toml"),
     source!("src/crate_map.rs", "crate_map.rs"),
     source!("src/lib.rs", "lib.rs"),
@@ -116,7 +116,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use conformity_check::{DEFAULT_THREADS, Section, check_and_fingerprint};
+    use conformity_check::{Section, Settings, check_and_fingerprint};
 
     use super::*;
 
@@ -128,9 +128,14 @@ mod tests {
     /// The fingerprints of the sources of the repository at `root`, from a pass that runs the
     /// one section that reads no text.
     fn present(root: &Path) -> Result<Vec<FileFingerprint>, String> {
-        check_and_fingerprint(root, &[Section::Provenance], DEFAULT_THREADS, is_source)
-            .map(|report| report.fingerprints)
-            .map_err(|error| error.to_string())
+        check_and_fingerprint(
+            root,
+            &[Section::Provenance],
+            &Settings::default(),
+            is_source,
+        )
+        .map(|report| report.fingerprints)
+        .map_err(|error| error.to_string())
     }
 
     #[test]

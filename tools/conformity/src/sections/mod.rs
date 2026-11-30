@@ -20,11 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::crate_map::CRATE_TABLE;
 use crate::repository::{Content, Repository};
 use crate::words::Words;
-use crate::{CHECK_DEFECT, FileFingerprint, Finding, Section, Severity};
-
-/// How many files a thread takes from the list at a time: few enough that the threads end
-/// together, whatever the sizes of the files, enough that taking them costs nothing.
-const FILES_PER_BATCH: usize = 8;
+use crate::{CHECK_DEFECT, FileFingerprint, Finding, Section, Settings, Severity};
 
 /// What the pass found: the findings, by section, then in the order of the files; and the
 /// fingerprints of the files asked for, in the order of their paths.
@@ -41,9 +37,8 @@ struct Setup {
     chosen: Vec<Section>,
     /// Which files have their fingerprint taken.
     fingerprinted: fn(&str) -> bool,
-    /// How many threads read the files: the setting `dev.conformity.threads`, 0 for one per
-    /// core.
-    threads: usize,
+    /// The settings of the check, read once for the pass.
+    settings: Settings,
     /// The gate, when chosen and the table of the crates is there.
     gate: Option<gate::Setup>,
     /// The clean code, when chosen.
@@ -69,11 +64,11 @@ struct Gathered {
 pub fn run(
     repository: &Repository,
     chosen: &[Section],
-    threads: usize,
+    settings: &Settings,
     fingerprinted: fn(&str) -> bool,
 ) -> Outcome {
     let mut found = Found::new();
-    let setup = set_up(repository, chosen, threads, fingerprinted, &mut found);
+    let setup = set_up(repository, chosen, settings, fingerprinted, &mut found);
     finish(repository, &setup, found)
 }
 
@@ -117,7 +112,7 @@ fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
 fn set_up(
     repository: &Repository,
     chosen: &[Section],
-    threads: usize,
+    settings: &Settings,
     fingerprinted: fn(&str) -> bool,
     found: &mut Found,
 ) -> Setup {
@@ -159,7 +154,7 @@ fn set_up(
     Setup {
         chosen,
         fingerprinted,
-        threads,
+        settings: *settings,
         gate: gate.flatten(),
         clean_code,
         prepared,
@@ -171,11 +166,12 @@ fn set_up(
 /// The pass: each thread takes the next batch of files until none is left; the batches are put
 /// back in the order of the files. Gives what the files gave, and how many threads read them.
 fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> (Gathered, usize) {
-    let batches = repository.files.len().div_ceil(FILES_PER_BATCH);
+    let batch_files = setup.settings.files_per_batch.get();
+    let batches = repository.files.len().div_ceil(batch_files);
     // The setting, or at 0 the cores of the machine, read where it runs; one when the system
     // does not say. The pass runs on threads of its own even with one core: what it reads keeps
     // nothing on the thread of its caller.
-    let asked = match setup.threads {
+    let asked = match setup.settings.threads {
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
         asked => asked,
     };
@@ -196,8 +192,8 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> (Gathered,
                         }
                         let mut gathered = Gathered::default();
                         let mut found = Found::new();
-                        let start = batch * FILES_PER_BATCH;
-                        let end = (start + FILES_PER_BATCH).min(repository.files.len());
+                        let start = batch * batch_files;
+                        let end = (start + batch_files).min(repository.files.len());
                         for place in start..end {
                             one_file(
                                 repository,
@@ -314,7 +310,9 @@ fn one_file(
             match section {
                 Section::Provenance => provenance::file(file, found),
                 Section::Languages => languages::file(file, text, found),
-                Section::Documentation => documentation::file(file, text, found),
+                Section::Documentation => {
+                    documentation::file(file, text, setup.settings.header_stem_chars, found);
+                }
                 Section::Structure => structure::file(file, text, found),
                 Section::Gate => {
                     if let Some(gate) = &setup.gate {
@@ -420,7 +418,7 @@ pub const DESIGNS: &str = "docs/design";
 pub const CRATES: &str = "crates";
 
 /// The extensions of Rust and Slang, written in lower case: the files that hold code.
-pub const OWN_EXTENSIONS: [&str; 2] = ["rs", "slang"];
+pub const OWN_EXTENSIONS: &[&str] = &["rs", "slang"];
 
 /// The crate a file under `crates/` belongs to, the folder right under it, with the path of
 /// the file in that folder.
@@ -443,7 +441,7 @@ mod tests {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
-        let outcome = run(&repository, &Section::ALL, crate::DEFAULT_THREADS, |path| {
+        let outcome = run(&repository, Section::ALL, &Settings::default(), |path| {
             path.starts_with("tools/conformity/")
         });
         // The documentation reads every file: each is read, and no file twice.
@@ -464,7 +462,7 @@ mod tests {
         let whole = run(
             &repository,
             &[Section::Provenance],
-            crate::DEFAULT_THREADS,
+            &Settings::default(),
             fingerprinted,
         );
         let broken = "tools/conformity/src/lib.rs";
@@ -472,7 +470,7 @@ mod tests {
         let mut setup = set_up(
             &repository,
             &[Section::Provenance],
-            crate::DEFAULT_THREADS,
+            &Settings::default(),
             fingerprinted,
             &mut found,
         );
@@ -490,24 +488,49 @@ mod tests {
     }
 
     /// The setting `dev.conformity.threads` at 1 reads the files on one thread, at 0 on one
-    /// thread per core, never more than the batches of files; the check says the same either
-    /// way. The section of the provenance, which reads no text, and the fingerprints of the
-    /// package keep the passes short (conformity review of LT4; amendment 15, point 11).
+    /// thread per core, never more than the batches of files; the setting
+    /// `dev.conformity.files_per_batch` sets the batches, so that batches of the whole list
+    /// leave one thread; the check says the same every way. The section of the provenance,
+    /// which reads no text, and the fingerprints of the package keep the passes short
+    /// (docs/design/workspace.md §15.7).
     #[test]
-    fn one_thread_gives_the_same_report() -> Result<(), String> {
+    fn the_threads_and_the_batches_give_the_same_report() -> Result<(), String> {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
         let sections = [Section::Provenance];
-        let per_core = run(&repository, &sections, 0, fingerprinted);
-        let one = run(&repository, &sections, 1, fingerprinted);
+        let per_core = run(&repository, &sections, &Settings::default(), fingerprinted);
+        let with = |threads: usize, files_per_batch: usize| Settings {
+            threads,
+            files_per_batch: std::num::NonZeroUsize::new(files_per_batch)
+                .unwrap_or(std::num::NonZeroUsize::MIN),
+            ..Settings::default()
+        };
+        let one = run(
+            &repository,
+            &sections,
+            &with(1, crate::DEFAULT_FILES_PER_BATCH.get()),
+            fingerprinted,
+        );
         assert_eq!(one.threads, 1);
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let batches = repository.files.len().div_ceil(FILES_PER_BATCH);
+        let batches = repository
+            .files
+            .len()
+            .div_ceil(crate::DEFAULT_FILES_PER_BATCH.get());
         assert_eq!(per_core.threads, cores.min(batches).max(1));
-        assert_eq!(one.findings, per_core.findings);
-        assert_eq!(one.fingerprints, per_core.fingerprints);
+        let one_batch = run(
+            &repository,
+            &sections,
+            &with(crate::DEFAULT_THREADS, repository.files.len()),
+            fingerprinted,
+        );
+        assert_eq!(one_batch.threads, 1);
+        for other in [&one, &one_batch] {
+            assert_eq!(other.findings, per_core.findings);
+            assert_eq!(other.fingerprints, per_core.fingerprints);
+        }
         assert!(!one.fingerprints.is_empty());
         Ok(())
     }

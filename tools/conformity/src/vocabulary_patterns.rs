@@ -20,7 +20,7 @@ pub const PATTERNS_FILE: &str = "tools/conformity/src/vocabulary_patterns.rs";
 /// never across `_` or `-` (`menu_class` passes). A root that starts a word is refused with the
 /// words after it joined across anything (`task_graph`, `u_object`). A root that starts only
 /// past a word is found from the word it starts in.
-pub const CONTAINED_ROOTS: [&str; 16] = [
+pub const CONTAINED_ROOTS: &[&str] = &[
     "unreal",
     "uobject",
     "uclass",
@@ -43,7 +43,7 @@ pub const CONTAINED_ROOTS: [&str; 16] = [
 /// `blue4` is no version), and `RHI`, its word for the layer over the graphics APIs, which
 /// names nothing here (DEC-027; the layer is `gpu`). An identifier whose words, joined from
 /// one of them, start with one is refused: `UE5`, `ue_5`, `RHIDevice`, `rhi_buffer`.
-pub const LEADING_ROOTS: [&str; 3] = ["ue4", "ue5", "rhi"];
+pub const LEADING_ROOTS: &[&str] = &["ue4", "ue5", "rhi"];
 
 /// The name of Unreal's global illumination, Lumen, also a unit of light: refused as the name
 /// of a system, never as the unit. In a text: a word that starts with it and goes on
@@ -59,24 +59,24 @@ pub const SHARED_UNIT_PLURAL: &str = "lumens";
 
 /// The words that, after [`SHARED_UNIT`], name a part of Unreal's global illumination: its scene,
 /// its abbreviation, its surface cards, its probes, its traces and its reflections.
-pub const SHARED_UNIT_SYSTEM_WORDS: [&str; 6] =
-    ["scene", "gi", "card", "probe", "trace", "reflection"];
+pub const SHARED_UNIT_SYSTEM_WORDS: &[&str] =
+    &["scene", "gi", "card", "probe", "trace", "reflection"];
 
 /// The extensions of the files of Unreal, refused anywhere in the repository, in any case:
 /// its shaders (`usf`, `ush`), its plugin and project descriptions, its assets and its maps.
-pub const ENGINE_FILE_EXTENSIONS: [&str; 6] =
-    ["usf", "ush", "uplugin", "uproject", "uasset", "umap"];
+pub const ENGINE_FILE_EXTENSIONS: &[&str] =
+    &["usf", "ush", "uplugin", "uproject", "uasset", "umap"];
 
 /// The endings of the build descriptions of Unreal's modules and targets, written in C#,
 /// refused in any case.
-pub const ENGINE_BUILD_FILE_ENDINGS: [&str; 2] = [".Build.cs", ".Target.cs"];
+pub const ENGINE_BUILD_FILE_ENDINGS: &[&str] = &[".Build.cs", ".Target.cs"];
 
 /// The languages of a code block of the documentation that are Unreal's shaders; the C, C++
 /// and shading languages are named by the documentation check.
-pub const ENGINE_SHADER_LANGUAGES: [&str; 2] = ["usf", "ush"];
+pub const ENGINE_SHADER_LANGUAGES: &[&str] = &["usf", "ush"];
 
 /// The markers of Unreal's C++ in a text: its reflection macros and its text macro.
-pub const ENGINE_CODE_MARKERS: [&str; 6] = [
+pub const ENGINE_CODE_MARKERS: &[&str] = &[
     "UCLASS(",
     "USTRUCT(",
     "UPROPERTY(",
@@ -86,7 +86,7 @@ pub const ENGINE_CODE_MARKERS: [&str; 6] = [
 ];
 
 /// The folders of Unreal's source tree, as a text names them.
-pub const ENGINE_SOURCE_FOLDERS: [&str; 5] = [
+pub const ENGINE_SOURCE_FOLDERS: &[&str] = &[
     "Engine/Source",
     "Source/Runtime/",
     "Source/Editor/",
@@ -95,9 +95,10 @@ pub const ENGINE_SOURCE_FOLDERS: [&str; 5] = [
 ];
 
 /// The extensions of the source files of Unreal's tree, as a text names them, after a letter,
-/// a digit or `_`: its C++ files and its shaders. A header, `.h`, counts only after three such
-/// characters (`File.h`, not `x.h`).
-pub const ENGINE_SOURCE_EXTENSIONS: [&str; 5] = ["cpp", "hpp", "inl", "usf", "ush"];
+/// a digit or `_`: its C++ files and its shaders. A header, `.h`, counts only after as many such
+/// characters as the setting `dev.conformity.header_stem_chars` asks (`File.h`, not `x.h`, by
+/// default).
+pub const ENGINE_SOURCE_EXTENSIONS: &[&str] = &["cpp", "hpp", "inl", "usf", "ush"];
 
 /// The letters that start Unreal's identifiers: a one-letter prefix, then a name with a capital
 /// initial (`FVector`, `UWorld`, `AActor`, `EBlendMode`, `TArray`, `SWidget`, `IModule`).
@@ -105,7 +106,7 @@ pub const ENGINE_IDENTIFIER_PREFIXES: &str = "FUAETSI";
 
 /// The identifiers of that form a spec or a design may write: the object of Unreal's object
 /// model, which the specs study under its own name.
-pub const ENGINE_IDENTIFIERS_ALLOWED: [&str; 2] = ["UObject", "UObjects"];
+pub const ENGINE_IDENTIFIERS_ALLOWED: &[&str] = &["UObject", "UObjects"];
 
 /// What a refusal of the vocabulary says. The messages name no engine: the engine studied is
 /// named only by the patterns above.
@@ -140,13 +141,13 @@ pub fn pattern(kind: &str, index: usize) -> Option<&'static str> {
                 .copied();
         }
         "unit" => &[SHARED_UNIT, SHARED_UNIT_PLURAL],
-        "unit-word" => &SHARED_UNIT_SYSTEM_WORDS,
-        "extension" => &ENGINE_FILE_EXTENSIONS,
-        "build-ending" => &ENGINE_BUILD_FILE_ENDINGS,
-        "marker" => &ENGINE_CODE_MARKERS,
-        "folder" => &ENGINE_SOURCE_FOLDERS,
-        "source-extension" => &ENGINE_SOURCE_EXTENSIONS,
-        "identifier-allowed" => &ENGINE_IDENTIFIERS_ALLOWED,
+        "unit-word" => SHARED_UNIT_SYSTEM_WORDS,
+        "extension" => ENGINE_FILE_EXTENSIONS,
+        "build-ending" => ENGINE_BUILD_FILE_ENDINGS,
+        "marker" => ENGINE_CODE_MARKERS,
+        "folder" => ENGINE_SOURCE_FOLDERS,
+        "source-extension" => ENGINE_SOURCE_EXTENSIONS,
+        "identifier-allowed" => ENGINE_IDENTIFIERS_ALLOWED,
         _ => return None,
     };
     list.get(index).copied()

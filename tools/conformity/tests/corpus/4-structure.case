@@ -139,24 +139,35 @@ See docs/regles/11-heritage-trillion3d.md.
 
 > **Notions, pas plafond (DEC-057).** A note, then T3D-14.
 
+### case a-study-whose-long-head-names-the-former-duty | tool: 4 | change: the head of a study ends at its first section, however long | report: studies
+=== docs/references/trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+>
+> Its head runs on, line after line,
+> as long as it needs,
+> before its first section:
+> a former reference
+> anywhere in it
+> is refused,
+> however many lines
+> come before it.
+> One more line,
+> and one more,
+> and the last one.
+> The former duty: T3D-14.
+
+## 0. In one page
+
 ### case a-study-that-cites-the-former-duty-past-its-head | tool: - | report: studies
 === docs/references/trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note.
-1
-2
-3
-4
-5
-6
-7
-8
-9
-10
-11
-12
-13
+
+## 0. In one page
+
 The history: T3D-14 became T3D-11.
 
 ### case another-study-is-no-study-of-trillion3d | tool: -

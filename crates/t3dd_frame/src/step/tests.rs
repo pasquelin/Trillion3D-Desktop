@@ -2,11 +2,16 @@
 //! the step runs where the allocations are counted (`docs/design/frame.md` §6, C-2).
 
 use core::num::{NonZeroU32, NonZeroUsize};
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{NameKey, NanoDuration, Rate, TickIndex, TrackId};
+use t3dd_base::{
+    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
+    TrackId,
+};
 use t3dd_collections::BoundedQueue;
+use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
@@ -14,7 +19,8 @@ use t3dd_ecs::{
     WorldId, component_set, system,
 };
 use t3dd_settings::{
-    PublishTarget, SettingValue, SettingsBatch, SettingsRegistry, TrackDelta, VersionOut,
+    DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
+    SettingsRegistry, TrackDelta, VersionOut,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
@@ -31,13 +37,22 @@ pub(crate) mod facts;
 #[path = "../../tests/l3_cases/commands.rs"]
 pub(crate) mod commands;
 
+/// The commands of the boundary of the tests, shared with the tests of L3b.
+#[path = "../../tests/l3b_cases/tally.rs"]
+pub(crate) mod tally;
+
 use super::template::FRAME_MODULE;
-use super::{STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
+use super::{
+    BoundaryCommands, BoundarySettingsReader, STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget,
+    StepTemplate,
+};
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
-use crate::family::{Families, FamilyCadence, FamilySteps, StepQuota, SystemFamily};
+use crate::family::{
+    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, SystemFamily,
+};
 use crate::ring::FrameSlot;
-use crate::settings::FrameFamilySettings;
+use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
 use crate::track::DatedQueue;
 
 /// A value the system of the test reads.
@@ -155,12 +170,13 @@ pub(crate) fn play(
 /// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
 /// and the dated queue the conductor gives a lot of steps: the queue of the track, reserved at
 /// its birth to the room of its list of returns.
-fn step_lot(world: World) -> TrackLot {
+pub(crate) fn step_lot(world: World) -> TrackLot {
     let rate = Rate::whole(120);
     let track = TrackId::from_raw(0);
     let mut lot = TrackLot::new(
         track,
         world,
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,
@@ -195,7 +211,7 @@ pub(crate) type AroundLot<'a> = dyn FnMut(&mut TrackLot, u32) -> Outcome + 'a;
 /// Plays `rounds` lots of `graph` on `input`, the test thread taking part, and asserts that the
 /// lots after the first two allocate nothing; `before` runs before each lot and `after` after
 /// it, both off the count. The lot comes back. Written once for the lots of steps and of
-/// service (amendment 13 point 87).
+/// service.
 pub(crate) fn counted_rounds(
     test: &mut TestScheduler,
     graph: t3dd_tasks::BoundGraph,
@@ -279,6 +295,14 @@ fn counted_lots(
     Ok(input)
 }
 
+/// Systems of the core, placed in a graph without a flag of presence.
+fn core_systems<const N: usize>(decls: [&'static t3dd_ecs::SystemDecl; N]) -> [StepSystem; N] {
+    decls.map(|decl| StepSystem {
+        decl,
+        presence: None,
+    })
+}
+
 /// Nothing to do around a lot.
 pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
     Ok(())
@@ -286,10 +310,7 @@ pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
 
 #[test]
 fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
+    let systems = core_systems([&LOOK]);
     counted_lots(
         world(1_000)?,
         StepTemplate::ordinary(),
@@ -321,19 +342,34 @@ fn solve(quota: StepQuota<'_>) {
 
 /// The families of the tests: one step in four, and two sub-steps.
 fn test_families() -> Outcome<Families> {
+    families_with(None)
+}
+
+/// The families of the tests, the passes of the family of sub-steps read by `solve_passes`.
+fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
     let mut families = Families::new();
-    families.declare(SystemFamily {
-        name: NameKey::new("frame_test_crowd")?,
-        cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
-        default_budget_permille: 100,
-        passes: None,
-    })?;
-    families.declare(SystemFamily {
-        name: NameKey::new("frame_test_solve")?,
-        cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-        default_budget_permille: 100,
-        passes: None,
-    })?;
+    for (name, cadence, passes) in [
+        (
+            "frame_test_crowd",
+            FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
+            None,
+        ),
+        (
+            "frame_test_solve",
+            FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
+            solve_passes,
+        ),
+    ] {
+        families.declare(SystemFamily {
+            name: NameKey::new(name)?,
+            cadence,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("frame_test"),
+                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
+            passes,
+        })?;
+    }
     Ok(families)
 }
 
@@ -347,12 +383,20 @@ struct Versions {
 
 impl Versions {
     fn new() -> Outcome<Self> {
-        Ok(Self {
-            registry: facts::registry_of(&[(FRAME_MODULE.0, FrameFamilySettings::DECL)]),
+        Ok(Self::of(facts::registry_of(&[(
+            FRAME_MODULE.0,
+            FrameFamilySettings::DECL,
+        )])))
+    }
+
+    /// The versions of `registry`.
+    fn of(registry: SettingsRegistry) -> Self {
+        Self {
+            registry,
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             made: 0,
-        })
+        }
     }
 
     /// The copies of the world of `track`.
@@ -367,18 +411,22 @@ impl Versions {
     /// A new value of `frame.family.quota_weight` in the file of the project: the buffer of
     /// `track`.
     fn next(&mut self, track: TrackId) -> Outcome<TrackDelta> {
-        self.made += 1;
-        let weight = if self.made.is_multiple_of(2) {
+        let weight = if (self.made + 1).is_multiple_of(2) {
             0.25
         } else {
             0.5
         };
-        let entry = commands::project_write(
-            self.registry.decl_index(),
+        self.write(
+            track,
             "frame.family.quota_weight",
             SettingValue::Float(weight),
-            self.made,
-        );
+        )
+    }
+
+    /// `value` written to `name` in the file of the project: the buffer of `track`.
+    fn write(&mut self, track: TrackId, name: &str, value: SettingValue) -> Outcome<TrackDelta> {
+        self.made += 1;
+        let entry = commands::project_write(self.registry.decl_index(), name, value, self.made);
         self.batch.push(self.made, entry);
         let mut version = self
             .registry
@@ -394,16 +442,7 @@ impl Versions {
 
 #[test]
 fn families_and_versions_applied_allocate_nothing() -> Outcome {
-    let systems = [
-        StepSystem {
-            decl: &CROWD,
-            presence: None,
-        },
-        StepSystem {
-            decl: &SOLVE,
-            presence: None,
-        },
-    ];
+    let systems = core_systems([&CROWD, &SOLVE]);
     let track = TrackId::from_raw(0);
     let mut world = world(1_000)?;
     let versions = core::cell::RefCell::new(Versions::new()?);
@@ -437,6 +476,150 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// The rows of the world of the tally of the tests of the boundary.
+const TALLY_ROWS: u32 = 1_000;
+
+/// A world of the tally of the tests of the boundary, with its rows, which declares the
+/// resources of the step.
+fn tally_world() -> Outcome<World> {
+    let types = tally::tally_registry().freeze()?;
+    let mut world = World::new(&types, &facts::test_rules())?;
+    world.insert_resource(tally::Tally::default())?;
+    for value in 0..TALLY_ROWS {
+        world.create_now(&mut ReflectedValues(&[(
+            tally::Row::DECL,
+            &tally::Row { value },
+        )]))?;
+    }
+    Ok(world)
+}
+
+/// The budget and the bounds of the tally, the budget without limit: node 2 plays the reads
+/// of a step whatever the hour, the load of the machine left out.
+fn unlimited_boundary(
+    world: &World,
+    rate: Rate,
+) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits) {
+    let (budget, limits) = (tally::TALLY_READER.read)(world, rate);
+    (
+        t3dd_command::BoundaryBudget {
+            budget_permille: 0,
+            ..budget
+        },
+        limits,
+    )
+}
+
+/// The budget and the bounds of the tally, the budget spent as soon as a boundary begins: a
+/// call after the first waits for the next boundary, and every read waits in the table, whatever
+/// the hour.
+fn spent_boundary(
+    world: &World,
+    rate: Rate,
+) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits) {
+    let (budget, limits) = (tally::TALLY_READER.read)(world, rate);
+    (tally::spent(budget), limits)
+}
+
+/// The steps ahead of the first step of a lot a game action of the tests is dated for: played
+/// within the lot.
+const ACTION_LEAD: u64 = 1;
+
+/// A call of the tests of the boundary: the command, its arguments, and for a game action the
+/// steps ahead of the first step of the lot it is dated for.
+type TallyCall = (&'static str, &'static str, Option<u64>);
+
+/// Plays lots of the systems of the tally that send, in a world of the tally with player 0,
+/// their boundary read by `read`, counted as `counted_lots` does: the table opened before the
+/// first lot; `calls` made before each lot, their envelopes made at the gate, off the count; the
+/// answers taken back after it, `answered` of them. No hook of the boundary: a game action
+/// played calls none. The lot comes back.
+fn tally_lots(
+    read: fn(&World, Rate) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits),
+    calls: &[TallyCall],
+    answered: &dyn Fn(u32) -> bool,
+) -> Outcome<Box<dyn RunInput>> {
+    let registry = Arc::new(tally::tally_commands());
+    let reader = crate::step::BoundarySettingsReader {
+        read,
+        ..tally::TALLY_READER
+    };
+    let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
+    let systems = core_systems([&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS]);
+    let mut world = tally_world()?;
+    let (_, limits) = (tally::TALLY_READER.read)(&world, Rate::whole(120));
+    let mut players = t3dd_command::PlayerTable::new(&limits).map_err(|error| error.0)?;
+    players.add(true).ok_or("player 0")?;
+    world.insert_resource(players)?;
+    let source = core::cell::RefCell::new(CallSource::interface(9));
+    let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        if round == 0 {
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            lot.boundary.open(track, &mut lot.world, rate)?;
+        }
+        assert!(lot.boundary.hook.is_none());
+        for &(name, args, lead) in calls {
+            let at =
+                lead.map(|lead| t3dd_command::DateTarget::Tick(TickIndex(lot.plan.first.0 + lead)));
+            let request = CallRequest {
+                track: Some(lot.track()),
+                at,
+                ..CallRequest::json(name, args)
+            };
+            if !matches!(
+                registry.call(&mut source.borrow_mut(), request),
+                CallTicket::Queued(_)
+            ) {
+                return Err("a call queued for the boundary".into());
+            }
+        }
+        Ok(())
+    };
+    let mut after = |_: &mut TrackLot, round: u32| -> Outcome {
+        let mut count = 0;
+        while registry.take_outbound().is_some() {
+            count += 1;
+        }
+        assert!(answered(count), "{count} answered, round {round}");
+        Ok(())
+    };
+    counted_lots(world, template, &systems, &mut before, &mut after)
+}
+
+#[test]
+fn boundary_steps_allocate_nothing() -> Outcome {
+    // A call of a surface, a read, and a game action dated for a step of the lot.
+    let calls: [TallyCall; 3] = [
+        ("tally.digit.add", r#"{"digit": 3}"#, None),
+        ("tally.total.get", "{}", None),
+        ("tally.action.run", r#"{"digit": 7}"#, Some(ACTION_LEAD)),
+    ];
+    let mut input = tally_lots(unlimited_boundary, &calls, &|count| count == 3)?;
+    let lot = lot_in(&mut *input)?;
+    // Each step played the two digits the system sent at the step before.
+    assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
+    Ok(())
+}
+
+#[test]
+fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
+    // Two calls of a surface and a read: the budget spent, the second call waits for the next
+    // boundary, and the read is left in the table.
+    let calls: [TallyCall; 3] = [
+        ("tally.digit.add", r#"{"digit": 3}"#, None),
+        ("tally.digit.add", r#"{"digit": 4}"#, None),
+        ("tally.total.get", "{}", None),
+    ];
+    let mut input = tally_lots(spent_boundary, &calls, &|count| count == 2)?;
+    let lot = lot_in(&mut *input)?;
+    let left = lot
+        .world
+        .resource::<t3dd_command::BoundaryReads>()?
+        .pending_len();
+    assert!(left > 0, "the reads left by the budget");
+    Ok(())
+}
+
 #[test]
 fn step_graph_compiles_for_a_reserved_world() -> Outcome {
     let (scheduler, _me, _port, _keep) = scheduler()?;
@@ -448,11 +631,9 @@ fn step_graph_compiles_for_a_reserved_world() -> Outcome {
         world: reserved.id(),
         types: &types,
         authority: AuthorityCheck::Off,
+        settings: None,
     };
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
+    let systems = core_systems([&LOOK]);
     let compiled = StepTemplate::ordinary()
         .assemble(&target, &systems)?
         .compile(&scheduler, None)?;
@@ -478,16 +659,7 @@ fn push(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
 
 #[test]
 fn written_set_holds_only_system_ranks() -> Outcome {
-    let systems = [
-        StepSystem {
-            decl: &LOOK,
-            presence: None,
-        },
-        StepSystem {
-            decl: &PUSH,
-            presence: None,
-        },
-    ];
+    let systems = core_systems([&LOOK, &PUSH]);
     let probe = world(1)?;
     let graph = StepTemplate::ordinary()
         .with_families(test_families()?)
@@ -535,12 +707,7 @@ fn written_set_holds_only_system_ranks() -> Outcome {
                 start: WorldVersion(start),
                 end: WorldVersion(start + u64::from(count)),
             };
-            let time = t3dd_ecs::StepTime {
-                tick: TickIndex(0),
-                anchor: RateAnchor::at_birth(Rate::whole(120)),
-                variable_step: false,
-            };
-            world.open_step(step, time)?;
+            world.open_step(step, step_time(0))?;
             if let Some(rank) = writer {
                 // The version of the node of rank r: the boundary's, before the step, plus r.
                 world.enter_node(WorldVersion(start - 1 + u64::from(rank.0)))?;
@@ -602,10 +769,7 @@ fn reader_lot(
 ) -> Outcome<(t3dd_tasks::BoundGraph, TrackLot)> {
     let mut world = world(1)?;
     versions.born(&mut world, TrackId::from_raw(0))?;
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
+    let systems = core_systems([&LOOK]);
     let bound = StepTemplate::ordinary()
         .assemble(&StepTarget::of(&world), &systems)?
         .compile(scheduler, None)?
@@ -684,5 +848,223 @@ fn full_dated_queue_leaves_the_rest_in_the_mailbox() -> Outcome {
     assert_eq!(lot.queue.free(), 0);
     assert_eq!(lot.mailbox.len(), 1);
     assert_eq!(lot.returns.len(), 0);
+    Ok(())
+}
+
+/// The budget the module of the tests gives the key of its family `frame_test_crowd`.
+const CROWD_BUDGET_PERMILLE: u32 = 150;
+
+/// A registry of the settings of the families and of the boundary of the tests, the key of the
+/// crowd given its default by its module, as the host gives it at the freeze.
+fn family_registry() -> Outcome<SettingsRegistry> {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(
+        "frame_families",
+        &[DeclaredKey::with_default(
+            NameKey::new("frame_test_crowd")?,
+            t3dd_settings::key_default!(FRAME_MODULE, CROWD_BUDGET_PERMILLE),
+        )],
+    );
+    let tally_module = ModuleName("tally");
+    for (module, set) in [
+        (FRAME_MODULE, FrameFamilySettings::DECL),
+        (FRAME_MODULE, FrameFamilyBudgets::DECL),
+        (tally_module, tally::TallyBoundarySettings::DECL),
+        (tally_module, tally::TallyPlaySettings::DECL),
+    ] {
+        builder.add_set(module, set)?;
+    }
+    Ok(builder.freeze()?.0)
+}
+
+/// A world of the families `families` and the state of their families bound, with its reads.
+fn family_world(families: &Families) -> Outcome<(World, FamilyReads)> {
+    let mut world = world(0)?;
+    let systems = core_systems([&CROWD, &SOLVE]);
+    let graph = StepTemplate::ordinary()
+        .with_families(families.clone())
+        .assemble(&StepTarget::of(&world), &systems)?;
+    let key = world
+        .types()
+        .resources()
+        .key_of::<FamilySteps>()
+        .ok_or("the state of the families")?;
+    let steps = FamilySteps::new(families, graph.layout(), MonotonicClock::start(), &world);
+    world.insert_resource(steps)?;
+    Ok((world, FamilyReads::of(families, key)))
+}
+
+/// One step of `world` as node 1 and node 10 play it for the families: the boundary, the step
+/// opened, the families opened, the step closed.
+fn family_step(world: &mut World, reads: &FamilyReads, tick: u64) -> Outcome {
+    one_step(world, tick, |world, boundary| {
+        let rate = Rate::whole(120);
+        let step_ns = SimStep::of_rate(rate).duration_ns;
+        let clock = SimClock {
+            tick: TickIndex(tick),
+            start: crate::clock::SimInstant(tick * step_ns),
+            end: crate::clock::SimInstant((tick + 1) * step_ns),
+        };
+        reads.open(world, clock, step_ns, boundary);
+    })
+}
+
+/// The time of the step `tick` of a track of 120 steps a second, born at instant 0: what the
+/// tests that open a step themselves give the world.
+fn step_time(tick: u64) -> t3dd_ecs::StepTime {
+    t3dd_ecs::StepTime {
+        tick: TickIndex(tick),
+        anchor: RateAnchor::at_birth(Rate::whole(120)),
+        variable_step: false,
+    }
+}
+
+/// The step `tick` of `world`: opened one version past its boundary, `inside` given the world
+/// and the version of the boundary, then closed as node 10 closes it.
+fn one_step(
+    world: &mut World,
+    tick: u64,
+    inside: impl FnOnce(&mut World, WorldVersion),
+) -> Outcome {
+    let boundary = world.version();
+    let step = VersionRange {
+        start: WorldVersion(boundary.0 + 1),
+        end: WorldVersion(boundary.0 + 2),
+    };
+    world.open_step(step, step_time(tick))?;
+    inside(world, boundary);
+    let _ = world.written_in(step, &NodeSet::for_graph(STEP_GRAPH, 2));
+    Ok(())
+}
+
+/// The budget of the crowd the state of the families of `world` holds.
+fn crowd_budget(world: &World) -> Option<u32> {
+    world
+        .resource::<FamilySteps>()
+        .ok()
+        .and_then(|steps| steps.budget_permille("frame_test_crowd"))
+}
+
+#[test]
+fn family_budget_follows_its_setting() -> Outcome {
+    let families = test_families()?;
+    let (mut world, reads) = family_world(&families)?;
+    let track = TrackId::from_raw(0);
+    // No copy: the default the module declared with its family.
+    family_step(&mut world, &reads, 0)?;
+    assert_eq!(
+        crowd_budget(&world),
+        Some(crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE)
+    );
+    // The copies placed: the default the module gives its key.
+    let mut versions = Versions::of(family_registry()?);
+    versions.born(&mut world, track)?;
+    family_step(&mut world, &reads, 1)?;
+    assert_eq!(crowd_budget(&world), Some(CROWD_BUDGET_PERMILLE));
+    // A value written for its key.
+    let mut delta = versions.write(
+        track,
+        "frame.family.frame_test_crowd.budget_permille",
+        SettingValue::Unsigned(300),
+    )?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    family_step(&mut world, &reads, 2)?;
+    assert_eq!(crowd_budget(&world), Some(300));
+    Ok(())
+}
+
+/// The reads of the setting `n` the test of the reads of the families made.
+static PASSES_READS: AtomicU32 = AtomicU32::new(0);
+
+/// The setting `n` of the family of sub-steps of the test of the reads, counted.
+fn counted_passes(_copy: &dyn t3dd_settings::SettingSetValue) -> Option<u32> {
+    PASSES_READS.fetch_add(1, Ordering::Relaxed);
+    Some(1)
+}
+
+#[test]
+fn family_settings_read_again_only_when_copies_change() -> Outcome {
+    let families = families_with(Some(FamilyPasses {
+        set: tally::TallyPlaySettings::DECL,
+        read: counted_passes,
+    }))?;
+    let (mut world, reads) = family_world(&families)?;
+    let track = TrackId::from_raw(0);
+    let mut versions = Versions::of(family_registry()?);
+    versions.born(&mut world, track)?;
+    // The copies placed after the binding: read once, at the first step.
+    let mut tick = 0;
+    let mut steps = |world: &mut World, count: u64| -> Outcome {
+        for _ in 0..count {
+            family_step(world, &reads, tick)?;
+            tick += 1;
+        }
+        Ok(())
+    };
+    steps(&mut world, 10)?;
+    assert_eq!(PASSES_READS.load(Ordering::Relaxed), 1);
+    // Another set changed: its copy read, never the setting `n`.
+    let mut delta = versions.next(track)?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    steps(&mut world, 3)?;
+    assert_eq!(PASSES_READS.load(Ordering::Relaxed), 1);
+    // The set of `n` changed: read again once.
+    let mut delta = versions.write(track, "tally.play.max_per_tick", SettingValue::Unsigned(1))?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    steps(&mut world, 3)?;
+    assert_eq!(PASSES_READS.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[test]
+fn a_change_at_the_same_version_is_seen() -> Outcome {
+    let track = TrackId::from_raw(0);
+    // The families: copies placed at home and a version applied at the boundary of the next
+    // step, both at the version the world holds out of a step.
+    let families = test_families()?;
+    let (mut world, reads) = family_world(&families)?;
+    let mut versions = Versions::of(family_registry()?);
+    versions.born(&mut world, track)?;
+    let mut delta = versions.write(
+        track,
+        "frame.family.frame_test_crowd.budget_permille",
+        SettingValue::Unsigned(250),
+    )?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    family_step(&mut world, &reads, 0)?;
+    assert_eq!(crowd_budget(&world), Some(250));
+    // The boundary: its table opened, then the copies placed at home, and a version applied
+    // at its step 1c, after it compared: the next boundary reads it.
+    let rate = Rate::whole(120);
+    let mut lot = step_lot(self::world(0)?);
+    let (lot_track, reader) = (lot.track(), tally::TALLY_READER);
+    // The commands a graph of steps would place at its binding.
+    lot.world.insert_resource(BoundaryCommands {
+        registry: Arc::new(tally::tally_commands()),
+        reader,
+    })?;
+    lot.boundary.open(lot_track, &mut lot.world, rate)?;
+    versions.born(&mut lot.world, lot_track)?;
+    lot.boundary
+        .follow_settings(&lot.world, &reader, rate, true);
+    let mut delta = versions.write(
+        lot_track,
+        "tally.boundary.budget_permille",
+        SettingValue::Unsigned(77),
+    )?;
+    lot.world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    lot.boundary.note_applied(lot.world.version());
+    one_step(&mut lot.world, 0, |_, _| {})?;
+    lot.boundary
+        .follow_settings(&lot.world, &reader, rate, true);
+    assert_eq!(
+        lot.boundary.budget().map(|budget| budget.budget_permille),
+        Some(77)
+    );
     Ok(())
 }
