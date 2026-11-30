@@ -246,13 +246,14 @@ fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
 /// A capability the module withholds without declaring it.
 const UNDECLARED: &str = "test_undeclared_card";
 
-/// A module whose installation gives a `Bomb` to run while it withholds a capability it does
-/// not declare: the installation is refused.
-struct Withholding {
+/// A module whose installation gives a `Bomb` to run; with `withholds`, while it withholds that
+/// capability, which it does not declare: the installation is refused.
+struct RunsBomb {
     drops: &'static AtomicUsize,
+    withholds: Option<&'static str>,
 }
 
-impl ModuleDefinition for Withholding {
+impl ModuleDefinition for RunsBomb {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         Ok(ModuleDeclarations::new())
     }
@@ -261,24 +262,30 @@ impl ModuleDefinition for Withholding {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Self { drops: self.drops }))
+        Ok(Box::new(Self {
+            drops: self.drops,
+            withholds: self.withholds,
+        }))
     }
 }
 
-impl PreparedModule for Withholding {
+impl PreparedModule for RunsBomb {
     fn install(
         self: Box<Self>,
         _ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        output.withhold_capability(UNDECLARED);
+        if let Some(capability) = self.withholds {
+            output.withhold_capability(capability);
+        }
         Ok(Box::new(Bomb { drops: self.drops }))
     }
 }
 
 static WITHHOLDING_DROPS: AtomicUsize = AtomicUsize::new(0);
-static WITHHOLDING: Withholding = Withholding {
+static WITHHOLDING: RunsBomb = RunsBomb {
     drops: &WITHHOLDING_DROPS,
+    withholds: Some(UNDECLARED),
 };
 static P_WITHHOLDING: PresentModule = present("bomb_withholding", &[], &WITHHOLDING);
 static BESIDE_LOG: Log = Log::new();
@@ -387,37 +394,10 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     Ok(())
 }
 
-/// A module whose installation gives a `Bomb` to run.
-struct RunsBomb {
-    drops: &'static AtomicUsize,
-}
-
-impl ModuleDefinition for RunsBomb {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Self { drops: self.drops }))
-    }
-}
-
-impl PreparedModule for RunsBomb {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(Box::new(Bomb { drops: self.drops }))
-    }
-}
-
 static RUNNING_DROPS: AtomicUsize = AtomicUsize::new(0);
 static RUNNING: RunsBomb = RunsBomb {
     drops: &RUNNING_DROPS,
+    withholds: None,
 };
 static P_RUNNING: PresentModule = present("bomb_running", &[], &RUNNING);
 
