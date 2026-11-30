@@ -1959,15 +1959,37 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
     capture.event(up, rect);
     assert_eq!(capture.event(Event::Text("ab"), rect), CaptureIntent::None);
     assert_eq!(capture.event(Event::Text(" "), rect), CaptureIntent::None);
+    // Escape is a key like another; a press away, or the focus lost, leaves it as it was.
     assert_eq!(
         capture.event(Event::Key(Key::Escape, NONE), rect),
-        CaptureIntent::Cancelled
+        CaptureIntent::Captured(Key::Escape, NONE)
     );
     capture.event(down, rect);
     capture.event(up, rect);
     assert_eq!(
         capture.event(Event::Down((500.0, 500.0), NONE), rect),
         CaptureIntent::Cancelled
+    );
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event(Event::FocusLost, rect),
+        CaptureIntent::Cancelled
+    );
+    // A combination another command holds is not taken: the host is told which holds it.
+    let held = |combination: (Key, Mods)| (combination == (Key::Letter('s'), COMMAND)).then_some(4);
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event_against(Event::Key(Key::Letter('s'), COMMAND), rect, &held),
+        CaptureIntent::Conflict(Key::Letter('s'), COMMAND, 4)
+    );
+    assert!(!capture.is_waiting());
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event_against(Event::Key(Key::Letter('d'), COMMAND), rect, &held),
+        CaptureIntent::Captured(Key::Letter('d'), COMMAND)
     );
     // Drawn as every shortcut is: the keys held, then the key, its letter in capitals.
     let mut other = canvas(400, 60);
@@ -1984,7 +2006,8 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         (Key::Letter('k'), shift_k),
         &KEY_WORDS,
     );
-    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⇧", "⌘", "K"]);
+    // Command, then Option, then Shift, then the key.
+    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⌘", "⇧", "K"]);
     assert_eq!(end, same);
     assert!(
         canvas.bytes() == other.bytes(),
