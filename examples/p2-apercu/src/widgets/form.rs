@@ -7,6 +7,7 @@
 
 use super::paint;
 use super::scroll::Rows;
+use super::surface::Surface;
 use super::{
     ColorField, ColorIntent, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine,
     Rect, ResetButton, Select, Slider, SliderSpec, Small, TextField, Toggle,
@@ -230,6 +231,111 @@ impl Form {
         fields: &[FormField<'_>],
         bounds: Rect,
     ) -> FormIntent {
+        self.take(event, (text, look), (rect, offset), fields, Some(bounds))
+    }
+
+    /// Takes `event` of the window the form at `rect` (scrolled by `offset`) of `fields` is in,
+    /// what floats in a surface of its own.
+    pub(crate) fn event_form(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        fields: &[FormField<'_>],
+    ) -> FormIntent {
+        self.take(event, (text, look), (rect, offset), fields, None)
+    }
+
+    /// What the list or the picker of the field with the focus opens over the content, if one is
+    /// open: its anchor the control of its line in the form at `rect` scrolled by `offset`.
+    pub(crate) fn surface(
+        &self,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        fields: &[FormField<'_>],
+    ) -> Option<Surface> {
+        let index = self.focus?;
+        let rows = self.rows(look, (rect, offset), fields);
+        let line = Self::line(look, &rows, index);
+        match (self.controls.get(index)?, fields.get(index)?.kind) {
+            (Control::Choice(select, chosen), FormKind::Choice(options)) => {
+                select.surface((text, look), (options, *chosen))
+            }
+            (Control::Color(color), _) => color.surface(look, line.control),
+            _ => None,
+        }
+    }
+
+    /// Takes `event`, in the pixels of the surface of the field with the focus (`size` large).
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        fields: &[FormField<'_>],
+        size: (i64, i64),
+    ) -> FormIntent {
+        let Some(index) = self.focus else {
+            return FormIntent::None;
+        };
+        let kind = fields.get(index).map(|field| field.kind);
+        let intent = match (self.controls.get_mut(index), kind) {
+            (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) => {
+                match select.event_surface(event, look, (options, *chosen), size) {
+                    Intent::Chosen(value) => {
+                        *chosen = value;
+                        Intent::Committed(0.0)
+                    }
+                    _ => Intent::None,
+                }
+            }
+            (Some(Control::Color(color)), _) => {
+                match color.event_surface(event, (text, look), size) {
+                    ColorIntent::Changed(_) => Intent::Changed(0.0),
+                    ColorIntent::Committed(_) => Intent::Committed(0.0),
+                    _ => Intent::None,
+                }
+            }
+            _ => Intent::None,
+        };
+        match intent {
+            Intent::Changed(_) => FormIntent::Changed(index),
+            Intent::Committed(_) => FormIntent::Committed(index),
+            _ => FormIntent::None,
+        }
+    }
+
+    /// Draws the list or the picker of the field with the focus at (0, 0) of the canvas of its
+    /// surface, `size` large.
+    pub(crate) fn draw_surface(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        fields: &[FormField<'_>],
+        size: (i64, i64),
+    ) {
+        let Some(index) = self.focus else {
+            return;
+        };
+        let kind = fields.get(index).map(|field| field.kind);
+        match (self.controls.get_mut(index), kind) {
+            (Some(Control::Choice(select, chosen)), Some(FormKind::Choice(options))) => {
+                select.draw_surface(canvas, (text, look), (options, *chosen), size);
+            }
+            (Some(Control::Color(color)), _) => color.draw_surface(canvas, (text, look), size),
+            _ => {}
+        }
+    }
+
+    /// Takes `event` for the form, what floats drawn in its window within `bounds`, or in a
+    /// surface of its own when `None`.
+    fn take(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, offset): (Rect, i64),
+        fields: &[FormField<'_>],
+        bounds: Option<Rect>,
+    ) -> FormIntent {
         let rows = self.rows(look, (rect, offset), fields);
         if let Event::Down(point, _) = event
             && let Some(index) = rows.at(point)
@@ -285,7 +391,7 @@ impl Form {
         event: Event<'_>,
         (text, look): (&Text, &Look),
         (rows, fields): (&Rows, &[FormField<'_>]),
-        bounds: Rect,
+        bounds: Option<Rect>,
     ) -> FormIntent {
         let Some(field) = fields.get(index) else {
             return FormIntent::None;
@@ -336,7 +442,12 @@ impl Form {
                 other => other,
             },
             (Control::Choice(select, chosen), FormKind::Choice(options)) => {
-                match select.event(event, rect, (text, look), (options, *chosen), bounds) {
+                let choices = (options, *chosen);
+                let intent = match bounds {
+                    Some(bounds) => select.event(event, rect, (text, look), choices, bounds),
+                    None => select.event_field(event, rect, choices),
+                };
+                match intent {
                     Intent::Chosen(value) => {
                         *chosen = value;
                         Intent::Committed(0.0)
@@ -344,7 +455,10 @@ impl Form {
                     other => other,
                 }
             }
-            (Control::Color(color), _) => match color.event(event, rect, look, text, bounds) {
+            (Control::Color(color), _) => match match bounds {
+                Some(bounds) => color.event(event, rect, look, text, bounds),
+                None => color.event_field(event, rect, look, text),
+            } {
                 ColorIntent::Changed(_) => Intent::Changed(0.0),
                 ColorIntent::Committed(_) => Intent::Committed(0.0),
                 _ => Intent::None,

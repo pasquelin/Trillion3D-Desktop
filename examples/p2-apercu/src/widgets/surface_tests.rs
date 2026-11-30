@@ -7,8 +7,9 @@ use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
     ColorField, ColorIntent, Combo, ComboIntent, Dialog, DialogIntent, DialogKind, DialogWords,
-    Event, FieldKind, Grip, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Placement,
-    Rect, SYSTEM_BUTTONS, Select, SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
+    Event, FieldKind, Form, FormField, FormIntent, FormKind, FormValue, Grip, Intent, Key, Level,
+    Look, MenuButton, MenuEntry, MenuItem, Placement, PropertyLine, Rect, SYSTEM_BUTTONS, Select,
+    SurfaceKeys, Tip, Tooltip, WindowButton, WindowHead, WindowPart,
 };
 use crate::canvas::Canvas;
 
@@ -747,4 +748,79 @@ fn a_list_of_files_opened_again_allocates_nothing() {
     open_draw_close(&mut asset);
     let counted = allocation_counter::measure(|| open_draw_close(&mut asset));
     assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+const GRADES: [&str; 3] = ["Basse", "Moyenne", "Haute"];
+
+const FORM: [FormField<'static>; 2] = [
+    FormField {
+        name: "Qualité",
+        kind: FormKind::Choice(&GRADES),
+        required: false,
+        default: FormValue::Choice(1),
+    },
+    FormField {
+        name: "Teinte",
+        kind: FormKind::Color,
+        required: false,
+        default: FormValue::Color([40, 80, 160, 255]),
+    },
+];
+
+#[test]
+fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let place = (Rect::new(0, 0, 360, 200), 0);
+    let line = |index: i64| {
+        let y = index * (look.control + look.gap);
+        PropertyLine::at(&look, Rect::new(0, y, 360, look.control)).control
+    };
+    let mut closed = canvas(400, 400);
+    Form::new(&FORM, &[], &look).draw(&mut closed, (&text, &look), place, &FORM);
+    let mut form = Form::new(&FORM, &[], &look);
+    let [down, up] = click(center(line(0)));
+    form.event_form(down, (&text, &look), place, &FORM);
+    form.event_form(up, (&text, &look), place, &FORM);
+    let mut window = canvas(400, 400);
+    form.draw(&mut window, (&text, &look), place, &FORM);
+    assert!(
+        window.bytes() == closed.bytes(),
+        "nothing of its list in its window"
+    );
+    let Some(surface) = form.surface((&text, &look), place, &FORM) else {
+        panic!("the list of the choice is open");
+    };
+    let placed = surface.place(WORK);
+    assert_eq!(placed.y, line(0).bottom() + look.menu_gap);
+    let size = (placed.w, placed.h);
+    let [down, up] = click(line_middle(&look, 2));
+    form.event_surface(down, (&text, &look), &FORM, size);
+    assert_eq!(
+        form.event_surface(up, (&text, &look), &FORM, size),
+        FormIntent::Committed(0)
+    );
+    assert_eq!(form.value(0), Some(FormValue::Choice(2)));
+    assert!(
+        form.surface((&text, &look), place, &FORM).is_none(),
+        "closed"
+    );
+    // The swatch of the color opens its picker, which takes the keys.
+    let swatch = Rect::new(line(1).x, line(1).y, look.swatch.0, look.control);
+    for event in click(center(swatch)) {
+        form.event_form(event, (&text, &look), place, &FORM);
+    }
+    let Some(picker) = form.surface((&text, &look), place, &FORM) else {
+        panic!("the picker is open");
+    };
+    assert_eq!(picker.keys, SurfaceKeys::Takes);
+    form.event_form(
+        Event::Down((390.0, 390.0), NONE),
+        (&text, &look),
+        place,
+        &FORM,
+    );
+    assert!(
+        form.surface((&text, &look), place, &FORM).is_none(),
+        "a press away closes it"
+    );
 }
