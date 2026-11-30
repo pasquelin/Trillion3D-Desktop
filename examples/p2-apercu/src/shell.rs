@@ -207,6 +207,14 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         Tool::default(),
     );
     let mut right = settings.x - gap;
+    // The scene not saved since its last edit: the mark of a document not saved after its name.
+    if state.editor.history.depths().0 > 0 {
+        let look = paint.inputs.look;
+        let mark = look.modified_mark;
+        let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);
+        crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
+        right -= mark + paint.p(4.0);
+    }
     right = labelled(
         paint,
         (right, row),
