@@ -1,5 +1,5 @@
 //! The copy, at extraction, of the sets of settings the preparation of the render reads
-//! (`docs/design/frame.md` §3.9, §15, `reglages.md` §3.9 and §14): the preparation runs
+//! (`docs/design/frame.md` §3.9, `reglages.md` §3.9 and §14): the preparation runs
 //! while the simulation plays the next step, so it never reads the copies of the world; at
 //! each step's extraction, the sets it declares whose version advanced are copied into the
 //! slot, and only those, each with the version it holds. It keeps its former copy of the

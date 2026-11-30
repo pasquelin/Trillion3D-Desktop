@@ -45,7 +45,7 @@ pub const TRANSFORM_RECORD_ALIGN: usize = 16;
 #[repr(C, align(16))]
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct TransformRecord {
-    /// The dense index of the instance: in P1, the index of the entity.
+    /// The dense index of the instance: the index of the entity.
     pub instance: u32,
     /// The flags (`flags`).
     pub flags: u32,

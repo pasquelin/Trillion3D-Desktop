@@ -46,7 +46,7 @@ pub const MIN_RING_SLOTS: u16 = 2;
 
 /// A step a slot holds, in its index: its clock, the real anchor of the lot that played it, and
 /// where its segments end in the lanes. The one index of the steps of a slot (`frame.md`
-/// §3.6, §15).
+/// §3.6).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SlotStep {
     /// The step and its instants.
