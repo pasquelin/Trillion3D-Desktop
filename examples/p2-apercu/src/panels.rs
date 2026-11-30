@@ -531,7 +531,6 @@ pub(crate) fn details(
         filter: &session.editor.filters[2],
         title_holds: false,
     };
-    let language = paint.language;
     let chosen = session
         .editor
         .chosen

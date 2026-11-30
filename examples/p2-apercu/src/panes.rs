@@ -1,10 +1,10 @@
 //! The windows of the system the editor opens over its main window (DEC-275): the window of
-//! settings, a dialog, and the surfaces without a frame that a control opens (a list, a menu of
-//! the right button, a picker, a tooltip). Each is a window of the system with its own surface:
-//! the system draws its frame, its bar of title, its shadow, moves it and ranks it; what it holds
-//! is drawn by the same components as the main window, into its own canvas, and presented through
-//! the same bridge to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a
-//! place and a size.
+//! settings, and the surfaces without a frame that a control opens (the menu of the right button,
+//! and to come: a list, a picker). Each is a window of the system with its own surface: the
+//! system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
+//! editor's head (`window_head`), not the system's bar of title; what it holds is drawn by the
+//! same components as the main window, into its own canvas, and presented through the same bridge
+//! to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a place and a size.
 //!
 //! A pane draws only when what it shows changed ([`Pane::stale`]); at rest it asks nothing.
 
@@ -28,13 +28,14 @@ pub(crate) enum PaneKind {
         title: &'static str,
         least: (f64, f64),
     },
-    /// A dialog: the frame of the system, its title, of a fixed size, over the window that opens
-    /// it.
-    Dialog { title: &'static str },
     /// A surface without a frame put at its place on the screen (a list, a menu, a picker, a
     /// tooltip), over the windows; it takes the keys when `takes_keys`, else the window that opened
-    /// it keeps them (a tooltip, a notification).
-    Surface { takes_keys: bool },
+    /// it keeps them and gives them on; it takes the pointer when `takes_pointer`, else the pointer
+    /// goes through it (a tooltip).
+    Surface {
+        takes_keys: bool,
+        takes_pointer: bool,
+    },
 }
 
 /// A window of the editor as the main window is made: the system's bar of title not drawn, its
@@ -65,8 +66,6 @@ pub(crate) struct Pane {
     pub(crate) stale: bool,
     /// Where the pointer is over it, in pixels, if it is.
     pub(crate) cursor: Option<(f64, f64)>,
-    /// Whether it has the keys.
-    pub(crate) focused: bool,
 }
 
 impl std::fmt::Debug for Pane {
@@ -119,10 +118,7 @@ impl Pane {
                 .with_title(title)
                 .with_resizable(true)
                 .with_min_inner_size(LogicalSize::new(least.0, least.1)),
-            PaneKind::Dialog { title } => head_of_ours(attributes)
-                .with_title(title)
-                .with_resizable(false),
-            PaneKind::Surface { takes_keys } => attributes
+            PaneKind::Surface { takes_keys, .. } => attributes
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
@@ -131,7 +127,13 @@ impl Pane {
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("a window of the system: {error}"))?;
-        if matches!(kind, PaneKind::Surface { takes_keys: false }) {
+        if matches!(
+            kind,
+            PaneKind::Surface {
+                takes_pointer: false,
+                ..
+            }
+        ) {
             // What only shows (a tooltip) lets the pointer through to what is under it.
             let _ = window.set_cursor_hittest(false);
         }
@@ -147,14 +149,12 @@ impl Pane {
             .map_err(|error| format!("the handle of a window of the system: {error}"))?;
         let pixels = pixel_count(extent.width, extent.height);
         let presenter = Presenter::new(opened, &handle, extent, pixels, main)?;
-        let focused = !matches!(kind, PaneKind::Surface { takes_keys: false });
         Ok(Self {
             window,
             presenter,
             canvas: Canvas::with_capacity(pixels),
             stale: true,
             cursor: None,
-            focused,
         })
     }
 

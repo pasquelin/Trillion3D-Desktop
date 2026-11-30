@@ -282,6 +282,10 @@ struct Running {
     button_down: bool,
     /// The menu of a click of the right button, if one is open: its list and its rows.
     context: Option<(widgets::Menu, [shell::Row; CONTEXT_ROWS])>,
+    /// Where the menu of the right button was asked, in pixels of the main window, and the window
+    /// of the system without a frame it is drawn in once opened (DEC-275).
+    context_at: (i64, i64),
+    context_pane: Option<Pane>,
     /// The version of the log the layer shows.
     log_painted: u64,
     /// The time of each part of an image while images follow one another (the boundary and the
@@ -492,6 +496,68 @@ impl Running {
         )
     }
 
+    /// Opens the window of the menu of the right button when a menu is asked, at the pointer, the
+    /// size of the menu; closes it when the menu closed.
+    fn follow_context(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((menu, rows)) = self.context.as_ref() else {
+            self.context_pane = None;
+            return;
+        };
+        if self.context_pane.is_some() {
+            return;
+        }
+        let entries = context_entries(rows, &self.session.editor, self.language);
+        let room = widgets::Rect::new(0, 0, i64::from(u16::MAX), i64::from(u16::MAX));
+        let Some(rect) = menu.rect(&self.text, &self.inputs.look, entries.as_slice(), room) else {
+            return;
+        };
+        let scale = self.window.scale_factor();
+        let size = (rect.right() as f64 / scale, rect.bottom() as f64 / scale);
+        let opened = main_marker().and_then(|main| {
+            Pane::open(
+                event_loop,
+                // The main window keeps the keys and gives them to the menu: the menu's window
+                // taking them would leave the main window, in the system's eyes, not drawn.
+                PaneKind::Surface {
+                    takes_keys: false,
+                    takes_pointer: true,
+                },
+                Place::At(&self.window, self.context_at),
+                size,
+                main,
+            )
+        });
+        match opened {
+            Ok(pane) => self.context_pane = Some(pane),
+            Err(message) => {
+                eprintln!("p2-apercu: {message}");
+                self.context = None;
+            }
+        }
+    }
+
+    /// Draws the menu of the right button into its window, when it changed.
+    fn draw_context(&mut self) -> Result<(), String> {
+        let (Some(pane), Some((menu, rows))) = (self.context_pane.as_mut(), self.context.as_ref())
+        else {
+            return Ok(());
+        };
+        pane.begin(main_marker()?)?;
+        let bounds = pane.bounds();
+        let look = &self.inputs.look;
+        pane.canvas
+            .fill(bounds.x, bounds.y, bounds.w, bounds.h, look.surface);
+        let entries = context_entries(rows, &self.session.editor, self.language);
+        menu.draw(
+            &mut pane.canvas,
+            &self.text,
+            look,
+            entries.as_slice(),
+            bounds,
+        );
+        pane.present()
+    }
+
     /// The system's button closed the window of settings: Cancel, what waits is dropped with the
     /// window, nothing is asked.
     fn close_settings_by_system(&mut self) {
@@ -594,7 +660,13 @@ impl Running {
     /// Gives `event` to the menu of a click of the right button, if one is open, and plays the
     /// row chosen by its command; whether it took it (an open menu takes every event).
     fn give_context(&mut self, event: widgets::Event<'_>) -> bool {
-        let bounds = self.bounds();
+        let bounds = self
+            .context_pane
+            .as_ref()
+            .map_or_else(|| self.bounds(), Pane::bounds);
+        if let Some(pane) = self.context_pane.as_mut() {
+            pane.stale = true;
+        }
         let Some((menu, rows)) = self.context.as_mut() else {
             return false;
         };
@@ -1368,6 +1440,8 @@ impl App {
             parts_count: 0,
             readout_changed: true,
             context: None,
+            context_at: (0, 0),
+            context_pane: None,
             tooltip: widgets::Tooltip::default(),
             origin: Instant::now(),
             hovered_since: None,
@@ -1487,17 +1561,6 @@ impl App {
                 values: [speed, field, grid, angle, size],
             },
         );
-        if let Some((menu, rows)) = &running.context {
-            let entries = context_entries(rows, &running.session.editor, running.language);
-            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
-            menu.draw(
-                paint.canvas,
-                paint.text,
-                &paint.inputs.look,
-                entries.as_slice(),
-                bounds.control(),
-            );
-        }
         for (place, field) in (0..).zip(running.inputs.colours.iter_mut()) {
             if let Some(rect) = running.ui.rect_of(Hit::Colour(place)) {
                 let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
@@ -1621,16 +1684,11 @@ impl App {
 
     /// A key pressed: the command that has it plays (see the keys of `command.rs`); Escape
     /// closes an open menu first.
-    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>) {
+    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>, to: KeysTo) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let to_settings = running.config.is_some()
-            && running
-                .settings_pane
-                .as_ref()
-                .is_some_and(|pane| pane.focused);
-        if to_settings {
+        if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
             match control_key(logical, mods) {
                 Some(key) => {
@@ -1692,13 +1750,6 @@ impl App {
             return;
         };
         running.cursor = cursor;
-        if running.context.is_some() {
-            if let Some(at) = cursor {
-                let mods = mods_of(running.modifiers);
-                running.give_context(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
-            }
-            return;
-        }
         if running.picker_open() {
             if let Some(at) = cursor {
                 let mods = mods_of(running.modifiers);
@@ -1763,10 +1814,8 @@ impl App {
             return;
         };
         if running.context.is_some() {
-            running.give_context(widgets::Event::Wheel(
-                (cursor.0 as f32, cursor.1 as f32),
-                0.0,
-            ));
+            // The wheel over the main window closes the menu, as a press does.
+            running.context = None;
             return;
         }
         let lines = match delta {
@@ -1796,13 +1845,9 @@ impl App {
         };
         running.woken = true;
         if running.context.is_some() {
-            if let Some(at) = running.cursor {
-                let point = (at.0 as f32, at.1 as f32);
-                let mods = mods_of(running.modifiers);
-                running.give_context(match state {
-                    ElementState::Pressed => widgets::Event::Down(point, mods),
-                    ElementState::Released => widgets::Event::Up(point, mods),
-                });
+            // A press on the main window, outside the menu's window: the menu closes.
+            if state == ElementState::Pressed {
+                running.context = None;
             }
             return;
         }
@@ -1929,7 +1974,9 @@ impl App {
             .is_none_or(|values| values.visibility.shown);
         running.call(Action::Choose(entity), Source::Mouse);
         let mut menu = widgets::Menu::default();
-        menu.open((at.0 as i64, at.1 as i64));
+        menu.open((0, 0));
+        running.context_at = (at.0 as i64, at.1 as i64);
+        running.context_pane = None;
         running.context = Some((
             menu,
             [
@@ -1939,6 +1986,68 @@ impl App {
                 shell::Row::Act(Action::Remove),
             ],
         ));
+    }
+
+    /// An event of the window of the menu of the right button: the pointer and the keys go to the
+    /// menu. A press or the wheel on the main window closes it (its window's focus is not read:
+    /// the system gives it and takes it back as the window is made).
+    fn context_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            running.woken = true;
+        }
+        let mods = mods_of(running.modifiers);
+        match event {
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        physical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(pane) = running.context_pane.as_mut() {
+                    pane.cursor = Some(point);
+                }
+                running.give_context(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let at = running.context_pane.as_ref().and_then(|pane| pane.cursor);
+                if let Some(at) = at {
+                    let point = (at.0 as f32, at.1 as f32);
+                    running.give_context(match state {
+                        ElementState::Pressed => widgets::Event::Down(point, mods),
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    });
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(message) = running.draw_context() {
+                    self.fail(event_loop, message);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// An event of the window of settings, a window of the system of its own: the pointer, the
@@ -1971,11 +2080,6 @@ impl App {
         match event {
             // Closed by the system's button: Cancel, what waits is dropped.
             WindowEvent::CloseRequested => running.close_settings_by_system(),
-            WindowEvent::Focused(focused) => {
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.focused = focused;
-                }
-            }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput {
                 event:
@@ -1987,12 +2091,12 @@ impl App {
                         ..
                     },
                 ..
-            } => {
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.focused = true;
-                }
-                self.key(&logical_key, physical_key, text.as_deref());
-            }
+            } => self.key(
+                &logical_key,
+                physical_key,
+                text.as_deref(),
+                KeysTo::Settings,
+            ),
             WindowEvent::CursorMoved { position, .. } => {
                 let point = input::cursor_in_image(position);
                 if let Some(pane) = running.settings_pane.as_mut() {
@@ -2220,7 +2324,13 @@ impl App {
                 } else {
                     Key::Unidentified(NativeKey::Unidentified)
                 };
-                self.key(&logical, PhysicalKey::Code(code), None);
+                // The window of settings, open, is the one the system gave the keys when it
+                // opened: a key of the test goes to it then.
+                let to = match self.running.as_ref() {
+                    Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
+                    _ => KeysTo::Main,
+                };
+                self.key(&logical, PhysicalKey::Code(code), None, to);
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -2297,6 +2407,7 @@ impl App {
             &Key::Named(winit::keyboard::NamedKey::Enter),
             PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
             None,
+            KeysTo::Main,
         );
         Ok(())
     }
@@ -2560,6 +2671,15 @@ impl ApplicationHandler<Wake> for App {
             self.settings_event(event_loop, event);
             return;
         }
+        let context = self
+            .running
+            .as_ref()
+            .and_then(|running| running.context_pane.as_ref())
+            .is_some_and(|pane| pane.id() == id);
+        if context {
+            self.context_event(event_loop, event);
+            return;
+        }
         // The self-test plays the mouse and the keys itself: those of a person at the machine
         // meanwhile would change what it checks.
         let by_hand = matches!(
@@ -2598,7 +2718,7 @@ impl ApplicationHandler<Wake> for App {
                         ..
                     },
                 ..
-            } => self.key(&logical_key, physical_key, text.as_deref()),
+            } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_moved(Some(input::cursor_in_image(position)));
             }
@@ -2636,16 +2756,6 @@ impl ApplicationHandler<Wake> for App {
                     running.occluded = occluded;
                 }
             }
-            // The main window took the keys: the window of settings no longer has them.
-            WindowEvent::Focused(true) => {
-                if let Some(pane) = self
-                    .running
-                    .as_mut()
-                    .and_then(|running| running.settings_pane.as_mut())
-                {
-                    pane.focused = false;
-                }
-            }
             _ => {}
         }
     }
@@ -2667,9 +2777,15 @@ impl ApplicationHandler<Wake> for App {
             running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
         }
         let testing = self.self_test.is_some();
+        if let Some(running) = self.running.as_mut() {
+            running.follow_context(event_loop);
+        }
         let Some(running) = &self.running else {
             return;
         };
+        if let Some(pane) = running.context_pane.as_ref().filter(|pane| pane.stale) {
+            pane.window.request_redraw();
+        }
         // The window of settings draws only when what it shows changed.
         if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
             pane.window.request_redraw();
@@ -2768,6 +2884,14 @@ fn apply(window: &Window, order: WindowOrder) {
         WindowOrder::Minimize(minimized) => window.set_minimized(minimized),
         WindowOrder::Show(visible) => window.set_visible(visible),
     }
+}
+
+/// The window a key was pressed in: each window of the system gives the keys it gets to its
+/// content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeysTo {
+    Main,
+    Settings,
 }
 
 /// The size of the images for a window of `size` pixels, if not empty.
