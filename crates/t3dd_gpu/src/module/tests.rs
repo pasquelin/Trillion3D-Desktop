@@ -805,18 +805,29 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
     Ok(())
 }
 
-/// The times `never_made` made its backend: the modules that hold it must make none.
-static NEVER_MADE: AtomicUsize = AtomicUsize::new(0);
+/// The times `made_headless` made its backend: the module of the host without a window that
+/// holds it must make none.
+static HEADLESS_MADE: AtomicUsize = AtomicUsize::new(0);
 
-/// A card at the floor, its making counted.
-fn never_made(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
-    NEVER_MADE.fetch_add(1, Ordering::Relaxed);
+/// A card at the floor, its making counted for the host without a window.
+fn made_headless(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    HEADLESS_MADE.fetch_add(1, Ordering::Relaxed);
     card_and_old_card(options)
 }
 
-static HEADLESS: GpuModule = GpuModule::new(&[realization(never_made)], None);
+/// The times `made_off` made its backend: the module switched off that holds it must make
+/// none.
+static OFF_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// A card at the floor, its making counted for the module switched off.
+fn made_off(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    OFF_MADE.fetch_add(1, Ordering::Relaxed);
+    card_and_old_card(options)
+}
+
+static HEADLESS: GpuModule = GpuModule::new(&[realization(made_headless)], None);
 static P_HEADLESS: PresentModule = present(&HEADLESS);
-static STAYS_OFF: GpuModule = GpuModule::new(&[realization(never_made)], None);
+static STAYS_OFF: GpuModule = GpuModule::new(&[realization(made_off)], None);
 static P_STAYS_OFF: PresentModule = present(&STAYS_OFF);
 
 /// Fixed (structure): the service points the test of the module off serves.
@@ -844,7 +855,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     // scheduler, no state in the world, no capability, no fact.
     assert_eq!(counted.count_total, 0);
     assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
-    assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<GpuState>().is_err());
     assert!(given(&host).is_empty());
@@ -864,7 +875,7 @@ fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     // Installed, not blocked; no backend made, no device; the capability withheld.
     assert_eq!(host.state_of("gpu"), Some(ModuleState::On));
-    assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(HEADLESS_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(status(ctx.world)?.state, "off");
     assert!(given(&host).is_empty());
     // No fact of a device that is not.
