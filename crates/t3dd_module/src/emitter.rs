@@ -64,15 +64,19 @@ impl TopicEmitter {
             .entries
             .get(self.place)
             .is_some_and(|entry| entry.lives(self.instance));
-        lives
-            && self.commands.emit(
-                self.topic,
-                MAIN_TRACK,
-                TickIndex(0),
-                InvocationId::NONE,
-                payload,
-            )
+        lives && emit_for_module(&self.commands, self.topic, payload)
     }
+}
+
+/// Emits `topic` with `payload` as every event of a module is emitted — by its emitter, or by
+/// the host saying its changes: on the main track, at step 0, for no invocation. Whether an
+/// event was recorded. Never allocates.
+pub(crate) fn emit_for_module(
+    registry: &Registry,
+    topic: TopicId,
+    payload: [u64; EVENT_PAYLOAD_WORDS],
+) -> bool {
+    registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, payload)
 }
 
 impl core::fmt::Debug for TopicEmitter {
