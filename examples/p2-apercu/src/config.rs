@@ -1024,6 +1024,13 @@ impl Config {
         rects
     }
 
+    /// Shows the page `page`, as its line of the list chosen would.
+    pub(crate) fn show_page(&mut self, page: PageId, (text, look): (&Text, &Look)) {
+        if let Some(line) = self.pages.iter().position(|known| known.id == page) {
+            self.choose(line, text, look);
+        }
+    }
+
     /// The page shown, if one is (not the results of a search).
     pub(crate) fn page_id(&self) -> Option<PageId> {
         self.pages.get(self.page).map(|page| page.id)

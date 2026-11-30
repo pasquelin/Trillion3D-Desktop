@@ -28,6 +28,8 @@ pub(crate) enum Row {
     Tool(bool),
     /// The world paused or playing; ticked while paused.
     Pause,
+    /// The window of settings opened on the page of the shortcuts.
+    Shortcuts,
     /// Not in the engine yet: dim, it does nothing.
     Inert(Label),
     /// A rule between two groups.
@@ -115,7 +117,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
     (
         Label::MenuHelp,
         &[
-            Row::Inert(Label::Shortcuts),
+            Row::Shortcuts,
             Row::Act(Action::Window(WindowKind::Licences, true)),
         ],
     ),
@@ -131,6 +133,8 @@ impl Row {
             Self::Tool(false) => Some(Action::ToolSelect),
             Self::Tool(true) => Some(Action::ToolMove),
             Self::Pause => Some(Action::TogglePause),
+            // The window of settings, whose page the menu chooses first.
+            Self::Shortcuts => Some(Action::Settings(true)),
             Self::Inert(_) | Self::Separator => None,
         }
     }
@@ -144,6 +148,7 @@ impl Row {
             Self::Tool(false) => Label::ToolSelect,
             Self::Tool(true) => Label::ToolMove,
             Self::Pause => Label::PauseWorld,
+            Self::Shortcuts => Label::Shortcuts,
             Self::Inert(label) => label,
             Self::Separator => Label::Brand,
         }

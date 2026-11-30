@@ -1532,9 +1532,21 @@ impl Running {
 
     /// A row of a menu of the system was clicked: its command plays.
     fn menu_event(&mut self, event: &muda::MenuEvent) {
-        let action = sysmenu::place_of(event)
-            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)))
-            .and_then(|row| row.action(&self.session.editor));
+        let row = sysmenu::place_of(event)
+            .and_then(|(menu, row)| MENUS.get(menu).and_then(|(_, rows)| rows.get(row)).copied());
+        // The page of the shortcuts: chosen in the window open, or the one it opens on.
+        if row == Some(shell::Row::Shortcuts) {
+            match self.config.as_mut() {
+                Some(config) => {
+                    config.show_page(PageId::Shortcuts, (&self.text, &self.inputs.look));
+                    if let Some(pane) = self.settings_pane.as_mut() {
+                        pane.stale = true;
+                    }
+                }
+                None => self.config_page = Some(PageId::Shortcuts),
+            }
+        }
+        let action = row.and_then(|row| row.action(&self.session.editor));
         if let Some(action) = action {
             self.call(action, Source::Menu);
         }
@@ -2768,6 +2780,7 @@ impl App {
                             running.sizes.low,
                             running.sizes.split,
                         ],
+                        page: running.config.as_ref().and_then(Config::page_id),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),

@@ -39,6 +39,7 @@ use crate::panels::{
     LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
+use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::surfaces::Owner;
@@ -296,6 +297,8 @@ pub(crate) struct Seen {
     pub(crate) capture: Option<CaptureSeen>,
     /// The sizes of the zones the edges bound, by the rank of their edge.
     pub(crate) zone_sizes: [f64; 4],
+    /// The page the window of settings shows, while it is open.
+    pub(crate) page: Option<PageId>,
 }
 
 /// What a step waits for once its order is given.
@@ -372,6 +375,8 @@ enum Expect {
     Capture(Action, CaptureSeen),
     /// Images where the size of the zone this edge bounds is other than before the order.
     EdgeMoved(Edge),
+    /// Images where the window of settings shows this page.
+    Page(PageId),
     /// The preview asked to quit.
     Quit,
 }
@@ -668,6 +673,12 @@ impl SelfTest {
             step(
                 Gesture::PressAway,
                 Expect::Capture(Action::TogglePause, CaptureSeen::Shows(None)),
+            ),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
+            // « Raccourcis clavier » of the menu Help opens the window on the page of shortcuts.
+            step(
+                Gesture::SystemMenu(Row::Shortcuts),
+                Expect::Page(PageId::Shortcuts),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
             // The windows of the editor: each a window of the system, opened by its row of the
@@ -1227,6 +1238,7 @@ impl SelfTest {
             Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Capture(_, shows) => seen.capture == Some(shows),
+            Expect::Page(page) => seen.settings && seen.page == Some(page),
             Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
                 before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
             }),
@@ -1356,6 +1368,7 @@ mod tests {
             document: (Some(crate::documents::SCENE), 1),
             capture: None,
             zone_sizes: [0.0; 4],
+            page: None,
         }
     }
 
