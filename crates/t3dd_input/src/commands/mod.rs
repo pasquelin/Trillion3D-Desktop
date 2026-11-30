@@ -13,11 +13,10 @@ use t3dd_command::CommandError;
 pub use inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 pub(crate) use set::SET;
 pub use set::{DeviceGetArgs, DeviceListArgs, StateGetArgs};
-pub(crate) use status::InputState;
 pub use status::{
-    DeviceDetail, DeviceEntry, DeviceList, DeviceStateEntry, INPUT_RESOURCES, InputStatus,
-    ProducerEntry, StateList,
+    DeviceDetail, DeviceEntry, DeviceList, DeviceStateEntry, InputStatus, ProducerEntry, StateList,
 };
+pub(crate) use status::{INPUT_RESOURCES, InputState};
 
 /// Fixed (format): the longest identifier of a device given in an argument, the text of its
 /// handle, `<slot>v<generation>`, as `input.device.list` writes it; the assertion makes the

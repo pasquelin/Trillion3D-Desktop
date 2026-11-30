@@ -31,7 +31,6 @@ pub mod settings;
 mod test_support;
 
 pub use board::{AxisRead, AxisSnapshot, BoardShape, InputStateBoard, MOTION_SUM_SCALE, MotionSum};
-pub use commands::INPUT_RESOURCES;
 pub use devices::{
     DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, DeviceView,
     InputDeviceId, InputPath,
