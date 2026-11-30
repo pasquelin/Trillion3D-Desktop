@@ -1,5 +1,5 @@
-//! What `install` registers and what `stop` gives back (`docs/design/core.md` §3.7, §3.16
-//! point 5): the host keeps, for each module, the record of what its installation wrote in its
+//! What `install` registers and what `stop` gives back (`docs/design/core.md` §3.7, §3.16):
+//! the host keeps, for each module, the record of what its installation wrote in its
 //! `StartOutput`; after `stop`, what the record still holds the host removes itself, and says
 //! so (`module.stop_left_over`, with the kind and the count). The systems of a module are not
 //! in it: declared at `declare`, they leave the graphs with the module, and its flag of
