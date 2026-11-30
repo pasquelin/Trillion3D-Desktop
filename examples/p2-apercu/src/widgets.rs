@@ -29,7 +29,7 @@ mod tooltip;
 mod vector;
 
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
-pub(crate) use color::ColorField;
+pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use field::{FieldKind, TextField};
 pub(crate) use menu::{Menu, MenuEntry, MenuItem};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
@@ -152,6 +152,17 @@ pub(crate) enum Event<'a> {
     FocusLost,
     /// Time passes: the milliseconds since an origin of the caller (for the delay of a tooltip).
     Tick(u64),
+}
+
+impl Event<'_> {
+    /// Whether it comes from the pointer (a press, a move, a release, the wheel): what a part of
+    /// a control takes; keys and text go only to the part that has the focus.
+    pub(crate) fn is_pointer(&self) -> bool {
+        matches!(
+            self,
+            Self::Down(..) | Self::Move(..) | Self::Up(..) | Self::Secondary(..) | Self::Wheel(..)
+        )
+    }
 }
 
 /// What the user meant, for the caller to act on.

@@ -92,6 +92,7 @@ impl VectorField {
     ) -> VectorIntent {
         let (fields, lock_rect) = self.parts(look, rect);
         if let (Some(state), Some(lock_rect)) = (self.lock.as_mut(), lock_rect)
+            && event.is_pointer()
             && state.event(event, lock_rect) == Intent::Pressed
         {
             self.locked = !self.locked;

@@ -8,7 +8,7 @@ use super::edit::Edit;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
-use crate::text::{Cut, Text};
+use crate::text::{Cut, Style, Text};
 
 /// The kind of a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,9 @@ pub(crate) enum FieldKind {
     Text,
     /// A search: a lens before, a button that clears after.
     Search,
+    /// A line of text without a frame nor a margin, inside another control (the value of a
+    /// color, the name of a row being renamed).
+    Bare,
 }
 
 /// The state of a field of text, kept by the caller.
@@ -32,11 +35,26 @@ pub(crate) struct TextField {
     selecting: bool,
     /// Whether the pointer is over it, and over the button that clears.
     hover: (bool, bool),
+    /// Its style of text, if not the style of a field.
+    style: Option<Style>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
 
 impl TextField {
+    /// The same, its text in `style`.
+    pub(crate) fn styled(self, style: Style) -> Self {
+        Self {
+            style: Some(style),
+            ..self
+        }
+    }
+
+    /// Its style of text.
+    fn style(&self, look: &Look) -> Style {
+        self.style.unwrap_or(look.field_style)
+    }
+
     /// A field of `kind` holding `text`, up to `capacity` bytes. Off the images: it allocates the
     /// storage of its text.
     pub(crate) fn new(kind: FieldKind, text: &str, capacity: usize) -> Self {
@@ -48,6 +66,7 @@ impl TextField {
             editing: false,
             selecting: false,
             hover: (false, false),
+            style: None,
             disabled: false,
         }
     }
@@ -117,7 +136,7 @@ impl TextField {
                     self.editing = true;
                     self.edit.begin();
                 }
-                let at = self.edit.hit(text, look.field_style, inner.x, point.0);
+                let at = self.edit.hit(text, self.style(look), inner.x, point.0);
                 self.edit.place(at, mods.shift);
                 self.selecting = true;
                 Intent::None
@@ -128,7 +147,7 @@ impl TextField {
                     clear.is_some_and(|button| button.contains(point)),
                 );
                 if self.selecting {
-                    let at = self.edit.hit(text, look.field_style, inner.x, point.0);
+                    let at = self.edit.hit(text, self.style(look), inner.x, point.0);
                     self.edit.place(at, true);
                 }
                 Intent::None
@@ -171,18 +190,19 @@ impl TextField {
 
     /// The room of its text.
     fn inner(&self, rect: Rect, look: &Look) -> Rect {
-        let lens = match self.kind {
-            FieldKind::Text => 0,
-            FieldKind::Search => look.glyph_row + look.gap / 2,
-        };
-        let clear = match self.kind {
-            FieldKind::Search => look.glyph_small + look.gap / 2,
-            FieldKind::Text => 0,
+        let (lens, clear, padding) = match self.kind {
+            FieldKind::Text => (0, 0, look.field_padding),
+            FieldKind::Search => (
+                look.glyph_row + look.gap / 2,
+                look.glyph_small + look.gap / 2,
+                look.field_padding,
+            ),
+            FieldKind::Bare => (0, 0, 0),
         };
         Rect::new(
-            rect.x + look.field_padding + lens,
+            rect.x + padding + lens,
             rect.y,
-            rect.w - 2 * look.field_padding - lens - clear,
+            rect.w - 2 * padding - lens - clear,
             rect.h,
         )
     }
@@ -210,15 +230,11 @@ impl TextField {
         placeholder: &str,
     ) {
         let disabled = self.disabled;
-        paint::rounded(
-            canvas,
-            rect,
-            look.radius_small,
-            Some(look.faded(look.surface, disabled)),
-            Some((look.faded(look.border, disabled), look.edge)),
-        );
+        if self.kind != FieldKind::Bare {
+            paint::field_frame(canvas, look, rect, disabled, None);
+        }
         let inner = self.inner(rect, look);
-        let style = look.field_style;
+        let style = self.style(look);
         if self.kind == FieldKind::Search {
             let side = look.glyph_row;
             icons::draw(

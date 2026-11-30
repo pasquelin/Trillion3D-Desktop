@@ -96,6 +96,38 @@ pub(crate) fn rounded(
     }
 }
 
+/// The frame of a field at `rect`: the surface, its edge (in `edge` if given, else the color of
+/// edges), small corners; faded when it cannot be played. One drawing for every field.
+pub(crate) fn field_frame(
+    canvas: &mut Canvas,
+    look: &super::Look,
+    rect: Rect,
+    disabled: bool,
+    edge: Option<Pixel>,
+) {
+    rounded(
+        canvas,
+        rect,
+        look.radius_small,
+        Some(look.faded(look.surface, disabled)),
+        Some((look.faded(edge.unwrap_or(look.border), disabled), look.edge)),
+    );
+}
+
+/// The frame of what floats (a menu, a list, a picker, a tooltip) at `rect` with corners of
+/// `radius`: its shadow, the surface, its edge. One drawing for every floating surface.
+pub(crate) fn floating(canvas: &mut Canvas, look: &super::Look, rect: Rect, radius: i64) {
+    let (blur, drop) = look.float_shadow;
+    shadow(canvas, rect, radius, blur, drop, look.shadow);
+    rounded(
+        canvas,
+        rect,
+        radius,
+        Some(look.surface),
+        Some((look.border, look.edge)),
+    );
+}
+
 /// A disc of `color` centered at `x`, `y` (in pixels) of `radius`, smoothed.
 pub(crate) fn disc(canvas: &mut Canvas, (x, y): (f32, f32), radius: f32, color: Pixel) {
     let reach = radius + 1.0;

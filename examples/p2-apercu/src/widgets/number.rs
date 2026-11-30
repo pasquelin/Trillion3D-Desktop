@@ -418,8 +418,8 @@ impl NumberField {
         let inner = inner(rect, spec, look);
         let style = look.value_style;
         if !spec.letter.is_empty() {
-            let slot = look.glyph_small;
-            let letter_x = inner.x - look.gap / 2 - slot;
+            let slot = look.gap;
+            let letter_x = inner.x - look.gap / 4 - slot;
             let width = text.width(style, spec.letter);
             text.draw(
                 canvas,
@@ -490,10 +490,16 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     } else {
         0
     };
+    // The letter of an axis: a slot before the value.
+    let letter = if spec.letter.is_empty() {
+        0
+    } else {
+        look.gap + look.gap / 4
+    };
     Rect::new(
-        rect.x + look.field_padding + band,
+        rect.x + look.field_padding + band + letter,
         rect.y,
-        rect.w - 2 * look.field_padding - band,
+        rect.w - 2 * look.field_padding - band - letter,
         rect.h,
     )
 }
