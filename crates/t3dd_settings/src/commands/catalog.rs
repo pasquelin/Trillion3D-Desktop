@@ -613,12 +613,18 @@ const MANIFEST_ORIGIN_KIND: &str = "manifest";
 
 /// Fixed (format): how the text of a default given by the manifest of a module begins
 /// (`manifest: initial-state`): no constant gives it.
-pub(crate) const MANIFEST_ORIGIN_PREFIX: &str = "manifest:";
+const MANIFEST_ORIGIN_PREFIX: &str = "manifest:";
+
+/// Whether the default of a key whose text is `text` is given by the manifest of its module,
+/// and so by no constant.
+pub(crate) fn given_by_manifest(text: &str) -> bool {
+    text.starts_with(MANIFEST_ORIGIN_PREFIX)
+}
 
 /// The kind of the origin of the default of a key whose text is `text`: the manifest of its
 /// module, or one of its constants.
 fn key_default_kind(text: &str) -> &'static str {
-    if text.starts_with(MANIFEST_ORIGIN_PREFIX) {
+    if given_by_manifest(text) {
         MANIFEST_ORIGIN_KIND
     } else {
         KEY_DEFAULT_ORIGIN_KIND

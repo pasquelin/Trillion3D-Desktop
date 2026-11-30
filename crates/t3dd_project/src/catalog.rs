@@ -1059,11 +1059,7 @@ pub(crate) mod tests {
                 shipped: false,
             })
         );
-        let lacking = written.replacen(
-            "initial-state = { development = \"on\", shipped = \"off\" }\n",
-            "",
-            1,
-        );
+        let lacking = written.replacen(SKY_INITIAL_STATE, "", 1);
         let reason = ModuleCatalog::parse(&lacking)
             .err()
             .map(|error| error.to_string())
