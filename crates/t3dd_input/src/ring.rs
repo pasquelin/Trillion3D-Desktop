@@ -15,12 +15,14 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::{NS_PER_MS, Nanos};
 use t3dd_collections::{BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing};
 
+use crate::board::injected_axis_word;
 use crate::board::{BoardShape, InputStateBoard};
 use crate::devices::{
     DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, InputDeviceId,
     InputPath,
 };
-use crate::producer::ProducerKind;
+use crate::inject::{InjectionPort, InputError};
+use crate::producer::{ENGINE_PRODUCERS, PLATFORM_PRODUCERS_MOST, ProducerKind};
 use crate::record::{
     InputKind, InputRecord, NO_WINDOW, PAIR, RecordFlags, TouchPhase, text_pieces,
 };
@@ -290,16 +292,38 @@ pub struct InputShared {
     /// when it changes; presses are accepted when either is set. Read by a producer off the
     /// main thread once per event.
     presses: AtomicU8,
-    producers: [CacheAligned<ProducerCounters>; ProducerKind::COUNT],
+    producers: Box<[CacheAligned<ProducerCounters>]>,
+    /// The places of the fingers of a ring: an injected touch names one of them.
+    pub(crate) touch_points: u16,
     pub(crate) injection: BoundedQueue<InputRecord>,
-    pub(crate) injection_seq: CacheAligned<AtomicU64>,
+    pub(crate) injections: CacheAligned<InjectionCounts>,
+}
+
+/// The counts of the writers of the injection queue: the number of the next injection; the
+/// injections between their start and the end of their write on the board; those whose
+/// record entered the queue. Each writer writes them in release, the boundary reads them in
+/// acquire, only at a step that took an injection.
+#[derive(Default)]
+pub(crate) struct InjectionCounts {
+    pub(crate) seq: AtomicU64,
+    pub(crate) in_flight: AtomicU64,
+    pub(crate) accepted: AtomicU64,
 }
 
 impl InputShared {
-    /// The board and the table of `shape`, the rules of the time and of the focus, and an
-    /// injection queue of `sizes.records` records. The process starts with the focus: a host
-    /// without a window (a tool with gamepads) accepts presses.
-    pub fn new(shape: BoardShape, stamps: StampRules, focus: FocusRules, sizes: RingSizes) -> Self {
+    /// The board and the table of `shape`, the rules of the time and of the focus, an
+    /// injection queue of `sizes.records` records, and the counts of the producers of the
+    /// engine and of the `platform` producers of the kit of a console (at most
+    /// `PLATFORM_PRODUCERS_MOST`). The process starts with the focus: a host without a window
+    /// (a tool with gamepads) accepts presses.
+    pub fn new(
+        shape: BoardShape,
+        stamps: StampRules,
+        focus: FocusRules,
+        sizes: RingSizes,
+        platform: usize,
+    ) -> Self {
+        let producers = ENGINE_PRODUCERS + platform.min(PLATFORM_PRODUCERS_MOST);
         Self {
             board: InputStateBoard::new(shape),
             devices: DeviceTable::new(shape.slots),
@@ -310,10 +334,18 @@ impl InputShared {
             } else {
                 FOCUS_BIT
             }),
-            producers: core::array::from_fn(|_| CacheAligned(ProducerCounters::default())),
+            producers: (0..producers)
+                .map(|_| CacheAligned(ProducerCounters::default()))
+                .collect(),
+            touch_points: sizes.touch_points.get(),
             injection: BoundedQueue::new(sizes.records),
-            injection_seq: CacheAligned(AtomicU64::new(0)),
+            injections: CacheAligned(InjectionCounts::default()),
         }
+    }
+
+    /// The producers whose counts are kept: those of the engine, then those of the kit.
+    pub fn producer_count(&self) -> usize {
+        self.producers.len()
     }
 
     /// The board of the devices, to read: only the producers of this crate and the injection
@@ -327,9 +359,11 @@ impl InputShared {
         &self.devices
     }
 
-    /// The counts of producer `kind`.
+    /// The counts of producer `kind`: nothing for a producer whose counts are not kept.
     pub fn producer_status(&self, kind: ProducerKind) -> ProducerStatus {
-        let counters = &self.producers[kind.index()];
+        let Some(counters) = self.producers.get(kind.index()) else {
+            return ProducerStatus::default();
+        };
         let pushed = counters.pushed.load(Ordering::Relaxed);
         let consumed = counters.consumed.load(Ordering::Relaxed);
         let capacity = counters.capacity.load(Ordering::Relaxed);
@@ -1078,6 +1112,52 @@ pub struct InputRings {
     feeds: Vec<Feed>,
     injection_head: Option<InputRecord>,
     held: Box<[u64]>,
+    injected: Option<InjectedSlots>,
+}
+
+/// Fixed (format): the mark of a slot of the table that holds no injected device.
+const NOT_INJECTED: u16 = u16::MAX;
+
+/// What the boundary, the one reader of the injection queue, keeps of the injected devices:
+/// their slots, the last value of each of their axes as the records said (the buttons they
+/// hold, it keeps with every device's), the injected records it took since the opening, and
+/// the time of the last one. Reserved when the injection opens.
+struct InjectedSlots {
+    /// The slot of each injected device, in the order of the door.
+    slots: Box<[usize]>,
+    /// For each slot of the table, the place of its device in `slots`, or `NOT_INJECTED`.
+    place_of: Box<[u16]>,
+    /// The axes of a slot.
+    axes: usize,
+    /// The word of each axis of each injected device, as its records said it.
+    said_axes: Box<[u64]>,
+    /// The injected records taken from the queue and handed over or dropped.
+    taken: u64,
+    /// The time of the last injected record taken: the next is never dated before it.
+    last_at: u64,
+    /// Whether this call took an injected record.
+    took: bool,
+    /// Whether a correction waits for a writer still in flight.
+    due: bool,
+}
+
+impl InjectedSlots {
+    /// Notes what the injected `record`, taken from the queue, says of its axis.
+    fn note(&mut self, record: &InputRecord) {
+        self.taken += 1;
+        self.took = true;
+        let Some(value) = record.axis_value() else {
+            return;
+        };
+        let slot = InputDeviceId::slot_of_compact(record.device);
+        let Some(&place) = self.place_of.get(slot) else {
+            return;
+        };
+        let at = usize::from(place) * self.axes + usize::from(record.code);
+        if let Some(said) = self.said_axes.get_mut(at) {
+            *said = injected_axis_word(value, record.seq);
+        }
+    }
 }
 
 impl InputRings {
@@ -1086,12 +1166,14 @@ impl InputRings {
     pub fn new(shared: Arc<InputShared>, sizes: RingSizes) -> Self {
         let slots = usize::from(shared.board.shape().slots.get());
         let held = slots * shared.board.held_words_per_slot();
+        let producers = shared.producer_count();
         Self {
             shared,
             sizes,
-            feeds: Vec::with_capacity(ProducerKind::COUNT),
+            feeds: Vec::with_capacity(producers),
             injection_head: None,
             held: vec![0; held].into_boxed_slice(),
+            injected: None,
         }
     }
 
@@ -1100,10 +1182,68 @@ impl InputRings {
         &self.shared
     }
 
+    /// Opens the door of the injection, off the frame: attaches one injected device per name
+    /// of `names`, in order, and reserves what the boundary keeps of them. `None` when the
+    /// injection is open already.
+    ///
+    /// # Errors
+    ///
+    /// `InputError::DeviceTableFull` when the table has no slot for an injected device, or
+    /// `names` is empty.
+    pub fn open_injection(
+        &mut self,
+        names: &[NameId],
+    ) -> Option<Result<InjectionPort, InputError>> {
+        if self.injected.is_some() {
+            return None;
+        }
+        let devices = names
+            .iter()
+            .map(|&name| {
+                self.shared
+                    .attach_device(DeviceDescription {
+                        kind: DeviceKind::Injected,
+                        path: InputPath::Injection,
+                        producer: ProducerKind::Injection,
+                        name,
+                    })
+                    .map_err(|_| InputError::DeviceTableFull)
+            })
+            .collect::<Result<Box<[InputDeviceId]>, InputError>>();
+        let devices = match devices {
+            Ok(devices) if !devices.is_empty() => devices,
+            Ok(_) => return Some(Err(InputError::DeviceTableFull)),
+            Err(error) => return Some(Err(error)),
+        };
+        let mut place_of = vec![NOT_INJECTED; self.shared.devices.capacity()].into_boxed_slice();
+        for (place, device) in devices.iter().enumerate() {
+            if let (Some(mark), Ok(place)) = (place_of.get_mut(device.slot()), u16::try_from(place))
+            {
+                *mark = place;
+            }
+        }
+        let axes = usize::from(self.shared.board.shape().axes.get());
+        self.injected = Some(InjectedSlots {
+            slots: devices.iter().map(|device| device.slot()).collect(),
+            place_of,
+            axes,
+            said_axes: vec![0; devices.len() * axes].into_boxed_slice(),
+            taken: 0,
+            last_at: 0,
+            took: false,
+            due: false,
+        });
+        Some(Ok(InjectionPort::new(Arc::clone(&self.shared), devices)))
+    }
+
     /// Opens the ring of producer `kind`: off the frame, it reserves the ring. `None` when
-    /// that producer's ring is open already, or for the injection, which has its queue.
+    /// that producer's ring is open already, for the injection, which has its queue, and for
+    /// a producer of the kit whose counts the module did not reserve.
     pub fn open_producer(&mut self, kind: ProducerKind) -> Option<ProducerRing> {
-        if kind == ProducerKind::Injection || self.feeds.iter().any(|feed| feed.kind == kind) {
+        if kind == ProducerKind::Injection
+            || kind.index() >= self.shared.producer_count()
+            || self.feeds.iter().any(|feed| feed.kind == kind)
+        {
             return None;
         }
         let (records, consumer) = SpscRing::new(self.sizes.records);
@@ -1142,11 +1282,13 @@ impl InputRings {
     /// is read in the records (`InputRecord::text`). Never allocates, never waits; the
     /// records dated after `now` wait for the next call. The injection queue is tried once at
     /// the start, then once after each injected record handed over: an injection that comes
-    /// during the call waits for the next one.
+    /// during the call waits for the next one. A call that took an injected record, and the
+    /// one after a correction put off, put the board of the injected devices back in the
+    /// order of the queue (`correct_injected`).
     pub fn drain(&mut self, now: Nanos, visit: &mut dyn FnMut(&InputRecord)) -> DrainReport {
         let mut report = DrainReport::default();
         if self.injection_head.is_none() {
-            self.injection_head = self.shared.injection.pop();
+            self.injection_head = self.take_injection();
         }
         while let Some(from) = self.next_feed(now) {
             let record = match from {
@@ -1156,7 +1298,7 @@ impl InputRings {
                 }
                 None => {
                     let head = self.injection_head.take();
-                    self.injection_head = self.shared.injection.pop();
+                    self.injection_head = self.take_injection();
                     head
                 }
             };
@@ -1164,8 +1306,14 @@ impl InputRings {
                 break;
             };
             self.hand_over(&record, &mut report, visit);
+            if from.is_none()
+                && let Some(injected) = &mut self.injected
+            {
+                injected.note(&record);
+            }
         }
         self.resynchronise(now, &mut report, visit);
+        self.correct_injected();
         for feed in &mut self.feeds {
             if feed.consumed != feed.consumed_said {
                 feed.consumed_said = feed.consumed;
@@ -1176,6 +1324,70 @@ impl InputRings {
             }
         }
         report
+    }
+
+    /// The next record of the injection queue: the queue has several writers, so its time is
+    /// raised, as it is taken, to that of the injected record taken before it; the queue is
+    /// then ordered by time, as each ring is. One comparison.
+    fn take_injection(&mut self) -> Option<InputRecord> {
+        let mut record = self.shared.injection.pop()?;
+        if let Some(injected) = &mut self.injected {
+            if record.at_ns < injected.last_at {
+                record.at_ns = injected.last_at;
+            }
+            injected.last_at = record.at_ns;
+        }
+        Some(record)
+    }
+
+    /// Puts the board of the injected devices back in the order of the queue, when a call
+    /// took an injected record or a correction was put off: two writers of the same key may
+    /// have written the board in the other order than their records. It reads the writers in
+    /// flight, then the injections accepted; when none is in flight and every one accepted
+    /// was taken, it writes each held button and each axis the records said where the board
+    /// says otherwise; else it puts the correction off to the next call. An injection finished
+    /// before the reads is never undone: its record taken, the board is what it said; not
+    /// taken, the correction waits. Nothing when nothing was injected.
+    fn correct_injected(&mut self) {
+        let Self {
+            injected: Some(injected),
+            shared,
+            held,
+            ..
+        } = self
+        else {
+            return;
+        };
+        if !injected.took && !injected.due {
+            return;
+        }
+        injected.took = false;
+        let in_flight = shared.injections.in_flight.load(Ordering::Acquire);
+        let accepted = shared.injections.accepted.load(Ordering::Acquire);
+        if in_flight != 0 || accepted != injected.taken {
+            injected.due = true;
+            return;
+        }
+        injected.due = false;
+        let board = &shared.board;
+        let words = board.held_words_per_slot();
+        for (place, &slot) in injected.slots.iter().enumerate() {
+            for word in 0..words {
+                let said = held.get(slot * words + word).copied().unwrap_or(0);
+                let now = board.held_bits(slot, word);
+                if said != now {
+                    board.correct_held(slot, word, said & !now, now & !said);
+                }
+            }
+            for axis in 0..injected.axes {
+                let Some(&said) = injected.said_axes.get(place * injected.axes + axis) else {
+                    continue;
+                };
+                if board.injected_axis(slot, axis) != said {
+                    board.store_injected_axis(slot, axis, said);
+                }
+            }
+        }
     }
 
     /// The feed whose head comes first and is due: `Some(Some(at))` for a ring, `Some(None)`
@@ -1402,8 +1614,17 @@ mod tests {
             button_codes: NonZeroU16::new(256).ok_or("no codes")?,
             axes: NonZeroU16::new(8).ok_or("no axes")?,
         };
-        let shared = InputShared::new(shape, StampRules::new(true, max_skew_ms), focus(), sizes);
+        let stamps = StampRules::new(true, max_skew_ms);
+        let shared = InputShared::new(shape, stamps, focus(), sizes, 0);
         Ok(InputRings::new(Arc::new(shared), sizes))
+    }
+
+    /// The door of the injection over `rings`, with one injected device.
+    fn open_injection(rings: &mut InputRings) -> Result<InjectionPort, Box<dyn std::error::Error>> {
+        Ok(rings
+            .open_injection(&[intern("agent")?])
+            .ok_or("the injection opens once")?
+            .map_err(|error| format!("{error:?}"))?)
     }
 
     /// The rules of the focus by default: release on a loss of focus, ignore the background.
@@ -1512,6 +1733,7 @@ mod tests {
                 background: Background::Keep,
             },
             rings.sizes,
+            0,
         );
         let mut rings = InputRings::new(Arc::new(shared), rings.sizes);
         let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
@@ -2067,6 +2289,7 @@ mod tests {
                 StampRules::new(false, 5),
                 focus(),
                 rings.sizes,
+                0,
             )),
             rings.sizes,
         );
@@ -2118,26 +2341,23 @@ mod tests {
                 at(1),
             )
             .map_err(|refusal| format!("{refusal:?}"))?;
-        let port = InjectionPort::open(Arc::clone(rings.shared()), intern("agent")?)
-            .map_err(|error| format!("{error:?}"))?;
+        let port = open_injection(&mut rings)?;
         raw.motion(mouse, 1, InputKind::Relative, [2.0, 0.0], at(5));
         key(&mut window, keys, 4, true, 3);
         window.text(keys, 1, "héllo", at(5));
-        port.push(&InjectedEvent {
-            kind: InputKind::Button,
-            code: 1,
-            value: [1.0, 0.0],
-            window: NO_WINDOW,
-            at: Nanos(4),
-        })
+        port.push(&InjectedEvent::bare(
+            InputKind::Button,
+            1,
+            [1.0, 0.0],
+            Nanos(4),
+        ))
         .map_err(|error| format!("{error:?}"))?;
-        port.push(&InjectedEvent {
-            kind: InputKind::Button,
-            code: 2,
-            value: [1.0, 0.0],
-            window: NO_WINDOW,
-            at: Nanos(5),
-        })
+        port.push(&InjectedEvent::bare(
+            InputKind::Button,
+            2,
+            [1.0, 0.0],
+            Nanos(5),
+        ))
         .map_err(|error| format!("{error:?}"))?;
         key(&mut window, keys, 4, false, 9);
         let mut order = Vec::new();
@@ -2245,8 +2465,7 @@ mod tests {
                 at(1),
             )
             .map_err(|refusal| format!("{refusal:?}"))?;
-        let port = InjectionPort::open(Arc::clone(rings.shared()), intern("agent")?)
-            .map_err(|error| format!("{error:?}"))?;
+        let port = open_injection(&mut rings)?;
         let mut pads = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
         let pad_name = intern("pad")?;
         let long_text = "€".repeat(30);
@@ -2291,14 +2510,17 @@ mod tests {
                 ring.set_process_focus(false);
                 released.push(ring.focus_lost(1, at(now)));
                 ring.set_process_focus(true);
-                let injected = port.push(&InjectedEvent {
-                    kind: InputKind::Relative,
-                    code: 0,
-                    value: [1.0, 1.0],
+                let motion = InjectedEvent {
                     window: 1,
-                    at: Nanos(now),
-                });
-                seen += u32::from(injected.is_ok());
+                    ..InjectedEvent::bare(InputKind::Relative, 0, [1.0, 1.0], Nanos(now))
+                };
+                seen += u32::from(port.push(&motion).is_ok());
+                // An injected key and an axis: the boundary compares the injected slots.
+                let down = [f64::from(u8::from(round % 2 == 0)), 0.0];
+                let key = InjectedEvent::bare(InputKind::Key, 3, down, Nanos(now));
+                seen += u32::from(port.push(&key).is_ok());
+                let axis = InjectedEvent::bare(InputKind::Axis, 1, down, Nanos(now));
+                seen += u32::from(port.push(&axis).is_ok());
                 let report = rings.drain(Nanos(now), &mut |_| seen += 1);
                 seen += report.records;
             });

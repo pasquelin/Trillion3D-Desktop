@@ -1,12 +1,15 @@
 //! `input.event.simulate`: the events of a call, checked all before any is written, then
-//! pushed one by one through the door of the injection, the path of a real input.
+//! pushed one by one through the door of the injection, the path of a real input. A text is
+//! cut at the bounds of its characters, each piece a whole keystroke pushed as an event of its
+//! own.
 
 use t3dd_base::{HasErrorCode, Nanos};
 use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
+use crate::devices::InputDeviceId;
 use crate::inject::{InjectedEvent, InputError};
-use crate::record::{InputKind, NO_WINDOW, PAIR};
+use crate::record::{InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
 
 /// One event to inject, as a call writes it.
 #[t3dd_command::command_args]
@@ -16,16 +19,28 @@ pub struct SimulatedEvent {
     /// What it is.
     #[reflect(pattern = "^(key|button|axis|relative|wheel|touch|text|attach|detach)$")]
     pub kind: String,
-    /// The element: the key, the button or the axis; unread for a motion and a wheel.
+    /// The element: the key, the button, the axis, or the place of the finger of a touch;
+    /// unread for a motion, a wheel and a text.
     pub code: u16,
     /// For a key or a button, pressed when the first is not zero; for an axis, the first;
-    /// for a motion or a wheel, both displacements.
+    /// for a motion or a wheel, both displacements; for a touch, its position.
     pub value: [f64; PAIR],
+    /// The injected device, as `input.device.list` writes it; the first when absent.
+    #[reflect(length(1..=32))]
+    pub device: Option<String>,
     /// The compact window; none when absent.
     pub window: Option<u32>,
     /// Its instant on the engine's clock, in nanoseconds (the replay of a recorded
     /// sequence); the acceptance of the command when absent.
     pub at_ns: Option<u64>,
+    /// The phase of a touch.
+    #[reflect(pattern = "^(start|move|end|cancel)$")]
+    pub phase: Option<String>,
+    /// The pressure of a touch, from 0 to 1.
+    #[reflect(range(0.0..=1.0))]
+    pub pressure: Option<f32>,
+    /// The text of a text: cut into whole keystrokes, each counting as one event.
+    pub text: Option<String>,
 }
 
 /// The arguments of `input.event.simulate`.
@@ -33,7 +48,8 @@ pub struct SimulatedEvent {
 #[reflect(name = "input.simulate_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SimulateArgs {
-    /// The events, in their order: at most `input.inject.max_events`.
+    /// The events, in their order: at most `input.inject.max_events`, a text counting one
+    /// event per piece.
     pub events: Vec<SimulatedEvent>,
 }
 
@@ -52,8 +68,16 @@ pub struct SimulateResult {
 fn refused(error: InputError, at: usize) -> CommandError {
     let what = match error {
         InputError::RingFull => "the injection queue is full: retry after the next step",
-        InputError::UnknownCode => {
-            "its element is past what a device slot holds, or its kind is not injected"
+        InputError::UnknownCode => "its element is past what a device slot holds",
+        InputError::UnknownDevice => {
+            "its device no longer exists, or is not an injected device; input.device.list says which are"
+        }
+        InputError::KindNotInjectable => {
+            "an attach and a detach are not injected: the injected devices are opened by the module, input.inject.devices"
+        }
+        InputError::MissingArgument => "the kind touch needs phase; the kind text needs text",
+        InputError::TextTooLong => {
+            "this text needs more pieces than input.inject.max_events; cut it into several calls"
         }
         InputError::DeviceTableFull => "the table of the devices is full",
     };
@@ -63,7 +87,7 @@ fn refused(error: InputError, at: usize) -> CommandError {
             "the event {at} of the call is refused: {what}",
             at = at,
             what = what;
-            hint_command = "input.status"
+            hint_command = "input.device.list"
         ),
     )
 }
@@ -81,40 +105,85 @@ fn too_many(events: usize, most: u32) -> CommandError {
     )
 }
 
+/// Fixed (format): the phase of a touch of each name the command takes.
+fn phase_of(name: &str) -> Option<TouchPhase> {
+    match name {
+        "start" => Some(TouchPhase::Start),
+        "move" => Some(TouchPhase::Move),
+        "end" => Some(TouchPhase::End),
+        "cancel" => Some(TouchPhase::Cancel),
+        _ => None,
+    }
+}
+
 impl InputState {
-    /// The events of `args`, each checked as the door checks it: nothing is written.
+    /// The events of `args`, a text cut into its pieces, each checked as the door checks it:
+    /// nothing is written.
     ///
     /// # Errors
     ///
-    /// More events than `input.inject.max_events`, or the first event the door refuses.
-    pub(crate) fn check(&self, args: &SimulateArgs) -> Result<Vec<InjectedEvent>, CommandError> {
+    /// The first event the door refuses, or a text of more pieces than
+    /// `input.inject.max_events` (`input.text_too_long`); then more events than it
+    /// (`command.limit_exceeded`).
+    pub(crate) fn check<'a>(
+        &self,
+        args: &'a SimulateArgs,
+    ) -> Result<Vec<InjectedEvent<'a>>, CommandError> {
         let most = usize::try_from(self.max_events).unwrap_or(usize::MAX);
-        if args.events.len() > most {
-            return Err(too_many(args.events.len(), self.max_events));
-        }
         let now = self.clock.now();
-        args.events
-            .iter()
-            .enumerate()
-            .map(|(at, asked)| {
-                let kind = InputKind::ALL
-                    .iter()
-                    .copied()
-                    .find(|kind| kind_name(*kind) == asked.kind)
-                    .ok_or_else(|| refused(InputError::UnknownCode, at))?;
-                let event = InjectedEvent {
-                    kind,
-                    code: asked.code,
-                    value: asked.value,
-                    window: asked.window.unwrap_or(NO_WINDOW),
-                    at: asked.at_ns.map_or(now, Nanos),
-                };
+        let mut events = Vec::with_capacity(args.events.len());
+        for (at, asked) in args.events.iter().enumerate() {
+            let kind = InputKind::ALL
+                .iter()
+                .copied()
+                .find(|kind| kind_name(*kind) == asked.kind)
+                .ok_or_else(|| refused(InputError::UnknownCode, at))?;
+            let device = match &asked.device {
+                Some(id) => Some(
+                    InputDeviceId::parse(id).map_err(|_| refused(InputError::UnknownDevice, at))?,
+                ),
+                None => None,
+            };
+            let event = InjectedEvent {
+                kind,
+                code: asked.code,
+                value: asked.value,
+                device,
+                window: asked.window.unwrap_or(NO_WINDOW),
+                at: asked.at_ns.map_or(now, Nanos),
+                phase: asked.phase.as_deref().and_then(phase_of),
+                pressure: asked.pressure,
+                text: None,
+            };
+            if kind != InputKind::Text {
                 self.port
                     .check(&event)
                     .map_err(|error| refused(error, at))?;
-                Ok(event)
-            })
-            .collect()
+                events.push(event);
+                continue;
+            }
+            let text = asked
+                .text
+                .as_deref()
+                .ok_or_else(|| refused(InputError::MissingArgument, at))?;
+            if text_pieces(text).count() > most {
+                return Err(refused(InputError::TextTooLong, at));
+            }
+            for piece in text_pieces(text) {
+                let piece = InjectedEvent {
+                    text: Some(piece),
+                    ..event
+                };
+                self.port
+                    .check(&piece)
+                    .map_err(|error| refused(error, at))?;
+                events.push(piece);
+            }
+        }
+        if events.len() > most {
+            return Err(too_many(events.len(), self.max_events));
+        }
+        Ok(events)
     }
 
     /// Injects the events of `args`, in their order, and writes what passed in `result`:

@@ -40,7 +40,10 @@ mod set {
         DeviceDetail, DeviceList, InputState, InputStatus, StateList, device_kind_name,
     };
     use super::unknown_device;
-    use crate::codes::{RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE};
+    use crate::codes::{
+        KIND_NOT_INJECTABLE, MISSING_ARGUMENT, RING_FULL, TEXT_TOO_LONG, UNKNOWN_CODE,
+        UNKNOWN_DEVICE,
+    };
     use crate::devices::DeviceKind;
 
     /// The producers, their rings and their counts; the table of the devices.
@@ -94,10 +97,7 @@ mod set {
                 .find(|kind| device_kind_name(*kind) == asked)
         });
         ctx.with_module_state::<InputState, _>(|state| DeviceList {
-            devices: state
-                .devices(kind)
-                .map(|view| InputState::entry(&view))
-                .collect(),
+            devices: state.devices(kind).map(|view| state.entry(&view)).collect(),
         })
     }
 
@@ -130,7 +130,7 @@ mod set {
     ) -> Result<DeviceDetail, CommandError> {
         ctx.with_module_state::<InputState, _>(|state| {
             state.device(&args.id).map(|view| DeviceDetail {
-                device: InputState::entry(&view),
+                device: state.entry(&view),
                 state: state.state_of(&view),
             })
         })?
@@ -191,7 +191,7 @@ mod set {
         name = "input.event.simulate",
         effect = control,
         scope = global,
-        errors(RING_FULL, UNKNOWN_CODE),
+        errors(RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE, KIND_NOT_INJECTABLE, MISSING_ARGUMENT, TEXT_TOO_LONG),
         example(args = "{\"events\":[{\"kind\":\"key\",\"code\":4,\"value\":[1.0,0.0]}]}"),
     )]
     fn input_event_simulate(

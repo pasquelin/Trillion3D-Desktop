@@ -111,6 +111,8 @@ pub enum InputPath {
     GameController = 4,
     /// The injection by command.
     Injection = 5,
+    /// The kit of a console: the name of its path is the one its producer's maker gives.
+    Platform = 6,
 }
 
 impl InputPath {
@@ -123,6 +125,7 @@ impl InputPath {
             3 => Some(Self::XInput),
             4 => Some(Self::GameController),
             5 => Some(Self::Injection),
+            6 => Some(Self::Platform),
             _ => None,
         }
     }
@@ -153,7 +156,7 @@ impl DeviceDescription {
         let mut bytes = [0; DESCRIPTION_BYTES];
         bytes[0] = self.kind as u8;
         bytes[1] = self.path as u8;
-        bytes[2] = self.producer as u8;
+        bytes[2] = self.producer.number();
         bytes[NAME_AT..].copy_from_slice(&self.name.raw().to_le_bytes());
         u64::from_le_bytes(bytes)
     }

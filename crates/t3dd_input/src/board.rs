@@ -380,9 +380,34 @@ impl InputStateBoard {
     /// the caller's to note (`note_time`), once per event.
     #[inline]
     pub(crate) fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32) {
-        if let Some((word, _)) = self.axis_words(slot, usize::from(axis)) {
-            let packed = u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS);
+        self.store_injected_axis(slot, usize::from(axis), injected_axis_word(value, number));
+    }
+
+    /// The word of axis `axis` of the injected device of `slot`: its value and the number of
+    /// its injection. One load.
+    pub(crate) fn injected_axis(&self, slot: usize, axis: usize) -> u64 {
+        self.axis_words(slot, axis)
+            .map_or(0, |(word, _)| word.load(Ordering::Relaxed))
+    }
+
+    /// Writes the word of axis `axis` of the injected device of `slot`, in one store.
+    pub(crate) fn store_injected_axis(&self, slot: usize, axis: usize, packed: u64) {
+        if let Some((word, _)) = self.axis_words(slot, axis) {
             word.store(packed, Ordering::Relaxed);
+        }
+    }
+
+    /// Sets the bits `set` and clears the bits `clear` of the word `word` of held buttons of
+    /// `slot`: an atomic « or » and an atomic « and », each only when it changes a bit.
+    pub(crate) fn correct_held(&self, slot: usize, word: usize, set: u64, clear: u64) {
+        let Some(bits) = self.held.word(slot, word) else {
+            return;
+        };
+        if set != 0 {
+            bits.fetch_or(set, Ordering::Relaxed);
+        }
+        if clear != 0 {
+            bits.fetch_and(!clear, Ordering::Relaxed);
         }
     }
 
@@ -557,6 +582,12 @@ impl InputStateBoard {
 /// its injection above them.
 fn axis_value(word: u64) -> f32 {
     f32::from_bits(u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0))
+}
+
+/// The word of an injected axis: its value in the low 32 bits, the number of its injection
+/// above them.
+pub(crate) fn injected_axis_word(value: f32, number: u32) -> u64 {
+    u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS)
 }
 
 #[cfg(test)]

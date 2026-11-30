@@ -21,13 +21,13 @@ use t3dd_module::{
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{SettingSetDecl, SettingSetValue};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread};
 
 use crate::board::BoardShape;
 use crate::codes;
 use crate::commands::status::STATE_RESOURCE;
 use crate::commands::{self, InputState};
-use crate::inject::InjectionPort;
-use crate::producer::ProducerKind;
+use crate::producer::{InputProducerMaker, LentRing, PLATFORM_PRODUCERS_MOST, ProducerKind};
 use crate::record::{AXIS_CODES, BUTTON_CODES};
 use crate::ring::{FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::{
@@ -52,12 +52,34 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     InputInjectSettings::DECL,
 ];
 
-/// The module `input`. The crate writes its one value (`MODULE`).
-#[derive(Debug)]
-pub struct InputModule;
+/// Fixed (format): the name of the thread of a producer of the kit of a console, before its
+/// number.
+const PLATFORM_THREAD: &str = "t3dd-input-platform";
 
-/// The module `input`, which the generated list of a game names.
-pub static MODULE: InputModule = InputModule;
+/// The module `input`, over the makers of the producers of the kit of a console the host gives
+/// (none off a console). The crate writes its one value (`MODULE`).
+pub struct InputModule {
+    platform: &'static [&'static dyn InputProducerMaker],
+}
+
+impl InputModule {
+    /// The module over `platform`, the makers of the producers of the kit of a console, in
+    /// their order: the producer `n` is `ProducerKind::Platform(n)`.
+    pub const fn new(platform: &'static [&'static dyn InputProducerMaker]) -> Self {
+        Self { platform }
+    }
+}
+
+impl core::fmt::Debug for InputModule {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("InputModule")
+            .field("platform", &self.platform.len())
+            .finish()
+    }
+}
+
+/// The module `input`, which the generated list of a game names: no kit of a console.
+pub static MODULE: InputModule = InputModule::new(&[]);
 
 /// The values of the settings of the module, as its preparation was given them: a set the host
 /// did not give reads its declared default.
@@ -190,6 +212,16 @@ impl ModuleDefinition for InputModule {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if self.platform.len() > PLATFORM_PRODUCERS_MOST {
+            return Err(EngineError::new(
+                codes::TOO_MANY_PLATFORM_PRODUCERS,
+                t3dd_base::message!(
+                    "the host gives {given} producers of the kit of a console, more than {most}: one byte numbers them",
+                    given = self.platform.len(),
+                    most = PLATFORM_PRODUCERS_MOST
+                ),
+            ));
+        }
         let values = Values::read(context);
         let sizes = values.ring_sizes()?;
         let shared = Arc::new(InputShared::new(
@@ -197,19 +229,25 @@ impl ModuleDefinition for InputModule {
             values.stamps(),
             values.focus(),
             sizes,
+            self.platform.len(),
         ));
         let mut rings = InputRings::new(Arc::clone(&shared), sizes);
-        let name = intern(&format!("{INJECTED_NAME}0"))
+        let names = (0..values.inject.devices)
+            .map(|n| intern(&format!("{INJECTED_NAME}{n}")))
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|error| refusal(error.code(), "the name of an injected device"))?;
-        let port = InjectionPort::open(Arc::clone(&shared), name)
-            .map_err(|error| refusal(error.code(), "an injected device"))?;
-        let window = rings.open_producer(ProducerKind::Window).ok_or_else(|| {
-            refusal(
-                t3dd_module::codes::OFFER_TWICE,
-                "the ring of the window, open already",
-            )
-        })?;
+        let port = rings
+            .open_injection(&names)
+            .ok_or_else(|| open_twice("the door of the injection"))?
+            .map_err(|error| refusal(error.code(), "the injected devices"))?;
+        let window = rings
+            .open_producer(ProducerKind::Window)
+            .ok_or_else(|| open_twice("the ring of the window"))?;
         context.offer(WINDOW_RING, Box::new(window))?;
+        let mut kit = Kit::default();
+        for (n, maker) in self.platform.iter().enumerate() {
+            kit.start(n, *maker, &mut rings, context)?;
+        }
         let state = InputState {
             shared,
             port,
@@ -217,14 +255,65 @@ impl ModuleDefinition for InputModule {
             read_retries: values.base.read_retries,
             max_events: values.inject.max_events,
             os_timestamp: values.base.os_timestamp,
+            kit_paths: self
+                .platform
+                .iter()
+                .map(|maker| maker.path_name())
+                .collect(),
         };
-        Ok(Box::new(Prepared { rings, state }))
+        Ok(Box::new(Prepared { rings, kit, state }))
     }
 }
 
-/// The module prepared: its rings, and the state its commands read.
+/// The refusal of something the preparation opens a second time.
+fn open_twice(what: &'static str) -> EngineError {
+    refusal(t3dd_module::codes::OFFER_TWICE, what)
+}
+
+/// The producers of the kit of a console: the thread of each, and its ring, which lives with
+/// the module and is lent to each life of its thread.
+#[derive(Default)]
+struct Kit {
+    threads: Vec<DedicatedThread>,
+    _lent: Vec<LentRing>,
+}
+
+impl Kit {
+    /// Opens the ring of the producer `n`, made by `maker`, and starts its thread
+    /// (`t3dd-input-platform-<n>`), off the frame.
+    fn start(
+        &mut self,
+        n: usize,
+        maker: &dyn InputProducerMaker,
+        rings: &mut InputRings,
+        context: &PrepareContext<'_>,
+    ) -> Result<(), EngineError> {
+        let ring = ProducerKind::platform(n)
+            .and_then(|kind| rings.open_producer(kind))
+            .ok_or_else(|| open_twice("the ring of a producer of the kit"))?;
+        let lent = LentRing::new(ring);
+        let spec = DedicatedSpec {
+            name: PLATFORM_THREAD,
+            role: DedicatedRole::Peripheral { clock: false },
+            class: None,
+            stack_bytes: None,
+            occupancy: CoreOccupancy::Sleeping,
+        };
+        let index = u32::try_from(n).unwrap_or(u32::MAX);
+        let thread = context
+            .opener()
+            .spawn_dedicated_indexed(spec, index, lent.body(maker.make()))
+            .map_err(|error| refusal(error.code(), "the thread of a producer of the kit"))?;
+        self.threads.push(thread);
+        self._lent.push(lent);
+        Ok(())
+    }
+}
+
+/// The module prepared: its rings, the producers of the kit, and the state its commands read.
 struct Prepared {
     rings: InputRings,
+    kit: Kit,
     state: InputState,
 }
 
@@ -234,7 +323,7 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        let Self { rings, state } = *self;
+        let Self { rings, kit, state } = *self;
         ctx.world.insert_resource(state).map_err(|error| {
             EngineError::new(
                 error.code(),
@@ -248,7 +337,7 @@ impl PreparedModule for Prepared {
             name: STATE_RESOURCE,
             remove: remove_state,
         });
-        Ok(Box::new(Running { _rings: rings }))
+        Ok(Box::new(Running { _rings: rings, kit }))
     }
 }
 
@@ -257,19 +346,24 @@ fn remove_state(world: &mut World) -> bool {
     matches!(world.remove_resource::<InputState>(), Ok(Some(_)))
 }
 
-/// The module running: the reading side of its rings, which the boundary of the steps reads.
+/// The module running: the reading side of its rings, which the boundary of the steps reads,
+/// and the producers of the kit.
 struct Running {
     _rings: InputRings,
+    kit: Kit,
 }
 
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
-        // The state and its door leave the world first; the rings drop with the module after:
-        // the ring of the window lent to the module `window` came back when that module
-        // stopped, before this one.
+        // The state and its door leave the world first; the threads of the kit are asked to
+        // stop, never waited for; the rings drop with the module after: the ring of the window
+        // lent to the module `window` came back when that module stopped, before this one.
         context.remove_resource(STATE_RESOURCE);
+        for thread in &self.kit.threads {
+            thread.request_stop();
+        }
     }
 }
 

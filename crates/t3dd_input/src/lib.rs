@@ -27,6 +27,8 @@ pub mod producer;
 pub mod record;
 pub mod ring;
 pub mod settings;
+#[cfg(test)]
+mod test_support;
 
 pub use board::{AxisRead, AxisSnapshot, BoardShape, InputStateBoard, MOTION_SUM_SCALE, MotionSum};
 pub use commands::{INPUT_RESOURCES, InputState};
@@ -36,7 +38,7 @@ pub use devices::{
 };
 pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
 pub use module::{InputModule, MODULE, WINDOW_RING};
-pub use producer::{InputProducer, ProducerKind};
+pub use producer::{InputProducer, InputProducerMaker, PLATFORM_PRODUCERS_MOST, ProducerKind};
 pub use record::{
     AXIS_CODES, BUTTON_CODES, InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES,
     TouchPhase,
@@ -56,10 +58,28 @@ pub mod codes {
         pub RING_FULL = "input.ring_full"
     );
     t3dd_base::error_code!(
-        /// An element past what a device slot holds, or a kind the injection does not carry (a
-        /// touch, a text): inject a key, a button, an axis, a motion or a wheel, with a code
-        /// within the elements of the device.
+        /// An element past what a device slot holds (`BUTTON_CODES`, `AXIS_CODES`) or past
+        /// the places of the fingers (`input.touch.max_points`).
         pub UNKNOWN_CODE = "input.unknown_code"
+    );
+    t3dd_base::error_code!(
+        /// An attach and a detach are not injected: the injected devices are opened by the
+        /// module (`input.inject.devices`).
+        pub KIND_NOT_INJECTABLE = "input.kind_not_injectable"
+    );
+    t3dd_base::error_code!(
+        /// The kind `touch` needs `phase`; the kind `text` needs `text`.
+        pub MISSING_ARGUMENT = "input.missing_argument"
+    );
+    t3dd_base::error_code!(
+        /// The text needs more pieces than `input.inject.max_events`: cut it into several
+        /// calls.
+        pub TEXT_TOO_LONG = "input.text_too_long"
+    );
+    t3dd_base::error_code!(
+        /// The host gives more than 251 producers of the kit of a console: one byte numbers
+        /// them.
+        pub TOO_MANY_PLATFORM_PRODUCERS = "input.too_many_platform_producers"
     );
     t3dd_base::error_code!(
         /// Every slot of the table of the devices is taken: the device is not read. Detach a
@@ -78,5 +98,9 @@ pub mod codes {
         &UNKNOWN_CODE,
         &DEVICE_TABLE_FULL,
         &UNKNOWN_DEVICE,
+        &KIND_NOT_INJECTABLE,
+        &MISSING_ARGUMENT,
+        &TEXT_TOO_LONG,
+        &TOO_MANY_PLATFORM_PRODUCERS,
     ];
 }

@@ -502,7 +502,12 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     assert_eq!(detail.state.held, [4]);
     assert_eq!(detail.state.axes.get(1), Some(&0.5));
     let states: StateList = gate.result(ctx.world, "input.state.get", "{}")?;
-    assert_eq!(states.devices, core::slice::from_ref(&detail.state));
+    // Every injected device the module opened (`input.inject.devices`), the first written.
+    assert_eq!(
+        states.devices.len(),
+        usize::from(InputInjectSettings::default().devices)
+    );
+    assert_eq!(states.devices.first(), Some(&detail.state));
     let args = format!(r#"{{"device":"{}"}}"#, device.id);
     let one: StateList = gate.result(ctx.world, "input.state.get", &args)?;
     assert_eq!(one.devices, [detail.state]);
@@ -541,5 +546,164 @@ fn the_module_declares_its_settings_codes_and_offer() -> Outcome {
     assert_eq!(declared.offered(), [WINDOW_RING]);
     // Pure: a second call declares the same.
     assert!(declared.same_as(&MODULE.declare()?));
+    Ok(())
+}
+
+#[test]
+fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
+    let scheduler = scheduler()?;
+    let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
+        max_events: 3,
+        ..InputInjectSettings::default()
+    })];
+    let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
+    let mut world = new_world(input_types())?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut gate = Gate::new(&registry)?;
+    let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
+    let second = listed.devices.get(1).ok_or("a second injected device")?;
+    // A text of two pieces, each a whole keystroke, and a touch on the second device.
+    let call = format!(
+        r#"{{"events":[{{"kind":"text","code":0,"value":[0.0,0.0],"text":"{}"}},{{"kind":"touch","code":1,"value":[3.0,4.0],"phase":"start","pressure":0.5,"device":"{}"}}]}}"#,
+        "é".repeat(20),
+        second.id
+    );
+    let simulated: SimulateResult = gate.result(ctx.world, "input.event.simulate", &call)?;
+    assert_eq!(simulated.accepted, 3);
+    // Each refusal by its name, nothing written.
+    let long = format!(
+        r#"{{"events":[{{"kind":"text","code":0,"value":[0.0,0.0],"text":"{}"}}]}}"#,
+        "é".repeat(80)
+    );
+    for (call, code) in [
+        (long.as_str(), codes::TEXT_TOO_LONG),
+        (
+            r#"{"events":[{"kind":"touch","code":1,"value":[0.0,0.0]}]}"#,
+            codes::MISSING_ARGUMENT,
+        ),
+        (
+            r#"{"events":[{"kind":"text","code":0,"value":[0.0,0.0]}]}"#,
+            codes::MISSING_ARGUMENT,
+        ),
+        (
+            r#"{"events":[{"kind":"attach","code":0,"value":[0.0,0.0]}]}"#,
+            codes::KIND_NOT_INJECTABLE,
+        ),
+        (
+            r#"{"events":[{"kind":"key","code":1,"value":[1.0,0.0],"device":"99v1"}]}"#,
+            codes::UNKNOWN_DEVICE,
+        ),
+    ] {
+        assert_eq!(
+            gate.refusal(ctx.world, "input.event.simulate", call)?,
+            code.as_str(),
+            "{call}"
+        );
+    }
+    for (name, args) in [
+        ("input.device.get", r#"{"id":"99v1"}"#),
+        ("input.state.get", r#"{"device":"99v1"}"#),
+    ] {
+        assert_eq!(
+            gate.refusal(ctx.world, name, args)?,
+            codes::UNKNOWN_DEVICE.as_str()
+        );
+    }
+    // What passed waits in the queue: the three events of the first call.
+    let accepted = ctx
+        .world
+        .resource::<InputState>()?
+        .shared
+        .injections
+        .accepted
+        .load(core::sync::atomic::Ordering::Relaxed);
+    assert_eq!(accepted, 3);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// A producer of the kit of the tests: it waits for the stop of its thread.
+struct KitProducer;
+
+impl crate::producer::InputProducer for KitProducer {
+    fn run(&mut self, _out: &mut ProducerRing, stop: &t3dd_tasks::DedicatedContext) {
+        while !stop.should_stop() {
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// The maker of the producer of the kit of the tests.
+struct KitMaker;
+
+impl InputProducerMaker for KitMaker {
+    fn make(&self) -> Box<dyn crate::producer::InputProducer> {
+        Box::new(KitProducer)
+    }
+
+    fn path_name(&self) -> &'static str {
+        "console_pads"
+    }
+}
+
+static KIT_MAKER: KitMaker = KitMaker;
+static WITH_KIT: InputModule = InputModule::new(&[&KIT_MAKER]);
+static P_WITH_KIT: PresentModule = present("input", &[], &WITH_KIT);
+static TOO_MANY: [&dyn InputProducerMaker; PLATFORM_PRODUCERS_MOST + 1] =
+    [&KIT_MAKER; PLATFORM_PRODUCERS_MOST + 1];
+static WITH_TOO_MANY: InputModule = InputModule::new(&TOO_MANY);
+static P_WITH_TOO_MANY: PresentModule = present("input", &[], &WITH_TOO_MANY);
+
+/// Fixed (structure): the looks a test gives a thread to end. Only a thread that never ends
+/// reaches it: a slow machine does not change the result.
+const LOOKS: u64 = 100_000_000;
+
+#[test]
+fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let threads = scheduler.thread_list().len();
+    let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
+    let mut world = new_world(input_types())?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    // Its thread runs, its ring is open, and its path is named as the kit names it.
+    assert_eq!(scheduler.thread_list().len(), threads + 1);
+    let mut gate = Gate::new(&registry)?;
+    let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
+    let kit = status
+        .producers
+        .iter()
+        .find(|producer| producer.producer == "platform-0")
+        .ok_or("the producer of the kit")?;
+    assert!(kit.open);
+    assert_eq!(kit.path, "console_pads");
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // Its thread is asked to stop with the module, and ends.
+    let mut looks = 0;
+    while scheduler.thread_list().len() > threads && looks < LOOKS {
+        std::thread::yield_now();
+        looks += 1;
+    }
+    assert_eq!(scheduler.thread_list().len(), threads);
+    // A host that gives more producers than a byte numbers is refused by name.
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_WITH_TOO_MANY], DIRECTORY, values(), clock)?;
+    let refused = prepare(&mut host, &scheduler, &registry, &[], true)
+        .err()
+        .ok_or("a host of too many producers of a kit passes")?;
+    // The host names the code of the module, cut to the room of its message.
+    let said = refused.message.to_string();
+    assert!(said.contains("input.too_many_platform"), "{said}");
+    // No thread of a producer was started.
+    assert_eq!(scheduler.thread_list().len(), threads);
+    scheduler.stop();
     Ok(())
 }

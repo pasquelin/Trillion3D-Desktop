@@ -2,35 +2,63 @@
 //! writes here, so it takes the bounded queue of several writers, of the size of a ring,
 //! read by the same boundary. An injected event takes exactly the path of a real one: the
 //! same boundary, the same order, and the slot of its device advanced as a real device's,
-//! by operations that admit several writers.
+//! by operations that admit several writers. The door holds the injected devices the module
+//! opened (`input.inject.devices`); an event goes to one of them, never to a real device,
+//! whose axes have one writer.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, HasErrorCode, Nanos};
-use t3dd_collections::NameId;
 
 use crate::codes;
-use crate::devices::{DeviceDescription, DeviceKind, DeviceRefusal, InputDeviceId, InputPath};
-use crate::producer::ProducerKind;
-use crate::record::{InputKind, InputRecord, PAIR, RecordFlags};
+use crate::devices::{DeviceKind, DeviceState, InputDeviceId};
+use crate::record::{InputKind, InputRecord, PAIR, RecordFlags, TEXT_PIECE_BYTES, TouchPhase};
 use crate::ring::InputShared;
 
 /// One event to inject.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct InjectedEvent {
-    /// What it is: a key, a button, an axis, a relative motion or a wheel.
+pub struct InjectedEvent<'a> {
+    /// What it is: a key, a button, an axis, a relative motion, a wheel, a touch or a text.
     pub kind: InputKind,
-    /// The element: the key, the button or the axis; unread for a motion.
+    /// The element: the key, the button, the axis, or the place of the finger; unread for a
+    /// motion, a wheel and a text.
     pub code: u16,
     /// The value: for a key or a button, pressed when the first is not zero; for an axis,
-    /// the first; for a motion, both displacements.
+    /// the first; for a motion, both displacements; for a touch, the position.
     pub value: [f64; PAIR],
+    /// The injected device; the first of the door when absent.
+    pub device: Option<InputDeviceId>,
     /// The compact window, `NO_WINDOW` for none.
     pub window: u32,
     /// Its instant: the acceptance of the command, or the one the call gives (the replay of
     /// a recorded sequence).
     pub at: Nanos,
+    /// The phase of a touch.
+    pub phase: Option<TouchPhase>,
+    /// The pressure of a touch, from 0 to 1, when the call gives one.
+    pub pressure: Option<f32>,
+    /// The text of a text: at most `TEXT_PIECE_BYTES` bytes, a whole keystroke.
+    pub text: Option<&'a str>,
+}
+
+#[cfg(test)]
+impl InjectedEvent<'static> {
+    /// An event of `kind` on `code` with `value` at `at`, to the first injected device, of no
+    /// window, without the arguments of a touch or a text.
+    pub(crate) const fn bare(kind: InputKind, code: u16, value: [f64; PAIR], at: Nanos) -> Self {
+        Self {
+            kind,
+            code,
+            value,
+            device: None,
+            window: crate::record::NO_WINDOW,
+            at,
+            phase: None,
+            pressure: None,
+            text: None,
+        }
+    }
 }
 
 /// The number of an injection: its order among every injection of the module.
@@ -43,9 +71,18 @@ pub enum InputError {
     /// The injection queue is full (`input.ring_full`): retry after the next step, or inject
     /// fewer events per call.
     RingFull,
-    /// The element is past what a device slot holds, or the kind cannot be injected
+    /// The element is past what a device slot holds, or past the places of the fingers
     /// (`input.unknown_code`).
     UnknownCode,
+    /// The device no longer exists, or is not an injected device (`input.unknown_device`).
+    UnknownDevice,
+    /// An attach or a detach: the injected devices are opened by the module
+    /// (`input.kind_not_injectable`).
+    KindNotInjectable,
+    /// A touch without its phase, or a text without its text (`input.missing_argument`).
+    MissingArgument,
+    /// A text longer than one record carries (`input.text_too_long`): the command cuts it.
+    TextTooLong,
     /// The table of the devices is full (`input.device_table_full`): detach a device, or raise
     /// `input.devices.max`.
     DeviceTableFull,
@@ -56,119 +93,201 @@ impl HasErrorCode for InputError {
         match self {
             Self::RingFull => codes::RING_FULL,
             Self::UnknownCode => codes::UNKNOWN_CODE,
+            Self::UnknownDevice => codes::UNKNOWN_DEVICE,
+            Self::KindNotInjectable => codes::KIND_NOT_INJECTABLE,
+            Self::MissingArgument => codes::MISSING_ARGUMENT,
+            Self::TextTooLong => codes::TEXT_TOO_LONG,
             Self::DeviceTableFull => codes::DEVICE_TABLE_FULL,
         }
     }
 }
 
 /// The door of the injection: shared by every thread that serves a command. It holds the
-/// injected device every event goes to.
+/// injected devices, opened with it (`InputRings::open_injection`).
 pub struct InjectionPort {
     shared: Arc<InputShared>,
-    device: InputDeviceId,
+    devices: Box<[InputDeviceId]>,
+}
+
+/// One injection between its start and the end of its write on the board: the count of the
+/// injections in flight goes down as it drops, whatever way the write ends.
+struct InFlight<'a> {
+    shared: &'a InputShared,
+}
+
+impl<'a> InFlight<'a> {
+    /// The start of an injection.
+    fn start(shared: &'a InputShared) -> Self {
+        shared.injections.in_flight.fetch_add(1, Ordering::Release);
+        Self { shared }
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.shared
+            .injections
+            .in_flight
+            .fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl InjectionPort {
-    /// Opens the door: attaches the injected device, named `name`. Off the frame.
+    /// The door over `shared`, holding `devices`, attached already: one at least.
+    pub(crate) fn new(shared: Arc<InputShared>, devices: Box<[InputDeviceId]>) -> Self {
+        Self { shared, devices }
+    }
+
+    /// The injected devices, in the order they were opened: `injected-0` first.
+    pub fn devices(&self) -> &[InputDeviceId] {
+        &self.devices
+    }
+
+    /// The injected device `event` goes to: the one it names, checked by two reads (the word
+    /// of its slot, its description), or the first.
+    fn device_of(&self, event: &InjectedEvent<'_>) -> Result<InputDeviceId, InputError> {
+        let Some(asked) = event.device else {
+            return self
+                .devices
+                .first()
+                .copied()
+                .ok_or(InputError::UnknownDevice);
+        };
+        match self.shared.devices.view(asked) {
+            Ok(view)
+                if view.state == DeviceState::Attached
+                    && view.description.kind == DeviceKind::Injected =>
+            {
+                Ok(asked)
+            }
+            _ => Err(InputError::UnknownDevice),
+        }
+    }
+
+    /// Whether `event` can be injected: its device, its kind, its element and its arguments.
     ///
     /// # Errors
     ///
-    /// `InputError::DeviceTableFull` when no slot is free.
-    pub fn open(shared: Arc<InputShared>, name: NameId) -> Result<Self, InputError> {
-        let device = shared
-            .attach_device(DeviceDescription {
-                kind: DeviceKind::Injected,
-                path: InputPath::Injection,
-                producer: ProducerKind::Injection,
-                name,
-            })
-            .map_err(|refusal| match refusal {
-                DeviceRefusal::TableFull | DeviceRefusal::Stale => InputError::DeviceTableFull,
-            })?;
-        Ok(Self { shared, device })
-    }
-
-    /// The injected device.
-    pub fn device(&self) -> InputDeviceId {
-        self.device
-    }
-
-    /// Whether `event` can be injected: its kind, and its element within what a slot holds.
-    ///
-    /// # Errors
-    ///
-    /// `InputError::UnknownCode`.
-    pub fn check(&self, event: &InjectedEvent) -> Result<(), InputError> {
+    /// `UnknownDevice`, `KindNotInjectable`, `MissingArgument`, `TextTooLong`, `UnknownCode`.
+    pub fn check(&self, event: &InjectedEvent<'_>) -> Result<InputDeviceId, InputError> {
+        let device = self.device_of(event)?;
         let board = &self.shared.board;
         let known = match event.kind {
             InputKind::Key | InputKind::Button => board.knows_button(event.code),
             InputKind::Axis => board.knows_axis(event.code),
             InputKind::Relative | InputKind::Wheel => true,
-            InputKind::Touch | InputKind::Text | InputKind::Attach | InputKind::Detach => false,
+            InputKind::Touch => {
+                if event.phase.is_none() {
+                    return Err(InputError::MissingArgument);
+                }
+                event.code < self.shared.touch_points
+            }
+            InputKind::Text => match event.text {
+                None => return Err(InputError::MissingArgument),
+                Some(text) if text.len() > TEXT_PIECE_BYTES => {
+                    return Err(InputError::TextTooLong);
+                }
+                Some(_) => true,
+            },
+            InputKind::Attach | InputKind::Detach => return Err(InputError::KindNotInjectable),
         };
         if known {
-            Ok(())
+            Ok(device)
         } else {
             Err(InputError::UnknownCode)
         }
     }
 
-    /// Writes `event` into the injection queue, then advances the slot of the injected
-    /// device. Never waits, never allocates, takes no lock.
+    /// Writes `event` into the injection queue, then advances the slot of its injected
+    /// device (a touch and a text advance none: the board keeps neither). One record per call:
+    /// a text of at most `TEXT_PIECE_BYTES`, cut by the command. Between a count of the
+    /// injections in flight up and down, it counts the injection accepted once its record is
+    /// in the queue, before the slot: an injection refused writes nothing. Never waits, never
+    /// allocates, takes no lock.
     ///
     /// # Errors
     ///
-    /// `InputError::UnknownCode` (nothing written); `InputError::RingFull` (nothing written).
-    pub fn push(&self, event: &InjectedEvent) -> Result<InjectionId, InputError> {
-        self.check(event)?;
-        let number = self.shared.injection_seq.fetch_add(1, Ordering::Relaxed);
+    /// As `check` (nothing written); `InputError::RingFull` (nothing written).
+    pub fn push(&self, event: &InjectedEvent<'_>) -> Result<InjectionId, InputError> {
+        self.push_then(event, || {})
+    }
+
+    /// `push`, calling `queued` once the record is in the queue and before the slot is
+    /// written: where two writers of the same key may cross.
+    pub(crate) fn push_then(
+        &self,
+        event: &InjectedEvent<'_>,
+        queued: impl FnOnce(),
+    ) -> Result<InjectionId, InputError> {
+        let device = self.check(event)?;
+        let counts = &self.shared.injections;
+        let number = counts.seq.fetch_add(1, Ordering::Relaxed);
         // The order in the queue, and the number an injected axis keeps: the low bits of the
         // number of the injection.
         let seq = low_word(number);
-        let compact = self.device.compact();
-        let mut record = match event.kind {
-            InputKind::Key | InputKind::Button => InputRecord::front(
-                event.kind,
-                compact,
-                event.window,
-                event.code,
-                pressed(event),
-            ),
-            InputKind::Axis => {
-                InputRecord::axis(compact, event.window, event.code, axis_value(event))
-            }
-            _ => InputRecord::motion(event.kind, compact, event.window, event.value),
-        };
+        let mut record = record_of(event, device.compact());
         record.at_ns = event.at.0;
         record.flags = RecordFlags::INJECTED;
         record.seq = seq;
+        let flight = InFlight::start(&self.shared);
         self.shared
             .injection
             .push(record)
             .map_err(|_| InputError::RingFull)?;
-        let slot = self.device.slot();
+        counts.accepted.fetch_add(1, Ordering::Release);
+        queued();
+        let slot = device.slot();
         let board = &self.shared.board;
         match event.kind {
             InputKind::Key | InputKind::Button => {
                 board.set_held(slot, event.code, pressed(event));
             }
-            InputKind::Axis => {
-                board.inject_axis(slot, event.code, axis_value(event), seq);
+            InputKind::Axis => board.inject_axis(slot, event.code, axis_value(event), seq),
+            InputKind::Relative | InputKind::Wheel => {
+                board.add_motion(slot, event.kind, event.value);
             }
-            _ => board.add_motion(slot, event.kind, event.value),
+            InputKind::Touch | InputKind::Text | InputKind::Attach | InputKind::Detach => {}
         }
-        board.note_time(slot, event.at);
+        if !matches!(event.kind, InputKind::Touch | InputKind::Text) {
+            board.note_time(slot, event.at);
+        }
+        drop(flight);
         Ok(InjectionId(number))
     }
 }
 
+/// The record of `event`, checked, for the device of compact form `device`.
+fn record_of(event: &InjectedEvent<'_>, device: u32) -> InputRecord {
+    match event.kind {
+        InputKind::Key | InputKind::Button => {
+            InputRecord::front(event.kind, device, event.window, event.code, pressed(event))
+        }
+        InputKind::Axis => InputRecord::axis(device, event.window, event.code, axis_value(event)),
+        InputKind::Touch => InputRecord::touch(
+            device,
+            event.window,
+            event.code,
+            event.phase.unwrap_or(TouchPhase::Cancel),
+            event.value,
+            event.pressure,
+        ),
+        InputKind::Text => InputRecord::text_piece(device, event.window, event.text.unwrap_or(""))
+            .unwrap_or_else(|| {
+                InputRecord::new(InputKind::Text, device, event.window, 0, event.at)
+            }),
+        InputKind::Relative | InputKind::Wheel | InputKind::Attach | InputKind::Detach => {
+            InputRecord::motion(event.kind, device, event.window, event.value)
+        }
+    }
+}
+
 /// Whether an injected key or button is pressed.
-fn pressed(event: &InjectedEvent) -> bool {
+fn pressed(event: &InjectedEvent<'_>) -> bool {
     event.value[0] != 0.0
 }
 
 /// The value of an injected axis: the nearest `f32`.
-fn axis_value(event: &InjectedEvent) -> f32 {
+fn axis_value(event: &InjectedEvent<'_>) -> f32 {
     // `as` between floats rounds to the nearest: the conversion named here.
     event.value[0] as f32
 }
@@ -179,76 +298,4 @@ fn low_word(number: u64) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use core::num::{NonZeroU16, NonZeroUsize};
-    use std::sync::Arc;
-
-    use t3dd_base::Nanos;
-    use t3dd_collections::intern;
-
-    use super::{InjectedEvent, InjectionPort, InputError};
-    use crate::board::BoardShape;
-    use crate::record::{InputKind, NO_WINDOW};
-    use crate::ring::{FocusRules, InputShared, RingSizes, StampRules};
-    use crate::settings::Background;
-
-    fn event(kind: InputKind, code: u16) -> InjectedEvent {
-        InjectedEvent {
-            kind,
-            code,
-            value: [1.0, 0.0],
-            window: NO_WINDOW,
-            at: Nanos(1),
-        }
-    }
-
-    #[test]
-    fn injection_refuses_without_writing() -> Result<(), Box<dyn std::error::Error>> {
-        let sizes = RingSizes {
-            records: NonZeroUsize::new(2).ok_or("records")?,
-            touch_points: NonZeroU16::new(2).ok_or("places")?,
-        };
-        let shape = BoardShape {
-            slots: NonZeroU16::new(2).ok_or("slots")?,
-            button_codes: NonZeroU16::new(64).ok_or("codes")?,
-            axes: NonZeroU16::new(4).ok_or("axes")?,
-        };
-        let focus = FocusRules {
-            release: true,
-            background: Background::Ignore,
-        };
-        let shared = Arc::new(InputShared::new(
-            shape,
-            StampRules::new(true, 50),
-            focus,
-            sizes,
-        ));
-        let port = InjectionPort::open(Arc::clone(&shared), intern("agent")?)
-            .map_err(|error| format!("{error:?}"))?;
-        let slot = port.device().slot();
-        // A kind the injection does not carry, or an element past the slot: refused.
-        for (kind, code) in [
-            (InputKind::Touch, 0),
-            (InputKind::Text, 0),
-            (InputKind::Attach, 0),
-            (InputKind::Detach, 0),
-            (InputKind::Key, 64),
-            (InputKind::Axis, 4),
-        ] {
-            assert_eq!(port.push(&event(kind, code)), Err(InputError::UnknownCode));
-        }
-        assert!(shared.injection.is_empty());
-        // The queue full: refused, and the slot is not written.
-        for code in 0..2 {
-            port.push(&event(InputKind::Key, code))
-                .map_err(|error| format!("{error:?}"))?;
-        }
-        assert_eq!(
-            port.push(&event(InputKind::Key, 2)),
-            Err(InputError::RingFull)
-        );
-        assert!(shared.board.is_held(slot, 1));
-        assert!(!shared.board.is_held(slot, 2));
-        Ok(())
-    }
-}
+mod tests;

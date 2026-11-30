@@ -38,6 +38,9 @@ pub struct InputState {
     /// `input.os_timestamp`.
     #[reflect(skip)]
     pub(crate) os_timestamp: OsTimestamp,
+    /// The name of the path of each producer of the kit of a console, as its maker gives it.
+    #[reflect(skip)]
+    pub(crate) kit_paths: Box<[&'static str]>,
 }
 
 /// The resources of the module `input`, for the registry of the types of its world: its state.
@@ -61,9 +64,13 @@ impl core::fmt::Debug for InputState {
 #[reflect(name = "input.producer_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProducerEntry {
-    /// `window`, `game_controller`, `pads`, `raw` or `injection`.
+    /// `window`, `game_controller`, `pads`, `raw`, `injection`, or `platform-<n>` for the
+    /// producer `n` of the kit of a console.
     #[reflect(trusted)]
     pub producer: String,
+    /// The name of the path of a producer of the kit, as the kit gives it; empty otherwise.
+    #[reflect(trusted)]
+    pub path: String,
     /// Whether its ring exists: it keeps what it holds, even while no writer writes in it.
     pub open: bool,
     /// The free places of its ring.
@@ -118,7 +125,7 @@ pub struct DeviceEntry {
     #[reflect(untrusted)]
     pub name: String,
     /// The path it is read by: `window_events`, `raw_input`, `gilrs`, `xinput`,
-    /// `game_controller` or `injection`.
+    /// `game_controller`, `injection`, or the name the kit of a console gives its path.
     #[reflect(trusted)]
     pub path: String,
     /// `attached`, or `detached` until the boundary reads its detach.
@@ -182,14 +189,16 @@ const SUMS: [MotionSum; MotionSum::COUNT] = [
     MotionSum::WheelY,
 ];
 
-/// Fixed (format): the name of each producer, as the commands write it.
-pub(crate) fn producer_name(kind: ProducerKind) -> &'static str {
+/// Fixed (format): the name of each producer, as the commands write it: `platform-<n>` for
+/// the producer `n` of the kit of a console.
+fn producer_name(kind: ProducerKind) -> String {
     match kind {
-        ProducerKind::Window => "window",
-        ProducerKind::GameController => "game_controller",
-        ProducerKind::Pads => "pads",
-        ProducerKind::Raw => "raw",
-        ProducerKind::Injection => "injection",
+        ProducerKind::Window => "window".to_owned(),
+        ProducerKind::GameController => "game_controller".to_owned(),
+        ProducerKind::Pads => "pads".to_owned(),
+        ProducerKind::Raw => "raw".to_owned(),
+        ProducerKind::Injection => "injection".to_owned(),
+        ProducerKind::Platform(n) => format!("platform-{n}"),
     }
 }
 
@@ -204,15 +213,17 @@ pub(crate) fn device_kind_name(kind: DeviceKind) -> &'static str {
     }
 }
 
-/// Fixed (format): the name of each path, as the commands write it.
-fn path_name(path: InputPath) -> &'static str {
+/// Fixed (format): the name of each path of the engine, as the commands write it; `None` for
+/// the kit of a console, whose maker names its path.
+fn path_name(path: InputPath) -> Option<&'static str> {
     match path {
-        InputPath::WindowEvents => "window_events",
-        InputPath::RawInput => "raw_input",
-        InputPath::Gilrs => "gilrs",
-        InputPath::XInput => "xinput",
-        InputPath::GameController => "game_controller",
-        InputPath::Injection => "injection",
+        InputPath::WindowEvents => Some("window_events"),
+        InputPath::RawInput => Some("raw_input"),
+        InputPath::Gilrs => Some("gilrs"),
+        InputPath::XInput => Some("xinput"),
+        InputPath::GameController => Some("game_controller"),
+        InputPath::Injection => Some("injection"),
+        InputPath::Platform => None,
     }
 }
 
@@ -253,13 +264,14 @@ impl InputState {
             OsTimestamp::Auto => "auto",
             OsTimestamp::Reception => "reception",
         };
-        let producers = (0..ProducerKind::COUNT)
+        let producers = (0..self.shared.producer_count())
             .filter_map(|number| u8::try_from(number).ok())
             .filter_map(ProducerKind::from_number)
             .map(|kind| {
                 let counts = self.shared.producer_status(kind);
                 ProducerEntry {
-                    producer: producer_name(kind).to_owned(),
+                    producer: producer_name(kind),
+                    path: self.kit_path(kind).unwrap_or_default().to_owned(),
                     open: counts.open,
                     free_slots: counts.free_slots,
                     pushed: counts.pushed,
@@ -295,13 +307,25 @@ impl InputState {
         self.shared.devices.view(id).ok()
     }
 
+    /// The name of the path of the producer `kind` of the kit of a console, as its maker gives
+    /// it; `None` for a producer of the engine.
+    fn kit_path(&self, kind: ProducerKind) -> Option<&'static str> {
+        match kind {
+            ProducerKind::Platform(n) => self.kit_paths.get(usize::from(n)).copied(),
+            _ => None,
+        }
+    }
+
     /// What `input.device.list` says of `view`.
-    pub(crate) fn entry(view: &DeviceView) -> DeviceEntry {
+    pub(crate) fn entry(&self, view: &DeviceView) -> DeviceEntry {
+        let path = path_name(view.description.path)
+            .or_else(|| self.kit_path(view.description.producer))
+            .unwrap_or_default();
         DeviceEntry {
             id: id_text(view.id),
             kind: device_kind_name(view.description.kind).to_owned(),
             name: view.description.name.text().to_owned(),
-            path: path_name(view.description.path).to_owned(),
+            path: path.to_owned(),
             state: state_name(view.state).to_owned(),
         }
     }

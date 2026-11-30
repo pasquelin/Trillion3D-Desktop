@@ -20,11 +20,11 @@ use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
-use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, Scheduler};
+use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, Scheduler};
 
 use crate::board::{AxisSnapshot, BoardShape, MotionSum};
 use crate::devices::DeviceState;
-use crate::producer::{InputProducer, ProducerKind};
+use crate::producer::{InputProducer, LentRing, ProducerKind};
 use crate::record::{InputKind, InputRecord, PAIR, RecordFlags};
 use crate::ring::{FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules};
 use crate::settings::Background;
@@ -131,6 +131,7 @@ pub fn check_producer(
             background: Background::Ignore,
         },
         sizes,
+        platform_producers(setup.producer),
     ));
     // The codes of the board the trial plays, cut to the format, and the ring it fills.
     let codes = usize::from(shared.board.shape().button_codes.get());
@@ -142,14 +143,13 @@ pub fn check_producer(
         ));
     }
     let mut rings = InputRings::new(Arc::clone(&shared), sizes);
-    let mut ring = rings
+    let ring = rings
         .open_producer(setup.producer)
         .ok_or_else(|| failed("the ring of the producer opens", setup.producer))?;
     // The ring of the window, the one writer of the bit of the focus of the process.
     let mut focus = rings
         .open_producer(ProducerKind::Window)
         .ok_or_else(|| failed("the ring of the window opens", setup.producer))?;
-    let mut producer = harness.producer();
     let spec = DedicatedSpec {
         name: "t3dd-input-trial",
         role: DedicatedRole::Peripheral { clock: false },
@@ -157,13 +157,10 @@ pub fn check_producer(
         stack_bytes: None,
         occupancy: CoreOccupancy::Sleeping,
     };
+    // The ring lent to the life of the thread, as the module lends it.
+    let lent = LentRing::new(ring);
     let thread = scheduler
-        .spawn_dedicated(
-            spec,
-            Box::new(move |context: &DedicatedContext| {
-                producer.run(&mut ring, context);
-            }),
-        )
+        .spawn_dedicated(spec, lent.body(harness.producer()))
         .map_err(|error| {
             failed(
                 "the producer starts on a dedicated thread of the scheduler",
@@ -182,6 +179,15 @@ pub fn check_producer(
         ));
     }
     Ok(report)
+}
+
+/// The producers of the kit of a console the trial of `producer` reserves counts for: those up
+/// to it, when it is one of them.
+fn platform_producers(producer: ProducerKind) -> usize {
+    match producer {
+        ProducerKind::Platform(n) => usize::from(n) + 1,
+        _ => 0,
+    }
 }
 
 /// Looks at `done` up to `patience` times, giving the processor away between two looks;
@@ -473,8 +479,7 @@ mod tests {
 
     use t3dd_base::Nanos;
     use t3dd_collections::{BoundedQueue, intern};
-    use t3dd_tasks::{Count, DedicatedContext, Scheduler, SchedulerConfig};
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+    use t3dd_tasks::DedicatedContext;
 
     use super::{ConformanceSetup, HarnessStep, ProducerHarness, check_producer};
     use crate::board::BoardShape;
@@ -482,6 +487,7 @@ mod tests {
     use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
+    use crate::test_support::threads_only_scheduler;
 
     /// A fault a producer of trial is made with.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -599,23 +605,6 @@ mod tests {
         })
     }
 
-    /// A scheduler that starts no worker: the trial needs only its dedicated threads.
-    fn scheduler() -> Result<Scheduler, Box<dyn std::error::Error>> {
-        let mut config = SchedulerConfig::default();
-        config.throttle.probe = false;
-        config.frame_workers = Count::Set(0);
-        config.service_workers = Count::Set(0);
-        config.max_participants =
-            Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 2)],
-            128,
-            16_384,
-        );
-        let topology = CpuTopology::from_description(&description)?;
-        Ok(Scheduler::start(&config, &topology)?)
-    }
-
     fn harness(fault: Fault) -> Result<StepHarness, Box<dyn std::error::Error>> {
         Ok(StepHarness {
             steps: Arc::new(BoundedQueue::new(NonZeroUsize::new(64).ok_or("steps")?)),
@@ -626,7 +615,7 @@ mod tests {
 
     #[test]
     fn input_conformance() -> Result<(), Box<dyn std::error::Error>> {
-        let scheduler = scheduler()?;
+        let scheduler = threads_only_scheduler()?;
         let report = check_producer(&mut harness(Fault::None)?, setup()?, &scheduler)
             .map_err(|failure| format!("{failure:?}"))?;
         assert!(report.overflowed > 0);
@@ -660,8 +649,29 @@ mod tests {
     }
 
     #[test]
+    fn platform_producer_plugs_in_without_engine_change() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let scheduler = threads_only_scheduler()?;
+        // The first producer of the kit of a console plays the same suite, through the same
+        // ring and the same boundary: its devices carry its number.
+        let platform = ConformanceSetup {
+            producer: ProducerKind::platform(0).ok_or("the first producer of a kit")?,
+            ..setup()?
+        };
+        let report = check_producer(&mut harness(Fault::None)?, platform, &scheduler)
+            .map_err(|failure| format!("{failure:?}"))?;
+        assert!(report.records > 0);
+        // The number of a producer holds in a byte: past it, no producer.
+        assert_eq!(ProducerKind::platform(crate::PLATFORM_PRODUCERS_MOST), None);
+        let last = ProducerKind::platform(crate::PLATFORM_PRODUCERS_MOST - 1)
+            .ok_or("the last producer of a kit")?;
+        assert_eq!(ProducerKind::from_number(last.number()), Some(last));
+        Ok(())
+    }
+
+    #[test]
     fn producer_releases_when_focus_falls() -> Result<(), Box<dyn std::error::Error>> {
-        let scheduler = scheduler()?;
+        let scheduler = threads_only_scheduler()?;
         // The producer that keeps the rule passes `input_conformance`; one that keeps its
         // keys held and its axes away when the focus falls is caught, by name.
         let failure = check_producer(&mut harness(Fault::KeepHeld)?, setup()?, &scheduler)
@@ -676,7 +686,7 @@ mod tests {
 
     #[test]
     fn background_presses_dropped_releases_kept() -> Result<(), Box<dyn std::error::Error>> {
-        let scheduler = scheduler()?;
+        let scheduler = threads_only_scheduler()?;
         // The producer that keeps the rule passes `input_conformance`; one that writes a
         // press while the process has not the focus is caught, by name.
         let failure = check_producer(&mut harness(Fault::IgnoreFocus)?, setup()?, &scheduler)
