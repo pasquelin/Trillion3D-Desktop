@@ -8,7 +8,7 @@
 //! which takes what is typed, and the files whose name holds the words searched, in the one
 //! floating list of the widgets; the arrows, Enter and Escape act on the list.
 
-use super::combo::Found;
+use super::combo::{Finds, Found};
 use super::menu::Menu;
 use super::pointer::Pointer;
 use super::surface::Surface;
@@ -69,6 +69,8 @@ pub(crate) struct AssetField {
     list: Menu,
     /// The search at the head of the list.
     search: TextField,
+    /// The files found for the search.
+    finds: Finds,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -84,6 +86,7 @@ impl AssetField {
             buttons: [ButtonState::default(); 3],
             list: Menu::default(),
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
+            finds: Finds::default(),
             disabled: false,
         }
     }
@@ -166,10 +169,7 @@ impl AssetField {
             self.search.event(event, search, look, text);
             return AssetIntent::None;
         }
-        let found = Found {
-            all: files,
-            query: self.search.text(),
-        };
+        let found = self.finds.of(files, self.search.text());
         let intent = self.list.event_opener(event, &found);
         Self::meant(intent, &found)
     }
@@ -182,10 +182,7 @@ impl AssetField {
         rect: Rect,
         files: &[&str],
     ) -> Option<Surface> {
-        let found = Found {
-            all: files,
-            query: self.search.text(),
-        };
+        let found = self.finds.of(files, self.search.text());
         let list = self.list.surface((text, look), &found)?;
         let (field, _) = Self::parts(look, rect);
         let head = look.control + look.menu_gap;
@@ -223,10 +220,7 @@ impl AssetField {
             self.search.event(event, search, look, text);
             return AssetIntent::None;
         }
-        let found = Found {
-            all: files,
-            query: self.search.text(),
-        };
+        let found = self.finds.of(files, self.search.text());
         let intent = match event {
             Event::Key(..) | Event::FocusLost => self.list.event_opener(event, &found),
             _ => self.list.event_framed(event, look, &found, list),
@@ -249,10 +243,7 @@ impl AssetField {
         let (search, list) = Self::surface_parts(look, size);
         paint::surface_frame(canvas, look, Rect::new(0, 0, size.0, size.1));
         self.search.draw(canvas, text, look, search, "");
-        let found = Found {
-            all: files,
-            query: self.search.text(),
-        };
+        let found = self.finds.of(files, self.search.text());
         self.list.draw_framed(canvas, (text, look), &found, list);
     }
 

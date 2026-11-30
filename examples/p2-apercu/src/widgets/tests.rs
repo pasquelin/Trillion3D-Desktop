@@ -559,6 +559,43 @@ fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lin
 }
 
 #[test]
+fn a_long_list_found_by_a_search_reads_only_its_lines_in_view_and_searches_once() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let names: Vec<String> = (0..5000).map(|at| format!("fichier {at}.png")).collect();
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    let rect = Rect::new(10, 10, 300, look.control);
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    combo.event_field(Event::Down(center(rect), NONE), (&text, &look), rect, &all);
+    combo.event_field(Event::Text("1"), (&text, &look), rect, &all);
+    let Some(surface) = combo.surface((&text, &look), &all) else {
+        panic!("the list opens as the text changes");
+    };
+    let size = surface.size;
+    let mut canvas = canvas(size.0 as u32, size.1 as u32);
+    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
+    let read = || combo::READ.with(std::cell::Cell::get);
+    let before = read();
+    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
+    for step in 0..8 {
+        let point = (20.0, 10.0 + step as f32 * 6.0);
+        combo.event_surface(Event::Move(point, NONE), (&text, &look), (rect, &all), size);
+        combo.event_surface(
+            Event::Wheel(point, 400.0),
+            (&text, &look),
+            (rect, &all),
+            size,
+        );
+    }
+    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
+    let lines = usize::try_from(size.1 / look.control).unwrap_or(0) + 2;
+    assert!(
+        read() - before <= 18 * lines,
+        "{} lines read",
+        read() - before
+    );
+}
+
+#[test]
 fn a_search_clears_by_escape_and_by_its_button() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Search, "", 64);
