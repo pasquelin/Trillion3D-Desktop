@@ -116,11 +116,65 @@ pub(crate) enum Icon {
     More,
     /// Delete: a bin.
     Trash,
+    /// A point light: a bulb that shines.
+    Bulb,
+    /// The start of the player: a person.
+    Person,
+    /// An arm of camera: an arrow across.
+    ArrowDiagonal,
+    /// A capsule.
+    Capsule,
+    /// A trigger: a crosshair.
+    Crosshair,
+    /// A spotlight: a lamp and its cone.
+    Spotlight,
+    /// An ambient light: a veiled sun.
+    AmbientLight,
+    /// An empty square.
+    Square,
+    /// A magnet.
+    Magnet,
+    /// A gamepad.
+    Gamepad,
+    /// Statistics: a dial.
+    Gauge,
+    /// History: a clock and its arrow.
+    History,
+    /// An alert: a ring with its mark.
+    Alert,
+    /// A cloud.
+    Cloud,
+    /// A favorite: a star.
+    Star,
+    /// A library: books.
+    Library,
+    /// A spark.
+    Sparkle,
+    /// The speed of the camera: a person walking.
+    Walk,
+    /// The field of view: an aperture.
+    Aperture,
+    /// An anchor.
+    Anchor,
+    /// The mode of selection: a dashed box.
+    SelectBox,
+    /// Collections: stacked cards.
+    Collections,
+    /// A new folder.
+    FolderPlus,
+    /// Code: braces.
+    Code,
+    /// Audio: a speaker.
+    Audio,
+    /// Effects: sparks.
+    Effects,
+    /// Controls: a round gamepad.
+    Controls,
 }
 
 impl Icon {
     /// Every icon, in order.
-    pub(crate) const ALL: [Self; 46] = [
+    pub(crate) const ALL: [Self; 73] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -167,6 +221,33 @@ impl Icon {
         Self::ArrowUp,
         Self::More,
         Self::Trash,
+        Self::Bulb,
+        Self::Person,
+        Self::ArrowDiagonal,
+        Self::Capsule,
+        Self::Crosshair,
+        Self::Spotlight,
+        Self::AmbientLight,
+        Self::Square,
+        Self::Magnet,
+        Self::Gamepad,
+        Self::Gauge,
+        Self::History,
+        Self::Alert,
+        Self::Cloud,
+        Self::Star,
+        Self::Library,
+        Self::Sparkle,
+        Self::Walk,
+        Self::Aperture,
+        Self::Anchor,
+        Self::SelectBox,
+        Self::Collections,
+        Self::FolderPlus,
+        Self::Code,
+        Self::Audio,
+        Self::Effects,
+        Self::Controls,
     ];
 }
 
@@ -188,9 +269,23 @@ enum Shape {
     Dot([f32; 2], f32),
     /// A filled convex polygon, its points in order.
     Fill(&'static [[f32; 2]]),
+    /// The outline of the union of solid parts.
+    Union(&'static [Part]),
 }
 
-use Shape::{Arc, Block, Dot, Fill, Frame, Path, Ring};
+/// A solid part of a [`Shape::Union`].
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    /// A disc: center and radius.
+    Disc([f32; 2], f32),
+    /// A bar with round ends: its two ends and its radius.
+    Bar([f32; 2], [f32; 2], f32),
+    /// A box: left, top, right, bottom, and the radius of its corners.
+    Slab([f32; 4], f32),
+}
+
+use Part::{Bar, Disc, Slab};
+use Shape::{Arc, Block, Dot, Fill, Frame, Path, Ring, Union};
 
 /// The shapes of `icon`.
 fn shapes(icon: Icon) -> &'static [Shape] {
@@ -467,6 +562,261 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Dot([12.0, 12.0], 1.75),
             Dot([18.5, 12.0], 1.75),
         ],
+        Icon::Bulb => &[
+            Arc([12.0, 11.0], 5.5, 140.0, 400.0),
+            Path(&[[7.79, 14.54], [9.5, 17.5], [14.5, 17.5], [16.21, 14.54]]),
+            Path(&[[10.0, 20.5], [14.0, 20.5]]),
+            Path(&[[12.0, 1.5], [12.0, 3.0]]),
+            Path(&[[4.6, 4.1], [5.7, 5.2]]),
+            Path(&[[19.4, 4.1], [18.3, 5.2]]),
+            Path(&[[1.8, 11.0], [3.3, 11.0]]),
+            Path(&[[22.2, 11.0], [20.7, 11.0]]),
+        ],
+        Icon::Person => &[Ring([12.0, 7.5], 3.5), Arc([12.0, 21.0], 7.5, 195.0, 345.0)],
+        Icon::ArrowDiagonal => &[
+            Path(&[[5.0, 19.0], [18.0, 6.0]]),
+            Path(&[[10.0, 6.0], [18.0, 6.0], [18.0, 14.0]]),
+        ],
+        Icon::Capsule => &[
+            Union(&[Bar([7.5, 16.5], [16.5, 7.5], 4.5)]),
+            Path(&[[8.8, 8.8], [15.2, 15.2]]),
+        ],
+        Icon::Crosshair => &[
+            Ring([12.0, 12.0], 7.0),
+            Path(&[[12.0, 2.0], [12.0, 7.5]]),
+            Path(&[[12.0, 16.5], [12.0, 22.0]]),
+            Path(&[[2.0, 12.0], [7.5, 12.0]]),
+            Path(&[[16.5, 12.0], [22.0, 12.0]]),
+        ],
+        Icon::Spotlight => &[
+            Frame([9.0, 2.5, 15.0, 7.5], 1.0),
+            Path(&[[9.5, 7.5], [5.0, 18.5], [19.0, 18.5], [14.5, 7.5]]),
+            Path(&[[8.0, 21.5], [16.0, 21.5]]),
+        ],
+        Icon::AmbientLight => &[
+            Arc([12.0, 14.0], 4.0, 180.0, 360.0),
+            Path(&[[3.0, 14.0], [21.0, 14.0]]),
+            Path(&[[5.5, 17.5], [18.5, 17.5]]),
+            Path(&[[8.5, 21.0], [15.5, 21.0]]),
+            Path(&[[6.36, 11.95], [4.01, 11.09]]),
+            Path(&[[8.56, 9.09], [7.12, 7.04]]),
+            Path(&[[12.0, 8.0], [12.0, 5.5]]),
+            Path(&[[15.44, 9.09], [16.88, 7.04]]),
+            Path(&[[17.64, 11.95], [19.99, 11.09]]),
+        ],
+        Icon::Square => &[Frame([5.0, 5.0, 19.0, 19.0], 1.5)],
+        Icon::Magnet => &[
+            Arc([12.0, 11.0], 8.0, 0.0, 180.0),
+            Arc([12.0, 11.0], 3.0, 0.0, 180.0),
+            Path(&[[4.0, 11.0], [4.0, 4.0], [9.0, 4.0], [9.0, 11.0]]),
+            Path(&[[15.0, 11.0], [15.0, 4.0], [20.0, 4.0], [20.0, 11.0]]),
+            Path(&[[4.0, 7.5], [9.0, 7.5]]),
+            Path(&[[15.0, 7.5], [20.0, 7.5]]),
+        ],
+        Icon::Gamepad => &[
+            Frame([2.5, 7.0, 21.5, 18.0], 4.5),
+            Path(&[[7.5, 10.5], [7.5, 14.5]]),
+            Path(&[[5.5, 12.5], [9.5, 12.5]]),
+            Dot([15.5, 11.2], 1.2),
+            Dot([18.0, 13.8], 1.2),
+        ],
+        Icon::Gauge => &[
+            Arc([12.0, 13.0], 9.0, 150.0, 390.0),
+            Path(&[[12.0, 13.0], [16.0, 8.5]]),
+            Dot([12.0, 13.0], 1.8),
+        ],
+        Icon::History => &[
+            Arc([12.5, 12.0], 8.5, 200.0, 520.0),
+            Path(&[[2.3, 6.6], [4.51, 9.09], [7.4, 7.9]]),
+            Path(&[[12.5, 7.5], [12.5, 12.0], [15.5, 14.0]]),
+        ],
+        Icon::Alert => &[
+            Ring([12.0, 12.0], 9.0),
+            Path(&[[12.0, 7.0], [12.0, 13.0]]),
+            Dot([12.0, 16.5], 1.4),
+        ],
+        Icon::Cloud => &[Union(&[
+            Disc([8.0, 14.5], 4.0),
+            Disc([12.5, 11.0], 5.0),
+            Disc([17.0, 15.0], 3.5),
+            Slab([8.5, 12.0, 16.5, 18.5], 0.0),
+        ])],
+        Icon::Star => &[Path(&[
+            [12.00, 3.30],
+            [14.29, 9.64],
+            [21.04, 9.86],
+            [15.71, 14.01],
+            [17.58, 20.49],
+            [12.00, 16.70],
+            [6.42, 20.49],
+            [8.29, 14.01],
+            [2.96, 9.86],
+            [9.71, 9.64],
+            [12.00, 3.30],
+        ])],
+        Icon::Library => &[
+            Frame([3.5, 4.0, 8.0, 20.0], 1.0),
+            Frame([8.0, 4.0, 12.5, 20.0], 1.0),
+            Path(&[
+                [14.0, 5.2],
+                [18.2, 4.1],
+                [21.2, 19.2],
+                [17.0, 20.3],
+                [14.0, 5.2],
+            ]),
+        ],
+        Icon::Sparkle => &[Path(&[
+            [12.00, 2.50],
+            [14.02, 9.98],
+            [21.50, 12.00],
+            [14.02, 14.02],
+            [12.00, 21.50],
+            [9.98, 14.02],
+            [2.50, 12.00],
+            [9.98, 9.98],
+            [12.00, 2.50],
+        ])],
+        Icon::Walk => &[
+            Ring([14.0, 4.5], 2.0),
+            Path(&[[13.0, 8.0], [11.0, 14.0], [8.0, 20.5]]),
+            Path(&[[11.0, 14.0], [14.5, 17.0], [15.0, 21.0]]),
+            Path(&[
+                [7.5, 11.5],
+                [10.0, 8.5],
+                [13.0, 8.0],
+                [15.5, 11.0],
+                [18.0, 12.0],
+            ]),
+        ],
+        Icon::Aperture => &[
+            Ring([12.0, 12.0], 9.0),
+            Path(&[[14.10, 8.36], [19.27, 17.31]]),
+            Path(&[[16.20, 12.00], [11.03, 20.95]]),
+            Path(&[[14.10, 15.64], [3.77, 15.64]]),
+            Path(&[[9.90, 15.64], [4.73, 6.69]]),
+            Path(&[[7.80, 12.00], [12.97, 3.05]]),
+            Path(&[[9.90, 8.36], [20.23, 8.36]]),
+        ],
+        Icon::Anchor => &[
+            Ring([12.0, 5.0], 2.0),
+            Path(&[[12.0, 7.0], [12.0, 21.0]]),
+            Path(&[[8.0, 10.5], [16.0, 10.5]]),
+            Arc([12.0, 13.0], 8.0, 30.0, 150.0),
+            Path(&[[16.5, 16.2], [18.93, 17.0], [19.8, 14.6]]),
+            Path(&[[7.5, 16.2], [5.07, 17.0], [4.2, 14.6]]),
+        ],
+        Icon::SelectBox => &[
+            Path(&[[4.0, 7.0], [4.0, 4.0], [7.0, 4.0]]),
+            Path(&[[17.0, 4.0], [20.0, 4.0], [20.0, 7.0]]),
+            Path(&[[20.0, 17.0], [20.0, 20.0], [17.0, 20.0]]),
+            Path(&[[7.0, 20.0], [4.0, 20.0], [4.0, 17.0]]),
+            Path(&[[10.5, 4.0], [13.5, 4.0]]),
+            Path(&[[10.5, 20.0], [13.5, 20.0]]),
+            Path(&[[4.0, 10.5], [4.0, 13.5]]),
+            Path(&[[20.0, 10.5], [20.0, 13.5]]),
+        ],
+        Icon::Collections => &[
+            Frame([3.0, 9.0, 16.0, 21.0], 1.5),
+            Path(&[
+                [5.5, 9.0],
+                [5.5, 6.5],
+                [18.5, 6.5],
+                [18.5, 18.5],
+                [16.0, 18.5],
+            ]),
+            Path(&[
+                [8.0, 6.5],
+                [8.0, 4.0],
+                [21.0, 4.0],
+                [21.0, 16.0],
+                [18.5, 16.0],
+            ]),
+        ],
+        Icon::FolderPlus => &[
+            Path(&[
+                [3.0, 5.0],
+                [9.0, 5.0],
+                [11.0, 7.5],
+                [21.0, 7.5],
+                [21.0, 19.0],
+                [3.0, 19.0],
+                [3.0, 5.0],
+            ]),
+            Path(&[[12.0, 10.5], [12.0, 16.5]]),
+            Path(&[[9.0, 13.5], [15.0, 13.5]]),
+        ],
+        Icon::Code => &[
+            Path(&[
+                [9.0, 4.0],
+                [7.5, 4.0],
+                [6.5, 5.0],
+                [6.5, 10.0],
+                [5.0, 12.0],
+                [6.5, 14.0],
+                [6.5, 19.0],
+                [7.5, 20.0],
+                [9.0, 20.0],
+            ]),
+            Path(&[
+                [15.0, 4.0],
+                [16.5, 4.0],
+                [17.5, 5.0],
+                [17.5, 10.0],
+                [19.0, 12.0],
+                [17.5, 14.0],
+                [17.5, 19.0],
+                [16.5, 20.0],
+                [15.0, 20.0],
+            ]),
+        ],
+        Icon::Audio => &[
+            Path(&[
+                [3.5, 9.5],
+                [7.5, 9.5],
+                [12.5, 5.0],
+                [12.5, 19.0],
+                [7.5, 14.5],
+                [3.5, 14.5],
+                [3.5, 9.5],
+            ]),
+            Arc([12.5, 12.0], 4.0, -45.0, 45.0),
+            Arc([12.5, 12.0], 8.0, -45.0, 45.0),
+        ],
+        Icon::Effects => &[
+            Path(&[
+                [9.50, 6.50],
+                [11.09, 12.41],
+                [17.00, 14.00],
+                [11.09, 15.59],
+                [9.50, 21.50],
+                [7.91, 15.59],
+                [2.00, 14.00],
+                [7.91, 12.41],
+                [9.50, 6.50],
+            ]),
+            Path(&[
+                [18.00, 2.20],
+                [18.81, 5.19],
+                [21.80, 6.00],
+                [18.81, 6.81],
+                [18.00, 9.80],
+                [17.19, 6.81],
+                [14.20, 6.00],
+                [17.19, 5.19],
+                [18.00, 2.20],
+            ]),
+        ],
+        Icon::Controls => &[
+            Union(&[
+                Disc([7.0, 13.5], 5.0),
+                Disc([17.0, 13.5], 5.0),
+                Slab([7.0, 8.5, 17.0, 15.0], 0.0),
+            ]),
+            Path(&[[7.0, 11.5], [7.0, 15.5]]),
+            Path(&[[5.0, 13.5], [9.0, 13.5]]),
+            Dot([16.0, 12.5], 1.1),
+            Dot([18.0, 14.8], 1.1),
+        ],
         Icon::Trash => &[
             Path(&[[4.0, 6.5], [20.0, 6.5]]),
             Path(&[[9.5, 6.5], [9.5, 3.5], [14.5, 3.5], [14.5, 6.5]]),
@@ -523,6 +873,22 @@ fn coverage(shape: Shape, point: [f32; 2], scale: f32, half_stroke: f32) -> f32 
         Block(bounds, radius) => fill(box_distance(point, bounds, radius)),
         Dot(center, radius) => fill(length(sub(point, center)) - radius),
         Fill(points) => fill(polygon_distance(point, points)),
+        Union(parts) => stroke(
+            parts
+                .iter()
+                .map(|part| part_distance(point, *part))
+                .fold(f32::INFINITY, f32::min)
+                .abs(),
+        ),
+    }
+}
+
+/// The signed distance from `p` to `part` (negative inside).
+fn part_distance(p: [f32; 2], part: Part) -> f32 {
+    match part {
+        Disc(center, radius) => length(sub(p, center)) - radius,
+        Bar(a, b, radius) => segment_distance(p, a, b) - radius,
+        Slab(bounds, radius) => box_distance(p, bounds, radius),
     }
 }
 
