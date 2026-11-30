@@ -628,3 +628,36 @@ fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_statu
     assert!(greyed.is_some());
     assert_eq!(StatusFlyout::cursor(), Cursor::Default);
 }
+
+#[test]
+fn a_field_of_text_or_of_a_number_starts_its_words_12_in_and_a_number_reads_in_11() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    assert_eq!(look.input_padding, 12);
+    assert_eq!(
+        look.value_style,
+        crate::text::Style::Figures,
+        "11 points, not monospace"
+    );
+    let rect = Rect::new(0, 0, 200, look.control);
+    let mut field = TextField::new(FieldKind::Text, "MMMM", 16);
+    let mut sheet = canvas(200, look.control as u32);
+    sheet.fill(0, 0, 200, look.control, look.panel);
+    field.draw(&mut sheet, &text, &look, rect, "");
+    let inside = |from: i64, to: i64| Rect::new(from, 4, to - from, look.control - 8);
+    assert!(
+        !drawn(&sheet, inside(2, 12), look.surface),
+        "nothing before 12"
+    );
+    assert!(
+        drawn(&sheet, inside(12, 40), look.surface),
+        "the words from 12"
+    );
+    // Its edge: the light ink at 20 % over the surface at rest, the color of text while edited.
+    assert_eq!(look.field_edge, crate::canvas::rgb(71, 71, 75));
+    assert_eq!(sheet.pixel(100, 0), Some(look.field_edge));
+    for event in click(center(rect)) {
+        field.event(event, rect, &look, &text);
+    }
+    field.draw(&mut sheet, &text, &look, rect, "");
+    assert_eq!(sheet.pixel(100, 0), Some(look.text));
+}

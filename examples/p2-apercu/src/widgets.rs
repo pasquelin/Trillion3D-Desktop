@@ -498,6 +498,10 @@ pub(crate) struct Look {
     pub(crate) edge: i64,
     /// The space between the edge of a field and its text.
     pub(crate) field_padding: i64,
+    /// The space between the edge of a field of text or of a number and its words.
+    pub(crate) input_padding: i64,
+    /// The edge of a field at rest (being edited, it takes the color of text).
+    pub(crate) field_edge: Pixel,
     /// The space between the edge of a button and its text.
     pub(crate) button_padding: i64,
     /// The space between two things in a row.
@@ -744,6 +748,12 @@ impl Look {
             radius_large: px(theme::RADIUS_LARGE),
             edge: theme::EDGE_PIXELS.max(px(1.0)),
             field_padding: px(8.0),
+            input_padding: px(theme::INPUT_PADDING),
+            field_edge: crate::canvas::mix(
+                theme::SURFACE,
+                theme::FIELD_EDGE.0,
+                theme::FIELD_EDGE.1,
+            ),
             button_padding: px(theme::BUTTON_PADDING),
             gap: px(theme::GAP),
             menu_padding: px(theme::MENU_PADDING),
@@ -773,7 +783,7 @@ impl Look {
             tooltip_padding: (px(8.0), px(4.0)),
             tooltip_chars: 42,
             field_style: Style::Row,
-            value_style: Style::Value,
+            value_style: Style::Figures,
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,

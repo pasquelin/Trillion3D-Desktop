@@ -423,7 +423,8 @@ impl NumberField {
     ) {
         let disabled = self.disabled;
         self.field.set_style(look.value_style);
-        paint::field_frame(canvas, look, rect, disabled, None);
+        let edge = self.is_editing().then_some(look.text);
+        paint::field_frame(canvas, look, rect, disabled, edge);
         if let Some(axis) = spec.axis {
             draw_axis_band(canvas, look, rect, (axis, disabled));
         }
@@ -507,9 +508,9 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
         look.letter_slot.0 + look.letter_slot.1
     };
     Rect::new(
-        rect.x + look.field_padding + band + letter,
+        rect.x + look.input_padding + band + letter,
         rect.y,
-        rect.w - 2 * look.field_padding - band - letter,
+        rect.w - 2 * look.input_padding - band - letter,
         rect.h,
     )
 }

@@ -251,6 +251,10 @@ pub(crate) const CAPTION_SHARE: u8 = 179;
 pub(crate) const PICTURE_GLYPH_SHARE: u8 = 77;
 /// The space between the name of a field of a form of a window and the field under it.
 pub(crate) const FIELD_LABEL_GAP: f64 = 6.0;
+/// The space between the edge of a field of text or of a number and its words (`input`).
+pub(crate) const INPUT_PADDING: f64 = 12.0;
+/// The edge of a field at rest: this ink at this share over the surface (20 %).
+pub(crate) const FIELD_EDGE: (Pixel, u8) = (rgb(0xe1, 0xe1, 0xe6), 51);
 /// A column of folders (`--sc-folder-column`), and the least height of their frame.
 pub(crate) const FOLDER_COLUMNS: (f64, f64) = (160.0, 192.0);
 /// The colours of the kinds of documents (`--color-domain-*`): images, videos, code, skies,

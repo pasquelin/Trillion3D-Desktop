@@ -115,7 +115,10 @@ pub(crate) fn field_frame(
         rect,
         look.radius_small,
         Some(look.faded(look.surface, disabled)),
-        Some((look.faded(edge.unwrap_or(look.border), disabled), look.edge)),
+        Some((
+            look.faded(edge.unwrap_or(look.field_edge), disabled),
+            look.edge,
+        )),
     );
 }
 

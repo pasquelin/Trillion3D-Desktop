@@ -259,7 +259,7 @@ impl TextField {
     /// The room of its text.
     fn inner(&self, rect: Rect, look: &Look) -> Rect {
         let (lens, clear, padding) = match self.kind {
-            FieldKind::Text => (0, 0, look.field_padding),
+            FieldKind::Text => (0, 0, look.input_padding),
             FieldKind::Search => (
                 look.glyph_row + look.gap / 2,
                 look.glyph_small + look.gap / 2,
@@ -299,7 +299,11 @@ impl TextField {
     ) {
         let disabled = self.disabled;
         if self.kind != FieldKind::Bare {
-            let edge = self.alert.then_some(look.danger);
+            // Refused, the edge of danger; being edited, the color of text.
+            let edge = self
+                .alert
+                .then_some(look.danger)
+                .or(self.editing.then_some(look.text));
             paint::field_frame(canvas, look, rect, disabled, edge);
         }
         let inner = self.inner(rect, look);
