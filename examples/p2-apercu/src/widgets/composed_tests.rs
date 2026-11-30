@@ -2608,27 +2608,11 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         canvas.bytes() == other.bytes(),
         "drawn as the keys of a shortcut"
     );
-    capture.draw(
-        &mut canvas,
-        (&text, &look),
-        rect,
-        (
-            Some((Key::Up, shift_k)),
-            &KEY_WORDS,
-            "Appuyez sur une combinaison",
-        ),
-    );
+    let words = (Some((Key::Up, shift_k)), &KEY_WORDS);
+    let prompt = ("Appuyez sur une combinaison", "Aucune");
+    capture.draw_with_help(&mut canvas, (&text, &look), rect, words, prompt);
     let counted = allocation_counter::measure(|| {
-        capture.draw(
-            &mut canvas,
-            (&text, &look),
-            rect,
-            (
-                Some((Key::Up, shift_k)),
-                &KEY_WORDS,
-                "Appuyez sur une combinaison",
-            ),
-        );
+        capture.draw_with_help(&mut canvas, (&text, &look), rect, words, prompt);
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }

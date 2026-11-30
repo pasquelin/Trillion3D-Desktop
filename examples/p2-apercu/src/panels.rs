@@ -863,7 +863,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         if section == 0 {
             lines.choice(paint, Label::GenFamily, LIST_GEN_FAMILY);
             lines.choice(paint, Label::GenOperation, LIST_GEN_OPERATION);
-            if let Some(row) = lines.next(paint, Label::GenModel) {
+            let height = crate::widgets::ModelChoice::height(&look);
+            if let Some(row) = lines.next_high(paint, Label::GenModel, height) {
                 // Its list, with its search, opens in a surface of its own.
                 paint.note(row, Hit::Model);
                 let none = paint.word(Label::GenChooseModel);
@@ -1780,7 +1781,13 @@ impl Lines<'_> {
 
     /// The next line of property named `name`: the room of its control, if it fits.
     fn next(&mut self, paint: &mut Paint<'_>, name: Label) -> Option<Rect> {
-        if self.y + self.control > self.area.bottom()
+        self.next_high(paint, name, self.control)
+    }
+
+    /// The next line of property named `name`, `height` pixels high (a control that is higher
+    /// than a field): the room of its control, if it fits.
+    fn next_high(&mut self, paint: &mut Paint<'_>, name: Label, height: i64) -> Option<Rect> {
+        if self.y + height > self.area.bottom()
             || !(self.title_holds || holds(paint.word(name), self.filter))
         {
             return None;
@@ -1789,9 +1796,9 @@ impl Lines<'_> {
             self.area.x + self.inset,
             self.y,
             self.area.width - 2 * self.inset,
-            self.control,
+            height,
         );
-        self.y += self.control + self.gap;
+        self.y += height + self.gap;
         // A line scrolled above the top of the panel is passed, not drawn.
         if line.y < self.area.y {
             return None;

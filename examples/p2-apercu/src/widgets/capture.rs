@@ -98,18 +98,6 @@ impl KeyCapture {
     }
 
     /// Draws the field at `rect`: the keys of `shortcut` named by `words`, or `prompt` while it
-    /// waits; empty at rest, nothing.
-    pub(crate) fn draw(
-        &self,
-        canvas: &mut Canvas,
-        (text, look): (&Text, &Look),
-        rect: Rect,
-        (shortcut, words, prompt): (Option<(Key, Mods)>, &KeyWords<'_>, &str),
-    ) {
-        self.draw_with_help(canvas, (text, look), rect, (shortcut, words), (prompt, ""));
-    }
-
-    /// Draws the field at `rect`: the keys of `shortcut` named by `words`, or `prompt` while it
     /// waits; empty at rest (its combination taken by another command, or never given), `help`
     /// muted, which says there is none and invites to give one.
     pub(crate) fn draw_with_help(

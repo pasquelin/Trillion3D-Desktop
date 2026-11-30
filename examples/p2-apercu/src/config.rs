@@ -2363,19 +2363,22 @@ impl Config {
             }
             Control::Capture(shortcut) => {
                 let prompt = Label::CapturePrompt.text(self.language);
+                let unbound = Label::CaptureUnbound.text(self.language);
                 let rects = slot_rects(control, look);
                 for ((capture, slot), rect) in
                     shortcut.captures.iter().zip(shortcut.slots).zip(rects)
                 {
-                    capture.draw(
+                    // An empty place says so at rest.
+                    capture.draw_with_help(
                         canvas,
                         (text, look),
                         rect,
-                        (slot, &command::KEY_WORDS, prompt),
+                        (slot, &command::KEY_WORDS),
+                        (prompt, unbound),
                     );
                 }
                 // Its button puts both places back to their defaults, once one differs.
-                row.reset.draw_kept(
+                row.reset.draw_in_window(
                     canvas,
                     (text, look),
                     line.reset,
@@ -2396,7 +2399,7 @@ impl Config {
             && row.settable
             && !matches!(row.control, Control::Action(..))
         {
-            row.reset.draw_kept(
+            row.reset.draw_in_window(
                 canvas,
                 (text, look),
                 line.reset,
@@ -2803,6 +2806,14 @@ mod tests {
         };
         assert_eq!(config.cursor_at(setup, middle(reset)), Cursor::NotAllowed);
         assert_eq!(config.cursor_at(setup, (1.0, 1999.0)), Cursor::Default);
+        // Drawn, its place stays empty: one color all over it.
+        let mut canvas = Canvas::with_capacity(2000 * 1500);
+        canvas.resize(2000, 1500);
+        config.draw(&mut canvas, setup);
+        let ground = canvas.pixel(reset.x, reset.y);
+        let empty = (reset.x..reset.right())
+            .all(|x| (reset.y..reset.bottom()).all(|y| canvas.pixel(x, y) == ground));
+        assert!(empty, "no glyph of the default at the default");
     }
 
     #[test]
