@@ -36,7 +36,7 @@ impl Drop for Marks {
 }
 
 /// What one pair of an offerer and a taker of the tests sees.
-struct Seen {
+pub(super) struct Seen {
     /// The drops of the value offered.
     dropped: AtomicUsize,
     /// The marks the takers found, preparation after preparation.
@@ -48,7 +48,7 @@ struct Seen {
 }
 
 impl Seen {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             dropped: AtomicUsize::new(0),
             found: Mutex::new(Vec::new()),
@@ -57,7 +57,7 @@ impl Seen {
         }
     }
 
-    fn found(&self) -> Vec<Vec<u32>> {
+    pub(super) fn found(&self) -> Vec<Vec<u32>> {
         self.found
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -76,8 +76,8 @@ impl Seen {
 }
 
 /// A module that offers `RING`.
-struct Offerer {
-    seen: &'static Seen,
+pub(super) struct Offerer {
+    pub(super) seen: &'static Seen,
 }
 
 impl ModuleDefinition for Offerer {
@@ -125,10 +125,10 @@ impl RunningModule for Quiet {
 
 /// A module that takes `RING` from `from`, leaves its mark, and keeps the lease — in its
 /// running state, or on a thread of its own under `on_thread`.
-struct Taker {
-    from: &'static str,
-    seen: &'static Seen,
-    on_thread: bool,
+pub(super) struct Taker {
+    pub(super) from: &'static str,
+    pub(super) seen: &'static Seen,
+    pub(super) on_thread: bool,
 }
 
 impl ModuleDefinition for Taker {

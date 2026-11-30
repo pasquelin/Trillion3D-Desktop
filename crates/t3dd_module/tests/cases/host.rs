@@ -9,6 +9,7 @@ use super::common::{
     DIRECTORY, Fault, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, commands, install_launch,
     prepared_host, present, scheduler, serve, values, witness, world,
 };
+use super::offers::{Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
 use t3dd_command::{JobPriority, JobStep};
@@ -468,21 +469,40 @@ fn switches_follow_requirements() -> Outcome {
 static REST_LOG: Log = Log::new();
 static IDLE: Witness = witness("idle", &REST_LOG);
 static P_IDLE: PresentModule = present("idle", &[], &IDLE);
+static REST_SEEN: Seen = Seen::new();
+static REST_OFFERER: Offerer = Offerer { seen: &REST_SEEN };
+static REST_TAKER: Taker = Taker {
+    from: "rest_ring",
+    seen: &REST_SEEN,
+    on_thread: false,
+};
+static P_REST_OFFERER: PresentModule = present("rest_ring", &[], &REST_OFFERER);
+static P_REST_TAKER: PresentModule = present("rest_window", &["rest_ring"], &REST_TAKER);
 
-/// Node S3 with nothing asked, no preparation ended and no settings service: no allocation, a
-/// thousand times over.
+/// Node S3 with nothing asked, no preparation ended and no settings service, in a host that
+/// holds an offer taken by the module that requires it: no allocation, a thousand times over.
 #[test]
 fn serving_at_rest_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     REST_LOG.restart(5);
-    let mut host = prepared_host(&[&P_IDLE], true, &scheduler, &commands)?;
+    let mut host = prepared_host(
+        &[&P_IDLE, &P_REST_OFFERER, &P_REST_TAKER],
+        true,
+        &scheduler,
+        &commands,
+    )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
+    assert_eq!(
+        REST_SEEN.found().len(),
+        1,
+        "the taker holds the lease of its offer"
+    );
     let mut served = ServeReport::default();
     let counted = allocation_counter::measure(|| {
         for _ in 0..1_000 {
