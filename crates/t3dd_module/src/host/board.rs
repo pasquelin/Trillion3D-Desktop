@@ -934,7 +934,9 @@ mod tests {
 
     use super::{BoardEntry, DeclaredNames, ModuleBoard};
     use crate::commands::{name_head, status_of};
-    use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
+    use crate::contract::{
+        InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
+    };
     use crate::declarations::ModuleDeclarations;
     use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
     use crate::prepare::PrepareContext;
@@ -1061,6 +1063,167 @@ mod tests {
         Ok(())
     }
 
+    /// The facts of the host of the tests.
+    fn host_facts() -> HostFacts {
+        HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        }
+    }
+
+    /// A frozen registry of the commands, without a command.
+    fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        Ok(RegistryBuilder::new(&[], &settings, host_facts()).freeze()?)
+    }
+
+    /// An empty world, on a machine given rather than read.
+    fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
+        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
+        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        Ok(t3dd_ecs::World::new(&types, &rules)?)
+    }
+
+    /// A module of the tests that declares the sets and the systems it is given, and is never
+    /// prepared: the test gives the host its running value.
+    struct Declaring {
+        sets: &'static [&'static t3dd_settings::SettingSetDecl],
+        systems: &'static [&'static t3dd_ecs::SystemDecl],
+    }
+
+    impl ModuleDefinition for Declaring {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            let mut declared = ModuleDeclarations::new();
+            for &set in self.sets {
+                declared.settings(set);
+            }
+            for &system in self.systems {
+                declared.system(system);
+            }
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            UNPREPARED.prepare(context)
+        }
+    }
+
+    /// A system of the tests, never built: only its node is under test.
+    static IDLE_SYSTEM: t3dd_ecs::SystemDecl = t3dd_ecs::SystemDecl {
+        name: "systemic.idle",
+        module: "systemic",
+        build: never_built,
+        exclusive: false,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: t3dd_ecs::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family: None,
+        touches: None,
+        destroys_with: None,
+        passes: None,
+    };
+
+    fn never_built(
+        _setup: &t3dd_ecs::SystemSetup<'_>,
+    ) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
+        Err(t3dd_ecs::EcsError::Busy)
+    }
+
+    /// What a module running of the tests was told of its sets: the calls, and whether each
+    /// marked every field.
+    struct SetsTold {
+        calls: core::sync::atomic::AtomicUsize,
+        every_field: AtomicBool,
+    }
+
+    impl SetsTold {
+        const fn new() -> Self {
+            Self {
+                calls: core::sync::atomic::AtomicUsize::new(0),
+                every_field: AtomicBool::new(true),
+            }
+        }
+    }
+
+    /// A module running of the tests, given to the host by the test: it notes what it is told
+    /// of its sets.
+    struct Noting {
+        told: &'static SetsTold,
+    }
+
+    impl RunningModule for Noting {
+        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+
+        fn settings_changed(
+            &mut self,
+            set: &'static t3dd_settings::SettingSetDecl,
+            changed: &t3dd_settings::FieldBits,
+            _values: &dyn t3dd_settings::SettingSetValue,
+            _ctx: &mut crate::contract::ServiceContext<'_>,
+        ) {
+            self.told.calls.fetch_add(1, Ordering::AcqRel);
+            if changed.iter().count() != set.settings.len() {
+                self.told.every_field.store(false, Ordering::Release);
+            }
+        }
+
+        fn stop(self: Box<Self>, _context: &mut crate::output::StopContext<'_>) {}
+    }
+
+    /// Gives the host the module at `place` running `running`, as its installation leaves it:
+    /// asked on, its flag present, its state on.
+    fn run_as_installed(
+        host: &mut crate::host::ModuleHost,
+        place: usize,
+        running: Box<dyn RunningModule>,
+    ) {
+        if let Some(module) = host.modules.get_mut(place) {
+            module.phase = crate::host::Phase::On(running);
+            module.presence.set_present();
+        }
+        if let Some(entry) = host.board.entries.get(place) {
+            entry.ask(true);
+            entry.set_byte(super::StateByte::On);
+        }
+    }
+
+    static KEEPER: Declaring = Declaring {
+        sets: &[crate::settings::ModuleStateSettings::DECL],
+        systems: &[],
+    };
+    static KEEPER_TOLD: SetsTold = SetsTold::new();
+    static KEEPER_PRESENT: PresentModule = PresentModule {
+        name: ModuleName("keeper"),
+        module: &KEEPER,
+        ..PRESENT
+    };
+    static SYSTEMIC: Declaring = Declaring {
+        sets: &[],
+        systems: &[&IDLE_SYSTEM],
+    };
+
     /// Fixed (structure): the invocation and the source of the write of the test.
     const WRITE_INVOCATION: u64 = 1;
     const SAVES_SOURCE: u32 = 7;
@@ -1072,18 +1235,7 @@ mod tests {
     fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
         use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
 
-        let facts = HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0x5e),
-            steps_per_second: 120,
-            project_fingerprint: 0x5e7,
-        };
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        let commands = RegistryBuilder::new(&[], &settings, facts).freeze()?;
+        let commands = empty_commands()?;
         let mut builder =
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
@@ -1100,11 +1252,12 @@ mod tests {
             t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
         );
         let mut host = crate::host::ModuleHost::declare(
-            &[],
+            &[&KEEPER_PRESENT],
             &[],
             host_values(),
             t3dd_base::MonotonicClock::start(),
         )?;
+        run_as_installed(&mut host, 0, Box::new(Noting { told: &KEEPER_TOLD }));
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         host.set_core_settings(Box::new(ToldRanks(std::sync::Arc::clone(&told))));
         service.apply(
@@ -1124,17 +1277,7 @@ mod tests {
         assert!(counts.settings_missed.load(Ordering::Acquire));
         assert_eq!(counts.missed_lots.load(Ordering::Acquire), 1);
         assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
-        let types = t3dd_ecs::TypeRegistry::new().freeze()?;
-        let rules = t3dd_ecs::EcsRules::with_rules(t3dd_ecs::EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
-        let mut world = t3dd_ecs::World::new(&types, &rules)?;
+        let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
             track: t3dd_base::TrackId::from_raw(0),
             world: &mut world,
@@ -1149,7 +1292,77 @@ mod tests {
         );
         let told: Vec<usize> = told.lock().map(|told| told.clone()).unwrap_or_default();
         assert_eq!(told, (0..set_count).collect::<Vec<_>>(), "every set told");
+        // The module running is told of its one set, every field marked.
+        assert_eq!(KEEPER_TOLD.calls.load(Ordering::Acquire), 1);
+        assert!(KEEPER_TOLD.every_field.load(Ordering::Acquire));
         assert!(!counts.settings_missed.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    static SYSTEMIC_TOLD: SetsTold = SetsTold::new();
+    static SYSTEMIC_PRESENT: PresentModule = PresentModule {
+        name: ModuleName("systemic"),
+        module: &SYSTEMIC,
+        ..PRESENT
+    };
+
+    /// A module stopped by node S3 plans nothing in the graphs of the recipe: the flag of
+    /// presence the recipe gives each node of the module — the one the node of the compiled
+    /// graph shares — reads absent once node S3 stopped it, present before.
+    #[test]
+    fn stopped_module_node_plans_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let mut host = crate::host::ModuleHost::declare(
+            &[&SYSTEMIC_PRESENT],
+            &[],
+            host_values(),
+            t3dd_base::MonotonicClock::start(),
+        )?;
+        let mut world = test_world()?;
+        let target = t3dd_frame::step::OwnedStepTarget {
+            world: world.id(),
+            types: std::sync::Arc::new(t3dd_ecs::TypeRegistry::new().freeze()?),
+            authority: t3dd_ecs::AuthorityCheck::Off,
+            settings: t3dd_frame::step::OwnedStepSettings {
+                index: std::sync::Arc::new(t3dd_settings::DeclIndex::default()),
+                counts: Vec::new(),
+            },
+        };
+        let recipe = host.launch_recipe(target, 0)?;
+        let carried: Vec<t3dd_tasks::ModulePresence> = recipe
+            .parts
+            .iter()
+            .flat_map(|part| part.systems.iter())
+            .filter_map(|system| system.presence.clone())
+            .collect();
+        assert_eq!(carried.len(), 1, "one node of the module");
+        run_as_installed(
+            &mut host,
+            0,
+            Box::new(Noting {
+                told: &SYSTEMIC_TOLD,
+            }),
+        );
+        assert!(carried.iter().all(t3dd_tasks::ModulePresence::is_present));
+        let off = super::Switch {
+            on: false,
+            cascade: false,
+            dry_run: false,
+            invocation: WRITE_INVOCATION,
+        };
+        host.board.request("systemic", off)?;
+        let mut ctx = crate::contract::ServiceContext {
+            track: t3dd_base::TrackId::from_raw(0),
+            world: &mut world,
+        };
+        let report = host.serve(
+            &mut ctx,
+            crate::host::ServeLent {
+                settings: None,
+                budget: None,
+            },
+        );
+        assert_eq!(report.stopped, 1, "{report:?}");
+        assert!(carried.iter().all(|presence| !presence.is_present()));
         Ok(())
     }
 
@@ -1172,18 +1385,7 @@ mod tests {
             Vec::new(),
         );
         let board = ModuleBoard::new(&[], vec![entry], history.reader());
-        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-        let facts = HostFacts {
-            kind: HostKind::Game,
-            profile: HostProfile::Development,
-            output: ShippedOutput::Development,
-            capabilities: Capabilities::NONE,
-            caller_may_wait: true,
-            session_seed: SessionSeed(0x5e),
-            steps_per_second: 120,
-            project_fingerprint: 0x5e7,
-        };
-        let registry = RegistryBuilder::new(&[], &settings, facts).freeze()?;
+        let registry = empty_commands()?;
         let capabilities = [
             (
                 "capability.first",
