@@ -249,6 +249,23 @@ mod tests {
     const AFTER: (u32, u32) = (950, 980);
 
     #[test]
+    fn the_two_thresholds_round_trip_through_their_word() {
+        let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();
+        let highest = *GpuMemorySettings::CRITICAL_PERMILLE_RANGE.end();
+        // At the two declared bounds, and in the reverse order: each read back in its place.
+        for (warning_permille, critical_permille) in [(lowest, highest), (highest, lowest)] {
+            let settings = GpuMemorySettings {
+                warning_permille,
+                critical_permille,
+            };
+            assert_eq!(
+                thresholds_in(thresholds_of(&settings)),
+                (warning_permille, critical_permille)
+            );
+        }
+    }
+
+    #[test]
     fn the_two_thresholds_change_together() {
         let settings = |(warning_permille, critical_permille)| GpuMemorySettings {
             warning_permille,
