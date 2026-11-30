@@ -8,4 +8,5 @@ pub mod generations;
 pub mod host;
 pub mod offers;
 pub mod opener;
+pub mod panics;
 pub mod settings;

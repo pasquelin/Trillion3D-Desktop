@@ -5,21 +5,19 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, command_settings, commands, host_facts, install_launch,
-    prepared_host, present, scheduler, serve, until, values, world,
+    Heard, Outcome, TRACK, commands, head_of, install_launch, prepared_host, present, said_host,
+    scheduler, serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
-use t3dd_collections::ContentHash;
-use t3dd_command::{EVENT_PAYLOAD_WORDS, RegistryBuilder, SourceId};
+use t3dd_base::EngineError;
+use t3dd_command::EVENT_PAYLOAD_WORDS;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
+    ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
 };
-use t3dd_settings::FactSet;
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
 
 /// What the capability the tests miss is named.
@@ -247,44 +245,13 @@ static SAYING_SEEN: Seen = Seen::new();
 static SAYING: Watcher = Watcher { seen: &SAYING_SEEN };
 static P_SAYING: PresentModule = present("saying_watch", &[], &SAYING);
 
-/// The first eight bytes of the hash of `text`, as an event carries a name.
-fn head_of(text: &str) -> u64 {
-    let hash = ContentHash::of(text.as_bytes());
-    let mut head = [0_u8; size_of::<u64>()];
-    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
-    u64::from_le_bytes(head)
-}
-
 /// An event carries only numbers: `module.blocked` the place of the module, then the head of
 /// the hash of the capability it misses; `module.unblocked` the place alone.
 #[test]
 fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     let scheduler = scheduler()?;
-    let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_SAYING], DIRECTORY, values(), clock)?;
-    let settings = command_settings();
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
-    builder.add_set(&t3dd_module::commands::SET)?;
-    builder.publish(Box::new(host.board()))?;
-    let commands = Arc::new(builder.freeze()?);
-    host.prepare_all(
-        &scheduler.job_spawner(),
-        &scheduler.task_opener(),
-        &|_| false,
-        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
-        &mut |_| {},
-    )?;
-    host.attach_commands(Arc::clone(&commands));
-    let topics = [
-        commands.topic("module.blocked").ok_or("module.blocked")?,
-        commands
-            .topic("module.unblocked")
-            .ok_or("module.unblocked")?,
-    ];
-    commands
-        .subscribe(SourceId::live(1), &topics)
-        .ok_or("subscribed")?;
-    let mut sorter = commands.event_sorter().ok_or("one sorter")?;
+    let (mut host, commands) = said_host(&[&P_SAYING], false, &scheduler)?;
+    let mut heard = Heard::of(&commands, &["module.blocked", "module.unblocked"])?;
 
     let mut world = world()?;
     let mut ctx = ServiceContext {
@@ -315,20 +282,11 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
         serve(&mut host, &mut ctx);
         host.state_of("saying_watch") == Some(ModuleState::On)
     }));
-    commands.sort_events(&mut sorter);
-    let read = commands.read_events(&topics, 0, 16);
-    let said: Vec<(u16, [u64; EVENT_PAYLOAD_WORDS])> = read
-        .events
-        .iter()
-        .map(|event| (event.topic, event.payload))
-        .collect();
+    let said = heard.said(&commands);
     let mut blocked_words = [0; EVENT_PAYLOAD_WORDS];
     blocked_words[1] = head_of(CARD);
     let unblocked_words = [0; EVENT_PAYLOAD_WORDS];
-    assert_eq!(
-        said,
-        [(topics[0].0, blocked_words), (topics[1].0, unblocked_words)]
-    );
+    assert_eq!(said, [(0, blocked_words), (1, unblocked_words)]);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())

@@ -12,8 +12,10 @@ use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
     NanoDuration, SessionSeed, TrackId,
 };
+use t3dd_collections::ContentHash;
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+    Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, EventSorter, HostFacts, Registry,
+    RegistryBuilder, ShippedOutput, SourceId, TopicId,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
 use t3dd_module::{
@@ -361,6 +363,86 @@ pub fn prepared_host(
     )?;
     host.attach_commands(Arc::clone(commands));
     Ok(host)
+}
+
+/// A host of `present` whose board is published with a registry of the commands that holds the
+/// set `module.*`, so that its events are said: declared, prepared on `scheduler` — every module
+/// asked on under `all_on`, none otherwise —, the registry attached.
+pub fn said_host(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+) -> Outcome<(ModuleHost, Arc<Registry>)> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let commands = Arc::new(builder.freeze()?);
+    host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| all_on,
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default(), clock),
+        &mut |_| {},
+    )?;
+    host.attach_commands(Arc::clone(&commands));
+    Ok((host, commands))
+}
+
+/// Fixed (structure): the events a test reads at most at once, far more than any test says.
+const EVENTS_READ_AT_MOST: usize = 64;
+
+/// The events of some topics of a registry, heard from the moment of `Heard::of`.
+pub struct Heard {
+    topics: Vec<TopicId>,
+    sorter: EventSorter,
+}
+
+impl Heard {
+    /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
+    pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
+        let topics = names
+            .iter()
+            .map(|name| {
+                commands
+                    .topic(name)
+                    .ok_or_else(|| format!("no topic {name}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        commands
+            .subscribe(SourceId::live(1), &topics)
+            .ok_or("the subscription was refused")?;
+        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        Ok(Self { topics, sorter })
+    }
+
+    /// Every event heard so far, in order: the rank of its topic among the names heard, and
+    /// its words.
+    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
+        commands.sort_events(&mut self.sorter);
+        commands
+            .read_events(&self.topics, 0, EVENTS_READ_AT_MOST)
+            .events
+            .iter()
+            .filter_map(|event| {
+                let rank = self
+                    .topics
+                    .iter()
+                    .position(|topic| topic.0 == event.topic)?;
+                Some((rank, event.payload))
+            })
+            .collect()
+    }
+}
+
+/// The first eight bytes of the hash of `text`, as an event carries a name or a code.
+pub fn head_of(text: &str) -> u64 {
+    let hash = ContentHash::of(text.as_bytes());
+    let mut head = [0_u8; size_of::<u64>()];
+    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
+    u64::from_le_bytes(head)
 }
 
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
