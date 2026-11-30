@@ -81,6 +81,10 @@ struct Reference {
     needs_admin: Vec<bool>,
     bound: usize,
     demand: Vec<bool>,
+    /// The fall a module asked on keeps when a failure takes it while it prepares: its cause
+    /// and its code, the end its outcome records; gone once the module ends or its outcome
+    /// comes asked on.
+    fall: Vec<Option<(ChangeCause, u64)>>,
     /// The end imposed on each module, until its act is told back.
     imposed: Vec<Option<Imposed>>,
     blocked: Vec<u64>,
@@ -345,7 +349,7 @@ impl Reference {
     /// Rule 6: `module` ends — it `ran` and stopped, or it ends without having run: the
     /// switch-offs waiting on it are said `module.stopped`, done when it ran, unchanged when it
     /// never did, whatever the moment; the switch-ons waiting on it are said failed with
-    /// `code`. The end imposed on it goes.
+    /// `code`. Its fall and the end imposed on it go.
     fn end(&mut self, module: usize, ran: bool, code: u64) {
         let off = if ran {
             (SwitchDecision::Done, 0, false)
@@ -354,6 +358,7 @@ impl Reference {
         };
         self.answer_waiting(module, Direction::Off, off);
         self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
+        self.fall[module] = None;
         self.imposed[module] = None;
     }
 
@@ -393,15 +398,17 @@ impl Reference {
     }
 
     /// Rule 9: `module`, still asked on, fails with `code`: its demand withdrawn. Off, it ends
-    /// now, its switch-ons said failed with `code`. Preparing, its switch-ons are said failed
-    /// now with `code`, its own, and its outcome ends it. Prepared or blocked, it ends now
-    /// without having run, by its act; running, it stops now, by its act: each act says its
+    /// now, its switch-ons said failed with `code`. Preparing, it keeps a fall until its
+    /// outcome — the first fall stays, never replaced by a second failure — and its switch-ons
+    /// are said failed now with `code`, its own. Prepared or blocked, it ends now without
+    /// having run, by its act; running, it stops now, by its act: each act says its
     /// switch-ons failed with `code`.
     fn fail(&mut self, module: usize, code: u64, phases: &[RulePhase]) {
         self.demand[module] = false;
         match phases[module] {
             RulePhase::Off => self.end(module, false, code),
             RulePhase::Preparing => {
+                self.fall[module].get_or_insert((ChangeCause::Failure, code));
                 self.answer_waiting(module, Direction::On, (SwitchDecision::Failed, code, false));
             }
             RulePhase::Prepared | RulePhase::Blocked => {
@@ -487,6 +494,7 @@ impl Reference {
     /// unchanged when it never did.
     fn dropped(&mut self, module: usize, ran: bool) {
         self.demand[module] = false;
+        self.fall[module] = None;
         self.imposed[module] = None;
         self.answer_waiting(
             module,
@@ -537,6 +545,30 @@ impl Reference {
             .collect()
     }
 
+    /// Rule 19: the state published for `module`, in `phase`. Asked on: on when it runs,
+    /// blocked when it is, starting otherwise. Asked off: off when off; starting for a fall it
+    /// keeps on which no switch-off waits; stopping otherwise.
+    fn published(&self, module: usize, phase: RulePhase) -> StateByte {
+        if self.demand[module] {
+            return match phase {
+                RulePhase::On => StateByte::On,
+                RulePhase::Blocked => StateByte::Blocked,
+                RulePhase::Off | RulePhase::Preparing | RulePhase::Prepared => StateByte::Starting,
+            };
+        }
+        let switch_off_waits = self
+            .waiting
+            .iter()
+            .any(|it| it.target == module && it.kind.sense() == Direction::Off);
+        if phase == RulePhase::Off {
+            StateByte::Off
+        } else if self.fall[module].is_some() && !switch_off_waits {
+            StateByte::Starting
+        } else {
+            StateByte::Stopping
+        }
+    }
+
     /// An event of the host told: what it means for the reference, the phases being those the
     /// host holds once the event happened. The drop of a module is told by the drop itself,
     /// which knows whether the module ran.
@@ -555,9 +587,14 @@ impl Reference {
             }
             HostEvent::Panicked(module) => self.panicked(module, phases),
             HostEvent::HostStops(_) => self.host_stops(phases),
-            HostEvent::Blocked { module, by } => self.blocked[module] = by.capability,
-            HostEvent::Prepared(_)
-            | HostEvent::PreparationPosted(_)
+            // The outcome of a module asked on again since its fall: the switch-on is taken up
+            // again with this preparation, and the fall forgotten.
+            HostEvent::Blocked { module, by } => {
+                self.blocked[module] = by.capability;
+                self.fall[module] = None;
+            }
+            HostEvent::Prepared(module) => self.fall[module] = None,
+            HostEvent::PreparationPosted(_)
             | HostEvent::Unblocked(_)
             | HostEvent::ModuleDropped(_) => {}
             HostEvent::AskedByHost(_) | HostEvent::LaunchCancelled(_) => {
@@ -642,6 +679,11 @@ pub(super) struct TestHost {
     asked: BTreeMap<u64, (usize, Direction)>,
     /// The published state, as the changes the decider gives say it (I2).
     table: Vec<StateByte>,
+    /// Whether the demand of each module was last changed by a command that withdrew it.
+    withdrawn_by_command: Vec<bool>,
+    /// Whether an event withdrew the demand of each module while it prepared, its preparation
+    /// not ended since: the fall it keeps from before a command.
+    fell_preparing: Vec<bool>,
     out: Buffers,
     /// The letters played since the host was made, its start included: what a failed check
     /// says, so that the suite that found it reads at once.
@@ -728,6 +770,7 @@ impl TestHost {
                 needs_admin: needs_admin.to_vec(),
                 bound: usize::try_from(bound).unwrap_or(usize::MAX),
                 demand: vec![false; count],
+                fall: vec![None; count],
                 imposed: vec![None; count],
                 blocked: vec![0; count],
                 waiting: Vec::new(),
@@ -754,6 +797,8 @@ impl TestHost {
             said: BTreeMap::new(),
             asked: BTreeMap::new(),
             table: vec![StateByte::Off; count],
+            withdrawn_by_command: vec![false; count],
+            fell_preparing: vec![false; count],
             out,
             played: Vec::new(),
             room,
@@ -907,7 +952,7 @@ impl TestHost {
         self.reference.event(event, &phases);
         let before = self.demands();
         self.rules.event(event, &mut self.out);
-        self.check_wanted(&before);
+        self.entered(&before, false);
         self.carry_out();
     }
 
@@ -945,15 +990,28 @@ impl TestHost {
             .collect()
     }
 
-    /// (9) At each entry: every module whose demand changed, read before and after by the host,
-    /// is in the list the entry gives (`wanted`).
-    fn check_wanted(&self, before: &[bool]) {
+    /// After an entry, the demands of `before` read by the host before it, `by_command` when it
+    /// applied a request: (9), every module whose demand changed is in the list the entry
+    /// gives (`wanted`); and the host notes which modules a command asked off last, and which
+    /// an event asked off while they prepared.
+    fn entered(&mut self, before: &[bool], by_command: bool) {
         for (module, &was) in before.iter().enumerate() {
+            let now = self.rules.asked(module);
             assert!(
-                was == self.rules.asked(module) || self.out.wanted.contains(&module),
+                was == now || self.out.wanted.contains(&module),
                 "every demand changed is said: {module}, after {:?}",
                 self.played
             );
+            let preparing = self.held[module].phase == RulePhase::Preparing;
+            if was != now {
+                self.withdrawn_by_command[module] = by_command && !now;
+                if !by_command && !now && preparing {
+                    self.fell_preparing[module] = true;
+                }
+            }
+            if !preparing {
+                self.fell_preparing[module] = false;
+            }
         }
     }
 
@@ -1010,6 +1068,28 @@ impl TestHost {
                 self.table[module],
                 self.rules.published(module),
                 "the state published is the state, at a step: {module}, after {:?}",
+                self.played
+            );
+            // (1) I2′: the state published is the one the reference computes from its own
+            // state — save a module keeping a fall whose preparation the stop of the host
+            // leaves, before its act: whether it shows the fall or the stop, the text does not
+            // say. And, without the reference, a module a command asked off last is never
+            // shown starting nor on — save for a fall it kept from before the command, which a
+            // cascade from a requirement leaves shown, no switch-off waiting on it.
+            let published = self.rules.published(module);
+            if self.reference.imposed[module].is_none() || self.reference.fall[module].is_none() {
+                assert_eq!(
+                    published,
+                    self.reference.published(module, self.held[module].phase),
+                    "the state published is that of the reference: {module}, after {:?}",
+                    self.played
+                );
+            }
+            assert!(
+                !self.withdrawn_by_command[module]
+                    || self.fell_preparing[module]
+                    || !matches!(published, StateByte::Starting | StateByte::On),
+                "a module asked off by a command is never shown starting: {module}, after {:?}",
                 self.played
             );
             // (7) The phase the decider keeps is the one the host holds.
@@ -1081,7 +1161,7 @@ impl TestHost {
                 .apply(invocation, SwitchRequest::of_word(word), &phases);
             let before = self.demands();
             self.rules.apply(place, invocation, word, &mut self.out);
-            self.check_wanted(&before);
+            self.entered(&before, true);
             self.carry_out();
         }
     }
@@ -1270,6 +1350,13 @@ impl TestHost {
                 self.table[module],
                 self.rules.published(module),
                 "the state published is the state: {module}, after {played:?}"
+            );
+            // (1) At rest, save a module blocked or what waits behind it, a module is shown on
+            // or off.
+            assert!(
+                self.behind_blocked(module)
+                    || matches!(self.rules.published(module), StateByte::On | StateByte::Off),
+                "at rest a module is shown on or off: {module}, after {played:?}"
             );
         }
         for module in 0..self.held.len() {
