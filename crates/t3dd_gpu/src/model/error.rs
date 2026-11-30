@@ -6,6 +6,7 @@
 
 use core::fmt;
 
+use t3dd_alloc::AccountsFull;
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
@@ -112,10 +113,18 @@ pub mod codes {
         pub BACKEND_ABSENT = "gpu.backend_absent"
     );
     t3dd_base::error_code!(
-        /// A name of the layer (an adapter's, an extension's) the table of interned names
-        /// refused; the API refused nothing. What to do: read the code of the table it carries
-        /// (`name.table_full`, `name.too_long`); for a name too long, raise `name.max_bytes`.
+        /// A name of the layer (an adapter's, an extension's, that of a part of the device that
+        /// takes memory of its own) the table of interned names refused; the API refused
+        /// nothing. What to do: read the code of the table it carries (`name.table_full`,
+        /// `name.too_long`); for a name too long, raise `name.max_bytes`.
         pub NAME_REFUSED = "gpu.name_refused"
+    );
+    t3dd_base::error_code!(
+        /// An account of the memory a part of the device asks (the blocks of its heaps, its
+        /// upload ring) could not be declared: the table of the accounts of the process is
+        /// full (`memory.accounts_full`); off the frame, when the part is made. What to do:
+        /// declare fewer accounts in the modules of the project.
+        pub ACCOUNT_REFUSED = "gpu.account_refused"
     );
 
     /// Every code of this list, in the order above.
@@ -139,6 +148,7 @@ pub mod codes {
         &RETIRE_FULL,
         &BACKEND_ABSENT,
         &NAME_REFUSED,
+        &ACCOUNT_REFUSED,
     ];
 }
 
@@ -237,14 +247,6 @@ pub enum GpuError {
         /// Its size, `gpu.retire.capacity`.
         capacity: u32,
     },
-    /// A table of the process the device took from is full: its own code says which (the
-    /// accounts of the memory, the interned names), and the crate that keeps it, its size.
-    ProcessTableFull {
-        /// The code of the crate that refused.
-        code: ErrorCode,
-        /// What was asked of it.
-        what: &'static str,
-    },
     /// `gpu.backend_absent`: the realization asked is not in this binary.
     BackendAbsent {
         /// The value of `gpu.backend` that named it.
@@ -256,6 +258,14 @@ pub enum GpuError {
         what: &'static str,
         /// Why the table refused it.
         error: NameError,
+    },
+    /// `gpu.account_refused`: the table of the accounts of the process refused an account the
+    /// layer asked.
+    AccountRefused {
+        /// What had no account.
+        what: &'static str,
+        /// Why the table refused it.
+        error: AccountsFull,
     },
 }
 
@@ -279,9 +289,9 @@ impl HasErrorCode for GpuError {
             Self::UploadFull { .. } => codes::UPLOAD_FULL,
             Self::RegionSubmitted => codes::REGION_SUBMITTED,
             Self::RetireFull { .. } => codes::RETIRE_FULL,
-            Self::ProcessTableFull { code, .. } => *code,
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
             Self::NameRefused { .. } => codes::NAME_REFUSED,
+            Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
         }
     }
 }
@@ -353,9 +363,6 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the queue of retirements is full ({capacity}, set by gpu.retire.capacity); destroy again after the next service point"
             ),
-            Self::ProcessTableFull { what, .. } => {
-                write!(f, "{code}: a table of the process is full: {what}")
-            }
             Self::BackendAbsent { asked } => write!(
                 f,
                 "{code}: the realization {asked} is not in this binary; choose auto, or a binary of its platform"
@@ -363,6 +370,11 @@ impl fmt::Display for GpuError {
             Self::NameRefused { what, error } => write!(
                 f,
                 "{code}: {what} could not be named ({}: {error})",
+                error.code()
+            ),
+            Self::AccountRefused { what, error } => write!(
+                f,
+                "{code}: {what} has no account of the memory ({}: {error})",
                 error.code()
             ),
         }
@@ -423,6 +435,10 @@ mod tests {
                 what: "the name of an adapter",
                 error: NameError::TableFull,
             },
+            GpuError::AccountRefused {
+                what: "the upload ring",
+                error: AccountsFull,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
@@ -440,11 +456,5 @@ mod tests {
             refusals[2].to_string(),
             "gpu.no_usable_adapter: no adapter meets the floor and may be taken (3 listed, 2 under the floor, 1 on the processor refused by gpu.adapter.allow_software)"
         );
-        let foreign = GpuError::ProcessTableFull {
-            code: t3dd_alloc::AccountsFull.code(),
-            what: "an account",
-        };
-        assert_eq!(foreign.code(), t3dd_alloc::AccountsFull.code());
-        assert!(foreign.to_string().starts_with(foreign.code().as_str()));
     }
 }

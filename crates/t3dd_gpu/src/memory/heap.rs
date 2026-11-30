@@ -14,10 +14,9 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_collections::{NameId, intern};
-
-use t3dd_base::{HasErrorCode, RawHandle};
+use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
+use t3dd_base::RawHandle;
+use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, NativePlacement, NativeSlot, ResourceDesc,
@@ -143,16 +142,20 @@ impl HeapBlocks {
 }
 
 /// The account `name` and the interned name `name`: what a part of the device that takes
-/// memory of its own carries. Refused with the code of the crate that keeps the table.
+/// memory of its own carries. Off the frame, when the part is made.
 pub(crate) fn account_and_name(name: &'static str) -> Result<(MemoryAccount, NameId), GpuError> {
-    let account = declare_account(name).map_err(|full| GpuError::ProcessTableFull {
-        code: full.code(),
-        what: "an account of the memory",
-    })?;
-    let interned = intern(name).map_err(|refused| GpuError::ProcessTableFull {
-        code: refused.code(),
-        what: "an interned name",
-    })?;
+    named_part(name, declare_account(name), intern(name))
+}
+
+/// What the tables of the process gave the part `name`, a refusal said by a code of `gpu`
+/// that joins the code of the table: `gpu.account_refused`, `gpu.name_refused`.
+pub(crate) fn named_part(
+    name: &'static str,
+    account: Result<MemoryAccount, AccountsFull>,
+    interned: Result<NameId, NameError>,
+) -> Result<(MemoryAccount, NameId), GpuError> {
+    let account = account.map_err(|error| GpuError::AccountRefused { what: name, error })?;
+    let interned = interned.map_err(|error| GpuError::NameRefused { what: name, error })?;
     Ok((account, interned))
 }
 

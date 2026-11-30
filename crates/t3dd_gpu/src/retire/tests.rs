@@ -7,8 +7,9 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use t3dd_alloc::{MemoryAccount, declare_account};
-use t3dd_collections::{NameId, intern};
+use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
+use t3dd_base::HasErrorCode;
+use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
@@ -19,13 +20,13 @@ use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
 use crate::commands::memory::ResourceSort;
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
-use crate::memory::heap::TrimReport;
+use crate::memory::heap::{TrimReport, named_part};
 use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, TextureDesc,
     TextureFormat, TextureUsage,
 };
 use crate::model::capability::GpuCapabilities;
-use crate::model::error::GpuError;
+use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
 use crate::queue::timeline::TimelinePoint;
@@ -1374,4 +1375,27 @@ fn a_dependant_of_a_case_taken_again_never_reaches_its_next_occupant() {
         .unwrap_or_else(|error| panic!("marked: {error}"));
     assert!(!slots.park(next), "the next occupant is named by nothing");
     assert_eq!(slots.retiring(next).map(|(_, count)| count), Some(0));
+}
+
+#[test]
+fn a_full_table_of_the_process_is_named_by_a_gpu_code() {
+    let part = "test.part";
+    let refusals = [
+        named_part(part, Err(AccountsFull), Ok(test_name())),
+        named_part(part, Ok(test_account()), Err(NameError::TableFull)),
+    ];
+    let expected = [
+        (codes::ACCOUNT_REFUSED, AccountsFull.code()),
+        (codes::NAME_REFUSED, NameError::TableFull.code()),
+    ];
+    for (refusal, (code, cause)) in refusals.iter().zip(expected) {
+        let error = refusal.err().unwrap_or_else(|| panic!("{part} is refused"));
+        // A code of `gpu`, declared by its module; the code of the table joined.
+        assert_eq!(error.code(), code);
+        assert!(codes::ALL.contains(&&code), "{code} is declared");
+        let said = error.to_string();
+        assert!(said.starts_with(code.as_str()), "{said}");
+        assert!(said.contains(cause.as_str()), "{said}");
+        assert!(said.contains(part), "{said}");
+    }
 }
