@@ -28,7 +28,7 @@ use crate::device::GpuDevice;
 use crate::facts;
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::AdapterId;
-use crate::model::identity::OsVersion;
+use crate::model::identity::{AdapterKind, FloorVerdict, OsVersion};
 use crate::model::path::{BlockReason, Technique};
 use crate::settings::base::{
     BackendChoice, GpuAdapterSettings, GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings,
@@ -228,6 +228,7 @@ impl GpuModule {
                     listed = listed.saturating_add(listed_here);
                     below_floor = below_floor.saturating_add(below_here);
                     software_refused = software_refused.saturating_add(refused_here);
+                    say_unchosen(realization.backend, &system, allow_software);
                     kept.put(realization.backend, system);
                 }
                 Err(error) => return Err(failed(error)),
@@ -241,6 +242,40 @@ impl GpuModule {
             },
             kept,
         })
+    }
+}
+
+/// Says in the journal of the module why `realization` took none of the adapters of `system`:
+/// for each, at its rank as `gpu.adapter.choice` writes it, what it misses under the floor, or
+/// that it runs on the processor and `allow_software` refuses it, from the verdict
+/// `gpu.adapter.list` shows. Off the frame, as a preparation blocks.
+fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: bool) {
+    let realization = realization.as_str();
+    for (rank, adapter) in system.adapters().iter().enumerate() {
+        let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+        match adapter.floor {
+            FloorVerdict::Below { missing, reason } => journal!(
+                warn,
+                GPU_CHANNEL,
+                "the realization {} did not take the adapter rank:{} ({}): it misses {} ({})",
+                realization,
+                rank,
+                adapter.name,
+                missing,
+                reason
+            ),
+            FloorVerdict::Meets if adapter.kind == AdapterKind::Software && !allow_software => {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the realization {} did not take the adapter rank:{} ({}): it runs on the processor, and gpu.adapter.allow_software refuses it",
+                    realization,
+                    rank,
+                    adapter.name
+                );
+            }
+            FloorVerdict::Meets => {}
+        }
     }
 }
 

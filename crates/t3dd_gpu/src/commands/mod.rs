@@ -8,6 +8,7 @@ pub(crate) mod status;
 
 use std::sync::Arc;
 
+use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{CommandError, Registry};
 use t3dd_module::{ModuleBoard, ModuleState};
 
@@ -26,9 +27,7 @@ fn status_without_state(
     registry: &Registry,
     missing: CommandError,
 ) -> Result<GpuStatus, CommandError> {
-    let state = t3dd_command::published::<Arc<ModuleBoard>>(registry)
-        .and_then(|board| board.state_of(MODULE_NAME));
-    match state {
+    match module_state(registry) {
         Some(ModuleState::Blocked { capability }) => Ok(GpuStatus {
             state: STATE_BLOCKED.to_owned(),
             detail: capability.to_owned(),
@@ -36,6 +35,39 @@ fn status_without_state(
         }),
         _ => Err(missing),
     }
+}
+
+/// Fixed (format): the command that reads the journal, as the answers without a state advise it.
+pub(crate) const READ_THE_JOURNAL: &str = "journal.read";
+
+/// What a command that reads the adapters answers while the module is blocked: where the
+/// verdict of each adapter is, and how to read them again.
+static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
+    "the module gpu is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel gpu; to read the adapters again, turn the module off and on",
+    &[],
+    None,
+    Some(READ_THE_JOURNAL),
+);
+
+/// The refusal of a command that reads the state of the module when it has none: blocked, the
+/// answer that says where the verdict of each adapter is; `missing` otherwise.
+fn refusal_without_state(registry: &Registry, missing: CommandError) -> CommandError {
+    match module_state(registry) {
+        Some(ModuleState::Blocked { .. }) => CommandError::new(
+            t3dd_command::codes::UNAVAILABLE,
+            ErrorMessage::Encoded {
+                template: &BLOCKED_ANSWER,
+                args: MessageArgs::EMPTY,
+            },
+        ),
+        _ => missing,
+    }
+}
+
+/// The state of the module, as the board of the modules says it.
+fn module_state(registry: &Registry) -> Option<ModuleState> {
+    t3dd_command::published::<Arc<ModuleBoard>>(registry)
+        .and_then(|board| board.state_of(MODULE_NAME))
 }
 
 /// The error of a capability that the table of paths does not name.
@@ -56,7 +88,7 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
 
-    use super::{GpuState, status_without_state, unknown_capability};
+    use super::{GpuState, refusal_without_state, status_without_state, unknown_capability};
     use crate::commands::status::{
         AdapterList, CapabilityEntry, CapabilityList, CapabilityState, GpuStatus,
     };
@@ -99,6 +131,7 @@ mod set {
     )]
     fn gpu_adapter_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<AdapterList, CommandError> {
         ctx.with_module_state::<GpuState, _>(|state| state.adapters.clone())
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))
     }
 
     /// What `gpu.adapter.reread` answers.
@@ -132,13 +165,15 @@ mod set {
         result: &mut RereadResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        result.reread = ctx.with_module_state::<GpuState, _>(|state| {
-            let number = state.ask_reread();
-            if let Some(requester) = &state.asked.requester {
-                requester.request();
-            }
-            number
-        })?;
+        result.reread = ctx
+            .with_module_state::<GpuState, _>(|state| {
+                let number = state.ask_reread();
+                if let Some(requester) = &state.asked.requester {
+                    requester.request();
+                }
+                number
+            })
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))?;
         result.pending = true;
         Ok(Applied::Done)
     }
@@ -195,6 +230,7 @@ mod set {
                 limits: all.limits.clone(),
             }
         })
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))
     }
 
     /// The arguments of `gpu.capability.get`.
@@ -231,7 +267,8 @@ mod set {
                 .capabilities
                 .get(technique.rank())
                 .cloned()
-        })?
+        })
+        .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
         .ok_or_else(|| unknown_capability(&args.name))
     }
 }

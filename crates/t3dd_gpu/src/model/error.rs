@@ -29,8 +29,10 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// No adapter of the list meets the floor, or the only ones run on the processor and
-        /// `gpu.adapter.allow_software` refuses them. What to do: read `gpu.adapter.list`; on
-        /// a machine of tests, allow the adapters that run on the processor.
+        /// `gpu.adapter.allow_software` refuses them. What to do: read the verdict of each
+        /// adapter in the journal, channel gpu (`journal.read`), written as the module blocks;
+        /// on a machine of tests, allow the adapters that run on the processor; once an adapter
+        /// is there, turn the module off and on.
         pub NO_USABLE_ADAPTER = "gpu.no_usable_adapter"
     );
     t3dd_base::error_code!(
@@ -158,7 +160,7 @@ impl fmt::Display for GpuError {
                 software_refused,
             } => write!(
                 f,
-                "{code}: no adapter meets the floor and may be taken ({listed} listed, {below_floor} under the floor, {software_refused} on the processor refused by gpu.adapter.allow_software)"
+                "{code}: {listed} listed, {below_floor} under the floor, {software_refused} refused as software"
             ),
             Self::PathBlocked { capability, reason } => {
                 write!(f, "{code}: {capability} is blocked: {reason}")
@@ -229,7 +231,7 @@ mod tests {
         );
         assert_eq!(
             refusals[2].to_string(),
-            "gpu.no_usable_adapter: no adapter meets the floor and may be taken (3 listed, 2 under the floor, 1 on the processor refused by gpu.adapter.allow_software)"
+            "gpu.no_usable_adapter: 3 listed, 2 under the floor, 1 refused as software"
         );
     }
 }

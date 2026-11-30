@@ -31,10 +31,10 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
-use crate::commands::RereadResult;
 use crate::commands::status::{
     AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
 };
+use crate::commands::{READ_THE_JOURNAL, RereadResult};
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
 use crate::reference::{
@@ -592,7 +592,10 @@ fn processor_only(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
 
 static MIXED: GpuModule = GpuModule::new(
     &[
-        realization(old_card_only),
+        Realization {
+            backend: BackendChoice::Console,
+            make: old_card_only,
+        },
         Realization {
             backend: BackendChoice::Metal,
             make: no_driver,
@@ -704,9 +707,9 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         }
     );
     assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
-    // Prepared by the host, the module gives it its reason, which the host says in its journal
-    // as it blocks the module. A record of the journal holds a bounded text: the line cuts the
-    // reason after its first numbers, so its beginning is what is read there.
+    // Prepared by the host: the module says in its journal what each adapter listed misses, at
+    // its rank, and gives the host its reason, whole in the line the host says as it blocks the
+    // module.
     let scheduler = scheduler()?;
     let commands = commands()?;
     let start = Start::on(vec![Box::new(values.adapter.clone())]);
@@ -725,11 +728,17 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         below_floor: 1,
         software_refused: 1,
     });
-    // Its head and its first number, the adapters listed, which no other module of the tests
-    // blocked at the same time gives.
-    let head = reason.split(',').next().ok_or("the reason has a head")?;
-    let said = format!("it misses {ADAPTER_CAPABILITY} ({head}");
+    let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    let FloorVerdict::Below { missing, reason } = BELOW else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    let under = format!(
+        "the realization console did not take the adapter rank:0 (reference): it misses {missing} ({reason})"
+    );
+    let software = "the realization d3d12 did not take the adapter rank:0 (reference): it runs on the processor, and gpu.adapter.allow_software refuses it";
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, &under)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, software)?, 1);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1435,6 +1444,18 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     Ok(())
 }
 
+/// The refusal `envelope` carries: its code, its text and the command it advises.
+fn refusal_of(envelope: &Envelope) -> Option<(t3dd_base::ErrorCode, String, Option<&'static str>)> {
+    envelope.error.as_ref().map(|error| {
+        let message = &error.0.message;
+        (
+            error.code(),
+            message.to_string(),
+            message.template().hint_command,
+        )
+    })
+}
+
 #[test]
 fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let scheduler = scheduler()?;
@@ -1453,6 +1474,27 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         (said.state.as_str(), said.detail.as_str()),
         ("blocked", "gpu.adapter")
     );
+    // Blocked, the commands that read the adapters say where their verdicts are, and how to
+    // read them again.
+    for (name, args) in [
+        ("gpu.adapter.list", "{}"),
+        ("gpu.adapter.reread", "{}"),
+        ("gpu.capability.list", "{}"),
+        ("gpu.capability.get", r#"{"name":"binding"}"#),
+    ] {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(
+            refusal_of(&refused),
+            Some((
+                t3dd_command::codes::UNAVAILABLE,
+                String::from(
+                    "the module gpu is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel gpu; to read the adapters again, turn the module off and on"
+                ),
+                Some(READ_THE_JOURNAL)
+            )),
+            "{name}"
+        );
+    }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Switched off: every command says the module is off.
     registry.set_module_on("gpu", false);
