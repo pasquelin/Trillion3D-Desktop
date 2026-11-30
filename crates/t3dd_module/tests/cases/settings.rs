@@ -2,22 +2,25 @@
 //! told of each of its sets once, every field marked, with the values its world reads; the
 //! families of the modules and the budget each module gives its family by default.
 
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler, values,
-    world,
+    DIRECTORY, Outcome, TRACK, commands, install_launch, launch_target, prepared_host, present,
+    scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
     InitialChoice, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
+    StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    DeclaredKey, FieldBits, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder,
+    DeclaredKey, FactSet, FieldBits, SettingSetDecl, SettingSetValue, SettingValue, Settings,
+    SettingsBuilder,
 };
 
 /// The settings of the tuned module of the tests.
@@ -27,8 +30,8 @@ use t3dd_settings::{
 pub struct TunedSettings {
     /// A width.
     #[reflect(range(1..=64), unit = "count(lanes)")]
-    #[setting(default = 8, machine = none, origin = "reasoning: a test", sources = "project",
-              writer = author, takes_effect = next_boundary)]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author, takes_effect = next_boundary)]
     pub width: u32,
     /// A switch.
     #[setting(default = true, machine = none, origin = "reasoning: a test", sources = "project",
@@ -135,6 +138,94 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
             Some(8)
         )]
     );
+    scheduler.stop();
+    Ok(())
+}
+
+/// The calls of `settings_changed` the counted module had.
+static COUNTED_TOLD: AtomicUsize = AtomicUsize::new(0);
+
+/// A module that declares the set of the tuned module and counts what it is told, in place.
+struct Counted;
+
+impl ModuleDefinition for Counted {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.settings(TunedSettings::DECL);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Counted))
+    }
+}
+
+impl PreparedModule for Counted {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Counted {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn settings_changed(
+        &mut self,
+        _set: &'static SettingSetDecl,
+        _changed: &FieldBits,
+        _values: &dyn SettingSetValue,
+        _ctx: &mut ServiceContext<'_>,
+    ) {
+        COUNTED_TOLD.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static COUNTED: Counted = Counted;
+static P_COUNTED: PresentModule = present("tuned", &[], &COUNTED);
+
+/// The width the test of the first change writes.
+const WRITTEN_WIDTH: u64 = 12;
+
+/// The first set a pass changes reaches its module, and the lot that tells it allocates
+/// nothing: the room of the ranks was reserved at the recipe of the launch.
+#[test]
+fn a_first_set_change_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut service = settings_service(&[("tuned", TunedSettings::DECL)], FactSet::new(), &[])?;
+    let mut world = world()?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut host = prepared_host(&[&P_COUNTED], true, &scheduler, &commands)?;
+    let set_count = service.registry().set_count();
+    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 1);
+    let at_install = COUNTED_TOLD.load(Ordering::Relaxed);
+    write_setting(
+        &mut service,
+        &commands,
+        "tuned.width",
+        SettingValue::Unsigned(WRITTEN_WIDTH),
+    );
+    let mut report = ServeReport::default();
+    let counted = allocation_counter::measure(|| {
+        report = serve_with(&mut host, &mut ctx, &mut service);
+    });
+    assert_eq!(report.settings_told, 1, "{report:?}");
+    assert_eq!(COUNTED_TOLD.load(Ordering::Relaxed), at_install + 1);
+    assert_eq!(counted.count_total, 0);
     scheduler.stop();
     Ok(())
 }

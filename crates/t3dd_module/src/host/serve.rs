@@ -188,14 +188,21 @@ impl ModuleHost {
     /// The recipe of the graphs of the launch, generation 1, for the owned target `target`
     /// (the main world, its frozen types, its mode of authority at the start, the counts of
     /// passes read in the registry): built by the same function as node S3, in the first of
-    /// the two recipes the host makes now. Called by the facade after `prepare_all`, before
-    /// any lot, the host not lent; the recipe comes back by `ModuleBoard::give_recipe_back`.
+    /// the two recipes the host makes now; the target is kept for every later recipe. The
+    /// room of the ranks of the sets a pass changes is reserved here for the `set_count` sets
+    /// of the registry of the settings, so that no service lot allocates it. Called by the
+    /// facade after `prepare_all` and the freeze of the settings, before any lot, the host
+    /// not lent; the recipe comes back by `ModuleBoard::give_recipe_back`.
     ///
     /// # Errors
     ///
     /// `module.launch_recipe_late`: the host was lent to a lot already; every later recipe
     /// comes from node S3.
-    pub fn launch_recipe(&mut self, target: OwnedStepTarget) -> Result<GraphRecipe, EngineError> {
+    pub fn launch_recipe(
+        &mut self,
+        target: OwnedStepTarget,
+        set_count: usize,
+    ) -> Result<GraphRecipe, EngineError> {
         if self.lent_once {
             return Err(EngineError::new(
                 codes::LAUNCH_RECIPE_LATE,
@@ -204,6 +211,9 @@ impl ModuleHost {
                 ),
             ));
         }
+        // Every rank a pass may give has its room: a set changed allocates nothing.
+        self.ranks
+            .reserve(set_count.saturating_sub(self.ranks.len()));
         // Room for one count per system declared in passes: filling never allocates.
         let passes = self
             .parts
@@ -336,12 +346,9 @@ impl ModuleHost {
         let mut sets_changed = missed;
         let mut facts_moved = false;
         if let Some(service) = settings.as_deref_mut() {
-            let count = service.registry().set_count();
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
                 self.ranks.clear();
-                // Once, at the first set changed: every rank a pass may give has its room.
-                self.ranks.reserve(count);
                 self.ranks.extend_from_slice(ranks);
                 sets_changed = true;
             }

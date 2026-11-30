@@ -155,7 +155,7 @@ pub struct ModuleHost {
     /// The application of the settings of the core.
     sink: Option<Box<dyn CoreSettingsSink>>,
     /// The ranks of the sets a pass changed, copied before the registry is read: reserved for
-    /// every set of the registry at the first lot that lends the settings service.
+    /// every set of the registry at the recipe of the launch.
     ranks: Vec<usize>,
     /// The module that declares each set of settings, by the address of its declaration.
     set_owner: FastMap<usize, usize>,

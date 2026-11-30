@@ -14,16 +14,22 @@ use t3dd_base::{
 };
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, EventSorter, HostFacts, Registry,
-    RegistryBuilder, ShippedOutput, SourceId, TopicId,
+    CallSource, Capabilities, CommandSettingsValues, EVENT_PAYLOAD_WORDS, EventSorter, HostFacts,
+    Registry, RegistryBuilder, ShippedOutput, SourceId, TopicId,
 };
+use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::{EcsFacts, EcsRules, SystemDecl, TypeRegistry, World};
+use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_module::{
     HeldResource, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleHost,
     ModuleHostValues, PrepareContext, PrepareInputs, PreparedModule, PresentModule, RunningModule,
     ServeLent, ServeReport, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_settings::FactSet;
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{
+    CommandLineSetting, DeclIndex, EntryValue, FactSet, SettingSetDecl, SettingTarget,
+    SettingValue, SettingsBuilder, SettingsEntry, Source, WriteRequest,
+};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, ThreadProvider};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -112,8 +118,8 @@ pub enum Fault {
 }
 
 /// A module of the tests: it writes each of its steps in its log; its preparation lasts a
-/// length drawn from the seed of the log; its installation registers one system and one
-/// resource. The same value is its definition, its prepared value and its running module.
+/// length drawn from the seed of the log; it declares one system, and its installation
+/// registers one resource. The same value is its definition, its prepared value and its running module.
 #[derive(Clone, Copy)]
 pub struct Witness {
     pub name: &'static str,
@@ -121,6 +127,8 @@ pub struct Witness {
     pub fault: Fault,
     /// How the resource its installation registers is taken out of the world.
     pub remove: fn(&mut World) -> bool,
+    /// Whether it declares its system, which shapes the graphs of the step.
+    pub shapes_graphs: bool,
 }
 
 /// A witness `name` writing in `log`, without fault, whose resource holds nothing.
@@ -130,6 +138,7 @@ pub const fn witness(name: &'static str, log: &'static Log) -> Witness {
         log,
         fault: Fault::None,
         remove: remove_nothing,
+        shapes_graphs: true,
     }
 }
 
@@ -175,7 +184,9 @@ impl ModuleDefinition for Witness {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.journal_channel(self.name, t3dd_journal::JournalLevel::Info);
-        declared.system(&WITNESS_SYSTEM);
+        if self.shapes_graphs {
+            declared.system(&WITNESS_SYSTEM);
+        }
         Ok(declared)
     }
 
@@ -449,15 +460,105 @@ pub fn head_of(text: &str) -> u64 {
 /// the graphs of the generation wanted said in force, then the host served with no settings
 /// service and no budget.
 pub fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
-    let wanted = host.board().wanted_generation();
-    host.graphs_in_force(wanted);
-    host.serve(
+    serve_lent(
+        host,
         ctx,
         ServeLent {
             settings: None,
             budget: None,
         },
     )
+}
+
+/// A service point of the tests lent `lent`: the graphs of the generation wanted said in
+/// force, then the host served.
+pub fn serve_lent(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    lent: ServeLent<'_>,
+) -> ServeReport {
+    let wanted = host.board().wanted_generation();
+    host.graphs_in_force(wanted);
+    host.serve(ctx, lent)
+}
+
+/// A service point of the tests lent the settings service `service`, without a budget.
+pub fn serve_with(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    service: &mut SettingsService,
+) -> ServeReport {
+    serve_lent(
+        host,
+        ctx,
+        ServeLent {
+            settings: Some(service),
+            budget: None,
+        },
+    )
+}
+
+/// Fixed (structure): the number of the source of calls the settings service of the tests
+/// keeps for its saves, which no test makes.
+const SAVES_SOURCE: u32 = 7;
+
+/// The settings service of the tests: a registry of the sets `sets`, each declared by its
+/// module, of the facts `facts` and of the values `given` on the command line, frozen.
+pub fn settings_service(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    facts: FactSet,
+    given: &[CommandLineSetting],
+) -> Outcome<SettingsService> {
+    let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+    for &(module, set) in sets {
+        builder.add_set(ModuleName(module), set)?;
+    }
+    builder.add_facts(facts);
+    builder.add_command_line(given);
+    let (registry, _) = builder.freeze()?;
+    let compiler = registry.profile_compiler();
+    Ok(SettingsService::new(
+        registry,
+        compiler,
+        CallSource::interface(SAVES_SOURCE).id(),
+    ))
+}
+
+/// Fixed (structure): the invocation of the writes of the tests, which no command makes.
+const WRITE_INVOCATION: u64 = 1;
+
+/// Writes `value` to the setting `name` from the session in a pass of `service`, then closes
+/// the pass: what node S3 takes next is the set it changed.
+pub fn write_setting(
+    service: &mut SettingsService,
+    commands: &Registry,
+    name: &str,
+    value: SettingValue,
+) {
+    service.apply(
+        WRITE_INVOCATION,
+        SettingsEntry::Write(WriteRequest {
+            target: SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(value),
+            source: Source::Session,
+            dry_run: false,
+        }),
+    );
+    service.close_pass(commands);
+}
+
+/// The owned target of the recipes of a host for the world `world`, of no setting of passes:
+/// what the facade gives at the launch.
+pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
+    Ok(OwnedStepTarget {
+        world: world.id(),
+        types: Arc::new(TypeRegistry::new().freeze()?),
+        authority: AuthorityCheck::Off,
+        settings: OwnedStepSettings {
+            index: Arc::new(DeclIndex::default()),
+            counts: Vec::new(),
+        },
+    })
 }
 
 /// The modules of the launch installed by the first service point, once the graphs of their
