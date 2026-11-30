@@ -1,0 +1,192 @@
+//! Buttons: a button of text (neutral on the surface, or the main one in the accent), and the
+//! square button of a glyph of a bar of tools, of the header of a panel or of a row of a list.
+//! A press and a release on it press it (Enter or Space too, when the caller gives it the keys).
+//! A button that cannot be played is at 40 % and keeps its background under the pointer.
+
+use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
+use crate::canvas::{Canvas, Pixel};
+use crate::icons::{self, Icon};
+use crate::text::{Cut, Text};
+
+/// The kind of a button of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ButtonKind {
+    /// On the surface: the default.
+    Neutral,
+    /// In the accent: the main action of a form.
+    Primary,
+}
+
+/// Where a button of a glyph sits: it sets its size and the size of its glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolHost {
+    /// A bar of tools: the height of a control, a glyph of 16.
+    Bar,
+    /// The header of a panel: the height of a control, a glyph of 14.
+    Header,
+    /// A row of a list: smaller, a glyph of 14.
+    Row,
+}
+
+/// The state of a button, kept by the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ButtonState {
+    /// Whether the main button went down on it.
+    down: bool,
+    /// Whether the pointer is over it.
+    hover: bool,
+    /// Whether it cannot be played.
+    pub(crate) disabled: bool,
+}
+
+impl ButtonState {
+    /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
+    pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
+        let pressed = match event {
+            Event::Down(point, _) => {
+                self.down = rect.contains(point);
+                false
+            }
+            Event::Move(point, _) => {
+                self.hover = rect.contains(point);
+                false
+            }
+            Event::Up(point, _) => std::mem::take(&mut self.down) && rect.contains(point),
+            Event::Key(Key::Enter | Key::Space, _) => true,
+            Event::FocusLost => {
+                self.down = false;
+                false
+            }
+            _ => false,
+        };
+        if pressed && !self.disabled {
+            Intent::Pressed
+        } else {
+            Intent::None
+        }
+    }
+
+    /// Whether it shows as under the pointer (never when it cannot be played).
+    fn lit(&self) -> bool {
+        self.hover && !self.disabled
+    }
+
+    /// What the pointer looks like over it.
+    pub(crate) fn cursor(&self) -> Cursor {
+        if self.disabled {
+            Cursor::NotAllowed
+        } else {
+            Cursor::Default
+        }
+    }
+}
+
+/// A button of text.
+pub(crate) struct Button;
+
+impl Button {
+    /// The width of a button showing `label`.
+    pub(crate) fn width(text: &Text, look: &Look, label: &str) -> i64 {
+        text.width(look.button_style, label) + 2 * look.button_padding
+    }
+
+    /// Draws the button of `kind` at `rect` showing `label`.
+    pub(crate) fn draw(
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        rect: Rect,
+        (label, kind): (&str, ButtonKind),
+        state: &ButtonState,
+    ) {
+        let disabled = state.disabled;
+        let (fill, ink) = match (kind, state.lit()) {
+            (ButtonKind::Neutral, false) => (look.surface, look.text),
+            (ButtonKind::Neutral, true) => (look.elevated, look.text),
+            (ButtonKind::Primary, false) => (look.accent, look.accent_content),
+            (ButtonKind::Primary, true) => (look.accent_hover, look.accent_content),
+        };
+        paint::rounded(
+            canvas,
+            rect,
+            look.radius_middle,
+            Some(look.faded(fill, disabled)),
+            None,
+        );
+        let style = look.button_style;
+        let room = (rect.w - 2 * look.button_padding).max(0);
+        let fitted = text.fit_cut(style, label, room, Cut::End);
+        let left = rect.x + (rect.w - fitted.width()) / 2;
+        text.draw_fitted(
+            canvas,
+            (left, text.centred(style, rect.y, rect.h)),
+            style,
+            look.faded(ink, disabled),
+            fitted,
+        );
+    }
+}
+
+/// A square button of a glyph.
+pub(crate) struct ToolButton;
+
+impl ToolButton {
+    /// The side of a button at `host`, and of its glyph.
+    pub(crate) fn sizes(look: &Look, host: ToolHost) -> (i64, i64) {
+        match host {
+            ToolHost::Bar => (look.control, look.glyph_bar),
+            ToolHost::Header => (look.control, look.glyph_row),
+            ToolHost::Row => (look.control_inline, look.glyph_row),
+        }
+    }
+
+    /// The rectangle of a button at `host` whose top left is at `x`, `y`.
+    pub(crate) fn rect(look: &Look, host: ToolHost, (x, y): (i64, i64)) -> Rect {
+        let (side, _) = Self::sizes(look, host);
+        Rect::new(x, y, side, side)
+    }
+
+    /// Draws the button of `icon` at `host` with its top left at `x`, `y`: at rest clear and
+    /// muted, under the pointer or `active` on the raised surface in the color of text,
+    /// `accented` in the accent; `tone`, if any, colors its glyph (a state).
+    pub(crate) fn draw(
+        canvas: &mut Canvas,
+        look: &Look,
+        (host, icon): (ToolHost, Icon),
+        at: (i64, i64),
+        state: &ButtonState,
+        (active, accented, tone): (bool, bool, Option<Pixel>),
+    ) {
+        let disabled = state.disabled;
+        let rect = Self::rect(look, host, at);
+        let (_, glyph) = Self::sizes(look, host);
+        let (fill, ink) = if accented {
+            (Some(look.accent), look.accent_content)
+        } else if active || state.lit() {
+            (Some(look.elevated), look.text)
+        } else {
+            (None, look.muted)
+        };
+        if let Some(fill) = fill {
+            paint::rounded(
+                canvas,
+                rect,
+                look.radius_middle,
+                Some(look.faded(fill, disabled)),
+                None,
+            );
+        }
+        let ink = match tone {
+            Some(tone) if !accented => tone,
+            _ => ink,
+        };
+        icons::draw(
+            canvas,
+            icon,
+            rect.x + (rect.w - glyph) / 2,
+            rect.y + (rect.h - glyph) / 2,
+            glyph,
+            look.faded(ink, disabled),
+        );
+    }
+}

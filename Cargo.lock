@@ -1820,6 +1820,7 @@ name = "p2-apercu"
 version = "0.0.0"
 dependencies = [
  "ab_glyph",
+ "allocation-counter",
  "muda",
  "raw-window-handle",
  "t3dd_alloc",

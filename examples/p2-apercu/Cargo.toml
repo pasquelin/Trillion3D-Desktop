@@ -37,5 +37,10 @@ t3dd_math = { path = "../../crates/t3dd_math" }
 # The engine's registry of commands: every action of the window is one of its commands.
 t3dd_command = { path = "../../crates/t3dd_command" }
 
+# For the tests only: counts the allocations of a thread, to prove that a text and an icon already
+# drawn are drawn again with no allocation.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+
 [lints]
 workspace = true

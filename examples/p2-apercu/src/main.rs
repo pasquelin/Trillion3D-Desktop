@@ -53,6 +53,8 @@ mod theme;
 mod ui;
 #[cfg(target_os = "macos")]
 mod viewbar;
+#[cfg(target_os = "macos")]
+mod widgets;
 
 use std::process::ExitCode;
 

@@ -213,7 +213,7 @@ fn a_text_too_wide_is_cut_with_an_ellipsis_at_its_end_or_its_start() {
         return;
     };
     let style = Style::Row;
-    let path = "/Users/someone/Projects/assets/models/a_long_name_of_model.glb";
+    let path = "Projets/Demo/assets/models/vehicles/a_long_name_of_model.glb";
     let ellipsis = text.width(style, ELLIPSIS);
     for room in [40, 120, 260, 400] {
         for cut in [Cut::End, Cut::Start] {
@@ -366,7 +366,7 @@ fn sheet(text: &Text, canvas: &mut Canvas, x: i64, top: i64, scale: f64) {
         MUTED,
         "120 FPS · 171 Mio",
     );
-    let path = "/Users/someone/Projects/Trillion3D/assets/models/a_long_name_of_model.glb";
+    let path = "Projets/Demo/assets/models/vehicles/trucks/a_long_name_of_model.glb";
     let (row, _) = line(Style::Row, 24.0);
     text.draw_within(
         canvas,
@@ -415,8 +415,8 @@ fn the_sheet_draws_and_a_text_seen_does_not_grow_the_cache() {
     sheet(&single, &mut first, 10, 10, 1.0);
     sheet(&double, &mut first, 330, 10, 2.0);
     // Drawn again: every glyph is found in the cache, nothing is added to it and its storage
-    // stays where it was, the proof by structure that nothing is allocated (the example has no
-    // counter of allocations).
+    // stays where it was (the count of allocations is proven by the counter in the tests of the
+    // controls, which draw text).
     let state = |text: &Text| {
         text.smooth.as_ref().map(|smooth| {
             let smooth = smooth.borrow();
