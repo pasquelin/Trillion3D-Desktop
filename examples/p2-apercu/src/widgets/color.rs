@@ -6,13 +6,17 @@
 //! outside validates, Escape puts it back), then, when the field has a default, the button that
 //! puts it back, played only while the color differs from it.
 //!
-//! A click on the swatch opens the picker under it (over it when the room below is short): a
-//! square of saturation (across) and brightness (down) in the hue chosen, a band of hues under
-//! it, and the fields of red, green and blue (0 to 255). A drag in the square or the band, or a
-//! value typed, changes the color as it goes; all that is done while the picker is open is one
-//! step of undo when a press outside or the loss of the focus closes it, and Escape closes it
-//! putting back the color it opened with, no step. The picture of the square is made again only
-//! when the hue or the size changes.
+//! A click on the swatch opens the picker, the content of a window of the editor of its own, not
+//! modal (the host gives it the window, with our head and the name of the property as its title;
+//! a click on the swatch again brings it to the front): a square of saturation (across) and
+//! brightness (down) in the hue chosen, a band of hues under it, the fields of red, green and
+//! blue (0 to 255), and two buttons, the one that keeps the color and the one that puts it back.
+//! A drag in the square or the band, or a value typed, changes the color as it goes; all that is
+//! done while the picker is open is one step of undo, the color from before to after, when it
+//! closes keeping the color (its button, Enter away from a field, the button of its window that
+//! closes it, or what it sets going away); Escape or the button that puts back closes it putting
+//! back the color it opened with, no step. A press elsewhere in the editor leaves it open. The
+//! picture of the square is made again only when the hue or the size changes.
 
 use std::fmt::Write;
 
@@ -20,8 +24,8 @@ use super::empty::Align;
 use super::pointer::Pointer;
 use super::surface::{Closes, Side, Surface, SurfaceKeys};
 use super::{
-    Cursor, Event, FieldKind, Intent, Key, Look, NumberField, NumberSpec, Rect, ResetButton, Small,
-    TextField, paint,
+    Button, ButtonKind, ButtonState, Cursor, Event, FieldKind, Intent, Key, Look, NumberField,
+    NumberSpec, Rect, ResetButton, Small, TextField, paint,
 };
 use crate::canvas::{Canvas, Pixel, rgb};
 use crate::text::{Style, Text};
@@ -49,6 +53,10 @@ pub(crate) enum ColorIntent {
     /// The edit was undone: the color before it, to put back.
     Cancelled(Pixel),
 }
+
+/// The words of the two buttons of the window of a picker: the one that keeps the color, and the
+/// one that puts it back.
+pub(crate) type PickerWords<'a> = (&'a str, &'a str);
 
 /// What is dragged in the picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +109,8 @@ pub(crate) struct ColorField {
     square: (Vec<Pixel>, u32, (i64, i64)),
     /// The row of the band of hues, made again only when its width changes.
     hues: Vec<Pixel>,
+    /// The two buttons of the window of the picker: the one that puts back, the one that keeps.
+    buttons: [ButtonState; 2],
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
@@ -126,6 +136,7 @@ impl ColorField {
             channels: [red, green, blue].map(|channel| NumberField::new(f64::from(channel))),
             square: (Vec::new(), u32::MAX, (0, 0)),
             hues: Vec::new(),
+            buttons: [ButtonState::default(); 2],
             disabled: false,
         }
     }
@@ -145,6 +156,11 @@ impl ColorField {
     /// Whether the picker is open.
     pub(crate) fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The color when the picker opened: where its one step of undo starts.
+    pub(crate) fn before(&self) -> Pixel {
+        self.opened_with
     }
 
     /// What the pointer looks like over it.
@@ -210,9 +226,116 @@ impl ColorField {
         (px(PICKER.0), height)
     }
 
+    /// The size of the content of the window of the picker: the picker, and the row of its two
+    /// buttons under it.
+    pub(crate) fn window_size(look: &Look) -> (i64, i64) {
+        let (width, height) = Self::picker_size(look);
+        (width, height + look.control + look.gap)
+    }
+
+    /// The parts of the content of the window of the picker, `size` large, `words` the words of
+    /// its two buttons (the one that keeps, the one that puts back): the picker, and the buttons
+    /// that put back and keep, at the end of the row under it.
+    fn window_parts(
+        (text, look): (&Text, &Look),
+        size: (i64, i64),
+        (keep, put_back): PickerWords<'_>,
+    ) -> (Picker, [Rect; 2]) {
+        let row = look.control + look.gap;
+        let picker = Self::picker(look, Rect::new(0, 0, size.0, (size.1 - row).max(0)));
+        let y = size.1 - look.gap - look.control;
+        let keep_width = Button::width(text, look, keep);
+        let keep_rect = Rect::new(size.0 - look.gap - keep_width, y, keep_width, look.control);
+        let back_width = Button::width(text, look, put_back);
+        let back_rect = Rect::new(
+            keep_rect.x - look.gap - back_width,
+            y,
+            back_width,
+            look.control,
+        );
+        (picker, [back_rect, keep_rect])
+    }
+
+    /// Takes `event`, in the pixels of the content of the window of its picker (`size` large,
+    /// `words` the words of its buttons): the square, the band and the fields set the color as
+    /// it goes; its button that keeps, or Enter away from a field, closes it keeping the color;
+    /// its button that puts back, or Escape, closes it putting back the color it opened with. The
+    /// loss of the focus ends a drag and leaves it open.
+    pub(crate) fn event_window(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (size, words): ((i64, i64), PickerWords<'_>),
+    ) -> ColorIntent {
+        if !self.open {
+            return ColorIntent::None;
+        }
+        let (picker, [back, keep]) = Self::window_parts((text, look), size, words);
+        if event.is_pointer() || event == Event::FocusLost {
+            if self.buttons[0].event(event, back) == Intent::Pressed {
+                return self.cancel();
+            }
+            if self.buttons[1].event(event, keep) == Intent::Pressed {
+                return self.close();
+            }
+        }
+        let typing = self.channels.iter().any(NumberField::is_editing);
+        if let Event::Key(Key::Enter, _) = event
+            && !typing
+        {
+            return self.close();
+        }
+        self.picker_event(event, (text, look), picker)
+    }
+
+    /// Closes the picker keeping the color: its window was closed by its button, or what it sets
+    /// went away. Gives [`ColorIntent::Committed`] if the color changed while it was open,
+    /// [`ColorIntent::Closed`] if not, nothing if it was not open.
+    pub(crate) fn close_window(&mut self) -> ColorIntent {
+        if self.open {
+            self.close()
+        } else {
+            ColorIntent::None
+        }
+    }
+
+    /// Draws the content of the window of its picker at (0, 0) of its canvas, `size` large,
+    /// `words` the words of its buttons.
+    pub(crate) fn draw_window(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (size, words): ((i64, i64), PickerWords<'_>),
+    ) {
+        if !self.open {
+            return;
+        }
+        canvas.fill(0, 0, size.0, size.1, look.panel);
+        let (picker, [back, keep]) = Self::window_parts((text, look), size, words);
+        self.draw_parts(canvas, (text, look), picker);
+        let (keep_word, back_word) = words;
+        Button::draw(
+            canvas,
+            text,
+            look,
+            back,
+            (back_word, ButtonKind::Neutral),
+            &self.buttons[0],
+        );
+        Button::draw(
+            canvas,
+            text,
+            look,
+            keep,
+            (keep_word, ButtonKind::Primary),
+            &self.buttons[1],
+        );
+    }
+
     /// What the picker of the field at `rect` (in the pixels of its window) opens over the
     /// content, when it is open: under the field, over it when only the room above holds it; it
-    /// takes the keys (its values are typed).
+    /// takes the keys (its values are typed). The old form, withdrawn once its last caller opens
+    /// the picker in a window of its own ([`Self::window_size`]).
     pub(crate) fn surface(&self, look: &Look, rect: Rect) -> Option<Surface> {
         if !self.open {
             return None;
@@ -258,9 +381,9 @@ impl ColorField {
         }
     }
 
-    /// Takes `event` of the window the field at `rect` is in, its picker in a surface of its own:
-    /// closed, a click on the swatch opens it, the value in hexadecimal is edited and the reset
-    /// plays; open, a press, the wheel, Escape or the loss of the focus there close it.
+    /// Takes `event` of the window the field at `rect` is in, its picker in a window of its own:
+    /// a click on the swatch opens it (or asks it to the front, open), the value in hexadecimal is
+    /// edited and the reset plays. A press elsewhere leaves the picker open.
     pub(crate) fn event_field(
         &mut self,
         event: Event<'_>,
@@ -271,19 +394,12 @@ impl ColorField {
         if self.disabled {
             return ColorIntent::None;
         }
-        if self.open {
-            return match event {
-                Event::Down(..) | Event::Secondary(..) | Event::Wheel(..) | Event::FocusLost => {
-                    self.close()
-                }
-                Event::Key(Key::Escape, _) => self.cancel(),
-                _ => ColorIntent::None,
-            };
-        }
         self.field_event(event, rect, look, text)
     }
 
-    /// Takes `event`, in the pixels of the surface of its picker (`size` large).
+    /// Takes `event`, in the pixels of the surface of its picker (`size` large): the old form,
+    /// where a press away or the loss of the focus closes it keeping the color; withdrawn with
+    /// [`Self::surface`].
     pub(crate) fn event_surface(
         &mut self,
         event: Event<'_>,
@@ -294,7 +410,11 @@ impl ColorField {
             return ColorIntent::None;
         }
         let picker = Self::picker(look, Rect::new(0, 0, size.0, size.1));
-        self.picker_event(event, (text, look), picker)
+        match event {
+            Event::Down(point, _) if !picker.frame.contains(point) => self.close(),
+            Event::FocusLost => self.close(),
+            _ => self.picker_event(event, (text, look), picker),
+        }
     }
 
     /// Takes `event` for the field at `rect`, its picker closed.
@@ -344,9 +464,13 @@ impl ColorField {
             _ => {}
         }
         if self.swatch.click(event, swatch) {
-            self.open = true;
-            self.opened_with = self.color;
-            self.sync();
+            // Open, it stays as it is: the host brings its window to the front.
+            if !self.open {
+                self.open = true;
+                self.opened_with = self.color;
+                self.buttons = [ButtonState::default(); 2];
+                self.sync();
+            }
             return ColorIntent::Opened;
         }
         ColorIntent::None
@@ -377,17 +501,17 @@ impl ColorField {
                     self.drag = Some(Drag::Hue);
                     return self.dragged(&picker, point);
                 }
-                if picker.frame.contains(point) {
-                    return ColorIntent::None;
-                }
-                self.close()
+                ColorIntent::None
             }
             Event::Move(point, _) if self.drag.is_some() => self.dragged(&picker, point),
             // The end of a drag is no step of undo: the picker is one gesture, final when it
             // closes.
             Event::Up(..) if self.drag.take().is_some() => ColorIntent::Changed(self.color),
             Event::Key(Key::Escape, _) => self.cancel(),
-            Event::FocusLost => self.close(),
+            Event::FocusLost => {
+                self.drag = None;
+                ColorIntent::None
+            }
             _ => ColorIntent::None,
         }
     }

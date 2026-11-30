@@ -314,13 +314,11 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
             .filter(|intent| *intent != ColorIntent::None)
             .collect()
     };
+    let window = (ColorField::window_size(&look), PICKER_WORDS);
     let in_picker = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
-        let Some(size) = field.surface(&look, rect).map(|surface| surface.size) else {
-            return Vec::new();
-        };
         events
             .iter()
-            .map(|event| field.event_surface(*event, (&text, &look), size))
+            .map(|event| field.event_window(*event, (&text, &look), window))
             .filter(|intent| *intent != ColorIntent::None)
             .collect()
     };
@@ -359,7 +357,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let swatch = (20.0, 20.0);
     assert_eq!(play(&mut field, &click(swatch)), vec![ColorIntent::Opened]);
     assert!(field.is_open());
-    // In the pixels of its surface: its square starts an inset from its corner.
+    // In the pixels of its window: its square starts an inset from its corner.
     let middle = ((look.gap + 100) as f32, (look.gap + 70) as f32);
     let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
     let intents = in_picker(&mut field, &drag(middle, corner, NONE));
@@ -376,8 +374,9 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
         vec![ColorIntent::Cancelled(default)]
     );
     assert_eq!(field.color(), default);
-    // Opened again, two drags, then a press in the window that opened it: one step of undo for
-    // the whole, with the color reached.
+    // Opened again, two drags; a press elsewhere in the window that opened it, or the loss of
+    // the focus of its own, leave it open; its button that keeps closes it: one step of undo for
+    // the whole, from the color it opened with to the color reached.
     play(&mut field, &click(swatch));
     in_picker(&mut field, &drag(middle, corner, NONE));
     let intents = in_picker(&mut field, &drag(corner, middle, NONE));
@@ -390,16 +389,53 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let reached = field.color();
     assert_eq!(
         play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
+        vec![]
+    );
+    assert_eq!(in_picker(&mut field, &[Event::FocusLost]), vec![]);
+    assert!(field.is_open(), "a press elsewhere leaves it open");
+    assert_eq!(field.before(), default);
+    let (picker, words) = window;
+    let keep = (
+        (picker.0 - look.gap - 10) as f32,
+        (picker.1 - look.gap - look.control / 2) as f32,
+    );
+    assert_eq!(
+        in_picker(&mut field, &click(keep)),
         vec![ColorIntent::Committed(reached)]
     );
     assert!(!field.is_open());
-    // Opened and closed with nothing changed: no step.
+    // Its window closed by the system, or what it sets gone, keeps the color too; nothing
+    // changed: no step.
     play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(middle, corner, NONE));
+    let reached = field.color();
+    assert_eq!(field.close_window(), ColorIntent::Committed(reached));
+    play(&mut field, &click(swatch));
+    assert_eq!(field.close_window(), ColorIntent::Closed);
+    assert_eq!(field.close_window(), ColorIntent::None);
+    // Enter away from its fields keeps; the button that puts back puts back, no step.
+    play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(corner, middle, NONE));
+    let reached = field.color();
     assert_eq!(
-        play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
-        vec![ColorIntent::Closed]
+        in_picker(&mut field, &[Event::Key(Key::Enter, NONE)]),
+        vec![ColorIntent::Committed(reached)]
     );
+    play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(middle, corner, NONE));
+    let keep_width = Button::width(&text, &look, words.0);
+    let back_width = Button::width(&text, &look, words.1);
+    let back_x = picker.0 - look.gap - keep_width - look.gap - back_width / 2;
+    let back = (back_x as f32, keep.1);
+    assert_eq!(
+        in_picker(&mut field, &click(back)),
+        vec![ColorIntent::Cancelled(reached)]
+    );
+    assert_eq!(field.color(), reached);
 }
+
+/// The words of the buttons of the window of a picker in these tests.
+const PICKER_WORDS: (&str, &str) = ("Valider", "Annuler");
 
 #[test]
 fn a_channel_typed_in_the_picker_changes_the_color() {
