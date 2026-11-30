@@ -455,7 +455,7 @@ impl LatchHeld {
 
 impl Drop for LatchHeld {
     fn drop(&mut self) {
-        self.latch.open.store(true, Ordering::Release);
+        self.latch.signal();
     }
 }
 

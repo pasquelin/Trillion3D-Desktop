@@ -6,7 +6,7 @@
 //! modules run.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
     DIRECTORY, Fault, Inert, Latch, Log, Outcome, TRACK, Witness, ask, board_registry, closed,
@@ -14,7 +14,6 @@ use super::common::{
     present, result, said_host, scheduler, serve, serve_only, serve_until, until, values, witness,
     world,
 };
-use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::Registry;
@@ -60,7 +59,10 @@ impl RunningModule for Bomb {
 /// records of the journal past `after` that say one for `module`.
 fn drops_said(commands: &Registry, module: &str, after: u64) -> Outcome<(u64, usize)> {
     let status: HostStatus = result(commands, "module.status", "{}")?;
-    let text = format!("module.drop_panicked: a value the module {module} made");
+    let text = format!(
+        "{}: a value the module {module} made",
+        codes::DROP_PANICKED.as_str()
+    );
     Ok((status.drop_panicked, journal_lines_after(after, &text)?))
 }
 
