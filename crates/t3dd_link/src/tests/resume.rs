@@ -433,6 +433,43 @@ fn a_parked_call_again_after_a_cut_asks_a_person_again() -> Outcome {
 }
 
 #[test]
+fn a_joined_call_hears_the_expiry_of_its_parked_call_at_its_hour() -> Outcome {
+    // The shortest time a person has to confirm, as its setting declares it.
+    let mut settings = command_settings();
+    settings.confirmation_ttl_ms = t3dd_command::settings::bounds::CONFIRMATION_TTL_MS_LEAST;
+    let (registry, _jobs) = probe::registry_with(&settings)?;
+    let served = serve_with(registry, LinkSettings::default(), |_| {})?;
+    let mut client = served.client()?;
+    let remove = ClientCall {
+        request_key: Some(KEY),
+        ..ClientCall::new("probe.text.remove", r#"{"bytes":1}"#)
+    };
+    let asked = client.call(&remove)?;
+    assert!(
+        text(&asked)?.contains("command.needs_confirmation"),
+        "{}",
+        text(&asked)?
+    );
+    // Called again without a cut, nothing else happening: it joins the call parked, and
+    // hears its expiry at its hour.
+    let joined = client.call(&remove)?;
+    assert!(
+        text(&joined)?.contains("command.confirmation_expired"),
+        "{}",
+        text(&joined)?
+    );
+    // Its key let go: a call again asks a person again, with a new token.
+    let again = client.call(&remove)?;
+    assert!(
+        text(&again)?.contains("command.needs_confirmation"),
+        "{}",
+        text(&again)?
+    );
+    assert_ne!(again, asked);
+    Ok(())
+}
+
+#[test]
 fn the_sources_kept_follow_the_places_posted() -> Outcome {
     let opened = LinkSettings::default();
     let mut stepped = Stepped::open(opened.clone())?;

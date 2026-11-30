@@ -173,6 +173,28 @@ pub(crate) struct Confirmations {
     /// the lock of the table, read without it by an endpoint (`Registry::approved_calls_to_take`),
     /// which serves its sources only when this or a wait says there is something to serve.
     approved: core::sync::atomic::AtomicU32,
+    /// The nearest time, on the clock of the registry, a call still waiting for a person
+    /// expires at; [`NO_EXPIRY`] when none waits (an approved call never expires). Written under
+    /// the lock of the table, read without it by an endpoint, which wakes at that time
+    /// (`Registry::confirmations_time_left`) so that an expiry is told at its hour.
+    nearest_expiry: core::sync::atomic::AtomicU64,
+}
+
+/// Fixed (structure): no call waits for a person: the word of the nearest expiry says so.
+const NO_EXPIRY: u64 = u64::MAX;
+
+/// Fixed (format): what `confirmation.resolved` says of a call a person refused.
+const RESOLVED_REFUSED: u64 = 0;
+/// Fixed (format): what `confirmation.resolved` says of a call a person approved.
+const RESOLVED_APPROVED: u64 = 1;
+/// Fixed (format): what `confirmation.resolved` says of a call no person confirmed in time.
+const RESOLVED_EXPIRED: u64 = 2;
+
+/// A call no person confirmed in time, or let go by a smaller table: its caller is told, and
+/// `confirmation.resolved` says it, by its token.
+pub(crate) struct Expired {
+    token: u64,
+    call: Box<Envelope>,
 }
 
 #[derive(Default)]
@@ -180,6 +202,20 @@ struct ConfirmTable {
     places: Vec<Option<Parked>>,
     /// The number of the next token.
     next: u32,
+}
+
+impl ConfirmTable {
+    /// The nearest time a call of the table still waiting for a person expires at;
+    /// [`NO_EXPIRY`] when none does. One pass over the places.
+    fn nearest_expiry(&self) -> u64 {
+        self.places
+            .iter()
+            .flatten()
+            .filter(|parked| !parked.approved)
+            .map(|parked| parked.expires_ns)
+            .min()
+            .unwrap_or(NO_EXPIRY)
+    }
 }
 
 /// A call waiting for a person.
@@ -217,7 +253,21 @@ impl Confirmations {
             table: std::sync::Mutex::new(table),
             size: core::sync::atomic::AtomicU32::new(count),
             approved: core::sync::atomic::AtomicU32::new(0),
+            nearest_expiry: core::sync::atomic::AtomicU64::new(NO_EXPIRY),
         }
+    }
+
+    /// The word of the nearest expiry set again from `table`, after calls left it or changed:
+    /// under its lock.
+    fn set_nearest(&self, table: &ConfirmTable) {
+        self.nearest_expiry
+            .store(table.nearest_expiry(), Ordering::Release);
+    }
+
+    /// The word of the nearest expiry, for the tests that follow it.
+    #[cfg(test)]
+    pub(crate) fn nearest_expiry_ns(&self) -> u64 {
+        self.nearest_expiry.load(Ordering::Acquire)
     }
 
     /// `count` approved calls left the table, taken by their source or dropped: under its lock.
@@ -233,12 +283,9 @@ impl Confirmations {
         self.size.load(Ordering::Acquire) != count
     }
 
-    /// Takes the expired calls out, for their callers to be told.
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
-    )]
-    fn expire(table: &mut ConfirmTable, now_ns: u64, out: &mut Vec<Box<Envelope>>) {
+    /// Takes the expired calls out, for their callers to be told: whether one was.
+    fn expire(table: &mut ConfirmTable, now_ns: u64, out: &mut Vec<Expired>) -> bool {
+        let held = out.len();
         for place in &mut table.places {
             // An approved call waits for its source, past its time too: a person said yes.
             if place
@@ -246,42 +293,47 @@ impl Confirmations {
                 .is_some_and(|parked| !parked.approved && parked.expires_ns <= now_ns)
                 && let Some(parked) = place.take()
             {
-                out.push(parked.call);
+                out.push(Expired {
+                    token: parked.token,
+                    call: parked.call,
+                });
             }
         }
+        out.len() != held
     }
 
-    /// Parks a call until a person approves: its token, or the call back when every place
-    /// is taken. The calls past their time are given back in `expired`.
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
-    )]
+    /// Parks a call until a person approves: its token, and whether its expiry is now the
+    /// nearest of the table; or the call back when every place is taken. The calls past their
+    /// time are given back in `expired`.
     fn park(
         &self,
         call: Box<Envelope>,
         plan: String,
         now_ns: u64,
         ttl_ns: u64,
-        expired: &mut Vec<Box<Envelope>>,
-    ) -> Result<u64, Box<Envelope>> {
+        expired: &mut Vec<Expired>,
+    ) -> Result<(u64, bool), Box<Envelope>> {
         let Ok(mut table) = self.table.lock() else {
             return Err(call);
         };
-        Self::expire(&mut table, now_ns, expired);
+        if Self::expire(&mut table, now_ns, expired) {
+            self.set_nearest(&table);
+        }
         let Some(rank) = table.places.iter().position(Option::is_none) else {
             return Err(call);
         };
         table.next = table.next.wrapping_add(1).max(1);
         let token = (u64::try_from(rank).unwrap_or(u64::MAX) << 32) | u64::from(table.next);
+        let expires_ns = now_ns.saturating_add(ttl_ns);
         table.places[rank] = Some(Parked {
             token,
             call,
-            expires_ns: now_ns.saturating_add(ttl_ns),
+            expires_ns,
             plan,
             approved: false,
         });
-        Ok(token)
+        let nearer = self.nearest_expiry.fetch_min(expires_ns, Ordering::AcqRel) > expires_ns;
+        Ok((token, nearer))
     }
 
     /// Takes the call of `token`, when it still waits.
@@ -298,7 +350,9 @@ impl Confirmations {
         {
             return None;
         }
-        place.take().map(|parked| parked.call)
+        let taken = place.take().map(|parked| parked.call);
+        self.set_nearest(&table);
+        taken
     }
 
     /// Marks the call of `token` approved: its source takes it again. Its command.
@@ -308,10 +362,13 @@ impl Confirmations {
             parked.token == token && !parked.approved && parked.expires_ns > now_ns
         })?;
         parked.approved = true;
+        let command = parked.call.command;
         // Before the wake of the endpoint that follows: an endpoint that read no approved call
         // reads its wake flag after, and sees the wake (`Registry::approved_calls_to_take`).
         self.approved.fetch_add(1, Ordering::SeqCst);
-        Some(parked.call.command)
+        // Approved, it expires no more.
+        self.set_nearest(&table);
+        Some(command)
     }
 
     /// The calls of `source` a person approved, and those past their time.
@@ -323,10 +380,12 @@ impl Confirmations {
         &self,
         source: crate::ids::SourceId,
         now_ns: u64,
-    ) -> (Vec<Box<Envelope>>, Vec<Box<Envelope>>) {
+    ) -> (Vec<Box<Envelope>>, Vec<Expired>) {
         let (mut approved, mut expired) = (Vec::new(), Vec::new());
         if let Ok(mut table) = self.table.lock() {
-            Self::expire(&mut table, now_ns, &mut expired);
+            if Self::expire(&mut table, now_ns, &mut expired) {
+                self.set_nearest(&table);
+            }
             let mut taken = 0;
             for place in &mut table.places {
                 if place.as_ref().is_some_and(|parked| {
@@ -358,16 +417,13 @@ impl Confirmations {
             }
         }
         self.approved_gone(approved);
+        self.set_nearest(&table);
         dropped
     }
 
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
     /// given back, for their callers to be told.
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
-    )]
-    pub(crate) fn resize(&self, count: u32, out: &mut Vec<Box<Envelope>>) {
+    pub(crate) fn resize(&self, count: u32, out: &mut Vec<Expired>) {
         let Ok(mut table) = self.table.lock() else {
             return;
         };
@@ -384,9 +440,13 @@ impl Confirmations {
                     .drain(count..)
                     .flatten()
                     .inspect(|parked| approved += u32::from(parked.approved))
-                    .map(|parked| parked.call),
+                    .map(|parked| Expired {
+                        token: parked.token,
+                        call: parked.call,
+                    }),
             );
             self.approved_gone(approved);
+            self.set_nearest(&table);
         } else {
             table.places.resize_with(count, || None);
         }
@@ -766,7 +826,11 @@ impl Registry {
             .park(parked, plan.clone(), now, ttl, &mut expired);
         self.tell_expired(expired);
         match parked {
-            Ok(token) => {
+            Ok((token, nearer)) => {
+                // An expiry nearer than any the endpoint sleeps until: it wakes to wait for it.
+                if nearer {
+                    self.wake();
+                }
                 self.emit_core(
                     crate::events::CoreTopic::ConfirmationRequested,
                     envelope.track,
@@ -798,19 +862,52 @@ impl Registry {
         }
     }
 
-    /// Tells the callers of the calls a person did not confirm in time.
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
-    )]
-    pub(crate) fn tell_expired(&self, expired: Vec<Box<Envelope>>) {
-        for mut call in expired {
+    /// Tells the callers of the calls a person did not confirm in time, and says each resolved
+    /// as expired (`confirmation.resolved`).
+    pub(crate) fn tell_expired(&self, expired: Vec<Expired>) {
+        for Expired { token, mut call } in expired {
+            self.emit_core(
+                crate::events::CoreTopic::ConfirmationResolved,
+                call.track,
+                TickIndex(0),
+                call.invocation,
+                [token, RESOLVED_EXPIRED, 0],
+            );
             call.fail(CommandError::new(
                 codes::CONFIRMATION_EXPIRED,
                 t3dd_base::message!("no person confirmed the call in time"; hint_command = "confirmation.list"),
             ));
             self.deliver(call);
         }
+    }
+
+    /// The time from now until the nearest expiry of a call waiting for a person, on the clock
+    /// of the registry, zero once it passed; `None` when no call waits. One atomic read, and a
+    /// read of the clock only when a call waits. An endpoint wakes at that time and calls
+    /// [`Registry::expire_confirmations`].
+    pub fn confirmations_time_left(&self) -> Option<core::time::Duration> {
+        let nearest = self.confirmations.nearest_expiry.load(Ordering::Acquire);
+        (nearest != NO_EXPIRY)
+            .then(|| core::time::Duration::from_nanos(nearest.saturating_sub(self.clock.now().0)))
+    }
+
+    /// Lets the calls no person confirmed in time go: their callers told through the outbound
+    /// queue, each said resolved as expired. Off the frame: under the lock of the table, which
+    /// no frame takes.
+    pub fn expire_confirmations(&self) {
+        let mut expired = Vec::new();
+        match self.confirmations.table.lock() {
+            Ok(mut table) => {
+                Confirmations::expire(&mut table, self.clock.now().0, &mut expired);
+                self.confirmations.set_nearest(&table);
+            }
+            // A table a thread panicked under ends no call any more: no expiry to wait for.
+            Err(_) => self
+                .confirmations
+                .nearest_expiry
+                .store(NO_EXPIRY, Ordering::Release),
+        }
+        self.tell_expired(expired);
     }
 
     /// Approves a parked call: its source takes it again and dispatches it with itself, at
@@ -825,7 +922,7 @@ impl Registry {
             MAIN_TRACK,
             TickIndex(0),
             InvocationId::NONE,
-            [token, 1, 0],
+            [token, RESOLVED_APPROVED, 0],
         );
         self.wake();
         Ok(InvocationId::NONE)
@@ -877,7 +974,7 @@ impl Registry {
             envelope.track,
             TickIndex(0),
             invocation,
-            [token, 0, 0],
+            [token, RESOLVED_REFUSED, 0],
         );
         envelope.fail(CommandError::new(
             codes::CANCELLED,

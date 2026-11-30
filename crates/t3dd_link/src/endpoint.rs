@@ -8,8 +8,9 @@
 //! removed. At rest the thread sleeps in the wait of the system: no wake at a period, no
 //! timer; it wakes for a connection, a message, the waker the frame calls when envelopes wait
 //! (`OutboundWaker`), the nearest deadline of a wait of a connection, the deadline of an
-//! answer a client leaves unread, or the deadline of a greeting not come yet — the one
-//! deadline a connection bears before it greets, gone once it greeted.
+//! answer a client leaves unread, the deadline of a greeting not come yet — the one
+//! deadline a connection bears before it greets, gone once it greeted —, or the nearest
+//! expiry of a call waiting for a person, while one waits.
 //!
 //! A connection is checked before any exchange: on a socket of the Unix domain, its peer must
 //! be our user (`getpeereid`, `SO_PEERCRED`); then its first message, bounded by
@@ -697,6 +698,15 @@ impl Endpoint {
             self.flush_all(now);
             self.accept_all(now);
         }
+        // A call no person confirmed in time is told at its hour, routed in this turn: a call
+        // again that joined it hears it too.
+        if self
+            .registry
+            .confirmations_time_left()
+            .is_some_and(|left| left.is_zero())
+        {
+            self.registry.expire_confirmations();
+        }
         self.route_outbound();
         self.serve_waits();
         self.flush_all(now);
@@ -766,9 +776,11 @@ impl Endpoint {
     }
 
     /// How long the loop may sleep: until the nearest deadline of a wait of a source, of an
-    /// answer left unread, or of a greeting not come yet; for ever when none is.
+    /// answer left unread, of a greeting not come yet, or of a call waiting for a person; for
+    /// ever when none is.
     pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
         let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
+        let confirmation = self.registry.confirmations_time_left();
         self.connections
             .iter()
             .flatten()
@@ -786,6 +798,7 @@ impl Endpoint {
                     .then(|| connection.greeting_due.saturating_duration_since(now));
                 [wait, write, greeting].into_iter().flatten().min()
             })
+            .chain(confirmation)
             .min()
     }
 

@@ -1119,3 +1119,117 @@ fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
     assert_eq!(jobs_started(&runner), 1);
     Ok(())
 }
+
+/// Fixed (structure): a test that waits for the clock waits no longer than this: a bound of
+/// failure, never a measure.
+const CLOCK_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Waits on this thread until `fact` holds: an error once the guard is spent.
+fn until(fact: impl Fn() -> bool) -> Outcome {
+    let give_up = std::time::Instant::now() + CLOCK_GUARD;
+    while !fact() {
+        if std::time::Instant::now() >= give_up {
+            return Err("the fact never came".into());
+        }
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+/// The call of `demo.remove` of `agent` under `key`, parked for a person, and its token.
+fn park_removal(
+    registry: &Registry,
+    agent: &mut CallSource,
+    key: &str,
+) -> Result<(Box<Envelope>, u64), Box<dyn std::error::Error>> {
+    let tokens = || -> Vec<u64> {
+        let waiting = registry.confirmations.waiting(0);
+        waiting.iter().map(|parked| parked.token).collect()
+    };
+    let before = tokens();
+    let asked = ready(registry.call(agent, CallRequest::json("demo.remove", "{}").key(key)))?;
+    assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
+    agent.remember(&asked, 0);
+    let token = tokens()
+        .into_iter()
+        .find(|token| !before.contains(token))
+        .ok_or("parked")?;
+    Ok((asked, token))
+}
+
+#[test]
+fn the_nearest_expiry_follows_the_parked_calls() -> Outcome {
+    let registry = registry()?;
+    let mut agent = agent_under_confirmation();
+    assert!(registry.confirmations_time_left().is_none());
+    let (_, first_token) = park_removal(&registry, &mut agent, "first")?;
+    let first = registry.confirmations.nearest_expiry_ns();
+    assert!(registry.confirmations_time_left().is_some());
+    // The second parked once the clock passed the park of the first: it expires later.
+    let ttl_ns = u64::from(settings().confirmation_ttl_ms) * t3dd_base::NS_PER_MS;
+    until(|| registry.clock.now().0.saturating_add(ttl_ns) > first)?;
+    park_removal(&registry, &mut agent, "second")?;
+    assert_eq!(registry.confirmations.nearest_expiry_ns(), first);
+    // The nearest approved, it expires no more: the nearest is the other's.
+    let mut person = interface();
+    let approved = ready(registry.call(
+        &mut person,
+        CallRequest::json(
+            "confirmation.approve",
+            &format!("{{\"token\":\"{first_token:x}\"}}"),
+        ),
+    ))?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    let second = registry.confirmations.nearest_expiry_ns();
+    assert!(second > first, "{second} after {first}");
+    assert!(registry.confirmations_time_left().is_some());
+    // The table emptied: no expiry to wait for.
+    registry.confirmations.resize(0, &mut Vec::new());
+    assert!(registry.confirmations_time_left().is_none());
+    Ok(())
+}
+
+#[test]
+fn an_expired_confirmation_is_said_resolved() -> Outcome {
+    // Fixed (structure): a lifetime a call outlives at once, past the bounds of the setting.
+    const AT_ONCE_MS: u32 = 1;
+    let mut short = settings();
+    short.confirmation_ttl_ms = AT_ONCE_MS;
+    let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
+    let resolved = registry.topic("confirmation.resolved").ok_or("the topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &[resolved])
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.world.value = 7;
+    let mut agent = agent_under_confirmation();
+    let (asked, token) = park_removal(&registry, &mut agent, "late")?;
+    // Its hour come, nothing else happening: it expires when the endpoint asks, at that hour.
+    until(|| registry.confirmations_time_left() == Some(std::time::Duration::ZERO))?;
+    registry.expire_confirmations();
+    assert!(registry.confirmations_time_left().is_none());
+    let answered = remember_all(&registry, &mut agent);
+    assert!(
+        answered
+            .iter()
+            .any(|envelope| envelope.invocation == asked.invocation
+                && envelope.error_code() == Some(codes::CONFIRMATION_EXPIRED)),
+        "{answered:?}"
+    );
+    registry.sort_events(&mut sorter);
+    let said = registry.read_events(&[resolved], 0, 64).events;
+    assert!(
+        said.iter()
+            .any(|event| event.payload[0] == token && event.payload[1] == 2),
+        "{said:?}"
+    );
+    // Expired, nothing is applied, even once its source is served.
+    let _served = registry.service_waits(&mut agent);
+    track.step(&registry);
+    assert_eq!(track.world.value, 7);
+    // Its key let go: a call again asks a person again.
+    let (again, _) = park_removal(&registry, &mut agent, "late")?;
+    assert_ne!(again.invocation, asked.invocation);
+    Ok(())
+}
