@@ -1,0 +1,2151 @@
+//! The entry point of a host, in the form B (docs/design/commandes.md §3.1.1, §5): one thread
+//! and its loop of `mio`, for every connection.
+//!
+//! [`Endpoint::open`] makes the private folder, draws the token, opens the socket and writes
+//! the announcement; nothing serves yet, and no thread is made. [`Endpoint::serve`] runs the
+//! loop on the thread that calls it — the dedicated thread the module asks of the scheduler —
+//! until [`EndpointHandle::stop`]; then every connection is closed and every file of the host
+//! removed. At rest the thread sleeps in the wait of the system: no wake at a period, no
+//! timer; it wakes for a connection, a message, the waker the frame calls when envelopes wait
+//! (`OutboundWaker`), the nearest deadline of a wait of a connection, the deadline of an
+//! answer a client leaves unread, the deadline of a greeting not come yet — the one
+//! deadline a connection bears before it greets, gone once it greeted —, the nearest
+//! expiry of a call waiting for a person, while one waits, or the deadline of a socket that
+//! drains after a refusal, so that its client reads the refusal on any socket.
+//!
+//! A connection is checked before any exchange: on a socket of the Unix domain, its peer must
+//! be our user (`getpeereid`, `SO_PEERCRED`); then its first message, bounded by
+//! `link.greeting_max_bytes`, must be a greeting with the token, within
+//! `link.greeting_timeout_ms`. A connection that has not greeted gives its place to a new one
+//! when every place is taken; one that greeted never does. A message that cannot be read is
+//! refused by its code; nothing panics.
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::io::{self, Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use mio::net::{TcpListener, TcpStream};
+use mio::{Events, Interest, Poll, Token, Waker};
+use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
+    InvocationId, JsonMeasure, NearestWait, OutboundWaker, Registry, Status,
+    codes as command_codes,
+};
+
+use crate::announce::{AnnouncedTransport, HostAnnouncement};
+use crate::error::LinkError;
+use crate::private::{self, HostFiles, MadeFiles};
+use crate::settings::{LinkSettings, LocalTransport};
+use crate::system::{self, BufferCeilings, BuffersSet};
+use crate::token::SessionToken;
+use crate::wire::{self, CallHeader, Hello, ToHost, WIRE, WireFault};
+
+/// Fixed (structure): the token of the listening socket in the loop.
+const LISTENER: Token = Token(0);
+/// Fixed (structure): the token of the waker in the loop.
+const WAKE: Token = Token(1);
+/// Fixed (structure): the token of the first connection; the others follow it.
+const FIRST_CONNECTION: usize = 2;
+/// Fixed (structure): the sockets a place of connection holds in the loop at most: its
+/// connection, and one that drains after a refusal, as many draining as places.
+const SOCKETS_OF_A_PLACE: usize = 2;
+/// Fixed (structure): the token of the first socket that drains after a refusal: the high half
+/// of the tokens, apart from those of the connections, which a place numbers from below.
+const FIRST_DRAINING: usize = 1 << (usize::BITS - 1);
+/// Fixed (structure): the tokens of draining sockets, numbered in turn from `FIRST_DRAINING`:
+/// the high half but its last token, which the loop of the system may keep for itself.
+const DRAINS_APART: usize = FIRST_DRAINING - 1;
+/// The room, on the stack, a draining socket is read into and thrown away: the least a
+/// connection reads into (`SOCKET_BUFFER_LEAST`), sized when the code is built, since a room on
+/// the stack has its size then. It sets how many reads a drain takes, never how much it reads.
+const DRAIN_ROOM: usize = {
+    assert!(crate::SOCKET_BUFFER_LEAST <= usize::MAX as u64);
+    crate::SOCKET_BUFFER_LEAST as usize
+};
+
+/// What a host says of itself in its announcement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostDescription {
+    /// Its kind (`game`, `editor`, `server`…).
+    pub kind: String,
+    /// Its project.
+    pub project: String,
+}
+
+/// What the loop counts, read by [`EndpointHandle::status`] without a lock.
+#[derive(Default)]
+struct Counters {
+    open: AtomicU64,
+    accepted: AtomicU64,
+    peers_refused: AtomicU64,
+    tokens_refused: AtomicU64,
+    busy_refused: AtomicU64,
+    malformed: AtomicU64,
+    cut_slow: AtomicU64,
+    unclaimed: AtomicU64,
+    greetings_late: AtomicU64,
+    greetings_displaced: AtomicU64,
+    /// The acceptances the system refused, said in the journal alone.
+    accepts_failed: AtomicU64,
+}
+
+/// What the counters say at one moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndpointStatus {
+    /// The connections open.
+    pub open: u64,
+    /// The connections accepted since the endpoint opened.
+    pub accepted: u64,
+    /// The peers refused before any exchange: another user.
+    pub peers_refused: u64,
+    /// The greetings refused: a wrong token, or another wire.
+    pub tokens_refused: u64,
+    /// The connections refused `busy`: every place taken.
+    pub busy_refused: u64,
+    /// The messages refused because they could not be read.
+    pub malformed: u64,
+    /// The connections cut because their client left an answer unread too long.
+    pub cut_slow: u64,
+    /// The envelopes no connection waited for.
+    pub unclaimed: u64,
+    /// The connections closed because they did not greet within `link.greeting_timeout_ms`.
+    pub greetings_late: u64,
+    /// The connections that had not greeted, closed to give their place to a new one.
+    pub greetings_displaced: u64,
+}
+
+/// What the loop and its handles share.
+struct Shared {
+    waker: Waker,
+    stopping: AtomicBool,
+    /// The copies of `link.*` posted so far.
+    posts: AtomicU64,
+    /// The last copy posted, not yet taken.
+    posted: Mutex<Option<LinkSettings>>,
+    counters: Counters,
+}
+
+impl Shared {
+    fn wake(&self) {
+        if let Err(error) = self.waker.wake() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the entry point could not be woken: {}",
+                error.to_string().as_str()
+            );
+        }
+    }
+}
+
+/// A handle on an endpoint: stops it, posts its settings, wakes it, reads its counters. It
+/// can be cloned and sent to any thread.
+#[derive(Clone)]
+pub struct EndpointHandle(Arc<Shared>);
+
+impl EndpointHandle {
+    /// Stops the loop: it closes every connection, removes the files of the host, and
+    /// [`Endpoint::serve`] returns.
+    pub fn stop(&self) {
+        self.0.stopping.store(true, Ordering::Release);
+        self.0.wake();
+    }
+
+    /// Posts a new copy of `link.*`: the loop takes it at its next wake; a value that takes
+    /// effect at the reload of the module (`link.socket_dir`, `link.local_transport`,
+    /// `link.max_message_bytes`) waits for it. Off every frame: a short lock, one copy.
+    pub fn post_settings(&self, settings: &LinkSettings) {
+        *self.0.posted.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
+        self.0.posts.fetch_add(1, Ordering::AcqRel);
+        self.0.wake();
+    }
+
+    /// The waker the frame calls when envelopes wait for the endpoint, to install in the
+    /// registry (`Registry::set_waker`): one call to the system, no lock, no allocation.
+    pub fn outbound_waker(&self) -> Box<dyn OutboundWaker> {
+        Box::new(LinkWaker(Arc::clone(&self.0)))
+    }
+
+    /// The counters, now.
+    pub fn status(&self) -> EndpointStatus {
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        let counters = &self.0.counters;
+        EndpointStatus {
+            open: read(&counters.open),
+            accepted: read(&counters.accepted),
+            peers_refused: read(&counters.peers_refused),
+            tokens_refused: read(&counters.tokens_refused),
+            busy_refused: read(&counters.busy_refused),
+            malformed: read(&counters.malformed),
+            cut_slow: read(&counters.cut_slow),
+            unclaimed: read(&counters.unclaimed),
+            greetings_late: read(&counters.greetings_late),
+            greetings_displaced: read(&counters.greetings_displaced),
+        }
+    }
+}
+
+/// The waker of the frame: `mio::Waker::wake`, one call to the system.
+struct LinkWaker(Arc<Shared>);
+
+impl OutboundWaker for LinkWaker {
+    fn wake(&self) {
+        self.0.wake();
+    }
+}
+
+/// The listening socket.
+enum Listener {
+    #[cfg(unix)]
+    Unix(mio::net::UnixListener),
+    Tcp(TcpListener),
+}
+
+/// The socket of a connection.
+enum Stream {
+    #[cfg(unix)]
+    Unix(mio::net::UnixStream),
+    Tcp(TcpStream),
+}
+
+impl io::Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.read(buf),
+            Self::Tcp(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl io::Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.write(buf),
+            Self::Tcp(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.flush(),
+            Self::Tcp(stream) => stream.flush(),
+        }
+    }
+}
+
+impl mio::event::Source for Stream {
+    fn register(
+        &mut self,
+        registry: &mio::Registry,
+        token: Token,
+        interests: Interest,
+    ) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.register(registry, token, interests),
+            Self::Tcp(stream) => stream.register(registry, token, interests),
+        }
+    }
+
+    fn reregister(
+        &mut self,
+        registry: &mio::Registry,
+        token: Token,
+        interests: Interest,
+    ) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.reregister(registry, token, interests),
+            Self::Tcp(stream) => stream.reregister(registry, token, interests),
+        }
+    }
+
+    fn deregister(&mut self, registry: &mio::Registry) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.deregister(registry),
+            Self::Tcp(stream) => stream.deregister(registry),
+        }
+    }
+}
+
+impl Stream {
+    /// Asks the buffers of `link.socket_buffer_bytes`, bounded by the ceilings of the system.
+    fn set_buffers(&self, wanted: u64, ceilings: BufferCeilings) -> BuffersSet {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => system::set_buffers(stream, wanted, ceilings),
+            Self::Tcp(stream) => system::set_buffers(stream, wanted, ceilings),
+        }
+    }
+
+    /// The buffer of sending the system holds for it, when the system says.
+    fn send_buffer_bytes(&self) -> Option<u64> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => system::send_buffer_bytes(stream),
+            Self::Tcp(stream) => system::send_buffer_bytes(stream),
+        }
+    }
+
+    /// Closes its side of writing: its peer reads the end of the stream after what was written.
+    /// The same call on every system, a socket of TCP included.
+    fn end_writing(&self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(std::net::Shutdown::Write),
+            Self::Tcp(stream) => stream.shutdown(std::net::Shutdown::Write),
+        }
+    }
+
+    /// Sends what it is given at once on the loopback of TCP, never held back to join what
+    /// follows: an answer is small and its client waits for it. Nothing to ask of a socket of
+    /// the Unix domain.
+    fn write_at_once(&self) -> io::Result<()> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(_) => Ok(()),
+            Self::Tcp(stream) => stream.set_nodelay(true),
+        }
+    }
+
+    /// Whether the peer is the user `expected`; always, when nothing is expected (the
+    /// loopback of TCP, whose token alone protects it).
+    fn peer_is(&self, expected: Option<u32>) -> bool {
+        match (self, expected) {
+            (_, None) => true,
+            #[cfg(unix)]
+            (Self::Unix(stream), Some(user)) => system::peer_user(stream) == Some(user),
+            (Self::Tcp(_), Some(_)) => false,
+        }
+    }
+}
+
+/// One connection.
+struct Connection {
+    stream: Stream,
+    /// Its token in the loop.
+    token: Token,
+    /// Whether the loop says when its socket takes more: while some of `outbox` waits.
+    writable_asked: bool,
+    /// Its rank among the connections accepted: the lowest is the oldest.
+    rank: u64,
+    /// When it is closed if it has not greeted yet.
+    greeting_due: Instant,
+    /// The bytes read and not yet taken as messages.
+    inbox: Vec<u8>,
+    /// The bytes to write.
+    outbox: Vec<u8>,
+    /// The room its inbox and its outbox keep once empty: `link.socket_buffer_bytes` when it
+    /// was accepted, at least the least the setting asks of the system; a longer message gives
+    /// back what it took past it.
+    room: usize,
+    /// The bytes of `outbox` written.
+    sent: usize,
+    /// Since when its client took no byte of what waits, while some does: nothing of what it
+    /// sends runs meanwhile, read at most one whole message ahead, so that what it is sent never
+    /// grows while it reads nothing.
+    blocked_since: Option<Instant>,
+    /// Its source of calls, once it greeted.
+    source: Option<Box<CallSource>>,
+    /// Whether it greeted as a terminal: a source is taken back only by the same kind.
+    terminal: bool,
+    /// The nearest deadline of the waits of its source.
+    nearest: Option<NearestWait>,
+    /// The calls waiting for their envelope.
+    pending: Vec<Awaited>,
+    /// To close once what it has to write is written: a refusal ends it.
+    closing: bool,
+    /// Its client sent its last byte: it is closed once its calls are answered and written.
+    input_ended: bool,
+    /// Its socket failed, or its peer is gone.
+    gone: bool,
+}
+
+/// A call waiting for its envelope.
+struct Awaited {
+    /// The invocation whose envelope answers it: its own, or the first call of its key of
+    /// request still in flight, which it joined.
+    invocation: InvocationId,
+    /// The number its client gave.
+    id: u64,
+}
+
+/// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
+#[derive(Clone, Copy)]
+pub(crate) struct AnswerBounds {
+    pub(crate) message: u64,
+    pub(crate) keys: u64,
+}
+
+impl Connection {
+    fn new(stream: Stream, token: Token, rank: u64, greeting_due: Instant, room: usize) -> Self {
+        Self {
+            stream,
+            token,
+            writable_asked: false,
+            rank,
+            greeting_due,
+            inbox: Vec::new(),
+            outbox: Vec::new(),
+            room,
+            sent: 0,
+            blocked_since: None,
+            source: None,
+            terminal: false,
+            nearest: None,
+            pending: Vec::new(),
+            closing: false,
+            input_ended: false,
+            gone: false,
+        }
+    }
+
+    /// Writes what waits, as far as the socket takes it, at `now`: a client that takes a byte
+    /// is not blocked since before it. While some waits, the loop says when the socket takes
+    /// more; once nothing does, it says nothing more of it.
+    fn flush(&mut self, now: Instant, registry: &mio::Registry) {
+        let before = self.sent;
+        while self.sent < self.outbox.len() {
+            match self.stream.write(&self.outbox[self.sent..]) {
+                Ok(0) => {
+                    self.gone = true;
+                    return;
+                }
+                Ok(written) => self.sent += written,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.gone = true;
+                    return;
+                }
+            }
+        }
+        if self.sent == self.outbox.len() {
+            self.outbox.clear();
+            self.sent = 0;
+            self.blocked_since = None;
+            if self.outbox.capacity() > self.room {
+                self.outbox.shrink_to(self.room);
+            }
+        } else if self.sent > before || self.blocked_since.is_none() {
+            self.blocked_since = Some(now);
+        }
+        let blocked = self.blocked_since.is_some();
+        if blocked != self.writable_asked {
+            let interest = if blocked {
+                Interest::READABLE | Interest::WRITABLE
+            } else {
+                Interest::READABLE
+            };
+            if registry
+                .reregister(&mut self.stream, self.token, interest)
+                .is_err()
+            {
+                self.gone = true;
+                return;
+            }
+            self.writable_asked = blocked;
+        }
+    }
+
+    /// Refuses with `code`, of the call `id` when one is named; `closing` ends the connection
+    /// once the refusal is written.
+    fn refuse(&mut self, id: Option<u64>, code: t3dd_base::ErrorCode, why: &str, closing: bool) {
+        wire::write_refused(&mut self.outbox, id, code.as_str(), why);
+        self.closing |= closing;
+    }
+
+    /// Refuses the call `id`, a call again of a key whose call already waits on this connection:
+    /// `busy`, worth retrying, written as any answer now, never kept, its key left in flight for
+    /// the call that waits, whose answer comes to it. Called again once that one is answered, it
+    /// finds the answer kept.
+    fn refuse_call_again(&mut self, registry: &Registry, id: u64, most: u64) {
+        let mut busy = link_refusal(InvocationId::NONE, command_codes::BUSY, &CALL_AGAIN_WAITS);
+        busy.error = busy.error.map(CommandError::worth_retrying);
+        self.answer_short(registry, id, &busy, most);
+    }
+
+    /// Writes `short`, an envelope the link made, as the answer to the call `id`: a few hundred
+    /// bytes without result, always written within any bound.
+    fn answer_short(&mut self, registry: &Registry, id: u64, short: &Envelope, most: u64) {
+        let mut message = wire::start_answer(&mut self.outbox, id);
+        if short.write_json(registry, message.body()).is_err() {
+            message.abandon();
+        } else {
+            let _whole = message.end(most);
+        }
+    }
+
+    /// The answer to the call `id`, kept under its key of request with the measure of its
+    /// message, its head the widest: `envelope` as JSON, kept whole when it holds in the bound of
+    /// a message and in what a key keeps; otherwise a short envelope is kept in its place, at its
+    /// own measure: a short `pending` for a call that runs still, a refusal that says the call ran
+    /// for an answer of end. Past what a key keeps, the answer is written whole. Past the bound of
+    /// a message, or without JSON, that short envelope is what is written: the short `pending`,
+    /// with its job to follow, or the refusal. A refusal kept in place of an answer is said again
+    /// as it was said, never applied again.
+    fn answer(&mut self, registry: &Registry, id: u64, envelope: &Envelope, bounds: AnswerBounds) {
+        if let Some(kept) = InPlace::kept_in(envelope) {
+            self.refuse(Some(id), kept.code(), kept.text(), false);
+            return;
+        }
+        let mut message = wire::start_answer(&mut self.outbox, id);
+        let written = envelope.write_json(registry, message.body());
+        let head = message.head_bytes();
+        let kept = kept_measure(message.length(), head);
+        let refused = if written.is_err() {
+            message.abandon();
+            Some(InPlace::Unwritable)
+        } else if message.end(bounds.message) {
+            None
+        } else {
+            // The answer taken back, the room it took is given back down to what the longest
+            // answer admitted needs: one cost, on this rare path.
+            let room = usize::try_from(bounds.message)
+                .map_or(usize::MAX, |most| most.saturating_add(head));
+            self.outbox.shrink_to(room);
+            Some(InPlace::TooLong)
+        };
+        let keyed = envelope.request_key.is_some();
+        // Made once, only when it is written or kept: nothing is kept of an answer without a key.
+        let in_place = refused
+            .or((keyed && kept > bounds.keys).then_some(InPlace::TooLong))
+            .filter(|_| keyed || envelope.status == Status::Pending)
+            .map(|said| said.in_place_of(envelope));
+        match (refused, &in_place) {
+            (Some(_), Some(short)) if envelope.status == Status::Pending => {
+                self.answer_short(registry, id, short, bounds.message);
+            }
+            (Some(said), _) => self.refuse(Some(id), said.code(), said.text(), false),
+            (None, _) => {}
+        }
+        let Some(source) = self.source.as_mut().filter(|_| keyed) else {
+            return;
+        };
+        match in_place {
+            None => source.remember(envelope, kept),
+            Some(in_place) => source.remember(&in_place, measure_of(registry, &in_place)),
+        }
+    }
+}
+
+/// An endpoint open, not serving yet.
+pub struct Endpoint {
+    registry: Arc<Registry>,
+    poll: Poll,
+    listener: Listener,
+    shared: Arc<Shared>,
+    token: SessionToken,
+    announcement: HostAnnouncement,
+    settings: LinkSettings,
+    /// The copies of the settings taken.
+    posts_taken: u64,
+    ceilings: BufferCeilings,
+    /// The user a peer must be; `None` on the loopback of TCP.
+    expected_user: Option<u32>,
+    /// The number the next source takes.
+    next_source: u32,
+    /// The system refused an acceptance: the connections that wait are accepted at the next
+    /// wake.
+    accept_again: bool,
+    connections: Vec<Option<Connection>>,
+    /// The sources of connections gone, kept for their keys of request, the oldest first.
+    retired: VecDeque<Retired>,
+    /// The sockets closed after a refusal, draining until their client reads it, the nearest
+    /// deadline first; at most `link.max_connections`.
+    draining: VecDeque<Draining>,
+    /// The number of the last socket that started to drain, in turn below `DRAINS_APART`.
+    drains_started: usize,
+    /// The acceptances a test has the system refuse, the connections left in its queue.
+    #[cfg(all(test, unix))]
+    accepts_to_refuse: u32,
+    /// The files it made, removed when it goes: declared last, so that the sockets close first.
+    _files: MadeFiles,
+}
+
+impl Endpoint {
+    /// Opens the entry point of `registry`: the private folder of `link.socket_dir`, the token,
+    /// the socket of `link.local_transport`, the announcement of `host`. Its connections take
+    /// the numbers of source from `first_source` on. Nothing serves until [`Endpoint::serve`],
+    /// and no thread is made.
+    pub fn open(
+        registry: Arc<Registry>,
+        settings: &LinkSettings,
+        host: &HostDescription,
+        first_source: u32,
+    ) -> Result<Self, LinkError> {
+        Self::open_in(
+            registry,
+            settings,
+            host,
+            first_source,
+            private::fallback_root(),
+        )
+    }
+
+    /// [`Endpoint::open`], the fallback folder made under `fallback_root`.
+    pub(crate) fn open_in(
+        registry: Arc<Registry>,
+        settings: &LinkSettings,
+        host: &HostDescription,
+        first_source: u32,
+        fallback_root: &Path,
+    ) -> Result<Self, LinkError> {
+        let pid = std::process::id();
+        let unix_wanted = settings.local_transport() != LocalTransport::Tcp;
+        let fits = |path: &Path| !unix_wanted || socket_fits(path);
+        let set = settings.socket_dir();
+        let files = private::prepare(set.as_deref(), fallback_root, pid, &fits)?;
+        let mut made = MadeFiles::new();
+        let token = SessionToken::draw().map_err(|_| LinkError::NoRandom)?;
+        private::write_private_file(&files.token, token.to_text().as_bytes())?;
+        made.made(files.token.clone());
+        let poll = Poll::new().map_err(LinkError::io("making the loop of the entry point"))?;
+        let (mut listener, transport) = listen(settings.local_transport(), &files, &mut made)?;
+        match &mut listener {
+            #[cfg(unix)]
+            Listener::Unix(listener) => {
+                poll.registry()
+                    .register(listener, LISTENER, Interest::READABLE)
+            }
+            Listener::Tcp(listener) => {
+                poll.registry()
+                    .register(listener, LISTENER, Interest::READABLE)
+            }
+        }
+        .map_err(LinkError::io("listening in the loop"))?;
+        let waker = Waker::new(poll.registry(), WAKE)
+            .map_err(LinkError::io("making the waker of the entry point"))?;
+        let expected_user = match &listener {
+            #[cfg(unix)]
+            Listener::Unix(_) => Some(system::our_user()),
+            Listener::Tcp(_) => None,
+        };
+        let announcement = HostAnnouncement {
+            wire: WIRE.to_owned(),
+            pid,
+            host: host.kind.clone(),
+            project: host.project.clone(),
+            transport,
+            token_file: files.token.clone(),
+            max_message_bytes: settings.max_message_bytes(),
+        };
+        private::write_private_file(&files.announcement, &announcement.to_json()?)?;
+        made.made(files.announcement.clone());
+        Ok(Self {
+            registry,
+            poll,
+            listener,
+            shared: Arc::new(Shared {
+                waker,
+                stopping: AtomicBool::new(false),
+                posts: AtomicU64::new(0),
+                posted: Mutex::new(None),
+                counters: Counters::default(),
+            }),
+            token,
+            announcement,
+            settings: settings.clone(),
+            posts_taken: 0,
+            ceilings: system::buffer_ceilings(),
+            expected_user,
+            next_source: first_source,
+            accept_again: false,
+            connections: Vec::new(),
+            retired: VecDeque::new(),
+            draining: VecDeque::new(),
+            drains_started: 0,
+            #[cfg(all(test, unix))]
+            accepts_to_refuse: 0,
+            _files: made,
+        })
+    }
+
+    /// A handle on the endpoint.
+    pub fn handle(&self) -> EndpointHandle {
+        EndpointHandle(Arc::clone(&self.shared))
+    }
+
+    /// The announcement written for the host.
+    pub fn announcement(&self) -> &HostAnnouncement {
+        &self.announcement
+    }
+
+    /// The user a peer must be, for the tests that stand for another user.
+    #[cfg(all(test, unix))]
+    pub(crate) fn expect_peer(&mut self, user: Option<u32>) {
+        self.expected_user = user;
+    }
+
+    /// Serves on the calling thread until [`EndpointHandle::stop`]: then every connection is
+    /// closed, every source given back to the registry, every file of the host removed. An
+    /// error of the wait of the system ends it the same way, and is given back.
+    pub fn serve(mut self) -> Result<(), LinkError> {
+        // Taken once, for the most places the setting admits, whatever is set after: a burst is
+        // read in one turn.
+        let most = usize::try_from(crate::CONNECTIONS_MOST).unwrap_or(usize::MAX);
+        let mut events = Events::with_capacity(
+            FIRST_CONNECTION.saturating_add(most.saturating_mul(SOCKETS_OF_A_PLACE)),
+        );
+        let outcome = loop {
+            let timeout = self.next_timeout(Instant::now());
+            match self.poll.poll(&mut events, timeout) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => break Err(LinkError::io("waiting in the loop")(error)),
+            }
+            if self.shared.stopping.load(Ordering::Acquire) {
+                break Ok(());
+            }
+            self.turn(&events, Instant::now());
+        };
+        self.close_all();
+        outcome
+    }
+
+    /// One turn of the loop, once its wait gave `events`, at `now`, the time read at the wake:
+    /// the settings posted, the connections open, the new ones, the envelopes for the
+    /// endpoint, the waits, the writes. The connections open are read, and those ended closed,
+    /// before a new one is accepted: a client that comes back at once to take its source back
+    /// finds it given back by the connection it left.
+    fn turn(&mut self, events: &Events, now: Instant) {
+        self.take_posted_settings();
+        let mut arrivals = false;
+        for event in events {
+            match event.token() {
+                LISTENER => arrivals = true,
+                WAKE => {}
+                token if token.0 >= FIRST_DRAINING => self.drain(token),
+                Token(token) => {
+                    let slot = token - FIRST_CONNECTION;
+                    let read = event.is_writable() && self.write_then_read(slot, now);
+                    if !read && (event.is_readable() || event.is_read_closed() || event.is_error())
+                    {
+                        self.read_from(slot, now);
+                    }
+                }
+            }
+        }
+        if arrivals || self.accept_again {
+            self.flush_all(now);
+            self.accept_all(now);
+        }
+        // A call no person confirmed in time is told at its hour, routed in this turn: a call
+        // again that joined it hears it too.
+        if self
+            .registry
+            .confirmations_time_left()
+            .is_some_and(|left| left.is_zero())
+        {
+            self.registry.expire_confirmations();
+        }
+        self.route_outbound();
+        self.serve_waits();
+        self.flush_all(now);
+        self.close_drained_past(now);
+    }
+
+    /// One turn of the loop driven by a test: its wait bounded by `wait`, its time `now` the
+    /// test's own, so that a deadline is reached without waiting for it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn turn_at(
+        &mut self,
+        events: &mut Events,
+        wait: Option<Duration>,
+        now: Instant,
+    ) -> io::Result<()> {
+        self.poll.poll(events, wait)?;
+        self.turn(events, now);
+        Ok(())
+    }
+
+    /// The longest message read or written once a connection greeted: `link.max_message_bytes`
+    /// as the endpoint opened, the bound its announcement says to every client; a value posted
+    /// after waits for the module to start again.
+    fn bound(&self) -> u64 {
+        self.announcement.max_message_bytes
+    }
+
+    /// The bounds of an answer: the one of a message, and what a key of request keeps.
+    fn answer_bounds(&self) -> AnswerBounds {
+        AnswerBounds {
+            message: self.bound(),
+            keys: self.settings.request_keys_bytes(),
+        }
+    }
+
+    /// The places of connections, from `link.max_connections`.
+    fn places(&self) -> usize {
+        usize::try_from(self.settings.max_connections()).unwrap_or(usize::MAX)
+    }
+
+    /// The copy of `link.*` posted last, when one was posted since the last taken: the next
+    /// connections and the next messages follow it; the sources open keep the keys it says.
+    fn take_posted_settings(&mut self) {
+        let posts = self.shared.posts.load(Ordering::Acquire);
+        if posts == self.posts_taken {
+            return;
+        }
+        self.posts_taken = posts;
+        let taken = self
+            .shared
+            .posted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(settings) = taken {
+            let (kept, bytes) = (keys_kept(&settings), settings.request_keys_bytes());
+            let open = self
+                .connections
+                .iter_mut()
+                .flatten()
+                .filter_map(|connection| connection.source.as_mut());
+            for source in open.chain(self.retired.iter_mut().map(|retired| &mut retired.source)) {
+                source.keep_request_keys(kept, bytes);
+            }
+            self.settings = settings;
+            self.forget_past_the_places();
+        }
+    }
+
+    /// How long the loop may sleep: until the nearest deadline of a wait of a source, of an
+    /// answer left unread, of a greeting not come yet, of a call waiting for a person, or of a
+    /// socket that drains after a refusal; for ever when none is.
+    pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
+        let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
+        let confirmation = self.registry.confirmations_time_left();
+        let drained = self
+            .draining
+            .front()
+            .map(|draining| draining.due.saturating_duration_since(now));
+        self.connections
+            .iter()
+            .flatten()
+            .filter_map(|connection| {
+                let wait = connection
+                    .nearest
+                    .as_ref()
+                    .and_then(|nearest| nearest.time_left(&self.registry));
+                let write = connection
+                    .blocked_since
+                    .map(|since| (since + unread).saturating_duration_since(now));
+                let greeting = connection
+                    .source
+                    .is_none()
+                    .then(|| connection.greeting_due.saturating_duration_since(now));
+                [wait, write, greeting].into_iter().flatten().min()
+            })
+            .chain(confirmation)
+            .chain(drained)
+            .min()
+    }
+
+    /// Accepts every connection that waits, at `now`.
+    pub(crate) fn accept_all(&mut self, now: Instant) {
+        loop {
+            let refused = self.refuses_an_accept();
+            let accepted = match &self.listener {
+                _ if refused => Err(io::Error::other("refused by a test")),
+                #[cfg(unix)]
+                Listener::Unix(listener) => {
+                    listener.accept().map(|(stream, _)| Stream::Unix(stream))
+                }
+                Listener::Tcp(listener) => listener.accept().map(|(stream, _)| Stream::Tcp(stream)),
+            };
+            match accepted {
+                Ok(stream) => self.take_connection(stream, now),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.accept_again = false;
+                    return;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    // The connections that wait stay in the queue of the system, which says no
+                    // more of them until a new one comes: they are accepted again at the next
+                    // wake, whatever wakes the loop.
+                    self.accept_again = true;
+                    if let Some(count) = count_one(&self.shared.counters.accepts_failed) {
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "{} connections could not be accepted, the last: {}",
+                            count,
+                            error.to_string().as_str()
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether a test has the system refuse this acceptance: one of those it asked.
+    #[cfg(all(test, unix))]
+    fn refuses_an_accept(&mut self) -> bool {
+        let refused = self.accepts_to_refuse > 0;
+        self.accepts_to_refuse = self.accepts_to_refuse.saturating_sub(1);
+        refused
+    }
+
+    /// No test: the system decides alone.
+    #[cfg(not(all(test, unix)))]
+    fn refuses_an_accept(&mut self) -> bool {
+        false
+    }
+
+    /// Has the system refuse the next `count` acceptances, for the tests of a refusal.
+    #[cfg(all(test, unix))]
+    pub(crate) fn refuse_accepts(&mut self, count: u32) {
+        self.accepts_to_refuse = count;
+    }
+
+    /// The acceptances still to refuse, for the tests of a refusal.
+    #[cfg(all(test, unix))]
+    pub(crate) fn accepts_to_refuse(&self) -> u32 {
+        self.accepts_to_refuse
+    }
+
+    /// Takes a connection accepted at `now`: its peer checked first, before any exchange; then a
+    /// place — the one of the oldest connection that has not greeted when every place is taken,
+    /// or a refusal `busy` when every connection greeted —; then its buffers; then what it
+    /// already sent, read at once, so that a greeting already there is taken before any other
+    /// connection.
+    fn take_connection(&mut self, mut stream: Stream, now: Instant) {
+        let counters = &self.shared.counters;
+        if !stream.peer_is(self.expected_user) {
+            if let Some(count) = count_one(&counters.peers_refused) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "{} connections of another user were refused before any exchange",
+                    count
+                );
+            }
+            return;
+        }
+        let open = self.connections.iter().flatten().count();
+        if open >= self.places() {
+            match self.oldest_silent() {
+                Some(slot) => {
+                    self.close(slot);
+                    if let Some(count) = count_one(&self.shared.counters.greetings_displaced) {
+                        t3dd_journal::journal!(
+                            warn,
+                            crate::CHANNEL,
+                            "{} connections that had not greeted gave their place to a new one",
+                            count
+                        );
+                    }
+                }
+                None => {
+                    self.shared
+                        .counters
+                        .busy_refused
+                        .fetch_add(1, Ordering::Relaxed);
+                    let mut refusal = Vec::new();
+                    wire::write_refused(
+                        &mut refusal,
+                        None,
+                        command_codes::BUSY.as_str(),
+                        "every place of link.max_connections is taken; call again later",
+                    );
+                    // A new socket takes a few tens of bytes at once; whatever it does not take
+                    // is lost with the connection, which a client reads as a refusal anyway.
+                    let _written = stream.write(&refusal);
+                    let most = self.settings.greeting_max_bytes();
+                    self.drain_after_refusal(stream, now, most);
+                    return;
+                }
+            }
+        }
+        if stream.set_buffers(self.settings.socket_buffer_bytes(), self.ceilings)
+            == BuffersSet::Refused
+        {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the system refused buffers of {} bytes for a connection: it keeps its own",
+                self.settings.socket_buffer_bytes()
+            );
+        }
+        if let Err(error) = stream.write_at_once() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the system refused to send at once on a connection of the loopback: {}",
+                error.to_string().as_str()
+            );
+        }
+        let slot = match self.connections.iter().position(Option::is_none) {
+            Some(slot) => slot,
+            None => {
+                self.connections.push(None);
+                self.connections.len() - 1
+            }
+        };
+        let token = Token(FIRST_CONNECTION + slot);
+        if let Err(error) = self
+            .poll
+            .registry()
+            .register(&mut stream, token, Interest::READABLE)
+        {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "a connection could not join the loop: {}",
+                error.to_string().as_str()
+            );
+            return;
+        }
+        let counters = &self.shared.counters;
+        let rank = counters.accepted.fetch_add(1, Ordering::Relaxed);
+        counters.open.fetch_add(1, Ordering::Relaxed);
+        let greeting = Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
+        // At 0, the buffers of the system: the room is the one it holds, read once.
+        let asked = self.settings.socket_buffer_bytes();
+        let room = room_of(
+            asked,
+            (asked == 0).then(|| stream.send_buffer_bytes()).flatten(),
+        );
+        self.connections[slot] = Some(Connection::new(stream, token, rank, now + greeting, room));
+        self.read_from(slot, now);
+    }
+
+    /// The place of the oldest connection that has not greeted, when one has not.
+    fn oldest_silent(&self) -> Option<usize> {
+        self.connections
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, connection)| {
+                connection
+                    .as_ref()
+                    .filter(|connection| connection.source.is_none())
+                    .map(|connection| (connection.rank, slot))
+            })
+            .min()
+            .map(|(_, slot)| slot)
+    }
+
+    /// Routes `envelope` as the answer of the first call that waits on a connection, for the
+    /// tests of an answer no command of theirs gives.
+    #[cfg(all(test, unix))]
+    pub(crate) fn route_to_the_call_that_waits(&mut self, mut envelope: Envelope) {
+        if let Some(awaited) = self
+            .connections
+            .iter()
+            .flatten()
+            .find_map(|connection| connection.pending.first())
+        {
+            envelope.invocation = awaited.invocation;
+        }
+        self.route(&envelope);
+    }
+
+    /// The sockets draining after a refusal, for the tests that close them.
+    #[cfg(all(test, unix))]
+    pub(crate) fn draining(&self) -> usize {
+        self.draining.len()
+    }
+
+    /// The most calls waiting for their envelope on one connection, for the tests that look at
+    /// what a client that calls again makes the endpoint hold.
+    #[cfg(all(test, unix))]
+    pub(crate) fn most_calls_waiting(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.pending.len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The largest room held to write to a connection, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_outbox(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.outbox.capacity())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The most bytes waiting to be written to one connection, for the tests that look at what
+    /// a client that reads nothing makes the endpoint hold.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_unsent(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.outbox.len() - connection.sent)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The connections of the loopback of TCP that send at once, for the tests that read it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn loopback_sending_at_once(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .filter(|connection| match &connection.stream {
+                Stream::Tcp(stream) => stream.nodelay().unwrap_or(false),
+                Stream::Unix(_) => false,
+            })
+            .count()
+    }
+
+    /// The largest room a connection keeps once empty, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_room(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.room)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The largest room held to read from a connection, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn largest_inbox(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .map(|connection| connection.inbox.capacity())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The address the loopback of TCP listens on, for the tests that read it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn loopback_address(&self) -> Option<SocketAddr> {
+        match &self.listener {
+            Listener::Tcp(listener) => listener.local_addr().ok(),
+            Listener::Unix(_) => None,
+        }
+    }
+
+    /// The copies of the settings the loop took, for the tests that post some.
+    #[cfg(all(test, unix))]
+    pub(crate) fn settings_taken(&self) -> u64 {
+        self.posts_taken
+    }
+
+    /// The sources kept for their keys of request, for the tests that look at the memory.
+    #[cfg(all(test, unix))]
+    pub(crate) fn sources_kept(&self) -> usize {
+        self.retired.len()
+    }
+
+    /// The connections whose client sent its last byte, for the tests that cut a client.
+    #[cfg(all(test, unix))]
+    pub(crate) fn inputs_ended(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .filter(|connection| connection.input_ended)
+            .count()
+    }
+
+    /// The connections that greeted, for the tests that look at the places.
+    #[cfg(all(test, unix))]
+    pub(crate) fn greeted(&self) -> usize {
+        self.connections
+            .iter()
+            .flatten()
+            .filter(|connection| connection.source.is_some())
+            .count()
+    }
+
+    /// Reads what the connection in `slot` sent, at most one whole message ahead — of the bound
+    /// of a greeting until it greeted —, and takes every whole message, at `now`. While its
+    /// client takes nothing of what it is sent, what it sends is still read, up to one whole
+    /// message ahead, so that a client that writes before it reads never blocks with the host;
+    /// nothing of it runs until the socket takes more (`write_then_read`).
+    fn read_from(&mut self, slot: usize, now: Instant) {
+        let bounds = self.message_bounds();
+        let prefix = u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(0);
+        loop {
+            let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+                return;
+            };
+            if connection.closing || connection.gone {
+                return;
+            }
+            let blocked = connection.blocked_since.is_some();
+            if connection.input_ended {
+                // What its client sent before its last byte, left while its client took
+                // nothing.
+                if !blocked {
+                    self.take_messages(slot, now);
+                }
+                return;
+            }
+            let whole = bounds.of(connection).saturating_add(prefix);
+            let held = u64::try_from(connection.inbox.len()).unwrap_or(u64::MAX);
+            let budget = whole.saturating_sub(held);
+            if budget == 0 {
+                // A whole message is held, left while its client took nothing; or a message as
+                // long as the bound allows is held and not whole, the bound of a greeting lowered
+                // under it, which the bound now refuses.
+                if blocked {
+                    return;
+                }
+                self.take_messages(slot, now);
+                continue;
+            }
+            let read = (&mut connection.stream)
+                .take(budget)
+                .read_to_end(&mut connection.inbox);
+            match read {
+                Ok(0) => connection.input_ended = true,
+                Ok(_) if blocked => {}
+                Ok(_) => self.take_messages(slot, now),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if !blocked {
+                        self.take_messages(slot, now);
+                    }
+                    return;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    connection.gone = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Writes what waits on the connection in `slot`, at `now`; once its client took all of it
+    /// after being blocked, reads what it sent meanwhile. Whether it read.
+    fn write_then_read(&mut self, slot: usize, now: Instant) -> bool {
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        let was_blocked = connection.blocked_since.is_some();
+        if !connection.outbox.is_empty() && !connection.gone {
+            connection.flush(now, self.poll.registry());
+        }
+        let unblocked = was_blocked && connection.blocked_since.is_none() && !connection.gone;
+        if unblocked {
+            self.read_from(slot, now);
+        }
+        unblocked
+    }
+
+    /// The bounds of a message read, before and after a greeting.
+    fn message_bounds(&self) -> MessageBounds {
+        MessageBounds {
+            greeting: self.settings.greeting_max_bytes(),
+            greeted: self.bound(),
+        }
+    }
+
+    /// Takes every whole message of the connection in `slot`, each bounded as its connection
+    /// stands when it comes: a call after a greeting of the same read has the bound of a call.
+    /// What each answers now is written at once, at `now`; once its client takes nothing more,
+    /// the messages left wait in its inbox, so that what it is sent holds about one answer past
+    /// what its socket took.
+    fn take_messages(&mut self, slot: usize, now: Instant) {
+        let bounds = self.message_bounds();
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        let mut inbox = std::mem::take(&mut connection.inbox);
+        let mut most = bounds.of(connection);
+        let mut taken = 0;
+        while let Some(found) = wire::whole_message(&inbox[taken..], most) {
+            match found {
+                Ok(span) => {
+                    self.take_message(slot, &inbox[taken + span.start..taken + span.end]);
+                    taken += span.end;
+                }
+                Err(fault) => {
+                    self.refuse_malformed(slot, fault, None);
+                    taken = inbox.len();
+                    break;
+                }
+            }
+            match self.connections.get_mut(slot).and_then(Option::as_mut) {
+                Some(connection) if !connection.closing => {
+                    if connection.sent < connection.outbox.len() && !connection.gone {
+                        connection.flush(now, self.poll.registry());
+                    }
+                    if connection.blocked_since.is_some() || connection.gone {
+                        break;
+                    }
+                    most = bounds.of(connection);
+                }
+                _ => {
+                    taken = inbox.len();
+                    break;
+                }
+            }
+        }
+        if let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) {
+            inbox.drain(..taken);
+            if inbox.is_empty() && inbox.capacity() > connection.room {
+                inbox.shrink_to(connection.room);
+            }
+            connection.inbox = inbox;
+        }
+    }
+
+    /// Refuses a message that cannot be read; before the greeting, the connection ends.
+    fn refuse_malformed(&mut self, slot: usize, fault: WireFault, id: Option<u64>) {
+        self.shared
+            .counters
+            .malformed
+            .fetch_add(1, Ordering::Relaxed);
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        let greeted = connection.source.is_some();
+        let (code, why) = match fault {
+            WireFault::TooLarge { .. } if !greeted => (
+                command_codes::LIMIT_EXCEEDED,
+                "the first message is longer than link.greeting_max_bytes",
+            ),
+            WireFault::TooLarge { .. } => (command_codes::LIMIT_EXCEEDED, fault.why()),
+            _ => (command_codes::INVALID_ARGUMENTS, fault.why()),
+        };
+        // Past a message too long the stream cannot be read on; before the greeting nothing is
+        // read but a greeting.
+        let closing = matches!(fault, WireFault::TooLarge { .. }) || !greeted;
+        connection.refuse(id, code, why, closing);
+    }
+
+    /// Takes one message of the connection in `slot`.
+    fn take_message(&mut self, slot: usize, message: &[u8]) {
+        match wire::read_to_host(message) {
+            Err((fault, id)) => self.refuse_malformed(slot, fault, id),
+            Ok(ToHost::Hello(hello)) => self.greet(slot, &hello),
+            Ok(ToHost::Call(header, args)) => self.call(slot, &header, args),
+        }
+    }
+
+    /// A greeting: the wire, then the token; a source of calls for the connection, or the one
+    /// it held before a cut.
+    fn greet(&mut self, slot: usize, hello: &Hello) {
+        let counters = &self.shared.counters;
+        let Some(connection) = self.connections.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        let refusal = if connection.source.is_some() {
+            Some((
+                command_codes::INVALID_ARGUMENTS,
+                Cow::Borrowed("this connection already greeted the host"),
+                false,
+            ))
+        } else if hello.wire != WIRE {
+            Some((
+                command_codes::INVALID_ARGUMENTS,
+                Cow::Owned(format!("this host speaks the wire {WIRE}")),
+                true,
+            ))
+        } else if !self.token.matches(hello.token.as_bytes()) {
+            Some((
+                command_codes::PERMISSION_DENIED,
+                Cow::Borrowed(
+                    "the token of the session is wrong: read it again from the file the announcement names",
+                ),
+                true,
+            ))
+        } else {
+            None
+        };
+        // A program that greets wrongly again and again fills no journal: said at the powers of
+        // two of the count.
+        if refusal.as_ref().is_some_and(|(_, _, closing)| *closing)
+            && let Some(count) = count_one(&counters.tokens_refused)
+        {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "{} greetings were refused: a wrong token, or another wire",
+                count
+            );
+        }
+        let grants = self.settings.grants_of(hello.terminal);
+        let resumed = match refusal {
+            Some(_) => None,
+            None => hello
+                .resume
+                .and_then(|number| self.take_back(slot, number, hello.terminal)),
+        };
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        if let Some((code, why, closing)) = refusal {
+            connection.refuse(None, code, &why, closing);
+            return;
+        }
+        let was_resumed = resumed.is_some();
+        let mut source = match resumed {
+            Some(Retired { mut source, .. }) => {
+                source.set_grants(grants);
+                source
+            }
+            None => {
+                let number = self.next_source;
+                let Some(next) = number.checked_add(1) else {
+                    connection.refuse(
+                        None,
+                        command_codes::LIMIT_EXCEEDED,
+                        "the numbers of source of this host are spent",
+                        true,
+                    );
+                    return;
+                };
+                self.next_source = next;
+                let kind = if hello.terminal {
+                    AuthorKind::Person
+                } else {
+                    AuthorKind::Agent
+                };
+                Box::new(CallSource::new(
+                    number,
+                    CallOrigin::Link,
+                    grants,
+                    (kind, number),
+                    hello.terminal,
+                ))
+            }
+        };
+        source.keep_request_keys(
+            keys_kept(&self.settings),
+            self.settings.request_keys_bytes(),
+        );
+        connection.nearest = Some(source.nearest_wait());
+        wire::write_welcome(
+            &mut connection.outbox,
+            source.id().number,
+            was_resumed,
+            self.registry.generation(),
+        );
+        connection.source = Some(source);
+        connection.terminal = hello.terminal;
+        t3dd_journal::journal!(
+            info,
+            crate::CHANNEL,
+            "a client greeted the host: {}",
+            hello.client.as_str()
+        );
+    }
+
+    /// The source `number`, taken back for the connection in `slot` by a client of the same
+    /// kind alone — an agent never takes the source of a terminal, nor its author, and the
+    /// other way round —: one kept from a connection gone, or the one of an older connection
+    /// of the client whose input ended or whose socket failed while a call still waited. That
+    /// connection is closed now: its calls are answered to the keys of request of the source,
+    /// which the client asks again.
+    fn take_back(&mut self, slot: usize, number: u32, terminal: bool) -> Option<Retired> {
+        let left = self
+            .connections
+            .iter()
+            .enumerate()
+            .position(|(at, connection)| {
+                connection.as_ref().is_some_and(|connection| {
+                    at != slot
+                        && (connection.input_ended || connection.gone)
+                        && connection.terminal == terminal
+                        && connection
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.id().number == number)
+                })
+            });
+        if let Some(at) = left {
+            self.close(at);
+        }
+        let at = self.retired.iter().position(|retired| {
+            retired.source.id().number == number && retired.terminal == terminal
+        })?;
+        self.retired.remove(at)
+    }
+
+    /// A call: through the one gate with the source of the connection; its envelope now, or
+    /// later through the outbound queue or a service of the waits.
+    fn call(&mut self, slot: usize, header: &CallHeader, args: &str) {
+        let bounds = self.answer_bounds();
+        let registry = &self.registry;
+        let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        let Some(source) = connection.source.as_mut() else {
+            connection.refuse(
+                Some(header.id),
+                command_codes::INVALID_ARGUMENTS,
+                "a connection greets the host before it calls",
+                true,
+            );
+            return;
+        };
+        let mut request = CallRequest::json(&header.name, args).wait(header.wait_ms);
+        if let Some(track) = header.track {
+            request = request.on(TrackId::from_raw(track));
+        }
+        if header.dry_run {
+            request = request.dry_run();
+        }
+        if let Some(key) = header.request_key.as_deref() {
+            request = request.key(key);
+        }
+        let invocation = match registry.call(source, request) {
+            CallTicket::Ready(envelope) if envelope.answer_follows => envelope.invocation,
+            CallTicket::Ready(envelope) => {
+                connection.answer(registry, header.id, &envelope, bounds);
+                return;
+            }
+            CallTicket::Queued(invocation) => invocation,
+        };
+        // One call at most waits for an invocation on its connection, which holds every wait of
+        // its source: a call again of a key whose call already waits here is refused at once.
+        // The gate alone knows where a key was carried (the header, the arguments of a call by
+        // name); a call that joined another is given an invocation its source did not just draw,
+        // and only such a call is looked for among those that wait, with a call that started a
+        // job, which drew the number of its job after its own and is not found there.
+        let joined = !source.is_latest_invocation(invocation);
+        if joined
+            && connection
+                .pending
+                .iter()
+                .any(|awaited| awaited.invocation == invocation)
+        {
+            connection.refuse_call_again(registry, header.id, bounds.message);
+            return;
+        }
+        connection.pending.push(Awaited {
+            invocation,
+            id: header.id,
+        });
+    }
+
+    /// Hands every envelope that waits for the endpoint to its connection.
+    fn route_outbound(&mut self) {
+        while let Some(envelope) = self.registry.take_outbound() {
+            self.route(&envelope);
+        }
+    }
+
+    /// Hands `envelope` to the connection whose source made the call, written once, to the one
+    /// call that waits for it there — the call itself, or a call again that joined it under its
+    /// key of request —, and kept under that key, which the registry sets on every answer of a
+    /// call that holds one, the end of a wait included. A source taken back after
+    /// a cut keeps the answer of a call made before the cut, which its client asks again by its
+    /// key; the source of a connection gone keeps it the same way, measured first; an answer
+    /// nobody can ask again is counted unclaimed.
+    fn route(&mut self, envelope: &Envelope) {
+        let bounds = self.answer_bounds();
+        let owner = envelope.invocation.source;
+        let registry = &self.registry;
+        let unclaimed = &self.shared.counters.unclaimed;
+        let connection = self.connections.iter_mut().flatten().find(|connection| {
+            connection
+                .source
+                .as_ref()
+                .is_some_and(|source| source.id() == owner)
+        });
+        let source = match connection {
+            Some(connection) => {
+                let invocation = envelope.invocation;
+                let waits = |awaited: &Awaited| awaited.invocation == invocation;
+                // A marked answer announces its answer of end, which comes the same way.
+                if envelope.answer_follows {
+                    if !connection.pending.iter().any(waits) {
+                        unclaimed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                if let Some(at) = connection.pending.iter().position(waits) {
+                    let awaited = connection.pending.swap_remove(at);
+                    connection.answer(registry, awaited.id, envelope, bounds);
+                    return;
+                }
+                connection.source.as_deref_mut()
+            }
+            None => self
+                .retired
+                .iter_mut()
+                .find(|retired| retired.source.id() == owner)
+                .map(|retired| &mut *retired.source),
+        };
+        match source {
+            Some(source) if envelope.request_key.is_some() => {
+                let (refusal, bytes) = measured(registry, envelope, bounds);
+                source.remember(refusal.as_ref().unwrap_or(envelope), bytes);
+            }
+            _ => {
+                unclaimed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Serves the waits of every source that has one, or every source when a person approved a
+    /// call: their answers go to their connections.
+    fn serve_waits(&mut self) {
+        let approved = self.registry.approved_calls_to_take() > 0;
+        let mut answered = Vec::new();
+        for connection in self.connections.iter_mut().flatten() {
+            let due = approved
+                || connection
+                    .nearest
+                    .as_ref()
+                    .is_some_and(|nearest| nearest.time_left(&self.registry).is_some());
+            if let (true, Some(source)) = (due, connection.source.as_mut()) {
+                answered.extend(self.registry.service_waits(source));
+            }
+        }
+        for envelope in answered {
+            self.route(&envelope);
+        }
+    }
+
+    /// Writes what waits on every connection; closes those gone, those refused once their
+    /// refusal is written, those whose client left an answer unread too long, and those that
+    /// did not greet in time.
+    fn flush_all(&mut self, now: Instant) {
+        let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
+        for slot in 0..self.connections.len() {
+            self.write_then_read(slot, now);
+            let Some(connection) = self.connections[slot].as_mut() else {
+                continue;
+            };
+            let slow = !connection.gone
+                && connection
+                    .blocked_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= unread);
+            if slow {
+                self.shared
+                    .counters
+                    .cut_slow
+                    .fetch_add(1, Ordering::Relaxed);
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "a connection was cut: its client left an answer unread for {} ms",
+                    self.settings.write_timeout_ms()
+                );
+            }
+            let done = (connection.closing
+                || (connection.input_ended && connection.pending.is_empty()))
+                && connection.outbox.is_empty();
+            let late = !connection.gone
+                && !done
+                && connection.source.is_none()
+                && now >= connection.greeting_due;
+            if late && let Some(count) = count_one(&self.shared.counters.greetings_late) {
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "{} connections were closed: they did not greet within {} ms",
+                    count,
+                    self.settings.greeting_timeout_ms()
+                );
+            }
+            // A refusal that ended it, written whole: its socket drains so that it is read.
+            let refused = done && connection.closing && !connection.gone && !slow;
+            if refused {
+                self.close_after_refusal(slot, now);
+            } else if connection.gone || done || slow || late {
+                self.close(slot);
+            }
+        }
+    }
+
+    /// Closes the connection in `slot`: its source gives back its subscriptions and its waits,
+    /// and is kept for its keys of request, among the last `link.max_connections` gone.
+    fn close(&mut self, slot: usize) {
+        if let Some(mut stream) = self.take_out(slot) {
+            // A socket that cannot leave the loop leaves it when it closes, now.
+            let _left = self.poll.registry().deregister(&mut stream);
+        }
+    }
+
+    /// Closes the connection in `slot`, its refusal written, as [`Endpoint::close`] does: its
+    /// socket drains, at `now`, up to the bound of its messages at the refusal, so that its
+    /// client reads the refusal on any socket.
+    fn close_after_refusal(&mut self, slot: usize, now: Instant) {
+        let bounds = self.message_bounds();
+        let Some(most) = self
+            .connections
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|connection| bounds.of(connection))
+        else {
+            return;
+        };
+        if let Some(stream) = self.take_out(slot) {
+            self.drain_after_refusal(stream, now, most);
+        }
+    }
+
+    /// Takes the connection in `slot` out of its place: its source given back and kept, its
+    /// socket given to the caller.
+    fn take_out(&mut self, slot: usize) -> Option<Stream> {
+        let mut connection = self.connections.get_mut(slot).and_then(Option::take)?;
+        self.shared.counters.open.fetch_sub(1, Ordering::Relaxed);
+        if let Some(mut source) = connection.source.take() {
+            self.registry.end_source(&mut source);
+            self.retired.push_back(Retired {
+                source,
+                terminal: connection.terminal,
+            });
+            self.forget_past_the_places();
+        }
+        Some(connection.stream)
+    }
+
+    /// Drains `stream`, whose refusal is written, from `now`: its side of writing closed, which
+    /// sends the end of the stream after the refusal; then what its client sends is read without
+    /// waiting and thrown away, and it is closed at the end of the stream, past `most` bytes
+    /// thrown away — the bound of its messages at the refusal, `link.greeting_max_bytes` before
+    /// its greeting, `link.max_message_bytes` after —, or at its deadline,
+    /// `link.greeting_timeout_ms` after the refusal. A socket closed with bytes unread is cut on
+    /// some systems (TCP), and its client would read the cut before the refusal; a client that
+    /// sends past the bound it knew may read the cut. At most `link.max_connections` drain: past
+    /// them, the oldest is closed now. The thread of the link never waits for one.
+    fn drain_after_refusal(&mut self, mut stream: Stream, now: Instant, most: u64) {
+        let registry = self.poll.registry();
+        let _left = registry.deregister(&mut stream);
+        // A socket that refuses to end its writing is closed now: its client reads what came.
+        if stream.end_writing().is_err() || self.places() == 0 {
+            return;
+        }
+        while self.draining.len() >= self.places() {
+            if let Some(oldest) = self.draining.pop_front() {
+                oldest.close(registry);
+            }
+        }
+        self.drains_started = self.drains_started.wrapping_add(1) % DRAINS_APART;
+        let token = Token(FIRST_DRAINING + self.drains_started);
+        if registry
+            .register(&mut stream, token, Interest::READABLE)
+            .is_err()
+        {
+            return;
+        }
+        let due = now + Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
+        // Kept by deadline, the nearest first: a deadline set shorter since comes earlier.
+        let at = self
+            .draining
+            .iter()
+            .rposition(|draining| draining.due <= due)
+            .map_or(0, |before| before + 1);
+        self.draining.insert(
+            at,
+            Draining {
+                stream,
+                token,
+                due,
+                drained: 0,
+                most,
+            },
+        );
+        // What its client sent already is read now: the loop says only what comes after.
+        self.drain(token);
+    }
+
+    /// Reads and throws away what the draining socket of `token` holds, without waiting; closes
+    /// it at the end of its stream, past the bound of its messages thrown away, or on a failure.
+    fn drain(&mut self, token: Token) {
+        let Some(at) = self
+            .draining
+            .iter()
+            .position(|draining| draining.token == token)
+        else {
+            return;
+        };
+        let mut thrown = [0_u8; DRAIN_ROOM];
+        let draining = &mut self.draining[at];
+        let over = loop {
+            match draining.stream.read(&mut thrown) {
+                Ok(0) => break true,
+                Ok(read) => {
+                    draining.drained = draining
+                        .drained
+                        .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+                    if draining.drained >= draining.most {
+                        break true;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break false,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break true,
+            }
+        };
+        if over && let Some(ended) = self.draining.remove(at) {
+            ended.close(self.poll.registry());
+        }
+    }
+
+    /// Closes the draining sockets whose deadline `now` reached: the nearest are first.
+    fn close_drained_past(&mut self, now: Instant) {
+        while self
+            .draining
+            .front()
+            .is_some_and(|draining| draining.due <= now)
+        {
+            if let Some(past) = self.draining.pop_front() {
+                past.close(self.poll.registry());
+            }
+        }
+    }
+
+    /// Forgets the oldest sources kept past `link.max_connections`. A source of the link holds
+    /// no place in the windows of duplicates of a track (its origin never sends an action
+    /// again): nothing is marked when it is forgotten.
+    fn forget_past_the_places(&mut self) {
+        let places = self.places();
+        if self.retired.len() > places {
+            self.retired.drain(..self.retired.len() - places);
+        }
+    }
+
+    /// Closes every connection and forgets every source: the end of the loop.
+    fn close_all(&mut self) {
+        for slot in 0..self.connections.len() {
+            self.close(slot);
+        }
+        for draining in self.draining.drain(..) {
+            draining.close(self.poll.registry());
+        }
+        self.retired.clear();
+    }
+}
+
+/// A socket closed after a refusal, draining until its client reads it.
+struct Draining {
+    stream: Stream,
+    /// Its token in the loop, among those of the draining sockets.
+    token: Token,
+    /// When it is closed, read to its end or not.
+    due: Instant,
+    /// The bytes read and thrown away.
+    drained: u64,
+    /// The bytes it is read to at most: the bound of its messages at the refusal.
+    most: u64,
+}
+
+impl Draining {
+    /// Closes it: out of the loop, then its socket closed as it goes. A socket that cannot leave
+    /// the loop leaves it when it closes, now.
+    fn close(mut self, registry: &mio::Registry) {
+        let _left = registry.deregister(&mut self.stream);
+    }
+}
+
+/// The source of a connection gone, kept for its keys of request until a client of the same
+/// kind takes it back.
+struct Retired {
+    source: Box<CallSource>,
+    /// Whether it was a terminal's.
+    terminal: bool,
+}
+
+/// Why an answer is not kept whole under its key: a short envelope is kept in its place
+/// (`InPlace::in_place_of`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InPlace {
+    /// Past `link.max_message_bytes`, where it is not written, or past
+    /// `link.request_keys_bytes`, where it is written and never kept.
+    TooLong,
+    /// It has no JSON: it is not written.
+    Unwritable,
+}
+
+/// The refusal of a call again of a key whose call already waits on its connection.
+static CALL_AGAIN_WAITS: MessageTemplate = MessageTemplate::checked(
+    "a call of this key already waits on this connection: its answer goes to it; call again once it is answered",
+    &[],
+    None,
+    None,
+);
+
+/// The refusal of an answer that cannot be written.
+static UNWRITABLE: MessageTemplate = MessageTemplate::checked(
+    "the call ran, and its answer cannot be written: do not call it again; read its result another way",
+    &[],
+    None,
+    None,
+);
+
+/// The refusal of an answer too long, written at once or kept under its key: one text, whatever
+/// bound it passes, since a measure after a cut stops at the lower bound and knows no other.
+static TOO_LONG: MessageTemplate = MessageTemplate::checked(
+    "the call was applied, and its answer is too long to send or to keep under its key: do not call it again; read its result again, in parts smaller than link.max_message_bytes",
+    &[],
+    None,
+    None,
+);
+
+impl InPlace {
+    /// Fixed (structure): every one, for a refusal kept to be told apart from any other.
+    const ALL: [Self; 2] = [Self::TooLong, Self::Unwritable];
+
+    /// The code of its refusal.
+    fn code(self) -> t3dd_base::ErrorCode {
+        match self {
+            Self::TooLong => crate::codes::ANSWER_TOO_LARGE,
+            Self::Unwritable => command_codes::IO_FAILED,
+        }
+    }
+
+    /// The template of its refusal.
+    fn template(self) -> &'static MessageTemplate {
+        match self {
+            Self::TooLong => &TOO_LONG,
+            Self::Unwritable => &UNWRITABLE,
+        }
+    }
+
+    /// The text of its refusal.
+    fn text(self) -> &'static str {
+        self.template().text
+    }
+
+    /// The refusal kept in the place of an answer that `envelope` is, if it is one: its code
+    /// and its very template, never an error of a command that has the same code.
+    fn kept_in(envelope: &Envelope) -> Option<Self> {
+        let error = envelope.error.as_ref()?;
+        Self::ALL.into_iter().find(|kept| {
+            error.code() == kept.code()
+                && core::ptr::eq(error.0.message.template(), kept.template())
+        })
+    }
+
+    /// What a key of request keeps of the call `envelope` answers, in the place of its envelope.
+    /// Of an answer `pending` (the call runs still): a short `pending` of the same invocation,
+    /// its track and its job, without result, which the end of the call replaces; a call again
+    /// meanwhile follows that job. Of an answer of end: its refusal, which says the call ran,
+    /// not worth retrying, since calling it again would apply it again.
+    fn in_place_of(self, envelope: &Envelope) -> Envelope {
+        let mut kept = if envelope.status == Status::Pending {
+            let mut pending = Envelope::link_interrupted(envelope.invocation);
+            pending.status = Status::Pending;
+            pending.error = None;
+            pending.job = envelope.job;
+            pending
+        } else {
+            link_refusal(envelope.invocation, self.code(), self.template())
+        };
+        kept.track = envelope.track;
+        kept.request_key.clone_from(&envelope.request_key);
+        kept
+    }
+}
+
+/// A refusal the link makes of the call `invocation`, with `code` and the text of `template`:
+/// an envelope that never enters the registry.
+fn link_refusal(
+    invocation: InvocationId,
+    code: t3dd_base::ErrorCode,
+    template: &'static MessageTemplate,
+) -> Envelope {
+    let mut refusal = Envelope::link_interrupted(invocation);
+    refusal.error = Some(CommandError::new(
+        code,
+        ErrorMessage::Encoded {
+            template,
+            args: MessageArgs::EMPTY,
+        },
+    ));
+    refusal
+}
+
+/// The bytes a key counts for an answer written whole, of `length` past its prefix, `head` its
+/// prefix and its header: its envelope, with the widest head of an answer, as a measure after a
+/// cut counts it (`measured`), so that one answer counts alike on every path.
+pub(crate) fn kept_measure(length: usize, head: usize) -> u64 {
+    let prefix = u64::try_from(wire::LENGTH_PREFIX_BYTES).unwrap_or(u64::MAX);
+    let at = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+    at(length)
+        .saturating_add(prefix)
+        .saturating_sub(at(head))
+        .saturating_add(wire::widest_answer_head())
+}
+
+/// The bytes a key counts for `envelope`: the measure of the message that answers it, with the
+/// widest head of an answer. For a short envelope kept in place of an answer (a refusal, or a
+/// short `pending`), always written.
+pub(crate) fn measure_of(registry: &Registry, envelope: &Envelope) -> u64 {
+    let head = wire::widest_answer_head();
+    match envelope.measure_json(registry, u64::MAX) {
+        JsonMeasure::Fits(body) => body.saturating_add(head),
+        JsonMeasure::Past | JsonMeasure::Unwritable => head,
+    }
+}
+
+/// What a key of request keeps of `envelope`, which no call waits for on a connection, and the
+/// bytes it counts: the envelope itself (`None`) when the message that would answer it, its head
+/// the widest, holds in both bounds; otherwise the short refusal kept in its place, at its own
+/// measure. Measured without being written, and no further than the lower bound.
+pub(crate) fn measured(
+    registry: &Registry,
+    envelope: &Envelope,
+    bounds: AnswerBounds,
+) -> (Option<Envelope>, u64) {
+    let head = wire::widest_answer_head();
+    let most = bounds.message.min(bounds.keys);
+    let in_place = match envelope.measure_json(registry, most.saturating_sub(head)) {
+        JsonMeasure::Fits(body) => return (None, body.saturating_add(head)),
+        // Past the lower bound, whichever it is: one text says it.
+        JsonMeasure::Past => InPlace::TooLong,
+        JsonMeasure::Unwritable => InPlace::Unwritable,
+    };
+    let refusal = in_place.in_place_of(envelope);
+    let bytes = measure_of(registry, &refusal);
+    (Some(refusal), bytes)
+}
+
+/// The room a connection keeps once empty: `asked` (`link.socket_buffer_bytes`), or, at 0, the
+/// buffer the system holds for its socket when read; at least the least the setting asks.
+fn room_of(asked: u64, system: Option<u64>) -> usize {
+    let bytes = if asked == 0 {
+        system.unwrap_or(crate::SOCKET_BUFFER_LEAST)
+    } else {
+        asked
+    };
+    usize::try_from(bytes.max(crate::SOCKET_BUFFER_LEAST)).unwrap_or(usize::MAX)
+}
+
+/// The bounds of a message read: `link.greeting_max_bytes` until a connection greeted,
+/// `link.max_message_bytes` after.
+#[derive(Clone, Copy)]
+struct MessageBounds {
+    greeting: u64,
+    greeted: u64,
+}
+
+impl MessageBounds {
+    /// The bound of the next message of `connection`.
+    fn of(self, connection: &Connection) -> u64 {
+        if connection.source.is_some() {
+            self.greeted
+        } else {
+            self.greeting
+        }
+    }
+}
+
+/// Counts one more in `counter`: the count when it reaches a power of two (1, 2, 4…), to be
+/// said in the journal, so that a client that loops does not fill it.
+fn count_one(counter: &AtomicU64) -> Option<u64> {
+    let count = counter.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+    count.is_power_of_two().then_some(count)
+}
+
+/// The keys of request a source keeps, from `link.request_keys_kept`.
+fn keys_kept(settings: &LinkSettings) -> usize {
+    usize::try_from(settings.request_keys_kept()).unwrap_or(usize::MAX)
+}
+
+/// Whether `path` fits the address of a socket of the Unix domain, as the system bounds it.
+#[cfg(unix)]
+fn socket_fits(path: &Path) -> bool {
+    nix::sys::socket::UnixAddr::new(path).is_ok()
+}
+
+/// No socket of the Unix domain joins the loop outside the systems of Unix.
+#[cfg(not(unix))]
+fn socket_fits(_path: &Path) -> bool {
+    true
+}
+
+/// The listening socket `transport` asks: the socket of the Unix domain in the private folder,
+/// or the loopback of TCP, in fallback when allowed.
+fn listen(
+    transport: LocalTransport,
+    files: &HostFiles,
+    made: &mut MadeFiles,
+) -> Result<(Listener, AnnouncedTransport), LinkError> {
+    if transport != LocalTransport::Tcp {
+        match listen_unix(files, made) {
+            Ok(found) => return Ok(found),
+            Err(why) if transport == LocalTransport::Unix => {
+                return Err(LinkError::LocalTransportUnavailable { why });
+            }
+            Err(why) => loopback_taken(&why),
+        }
+    }
+    // The literal address of the loopback, never one of every interface nor a name to
+    // resolve; a port the system chooses, written in the announcement.
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let listener =
+        TcpListener::bind(loopback).map_err(LinkError::io("listening on the loopback"))?;
+    let port = listener
+        .local_addr()
+        .map_err(LinkError::io("reading the port of the loopback"))?
+        .port();
+    Ok((Listener::Tcp(listener), AnnouncedTransport::Tcp(port)))
+}
+
+/// Says that the loopback of TCP is taken in fallback: a failure where the system offers a
+/// socket of the Unix domain.
+#[cfg(unix)]
+fn loopback_taken(why: &str) {
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the socket of the Unix domain is not available, the loopback of TCP is taken: {}",
+        why
+    );
+}
+
+/// Says that the loopback of TCP is taken: the path this system serves, not a failure.
+#[cfg(not(unix))]
+fn loopback_taken(why: &str) {
+    t3dd_journal::journal!(
+        info,
+        crate::CHANNEL,
+        "this system serves the loopback of TCP, with the token: {}",
+        why
+    );
+}
+
+/// The socket of the Unix domain in the private folder, in 0600; a socket left by a process
+/// gone with the same number is replaced.
+#[cfg(unix)]
+fn listen_unix(
+    files: &HostFiles,
+    made: &mut MadeFiles,
+) -> Result<(Listener, AnnouncedTransport), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    private::remove_if_there(&files.socket).map_err(|error| error.to_string())?;
+    let listener =
+        mio::net::UnixListener::bind(&files.socket).map_err(|error| error.to_string())?;
+    made.made(files.socket.clone());
+    std::fs::set_permissions(
+        &files.socket,
+        std::fs::Permissions::from_mode(private::PRIVATE_FILE_MODE),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((
+        Listener::Unix(listener),
+        AnnouncedTransport::Unix(files.socket.clone()),
+    ))
+}
+
+/// The socket of the Unix domain outside the systems of Unix: it cannot join the loop of
+/// `mio`, whose sockets of the Unix domain exist on the systems of Unix alone.
+#[cfg(not(unix))]
+fn listen_unix(
+    _files: &HostFiles,
+    _made: &mut MadeFiles,
+) -> Result<(Listener, AnnouncedTransport), String> {
+    Err(String::from(
+        "a socket of the Unix domain cannot join the loop of the entry point on this system",
+    ))
+}
