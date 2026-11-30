@@ -97,21 +97,24 @@ A switch undone by the next one — on then off, or off then on — leaves the m
 the first is said `module.start_failed` with `module.start_cancelled`, or `module.stop_cancelled`,
 and the second is answered `unchanged`, which its event says by its bit 8. Switching a module
 on then off before it ever ran: the switch-off is answered `unchanged`, the module never ran,
-whenever it comes — before its preparation starts or while it prepares. `done` is only for a
-module that ran and stopped. Two switch-ons of a module that is starting both end when it is
-installed, the second naming no module; the same for two switch-offs of a module that runs,
-and two switch-offs of a module that never ran are both `unchanged`. Every switch-on that fails — its preparation, its installation, its graphs, a module it requires — is
-said by `module.start_failed`, with the number of the command that asked it (0 at the launch)
-and its code; the modules that require it go off with it (`module.requirement_failed`).
+whenever it comes — before its preparation starts, while it prepares, or once prepared and not
+installed yet. `done` is only for a module that ran and stopped. Two switch-ons of a module that
+is starting both end when it is installed, the second naming no module; the same for two
+switch-offs of a module that runs, and two switch-offs of a module that never ran are both
+`unchanged`. Every switch-on that fails — its preparation, its installation, its graphs, a
+module it requires — is said by `module.start_failed`, with the number of the command that asked
+it (0 at the launch) and its code; the modules that require it go off with it
+(`module.requirement_failed`).
 
 **Reading the answer.** For now `module.enable` and `module.disable` answer `done` as soon as
 the request is deposited, with the number of their invocation (`invocation`): the end is read
 by `module.get_switch_outcome {invocation}`, which says `not_applied` while the host has not
 taken the request, `waiting` with the module it waits on, then the answer — `done`, `unchanged`
-(nothing to do, or a switch-off of a module that never ran) or `failed`, with the code (and its message for `module.required`, `module.blocked`,
-`command.permission_denied` and `module.switches_busy`), the modules switched in order with the
-state of each, the modules that require it for `module.required`, the capability and the reason for
-`module.blocked`, the module that needs `admin` —, or `not_found` with the records lost once
+(nothing to do, or a switch-off of a module that never ran) or `failed`, with the code (and its
+message for `module.required`, `module.blocked`, `command.permission_denied` and
+`module.switches_busy`), the modules switched in order with the state of each, the modules that
+require it for `module.required`, the capability and the reason for `module.blocked`, the
+module that needs `admin` —, or `not_found` with the records lost once
 the ring of the outcomes no longer holds it. The events that end a switch say it too:
 `module.started`, `module.stopped`, `module.start_failed` (whose fifth word is the head of the
 capability of a block) and `module.stop_cancelled`, each with the invocation: one event per
@@ -129,7 +132,8 @@ be named by it and not by the answer, which the host decides on what each module
 then stops every module, in the reverse order of the start; every request waiting gets its
 answer: a switch-off is done (`unchanged` for a module that never ran), a switch-on is
 cancelled. A switch deposited before the host takes its queue for the last time is applied,
-then ended by the stop (`module.start_failed` with `module.start_cancelled`); one deposited
+then answered by the stop as above (a switch-on: `module.start_failed` with
+`module.start_cancelled`); one deposited
 after is refused `module.host_stopped`, even a switch-off of a module that ends off anyway.
 A host dropped without its stop refuses the requests deposited and the switch-ons waiting
 (`module.host_stopped`); a switch-off waiting is answered `module.stopped`: `done` if the

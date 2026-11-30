@@ -1048,7 +1048,8 @@ impl SwitchRules {
     }
 
     /// The outcome of the preparation of the module at `module`, no longer asked on, dropped:
-    /// it is off. A fall kept is the end recorded; the switch-offs waiting are said done after.
+    /// it is off. A fall kept is the end recorded; the switch-offs waiting are said after,
+    /// unchanged: it never ran.
     fn preparation_ended(&mut self, module: usize, out: &mut Effects) {
         let fall = self.modules.get_mut(module).and_then(|it| {
             it.phase = RulePhase::Off;
@@ -1250,8 +1251,9 @@ impl SwitchRules {
 
     /// The code of the module running at `module` panicked: every dependent at any depth loses
     /// its demand before the first stop; the acts, in the reverse order: the dependents running
-    /// stopped, those prepared or blocked ended, `module.requirement_failed`; those off or
-    /// preparing fail at once; then the module torn down, `module.panicked`.
+    /// stopped, those prepared or blocked ended, `module.requirement_failed` — one whose demand
+    /// was withdrawn already keeping the end of that withdrawal —; those asked on, off or
+    /// preparing, fail at once; then the module torn down, `module.panicked`.
     fn panicked(&mut self, module: usize, out: &mut Effects) {
         if self.phase(module) != RulePhase::On {
             return;
@@ -1291,7 +1293,7 @@ impl SwitchRules {
     /// The host stops, every request deposited applied: every module loses its demand; the
     /// acts, in the reverse order: a module running stopped, one prepared or blocked ended, a
     /// preparation left; a module off has its list answered at once — switch-ons cancelled,
-    /// switch-offs done, the first giving the cause.
+    /// switch-offs unchanged, the first giving the cause.
     fn host_stops(&mut self, cause: ChangeCause, out: &mut Effects) {
         #[cfg(test)]
         {
@@ -1799,12 +1801,7 @@ mod tests {
 
     /// The word of a request of `kind` for the one module.
     fn word(kind: SwitchKind) -> u64 {
-        SwitchRequest {
-            module: 0,
-            kind,
-            admin: true,
-        }
-        .word()
+        word_for(0, kind)
     }
 
     /// A switch-on failed by the host while its preparation runs: its request is said failed at
@@ -1847,27 +1844,22 @@ mod tests {
     /// its preparation — never `done`, which is only for a module that ran.
     #[test]
     fn a_switch_off_of_a_module_that_never_ran_is_unchanged_at_any_moment() {
+        let switch_offs = |out: &Effects| -> Vec<(u64, SwitchDecision, bool)> {
+            out.answers
+                .iter()
+                .filter(|it| it.head.kind.sense() == Direction::Off)
+                .map(|it| (it.invocation, it.head.decision, it.head.unchanged))
+                .collect()
+        };
         let (mut rules, mut out) = one_module();
         rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
         rules.apply(1, 2, word(SwitchKind::Disable), &mut out);
-        let before: Vec<(u64, SwitchDecision, bool)> = out
-            .answers
-            .iter()
-            .filter(|it| it.head.kind.sense() == Direction::Off)
-            .map(|it| (it.invocation, it.head.decision, it.head.unchanged))
-            .collect();
-        assert_eq!(before, [(2, SwitchDecision::Unchanged, true)]);
+        assert_eq!(switch_offs(&out), [(2, SwitchDecision::Unchanged, true)]);
         rules.apply(0, 3, word(SwitchKind::Enable), &mut out);
         rules.event(HostEvent::PreparationPosted(0), &mut out);
         rules.apply(1, 4, word(SwitchKind::Disable), &mut out);
         rules.event(HostEvent::PreparationEnded(0), &mut out);
-        let after: Vec<(u64, SwitchDecision, bool)> = out
-            .answers
-            .iter()
-            .filter(|it| it.head.kind.sense() == Direction::Off)
-            .map(|it| (it.invocation, it.head.decision, it.head.unchanged))
-            .collect();
-        assert_eq!(after, [(4, SwitchDecision::Unchanged, true)]);
+        assert_eq!(switch_offs(&out), [(4, SwitchDecision::Unchanged, true)]);
     }
 
     /// A decider of `count` modules in a chain, each requiring the one before it, and its
@@ -2169,9 +2161,7 @@ mod tests {
     fn a_drop_after_a_stop_put_off_says_the_module_stopped() {
         let (mut rules, mut out) = one_module();
         rules.apply(0, 1, word(SwitchKind::Enable), &mut out);
-        rules.event(HostEvent::PreparationPosted(0), &mut out);
-        rules.event(HostEvent::Prepared(0), &mut out);
-        rules.event(HostEvent::Installed(0), &mut out);
+        run(&mut rules, &mut out, 0);
         rules.apply(0, 2, word(SwitchKind::Disable), &mut out);
         assert!(out.answers.is_empty(), "the switch-off waits on the stop");
         assert_eq!(rules.next_stop(1), Some(0), "the stop is due, and put off");
