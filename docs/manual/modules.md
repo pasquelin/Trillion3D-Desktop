@@ -106,7 +106,9 @@ rest at the next one. A step of yours that lasts past that share is said
 **If your code panics** at the service point — in `install`, `settings_changed`,
 `facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that
 require it. Your value is dropped without `stop`; what it wrote in the world before the panic
-stays there; the engine goes on.
+stays there; the engine goes on. A value of yours whose drop panics as the host drops it is
+caught the same way: it is counted in `module.status` (`drop_panicked`) and written to the
+journal (`module.drop_panicked`).
 
 **After your stop.** Your facts go absent. Each thread of yours still running is watched: it
 may take the time your setting named by `stop_wait` gives, plus `module.thread_stop_grace_ms`;
