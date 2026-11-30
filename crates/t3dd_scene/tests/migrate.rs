@@ -240,24 +240,29 @@ fn a_value_a_step_writes_is_said_at_its_block() -> Outcome {
 }
 
 /// Reads `text` into `document` with `types`, the steps of `migrations` and the bounds of the
-/// declared defaults.
+/// declared defaults; what the reading met goes to `report`.
 fn read_document(
     document: &mut Document,
     text: &str,
     types: &FrozenTypes,
     migrations: &MigrationRegistry,
+    report: &mut ReadReport,
 ) -> Result<DocumentFormat, SceneError> {
     let context = DocumentRead {
         types,
         migrations,
         limits: DocumentLimits::default(),
     };
-    document.read(
-        text,
-        &context,
-        &mut RecordReader::new(),
-        &mut ReadReport::new(),
-    )
+    document.read(text, &context, &mut RecordReader::new(), report)
+}
+
+/// The remarks of `code` in `report`: the subject of each and its line.
+fn said_at(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<(&str, u32)> {
+    report
+        .remarks
+        .of(code)
+        .map(|remark| (report.remarks.subject(remark), remark.spot.line))
+        .collect()
 }
 
 #[test]
@@ -277,12 +282,10 @@ fn newer_block_opens_rest() -> Outcome {
             newer.to_owned()
         )]
     );
-    let said: Vec<(&str, u32)> = report
-        .remarks
-        .of(codes::TYPE_VERSION_TOO_NEW)
-        .map(|remark| (report.remarks.subject(remark), remark.spot.line))
-        .collect();
-    assert_eq!(said, vec![("test.crate", 6)]);
+    assert_eq!(
+        said_at(&report, codes::TYPE_VERSION_TOO_NEW),
+        vec![("test.crate", 6)]
+    );
     // The rest opens: the other block of the object, and the other object.
     assert_eq!(records.all::<Placement>().len(), 1);
     let labels: Vec<String> = records
@@ -291,22 +294,32 @@ fn newer_block_opens_rest() -> Outcome {
         .map(|value| value.label)
         .collect();
     assert_eq!(labels, vec!["current".to_owned()]);
-    // And it is edited: the block kept is written back as it is.
+    // The document the editor opens says it too.
     let types = types()?;
     let mut document = Document::new();
-    read_document(&mut document, &text, &types, &migrations()?)?;
-    let other = document
-        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002b")?)
-        .ok_or("the other object")?;
-    let edited = Crate {
-        label: "edited".to_owned(),
-        ..Crate::default()
+    let mut report = ReadReport::new();
+    read_document(&mut document, &text, &types, &migrations()?, &mut report)?;
+    assert_eq!(
+        said_at(&report, codes::TYPE_VERSION_TOO_NEW),
+        vec![("test.crate", 6)]
+    );
+    // The object that holds the block is edited: the block kept is written back as it is, and
+    // the file changes by the edit alone.
+    let holder = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)
+        .ok_or("the object of the block kept")?;
+    let moved = Placement {
+        position: [4.0, 5.0, 6.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
     };
-    document.set_component(other, &types, &edited, &mut Replaced::default())?;
+    document.set_component(holder, &types, &moved, &mut Replaced::default())?;
     let mut written = String::new();
     DocumentWriter::new().write_text(&document, &mut written)?;
-    assert!(written.contains(newer), "{written}");
-    assert!(written.contains("label = \"edited\""), "{written}");
+    assert_eq!(
+        written,
+        text.replace("position = [1.0, 2.0, 3.0]", "position = [4.0, 5.0, 6.0]")
+    );
     Ok(())
 }
 
@@ -474,7 +487,13 @@ fn format_too_new_is_refused_cleanly() -> Outcome {
     );
     // Nothing opened halfway: the document stays empty, with nothing to write back.
     let mut document = Document::new();
-    let opened = read_document(&mut document, newer, &types()?, &migrations()?);
+    let opened = read_document(
+        &mut document,
+        newer,
+        &types()?,
+        &migrations()?,
+        &mut ReadReport::new(),
+    );
     assert_eq!(opened, Err(SceneError::FormatTooNew { read: 2, engine: 1 }));
     assert!(document.is_empty());
     Ok(())
