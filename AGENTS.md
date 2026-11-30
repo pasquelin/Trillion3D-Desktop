@@ -210,6 +210,9 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
   chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
   `docs/plan/P2-lots.md`.
+- Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
+  design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
+  section par section ce qui est suivi et ce qui ne l'est pas encore.
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
