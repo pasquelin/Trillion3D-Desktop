@@ -646,6 +646,11 @@ pub(crate) fn spawn_dedicated_for(
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
+    // Acquire: pairs with the write of the stop, as for a lane or a timer; once the stop is
+    // seen, no thread opens on a scheduler that no longer serves.
+    if shared.stopping.load(Ordering::Acquire) {
+        return Err(TaskError::Stopping);
+    }
     let (owner, index) = owned;
     let rules = *lock(&shared.creation);
     // The setting of its own role, never that of another (amendment 26 point 10).

@@ -75,7 +75,8 @@ impl TaskOpener {
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`;
+    /// `task.stopping`.
     pub fn spawn_dedicated(
         &self,
         spec: DedicatedSpec,
@@ -344,6 +345,23 @@ mod tests {
         assert!(matches!(by_opener, Err(TaskError::TimerPeriodInvalid)));
 
         let _ = scheduler.stop();
+        let owner = crate::TaskOwner {
+            module: ModuleName("test"),
+            instance: 1,
+        };
+        // The handle of the thread above still holds the shared state: only the stop refuses.
+        let thread_after = opener.spawn_dedicated_for(
+            owner,
+            DedicatedSpec {
+                name: "test-opener-late",
+                role: DedicatedRole::Service,
+                class: None,
+                stack_bytes: None,
+                occupancy: CoreOccupancy::Sleeping,
+            },
+            Box::new(|_context| {}),
+        );
+        assert!(matches!(thread_after, Err(TaskError::Stopping)));
         let lane_after = opener.open_lane(LaneSpec {
             name: "test.opener.late",
             max_concurrent: NonZeroU32::MIN,
@@ -356,10 +374,6 @@ mod tests {
         let fixed_after = opener.spawn_fixed(&MARK_FIXED, TaskPayload([0; 4]), Band::Deferred);
         assert!(matches!(fixed_after, Err(TaskError::Stopping)));
         let mut report = crate::OwnedReport::default();
-        let owner = crate::TaskOwner {
-            module: ModuleName("test"),
-            instance: 1,
-        };
         opener.close_owned(owner, &mut report);
         assert_eq!((report.timers_disarmed, report.threads_asked), (0, 0));
         Ok(())
