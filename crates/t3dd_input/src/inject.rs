@@ -12,7 +12,7 @@ use std::sync::Arc;
 use t3dd_base::{ErrorCode, HasErrorCode, Nanos};
 
 use crate::codes;
-use crate::devices::{DeviceKind, DeviceState, InputDeviceId};
+use crate::devices::{AttachedDevice, DeviceKind, DeviceState};
 use crate::record::{InputKind, InputRecord, PAIR, RecordFlags, TouchPhase};
 use crate::ring::{InputShared, as_count};
 
@@ -28,7 +28,7 @@ pub(crate) struct InjectedEvent<'a> {
     /// the first; for a motion, both displacements; for a touch, the position.
     pub value: [f64; PAIR],
     /// The injected device; the first of the door when absent.
-    pub device: Option<InputDeviceId>,
+    pub device: Option<AttachedDevice>,
     /// The compact window, `NO_WINDOW` for none.
     pub window: u32,
     /// Its instant: the acceptance of the command, or the one the call gives (the replay of
@@ -112,7 +112,7 @@ impl HasErrorCode for InputError {
 /// injected devices, opened with it (`InputRings::open_injection`).
 pub(crate) struct InjectionPort {
     shared: Arc<InputShared>,
-    devices: Box<[InputDeviceId]>,
+    devices: Box<[AttachedDevice]>,
 }
 
 /// One call of the injection, from its start to its end: the count of the injections in flight
@@ -195,19 +195,19 @@ impl Drop for InjectionCall<'_> {
 
 impl InjectionPort {
     /// The door over `shared`, holding `devices`, attached already: one at least.
-    pub(crate) fn new(shared: Arc<InputShared>, devices: Box<[InputDeviceId]>) -> Self {
+    pub(crate) fn new(shared: Arc<InputShared>, devices: Box<[AttachedDevice]>) -> Self {
         Self { shared, devices }
     }
 
     /// The injected devices, in the order they were opened: `injected-0` first.
     #[cfg(test)]
-    pub(crate) fn devices(&self) -> &[InputDeviceId] {
+    pub(crate) fn devices(&self) -> &[AttachedDevice] {
         &self.devices
     }
 
     /// The injected device `event` goes to: the one it names, checked by two reads (the word
     /// of its slot, its description), or the first.
-    fn device_of(&self, event: &InjectedEvent<'_>) -> Result<InputDeviceId, InputError> {
+    fn device_of(&self, event: &InjectedEvent<'_>) -> Result<AttachedDevice, InputError> {
         let Some(asked) = event.device else {
             return self
                 .devices

@@ -7,7 +7,7 @@ use t3dd_base::{HasErrorCode, NS_PER_MS, Nanos};
 use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
-use crate::devices::InputDeviceId;
+use crate::devices::AttachedDevice;
 use crate::inject::{CheckedInjection, InjectedEvent, InputError, QueueFull};
 use crate::record::{AXIS_VALUE_MOST, InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
 
@@ -185,7 +185,7 @@ impl InputState {
                 .device
                 .as_deref()
                 .map(|named| {
-                    InputDeviceId::parse(named).map_err(|_| unknown_named_device(named, at))
+                    AttachedDevice::parse(named).map_err(|_| unknown_named_device(named, at))
                 })
                 .transpose()?;
             if asked

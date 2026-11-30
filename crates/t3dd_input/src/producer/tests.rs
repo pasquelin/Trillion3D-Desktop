@@ -10,7 +10,7 @@ use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, 
 
 use super::{InputProducer, LentRing, ProducerKind};
 use crate::board::BoardShape;
-use crate::devices::{DeviceKind, InputDeviceId, InputPath};
+use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, ProducerRing, RingSizes};
 use crate::ring::{StampRules, Written};
@@ -21,7 +21,7 @@ use crate::test_support::{LOOKS, Outcome, threads_only_scheduler};
 /// one panics once it wrote.
 struct Life {
     key: u16,
-    device: Option<InputDeviceId>,
+    device: Option<AttachedDevice>,
     name: NameId,
     panics: bool,
     wrote: Arc<AtomicBool>,
@@ -58,7 +58,7 @@ impl InputProducer for Life {
 fn one_life(
     scheduler: &Scheduler,
     lent: &LentRing,
-    (key, device): (u16, Option<InputDeviceId>),
+    (key, device): (u16, Option<AttachedDevice>),
     panics: bool,
 ) -> Outcome<bool> {
     let wrote = Arc::new(AtomicBool::new(false));

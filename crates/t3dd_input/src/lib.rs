@@ -32,8 +32,8 @@ mod test_support;
 
 pub use board::{AxisRead, AxisSnapshot, BoardShape, InputStateBoard, MOTION_SUM_SCALE, MotionSum};
 pub use devices::{
-    DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, DeviceView,
-    InputDeviceId, InputPath,
+    AttachedDevice, DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable,
+    DeviceView, InputPath,
 };
 pub use module::{InputModule, MODULE, WINDOW_RING};
 pub use producer::{InputProducer, InputProducerMaker, ProducerKind};

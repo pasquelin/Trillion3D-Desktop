@@ -10,7 +10,7 @@ use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_reflect::Reflect;
 
 use crate::board::{AxisSnapshot, BITS_PER_WORD, MotionSum, from_sum_steps};
-use crate::devices::{DeviceKind, DeviceState, DeviceView, InputDeviceId, InputPath};
+use crate::devices::{AttachedDevice, DeviceKind, DeviceState, DeviceView, InputPath};
 use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::InputKind;
@@ -263,7 +263,7 @@ pub(crate) fn kind_name(kind: InputKind) -> &'static str {
 }
 
 /// The identifier of `id`, as the commands write it.
-pub(crate) fn id_text(id: InputDeviceId) -> String {
+pub(crate) fn id_text(id: AttachedDevice) -> String {
     id.raw().to_string()
 }
 
@@ -322,7 +322,7 @@ impl InputState {
 
     /// The device of the text `id`: `None` when it names no device of the table now.
     pub(crate) fn device(&self, id: &str) -> Option<DeviceView> {
-        let id = InputDeviceId::parse(id).ok()?;
+        let id = AttachedDevice::parse(id).ok()?;
         self.shared.devices.view(id).ok()
     }
 

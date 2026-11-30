@@ -18,7 +18,7 @@ use t3dd_collections::{BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing};
 use crate::board::injected_axis_word;
 use crate::board::{BITS_PER_WORD, BoardShape, InputStateBoard};
 use crate::devices::{
-    DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, InputDeviceId,
+    AttachedDevice, DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable,
     InputPath,
 };
 use crate::inject::{InjectionPort, InputError};
@@ -460,7 +460,7 @@ impl InputShared {
     pub(crate) fn attach_device(
         &self,
         description: DeviceDescription,
-    ) -> Result<InputDeviceId, DeviceRefusal> {
+    ) -> Result<AttachedDevice, DeviceRefusal> {
         let id = self.devices.attach(description)?;
         self.board
             .ready_slot(id.slot(), description.kind == DeviceKind::Injected);
@@ -626,7 +626,7 @@ impl ProducerRing {
         name: NameId,
         window: u32,
         time: EventTime,
-    ) -> Result<InputDeviceId, DeviceRefusal> {
+    ) -> Result<AttachedDevice, DeviceRefusal> {
         let id = self.shared.attach_device(DeviceDescription {
             kind,
             path,
@@ -644,7 +644,7 @@ impl ProducerRing {
     #[inline]
     pub fn front(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         window: u32,
         kind: InputKind,
         code: u16,
@@ -667,7 +667,7 @@ impl ProducerRing {
     #[inline]
     pub fn key_repeat(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         window: u32,
         code: u16,
         time: EventTime,
@@ -686,7 +686,7 @@ impl ProducerRing {
     #[inline]
     pub fn axis(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         window: u32,
         axis: u16,
         value: f32,
@@ -708,7 +708,7 @@ impl ProducerRing {
     #[inline]
     pub fn motion(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         window: u32,
         kind: InputKind,
         delta: [f64; PAIR],
@@ -740,7 +740,7 @@ impl ProducerRing {
     )]
     pub fn touch(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         window: u32,
         finger: u64,
         phase: TouchPhase,
@@ -824,7 +824,7 @@ impl ProducerRing {
     /// nothing, is neither dated nor counted, and its device is not checked.
     pub fn text(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         window: u32,
         text: &str,
         time: EventTime,
@@ -863,7 +863,7 @@ impl ProducerRing {
     /// window. The boundary that reads it frees the slot.
     pub fn detach(
         &mut self,
-        device: InputDeviceId,
+        device: AttachedDevice,
         button_kind: InputKind,
         time: EventTime,
     ) -> Written {
@@ -1031,7 +1031,7 @@ impl ProducerRing {
 
     /// Whether `device` is no longer attached in its slot: one load of its word.
     #[inline]
-    fn refuse(&mut self, device: InputDeviceId) -> Option<Written> {
+    fn refuse(&mut self, device: AttachedDevice) -> Option<Written> {
         if self.shared.devices.is_attached(device) {
             None
         } else {
@@ -1123,7 +1123,7 @@ impl ProducerRing {
         self.seq = self.seq.wrapping_add(1);
         self.shared
             .board
-            .note_time(InputDeviceId::slot_of_compact(record.device), at);
+            .note_time(AttachedDevice::slot_of_compact(record.device), at);
         if self.records.push(record).is_err() {
             return false;
         }
@@ -1227,7 +1227,7 @@ impl InjectedSlots {
         let Some(value) = record.axis_value() else {
             return;
         };
-        let slot = InputDeviceId::slot_of_compact(record.device);
+        let slot = AttachedDevice::slot_of_compact(record.device);
         let Some(&place) = self.place_of.get(slot) else {
             return;
         };
@@ -1290,7 +1290,7 @@ impl InputRings {
                     })
                     .map_err(|_| InputError::DeviceTableFull)
             })
-            .collect::<Result<Box<[InputDeviceId]>, InputError>>();
+            .collect::<Result<Box<[AttachedDevice]>, InputError>>();
         let devices = match devices {
             Ok(devices) if !devices.is_empty() => devices,
             Ok(_) => return Some(Err(InputError::DeviceTableFull)),
@@ -1534,7 +1534,7 @@ impl InputRings {
             report.dropped += 1;
             return;
         }
-        let slot = InputDeviceId::slot_of_compact(record.device);
+        let slot = AttachedDevice::slot_of_compact(record.device);
         if let Some(down) = record.pressed() {
             let passes = if record.flags.contains(RecordFlags::REPEAT) {
                 self.held_by_records(slot, record.code)
@@ -1655,7 +1655,7 @@ impl InputRings {
     fn resynchronise_slot(
         &mut self,
         slot: usize,
-        device: InputDeviceId,
+        device: AttachedDevice,
         kind: DeviceKind,
         now: Nanos,
         report: &mut DrainReport,
@@ -1698,7 +1698,7 @@ mod tests {
         StampRules, Written,
     };
     use crate::board::{AxisSnapshot, BoardShape};
-    use crate::devices::{DeviceKind, DeviceState, InputDeviceId, InputPath};
+    use crate::devices::{AttachedDevice, DeviceKind, DeviceState, InputPath};
     use crate::inject::{InjectedEvent, InjectionPort};
     use crate::producer::ProducerKind;
     use crate::record::{
@@ -1752,7 +1752,7 @@ mod tests {
 
     fn key(
         ring: &mut ProducerRing,
-        device: InputDeviceId,
+        device: AttachedDevice,
         code: u16,
         down: bool,
         ns: u64,
@@ -1765,7 +1765,7 @@ mod tests {
         ring: &mut ProducerRing,
         kind: DeviceKind,
         path: InputPath,
-    ) -> Outcome<InputDeviceId> {
+    ) -> Outcome<AttachedDevice> {
         Ok(ring
             .attach(kind, path, intern("trial device")?, 1, at(1))
             .map_err(|refusal| format!("{refusal:?}"))?)
@@ -1999,7 +1999,7 @@ mod tests {
         let first = device(&mut ring, DeviceKind::Touch, InputPath::WindowEvents)?;
         let second = device(&mut ring, DeviceKind::Touch, InputPath::WindowEvents)?;
         drained(&mut rings, 1);
-        let touch = |ring: &mut ProducerRing, device: InputDeviceId, finger: u64, phase, ns| {
+        let touch = |ring: &mut ProducerRing, device: AttachedDevice, finger: u64, phase, ns| {
             ring.touch(device, 1, finger, phase, [1.0, 2.0], None, at(ns))
         };
         let fingers = |records: &[InputRecord]| -> Vec<(u32, u16, Option<TouchPhase>, u32)> {
@@ -2136,7 +2136,7 @@ mod tests {
     fn two_pads(
         rings: &mut InputRings,
         ring: &mut ProducerRing,
-    ) -> Outcome<(InputDeviceId, InputDeviceId)> {
+    ) -> Outcome<(AttachedDevice, AttachedDevice)> {
         let first = device(ring, DeviceKind::Gamepad, InputPath::Gilrs)?;
         let second = device(ring, DeviceKind::Gamepad, InputPath::Gilrs)?;
         drained(rings, 1);

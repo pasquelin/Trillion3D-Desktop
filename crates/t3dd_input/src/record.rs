@@ -187,7 +187,7 @@ pub struct InputRecord {
     pub at_ns: u64,
     /// The order of the record in its ring: two equal times are told apart by it.
     pub(crate) seq: u32,
-    /// The device, in its compact form (`InputDeviceId::compact`): its slot and generation.
+    /// The device, in its compact form (`AttachedDevice::compact`): its slot and generation.
     pub device: u32,
     /// The window, in its compact form; `NO_WINDOW` for a device of no window.
     pub window: u32,

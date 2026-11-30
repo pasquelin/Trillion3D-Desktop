@@ -240,7 +240,7 @@ fn trial(
         .filter(|record| record.kind == InputKind::Attach)
         .copied()
         .ok_or_else(|| failed("an attach record comes first", &seen))?;
-    let slot = crate::devices::InputDeviceId::slot_of_compact(attach.device);
+    let slot = crate::devices::AttachedDevice::slot_of_compact(attach.device);
     let view = shared
         .devices
         .view_slot(slot)
@@ -484,7 +484,7 @@ mod tests {
 
     use super::{ConformanceSetup, HarnessStep, ProducerHarness, check_producer};
     use crate::board::BoardShape;
-    use crate::devices::{DeviceKind, InputDeviceId, InputPath};
+    use crate::devices::{AttachedDevice, DeviceKind, InputPath};
     use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
@@ -509,7 +509,7 @@ mod tests {
     struct StepProducer {
         steps: Arc<BoundedQueue<HarnessStep>>,
         taken: Arc<AtomicU64>,
-        device: Option<InputDeviceId>,
+        device: Option<AttachedDevice>,
         clock: u64,
         focused: bool,
         fault: Fault,

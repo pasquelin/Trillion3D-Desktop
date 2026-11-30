@@ -18,9 +18,9 @@ use t3dd_collections::NameId;
 use crate::producer::ProducerKind;
 
 define_handle! {
-    /// An input device: its slot in the table and the generation of the slot. A slot taken
-    /// again has a new generation, so an old handle is refused.
-    pub struct InputDeviceId;
+    /// A device attached to the table of the devices: its slot in the table and the generation
+    /// of the slot. A slot taken again has a new generation, so an old handle is refused.
+    pub struct AttachedDevice;
 }
 
 /// Fixed (format): the bits of the slot in the compact form of a device (the field `device`
@@ -31,7 +31,7 @@ pub(crate) const COMPACT_SLOT_BITS: u32 = 16;
 /// Fixed (format): the mask of the slot in the compact form.
 const COMPACT_SLOT_MASK: u32 = (1 << COMPACT_SLOT_BITS) - 1;
 
-impl InputDeviceId {
+impl AttachedDevice {
     /// The compact form a record carries: the slot in the low bits, the low bits of the
     /// generation above. A slot is never taken again while one of its records may be in a
     /// ring, so the bits of the generation kept tell an old record from a new one.
@@ -228,7 +228,7 @@ fn next_generation(generation: NonZeroU32) -> NonZeroU32 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeviceView {
     /// The device.
-    pub id: InputDeviceId,
+    pub id: AttachedDevice,
     /// Its state: attached or detached.
     pub state: DeviceState,
     /// What it is.
@@ -301,7 +301,7 @@ impl DeviceTable {
     pub(crate) fn attach(
         &self,
         description: DeviceDescription,
-    ) -> Result<InputDeviceId, DeviceRefusal> {
+    ) -> Result<AttachedDevice, DeviceRefusal> {
         for (at, slot) in self.slots.iter().enumerate() {
             let word = slot.word.load(Ordering::Acquire);
             let (state, generation) = split_word(word);
@@ -330,7 +330,7 @@ impl DeviceTable {
             );
             self.present.fetch_add(1, Ordering::Relaxed);
             let index = u32::try_from(at).unwrap_or(u32::MAX);
-            return Ok(InputDeviceId::from_raw(RawHandle::new(index, generation)));
+            return Ok(AttachedDevice::from_raw(RawHandle::new(index, generation)));
         }
         self.full_refusals.fetch_add(1, Ordering::Relaxed);
         Err(DeviceRefusal::TableFull)
@@ -342,7 +342,7 @@ impl DeviceTable {
     /// # Errors
     ///
     /// `DeviceRefusal::Stale` when the handle names no attached device.
-    pub(crate) fn mark_detached(&self, id: InputDeviceId) -> Result<(), DeviceRefusal> {
+    pub(crate) fn mark_detached(&self, id: AttachedDevice) -> Result<(), DeviceRefusal> {
         let slot = self.slots.get(id.slot()).ok_or(DeviceRefusal::Stale)?;
         let generation = id.raw().generation();
         slot.word
@@ -361,8 +361,8 @@ impl DeviceTable {
     /// the boundary that read its detach record. The slot comes back free at its next
     /// generation. Returns the device freed; `None` when the slot was not detached at that
     /// generation (an old record).
-    pub(crate) fn confirm_detached(&self, compact: u32) -> Option<InputDeviceId> {
-        let at = InputDeviceId::slot_of_compact(compact);
+    pub(crate) fn confirm_detached(&self, compact: u32) -> Option<AttachedDevice> {
+        let at = AttachedDevice::slot_of_compact(compact);
         let slot = self.slots.get(at)?;
         let word = slot.word.load(Ordering::Acquire);
         let (state, generation) = split_word(word);
@@ -381,11 +381,11 @@ impl DeviceTable {
             )
             .ok()?;
         let index = u32::try_from(at).unwrap_or(u32::MAX);
-        Some(InputDeviceId::from_raw(RawHandle::new(index, generation)))
+        Some(AttachedDevice::from_raw(RawHandle::new(index, generation)))
     }
 
     /// Notes that the detach record of `id`, detached, did not fit its ring.
-    pub(crate) fn note_detach_lost(&self, id: InputDeviceId) {
+    pub(crate) fn note_detach_lost(&self, id: AttachedDevice) {
         if let Some(slot) = self.slots.get(id.slot()) {
             slot.detach_lost.store(true, Ordering::Release);
         }
@@ -419,7 +419,7 @@ impl DeviceTable {
     /// # Errors
     ///
     /// `DeviceRefusal::Stale` when the slot is free or at another generation.
-    pub fn view(&self, id: InputDeviceId) -> Result<DeviceView, DeviceRefusal> {
+    pub fn view(&self, id: AttachedDevice) -> Result<DeviceView, DeviceRefusal> {
         self.view_slot(id.slot())
             .filter(|view| view.id == id)
             .ok_or(DeviceRefusal::Stale)
@@ -431,7 +431,7 @@ impl DeviceTable {
     /// Relaxed: the producer wrote the word itself when it attached and detached the device,
     /// and reads nothing that the word publishes.
     #[inline]
-    pub(crate) fn is_attached(&self, id: InputDeviceId) -> bool {
+    pub(crate) fn is_attached(&self, id: AttachedDevice) -> bool {
         self.slots.get(id.slot()).is_some_and(|slot| {
             slot.word.load(Ordering::Relaxed)
                 == slot_word(DeviceState::Attached, id.raw().generation())
@@ -447,7 +447,7 @@ impl DeviceTable {
     #[inline]
     pub fn holds_compact(&self, compact: u32) -> bool {
         self.slots
-            .get(InputDeviceId::slot_of_compact(compact))
+            .get(AttachedDevice::slot_of_compact(compact))
             .is_some_and(|slot| {
                 let (state, generation) = split_word(slot.word.load(Ordering::Relaxed));
                 matches!(state, DeviceState::Attached | DeviceState::Detached)
@@ -471,7 +471,7 @@ fn view_of(
     }
     let index = u32::try_from(at).unwrap_or(u32::MAX);
     Some(DeviceView {
-        id: InputDeviceId::from_raw(RawHandle::new(index, generation)),
+        id: AttachedDevice::from_raw(RawHandle::new(index, generation)),
         state,
         description: DeviceDescription::from_word(description)?,
     })

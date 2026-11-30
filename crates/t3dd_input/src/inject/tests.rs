@@ -12,7 +12,7 @@ use t3dd_collections::intern;
 use super::{InjectedEvent, InjectionPort, InputError, PushRefusal};
 use crate::board::BoardShape;
 use crate::codes;
-use crate::devices::{DeviceKind, InputDeviceId, InputPath};
+use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::producer::ProducerKind;
 use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, RingSizes, StampRules};
@@ -172,7 +172,7 @@ fn unknown_device_refused_by_name() -> Outcome {
         .map_err(|refusal| format!("{refusal:?}"))?;
     // An injected device of another generation: the handle is stale.
     let raw = first.raw();
-    let stale = InputDeviceId::from_raw(RawHandle::new(
+    let stale = AttachedDevice::from_raw(RawHandle::new(
         raw.index(),
         raw.generation().saturating_add(1),
     ));
