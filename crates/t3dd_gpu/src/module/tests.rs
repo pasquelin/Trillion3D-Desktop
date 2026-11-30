@@ -706,7 +706,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
     // Prepared by the host, the module gives it its reason, which the host says in its journal
     // as it blocks the module. A record of the journal holds a bounded text: the line cuts the
-    // reason after its head, so the head is what is read there.
+    // reason after its first numbers, so its beginning is what is read there.
     let scheduler = scheduler()?;
     let commands = commands()?;
     let start = Start::on(vec![Box::new(values.adapter.clone())]);
@@ -725,7 +725,9 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
         below_floor: 1,
         software_refused: 1,
     });
-    let head = reason.split(" (").next().ok_or("the reason has a head")?;
+    // Its head and its first number, the adapters listed, which no other module of the tests
+    // blocked at the same time gives.
+    let head = reason.split(',').next().ok_or("the reason has a head")?;
     let said = format!("it misses {ADAPTER_CAPABILITY} ({head}");
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
