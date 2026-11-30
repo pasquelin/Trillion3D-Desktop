@@ -2,7 +2,7 @@
 //! told of each of its sets once, every field marked, with the values its world reads; the
 //! families of the modules and the budget each module gives its family by default.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
@@ -18,6 +18,7 @@ use t3dd_module::{
     StopContext,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclaredKey, FactSet, FieldBits, SettingSetDecl, SettingSetValue, SettingValue, Settings,
     SettingsBuilder,
@@ -142,11 +143,32 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     Ok(())
 }
 
-/// The calls of `settings_changed` the counted module had.
-static COUNTED_TOLD: AtomicUsize = AtomicUsize::new(0);
+/// What one counted module of the tests was told, kept in place.
+struct Counts {
+    /// Its calls of `settings_changed`.
+    told: AtomicUsize,
+    /// The last width it read.
+    width: AtomicU64,
+}
 
-/// A module that declares the set of the tuned module and counts what it is told, in place.
-struct Counted;
+impl Counts {
+    const fn new() -> Self {
+        Self {
+            told: AtomicUsize::new(0),
+            width: AtomicU64::new(0),
+        }
+    }
+
+    fn told(&self) -> usize {
+        self.told.load(Ordering::Relaxed)
+    }
+}
+
+/// A module that declares the set of the tuned module and counts what it is told, in place:
+/// telling it allocates nothing.
+struct Counted {
+    counts: &'static Counts,
+}
 
 impl ModuleDefinition for Counted {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
@@ -159,7 +181,9 @@ impl ModuleDefinition for Counted {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Counted))
+        Ok(Box::new(Counted {
+            counts: self.counts,
+        }))
     }
 }
 
@@ -180,17 +204,48 @@ impl RunningModule for Counted {
         &mut self,
         _set: &'static SettingSetDecl,
         _changed: &FieldBits,
-        _values: &dyn SettingSetValue,
+        values: &dyn SettingSetValue,
         _ctx: &mut ServiceContext<'_>,
     ) {
-        COUNTED_TOLD.fetch_add(1, Ordering::Relaxed);
+        self.counts.told.fetch_add(1, Ordering::Relaxed);
+        if let Some(width) = values.read(TunedSettings::WIDTH.field).as_unsigned() {
+            self.counts.width.store(width, Ordering::Relaxed);
+        }
     }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
 }
 
-static COUNTED: Counted = Counted;
-static P_COUNTED: PresentModule = present("tuned", &[], &COUNTED);
+/// The settings service of the counted module, the world that reads its set, and its host
+/// installed with the recipe of the launch, lent the service.
+fn counted_host(
+    present: &'static PresentModule,
+    scheduler: &t3dd_tasks::Scheduler,
+    commands: &std::sync::Arc<t3dd_command::Registry>,
+) -> Outcome<(ModuleHost, SettingsService, t3dd_ecs::World)> {
+    let mut service =
+        settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
+    let mut world = world()?;
+    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let mut host = prepared_host(&[present], true, scheduler, commands)?;
+    let set_count = service.registry().set_count();
+    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let report = serve_with(&mut host, &mut ctx, &mut service);
+    if report.installed != 1 {
+        return Err(format!("the counted module is not installed: {report:?}").into());
+    }
+    Ok((host, service, world))
+}
+
+static FIRST_COUNTS: Counts = Counts::new();
+static FIRST_COUNTED: Counted = Counted {
+    counts: &FIRST_COUNTS,
+};
+static P_FIRST_COUNTED: PresentModule = present("tuned", &[], &FIRST_COUNTED);
 
 /// The width the test of the first change writes.
 const WRITTEN_WIDTH: u64 = 12;
@@ -201,19 +256,12 @@ const WRITTEN_WIDTH: u64 = 12;
 fn a_first_set_change_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let mut service =
-        settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(&[&P_COUNTED], true, &scheduler, &commands)?;
-    let set_count = service.registry().set_count();
-    let _launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let (mut host, mut service, mut world) = counted_host(&P_FIRST_COUNTED, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
     };
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 1);
-    let at_install = COUNTED_TOLD.load(Ordering::Relaxed);
+    let at_install = FIRST_COUNTS.told();
     write_setting(
         &mut service,
         &commands,
@@ -225,8 +273,52 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
         report = serve_with(&mut host, &mut ctx, &mut service);
     });
     assert_eq!(report.settings_told, 1, "{report:?}");
-    assert_eq!(COUNTED_TOLD.load(Ordering::Relaxed), at_install + 1);
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(FIRST_COUNTS.told(), at_install + 1);
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    scheduler.stop();
+    Ok(())
+}
+
+static MANY_COUNTS: Counts = Counts::new();
+static MANY_COUNTED: Counted = Counted {
+    counts: &MANY_COUNTS,
+};
+static P_MANY_COUNTED: PresentModule = present("tuned", &[], &MANY_COUNTED);
+
+/// Fixed (structure): the changes the test of the steady changes makes, each a pass, each a
+/// width the setting admits.
+const STEADY_CHANGES: u64 = 64;
+
+/// Each change of a set reaches its module with the value written, once per pass, and no
+/// lot that tells it allocates.
+#[test]
+fn set_change_reaches_its_module_without_allocation() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let (mut host, mut service, mut world) = counted_host(&P_MANY_COUNTED, &scheduler, &commands)?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let mut allocations = 0;
+    for width in 1..=STEADY_CHANGES {
+        let before = MANY_COUNTS.told();
+        write_setting(
+            &mut service,
+            &commands,
+            "tuned.width",
+            SettingValue::Unsigned(width),
+        );
+        let mut report = ServeReport::default();
+        allocations += allocation_counter::measure(|| {
+            report = serve_with(&mut host, &mut ctx, &mut service);
+        })
+        .count_total;
+        assert_eq!(report.settings_told, 1, "{width}: {report:?}");
+        assert_eq!(MANY_COUNTS.told(), before + 1);
+        assert_eq!(MANY_COUNTS.width.load(Ordering::Relaxed), width);
+    }
+    assert_eq!(allocations, 0);
     scheduler.stop();
     Ok(())
 }

@@ -236,3 +236,120 @@ fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+/// The service points the tests of the rest serve, each looked at.
+const SERVICE_POINTS_AT_REST: usize = 100;
+
+static PATIENT_LOG: Log = Log::new();
+static PATIENT: Witness = witness("patient", &PATIENT_LOG);
+static P_PATIENT: PresentModule = present("patient", &[], &PATIENT);
+
+/// A module prepared that waits for the graphs of its generation runs no lot: node S3 does
+/// nothing and leaves the word of work down, service point after service point, until the
+/// graphs come in force.
+#[test]
+fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_PATIENT], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "patient", true, 12)?;
+    assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG, 1));
+    let mut lots_with_work = 0;
+    for _ in 0..SERVICE_POINTS_AT_REST {
+        if host.board().pending() {
+            lots_with_work += 1;
+        }
+        assert_eq!(serve_only(&mut host, &mut ctx), ServeReport::default());
+    }
+    assert_eq!(lots_with_work, 0);
+    assert_eq!(host.state_of("patient"), Some(ModuleState::Starting));
+    host.graphs_in_force(host.board().wanted_generation());
+    assert!(host.board().pending());
+    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
+    scheduler.stop();
+    Ok(())
+}
+
+static CHANGED_MIND_LOG: Log = Log::new();
+static CHANGED_MIND: Witness = witness("changed_mind", &CHANGED_MIND_LOG);
+static P_CHANGED_MIND: PresentModule = present("changed_mind", &[], &CHANGED_MIND);
+
+/// A switch-on undone before node S3 leaves the set wanted as the set in force: no recipe is
+/// built, and the generation in force rises to the one wanted, so that nothing waits.
+#[test]
+fn an_undone_request_compiles_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_CHANGED_MIND], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
+    host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "changed_mind", true, 13)?;
+    ask(&host, "changed_mind", false, 14)?;
+    let report = serve_only(&mut host, &mut ctx);
+    assert!(!report.recipe_built, "{report:?}");
+    assert!(host.board().take_recipe().is_none());
+    assert_eq!(
+        host.board().generation_in_force(),
+        host.board().wanted_generation()
+    );
+    assert!(CHANGED_MIND_LOG.of(Step::Prepare).is_empty());
+    scheduler.stop();
+    Ok(())
+}
+
+static BUILT_LOG: Log = Log::new();
+static BUILT_FIRST: Witness = witness("built_first", &BUILT_LOG);
+static BUILT_SECOND: Witness = witness("built_second", &BUILT_LOG);
+static P_BUILT_FIRST: PresentModule = present("built_first", &[], &BUILT_FIRST);
+static P_BUILT_SECOND: PresentModule = present("built_second", &["built_first"], &BUILT_SECOND);
+
+/// Node S3 builds a recipe without allocating: in the spare recipe of the launch, then in the
+/// one the facade gave back once compiled.
+#[test]
+fn building_a_recipe_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(
+        &[&P_BUILT_FIRST, &P_BUILT_SECOND],
+        true,
+        &scheduler,
+        &commands,
+    )?;
+    let mut world = world()?;
+    let target = launch_target(&world)?;
+    let mut launch = Some(host.launch_recipe(target.clone(), 0)?);
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    for (round, give_back) in [("the spare recipe", false), ("a recipe given back", true)] {
+        if give_back && let Some(compiled) = launch.take() {
+            host.board().give_recipe_back(compiled);
+        }
+        // The types of the main world changed: a recipe is due.
+        host.types_changed(std::sync::Arc::clone(&target.types));
+        let mut report = ServeReport::default();
+        let counted = allocation_counter::measure(|| {
+            report = serve_only(&mut host, &mut ctx);
+        });
+        assert!(report.recipe_built, "{round}: {report:?}");
+        assert_eq!(counted.count_total, 0, "{round}: {counted:?}");
+        let built = host
+            .board()
+            .take_recipe()
+            .ok_or("the recipe built is posted")?;
+        assert_eq!(built.generation(), host.board().wanted_generation());
+    }
+    scheduler.stop();
+    Ok(())
+}
