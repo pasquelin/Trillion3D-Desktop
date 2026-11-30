@@ -487,7 +487,7 @@ impl ThreadRegistry {
 }
 
 /// What a dedicated thread's body receives: the generation of its place, which its stop is
-/// read against, its name, its index, and the life of the module that opened it.
+/// read against, its name, its index, and the module that opened it.
 ///
 /// The body receives it by reference, for the time of its call, and cannot clone it: nothing
 /// kept beyond the body — a value of the module, a node of a step — reaches it, so a priming
@@ -536,8 +536,8 @@ pub struct DedicatedContext {
     place: Enlisted,
     name: &'static str,
     index: Option<u32>,
-    /// The life of the module that opened the thread, when one did.
-    owner: Option<TaskOwner>,
+    /// The module that opened the thread; `NO_MODULE` when none did.
+    module: ModuleName,
 }
 
 /// Fixed (structure): the module of a priming a thread opened by no module enlists — none. It
@@ -580,7 +580,7 @@ impl DedicatedContext {
             PrimingSpec {
                 kind,
                 payload,
-                module: self.owner.map_or(NO_MODULE, |owner| owner.module),
+                module: self.module,
             },
         )
     }
@@ -763,7 +763,7 @@ pub(crate) fn spawn_dedicated_for(
         place: enlisted,
         name: spec.name,
         index,
-        owner,
+        module: owner.map_or(NO_MODULE, |owner| owner.module),
     };
     let spawned = shared.provider.spawn(
         spec.name,
