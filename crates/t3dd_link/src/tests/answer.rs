@@ -1,0 +1,236 @@
+//! `link.max_message_bytes` bounds the messages both ways: an answer past it is not written,
+//! and says that its call ran; a client reads no message past the bound it was announced.
+
+use super::*;
+
+/// The least bound of a message the setting admits: every message of these tests but the long
+/// answers is under it.
+const SMALL_BOUND: u64 = crate::MESSAGE_BYTES_LEAST;
+
+/// The arguments of a call of `probe.text.get` whose answer passes the small bound: a text
+/// twice as long.
+fn past_the_bound_args() -> String {
+    format!(r#"{{"bytes":{}}}"#, 2 * SMALL_BOUND)
+}
+
+/// The settings whose bound of a message is small.
+fn small() -> LinkSettings {
+    LinkSettings {
+        max_message_bytes: SMALL_BOUND,
+        ..LinkSettings::default()
+    }
+}
+
+/// An answer done under a key, its result a text of `bytes` letters, as it comes after a cut.
+fn late_answer(bytes: usize) -> t3dd_command::Envelope {
+    let mut envelope = t3dd_command::Envelope::link_interrupted(t3dd_command::InvocationId::NONE);
+    envelope.error = None;
+    envelope.status = t3dd_command::Status::Done;
+    envelope.request_key = Some("late".to_owned());
+    envelope.result = Some(Box::new(probe::ProbeText {
+        text: "a".repeat(bytes),
+    }));
+    envelope
+}
+
+/// The length of the body of `envelope`, measured whole.
+fn body_of(registry: &Registry, envelope: &t3dd_command::Envelope) -> Result<u64, Box<dyn Error>> {
+    match envelope.measure_json(registry, u64::MAX) {
+        t3dd_command::JsonMeasure::Fits(body) => Ok(body),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+#[test]
+fn a_late_answer_near_the_bound_is_measured_with_the_widest_head() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let envelope = late_answer(1000);
+    let body = body_of(&registry, &envelope)?;
+    // The head of the number 0, the narrowest: a measure with it would be short.
+    let mut scratch = Vec::new();
+    let mut narrow = wire::start_answer(&mut scratch, 0);
+    narrow.body();
+    let narrow = u64::try_from(narrow.length())?;
+    let bounds = |keys| crate::endpoint::AnswerBounds {
+        message: u64::MAX,
+        keys,
+    };
+    let (refusal, _) = crate::endpoint::measured(&registry, &envelope, bounds(body + narrow));
+    assert!(refusal.is_some(), "kept whole past its bound");
+    let widest = body + wire::widest_answer_head();
+    let (refusal, bytes) = crate::endpoint::measured(&registry, &envelope, bounds(widest));
+    assert!(refusal.is_none());
+    assert_eq!(bytes, widest);
+    Ok(())
+}
+
+#[test]
+fn a_written_answer_and_a_late_one_count_alike() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let envelope = late_answer(1000);
+    // Written to the call 1: its head, one digit, is shorter than the widest head, which a late
+    // answer is counted with; both must count alike all the same.
+    let mut out = Vec::new();
+    let mut written = wire::start_answer(&mut out, 1);
+    envelope.write_json(&registry, written.body())?;
+    let kept = crate::endpoint::kept_measure(written.length(), written.head_bytes());
+    let bounds = crate::endpoint::AnswerBounds {
+        message: u64::MAX,
+        keys: u64::MAX,
+    };
+    let (whole, late) = crate::endpoint::measured(&registry, &envelope, bounds);
+    assert!(whole.is_none());
+    assert_eq!(kept, late);
+    Ok(())
+}
+
+#[test]
+fn a_kept_answer_counts_its_measure_and_holds_its_key_once() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let envelope = late_answer(1000);
+    let bounds = crate::endpoint::AnswerBounds {
+        message: u64::MAX,
+        keys: body_of(&registry, &envelope)?,
+    };
+    let (refusal, bytes) = crate::endpoint::measured(&registry, &envelope, bounds);
+    let refusal = refusal.ok_or("kept as its refusal")?;
+    // The refusal counts its own measure, its key in it once; more than its text alone.
+    assert_eq!(refusal.request_key, envelope.request_key);
+    assert_eq!(
+        bytes,
+        body_of(&registry, &refusal)? + wire::widest_answer_head()
+    );
+    let text = refusal
+        .error
+        .as_ref()
+        .map(|error| error.0.message.template().text.len())
+        .ok_or("a refusal")?;
+    assert!(bytes > u64::try_from(text)?, "{bytes}");
+    Ok(())
+}
+
+#[test]
+fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let served = serve_with(Arc::clone(&registry), small(), |_| {})?;
+    let mut client = served.client()?;
+    let refused = |outcome: Result<crate::ClientEnvelope, LinkError>| match outcome {
+        Err(LinkError::Refused { code, message }) => {
+            code == "link.answer_too_large" && message.contains("applied")
+        }
+        _ => false,
+    };
+    // A job whose answer passes the bound: each one given is a call applied.
+    let args = past_the_bound_args();
+    let keyed = ClientCall {
+        request_key: Some("k-1"),
+        wait_ms: WAITS_FOR_ITS_JOB_MS,
+        ..ClientCall::new("probe.text.run", &args)
+    };
+    let id = client.send(&keyed)?;
+    wait_while(|| jobs.given() == 0, "the job never came")?;
+    jobs.finish(&registry);
+    let answer = client.receive()?;
+    assert_eq!(answer.id, Some(id));
+    assert!(refused(answer.outcome));
+    // Called again with its key: the same refusal, from the result kept, never a second job.
+    assert!(refused(client.call(&keyed)));
+    assert_eq!(jobs.given(), 1);
+    // The connection goes on.
+    client.call(&ClientCall::new("command.status", "{}"))?;
+    Ok(())
+}
+
+#[test]
+fn an_answer_past_the_bound_leaves_a_small_buffer() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, small())?;
+    let mut raw = stepped.raw()?;
+    let mut messages = hello(&stepped.token);
+    let id = 1;
+    push_call(&mut messages, id, "probe.text.get", &past_the_bound_args());
+    send_raw(&mut raw, &messages)?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    // The room of the answer taken back: no more than the bound and the head of an answer.
+    let mut scratch = Vec::new();
+    let mut answer = wire::start_answer(&mut scratch, id);
+    answer.body();
+    let room = usize::try_from(SMALL_BOUND)? + answer.head_bytes();
+    let held = stepped.endpoint.largest_outbox();
+    assert!(held <= room, "{held} bytes held for a bound of {room}");
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Welcome { .. }
+    ));
+    assert!(matches!(
+        wire::read_to_client(&read_raw(&mut raw)?)?,
+        ToClient::Refused { id: Some(1), code, .. } if code == "link.answer_too_large"
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_client_refuses_a_message_past_the_announced_bound() -> Outcome {
+    let played = PlayedHost::new("bound", SMALL_BOUND)?;
+    // A host that welcomes, then announces a message past the bound, and reads what follows.
+    let host = played.serve(|stream| {
+        welcome(stream)?;
+        let mut out = Vec::new();
+        wire::prefix(
+            &mut out,
+            u32::try_from(SMALL_BOUND + 1).map_err(std::io::Error::other)?,
+        );
+        send_raw(stream, &out)?;
+        ended(stream)
+    });
+    let mut client = played.attach(&ClientIdentity::default())?;
+    client.set_read_timeout(Some(READ_GUARD))?;
+    // Said applied, never "nothing was done": the caller does not call it again.
+    let refused = client.receive();
+    assert!(matches!(
+        &refused,
+        Err(LinkError::AnswerTooLarge { bytes, most })
+            if *bytes == SMALL_BOUND + 1 && *most == SMALL_BOUND
+    ));
+    assert_eq!(
+        refused.err().map(|error| error.code()),
+        Some(crate::codes::ANSWER_TOO_LARGE)
+    );
+    // The client closed the connection while it still lives: the host reads the end.
+    assert!(host.join().map_err(|_| "the host of the test panicked")??);
+    drop(client);
+    Ok(())
+}
+
+#[test]
+fn a_bound_posted_waits_for_the_reload() -> Outcome {
+    let opened = LinkSettings::default();
+    let (registry, _jobs) = probe::registry()?;
+    let mut stepped = Stepped::open_on(registry, opened.clone())?;
+    let mut raw = stepped.raw()?;
+    send_raw(&mut raw, &hello(&stepped.token))?;
+    let start = Instant::now();
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    // A bound lower posted and taken: the announcement every client read still says the
+    // bound of the opening, and the endpoint keeps it.
+    let lowered = LinkSettings {
+        max_message_bytes: SMALL_BOUND,
+        ..opened
+    };
+    stepped.endpoint.handle().post_settings(&lowered);
+    stepped.turn_until(start, |endpoint| endpoint.settings_taken() == 1)?;
+    assert_eq!(
+        stepped.endpoint.announcement().max_message_bytes,
+        opened.max_message_bytes
+    );
+    // A call, and its answer, both past the bound posted and under the one announced: served,
+    // its answer longer than the bound posted, where a refusal is a short sentence.
+    let past = usize::try_from(SMALL_BOUND)?;
+    let args = format!(r#"{{"bytes":{past}{}}}"#, " ".repeat(past));
+    let mut call = Vec::new();
+    push_call(&mut call, 1, "probe.text.get", &args);
+    assert!(read_while_turning(&mut stepped, &raw, call, 1, start)? > past);
+    drop(raw);
+    Ok(())
+}
