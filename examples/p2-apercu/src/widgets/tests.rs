@@ -559,6 +559,21 @@ fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lin
 }
 
 #[test]
+fn the_host_bounds_the_cache_of_icons_of_the_text() {
+    use crate::icons::Icon;
+    let text = text(1.0).with_icon_bounds((2, 1 << 16));
+    let mut canvas = canvas(64, 64);
+    for (count, icon) in [Icon::Cube, Icon::Settings, Icon::Close]
+        .into_iter()
+        .enumerate()
+    {
+        text.icon(&mut canvas, icon, 0, 0, 16, [255; 4]);
+        assert!(text.icons_kept() <= 2, "{} kept", text.icons_kept());
+        assert!(text.icons_kept() >= 1, "after {count}");
+    }
+}
+
+#[test]
 fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 4, 160, look.control);

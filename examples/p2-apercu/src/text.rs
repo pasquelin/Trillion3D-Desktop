@@ -469,6 +469,13 @@ impl Text {
         }
     }
 
+    /// The text, its cache of icons holding at most `icons` icons and `bytes` bytes of coverage
+    /// (the settings of the host; [`CACHE_ICONS`] and [`CACHE_ICON_BYTES`] by default).
+    pub(crate) fn with_icon_bounds(mut self, (icons, bytes): (usize, usize)) -> Self {
+        self.icons = RefCell::new(IconCache::new(icons, bytes));
+        self
+    }
+
     /// Draws `icon` in `color`, its square of `size` pixels at `x`, `y`: rasterized the first
     /// time at that side, then only mixed. No allocation.
     pub(crate) fn icon(
