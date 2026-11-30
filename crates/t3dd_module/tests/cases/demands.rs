@@ -16,7 +16,7 @@ use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServiceContext, codes,
+    PresentModule, ServeLent, ServiceContext, codes,
 };
 use t3dd_tasks::{
     ExclusiveOutcome, ExclusiveTask, JobTraits, RunInput, Scheduler, SteppedJob, TaskContext,
@@ -109,8 +109,13 @@ impl ModuleDefinition for Gated {
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         self.gate.prepared.fetch_add(1, Ordering::Relaxed);
-        while !self.gate.open.load(Ordering::Acquire) {
-            std::thread::yield_now();
+        // Bounded: a test that fails before it opens the gate ends, its worker freed.
+        if !until(|| self.gate.open.load(Ordering::Acquire)) {
+            t3dd_base::error_code!(SHUT = "witness.gate_shut");
+            return Err(EngineError::new(
+                SHUT,
+                t3dd_base::message!("the gate of the test never opened"),
+            ));
         }
         Ok(Box::new(Inert))
     }
@@ -131,9 +136,9 @@ const UNCHANGED: u64 = 1 << 8;
 const CROSSED_ON: u64 = 32;
 const CROSSED_OFF: u64 = 33;
 
-/// A switch-off asked while the preparation runs ends both demands: the switch-on is said
-/// cancelled with its invocation, then the switch-off said done with its own; the module stays
-/// off.
+/// A switch-off asked while the preparation runs ends both demands, each said once: the
+/// switch-on said cancelled with its invocation, the switch-off said done with its own; the
+/// module stays off.
 #[test]
 fn disable_during_preparation_says_both() -> Outcome {
     let scheduler = scheduler()?;
@@ -154,6 +159,12 @@ fn disable_during_preparation_says_both() -> Outcome {
         serve(&mut host, &mut ctx);
         heard.said(&commands).len() >= 2
     }));
+    // Nothing more is said once node S3 has nothing left to do.
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        !host.board().pending()
+    }));
+    assert_eq!(heard.said(&commands).len(), 2);
     assert_eq!(host.board().state_of("crossed"), Some(ModuleState::Off));
     let head = head_of("crossed");
     // Two topics: the sorter of the events does not order them between each other.
@@ -207,6 +218,53 @@ impl SteppedJob for Behind {
     }
 }
 
+/// Posts a job of the background where a preparation goes, after anything posted before, and
+/// waits until it ran: on the one worker of service of the tests, any preparation posted before
+/// it ran first. Whether it ran.
+fn behind(scheduler: &Scheduler) -> Outcome<bool> {
+    let ran = Arc::new(AtomicBool::new(false));
+    scheduler.job_spawner().spawn_job(
+        Box::new(Behind {
+            ran: Arc::clone(&ran),
+        }),
+        JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+        },
+    )?;
+    Ok(until(|| ran.load(Ordering::Acquire)))
+}
+
+static NEXT_GATE: Gate = Gate::new();
+static NEXT: Gated = Gated { gate: &NEXT_GATE };
+static P_NEXT: PresentModule = present("next_service", &[], &NEXT);
+
+/// A switch-on accepted by a command is prepared at the next service point, never before: no
+/// preparation runs until node S3 posts it, then it runs.
+#[test]
+fn preparation_is_posted_at_the_next_service() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_NEXT], false, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "next_service", true, 37)?;
+    assert!(behind(&scheduler)?);
+    assert_eq!(NEXT_GATE.prepared(), 0, "prepared before node S3");
+    serve(&mut host, &mut ctx);
+    assert!(until(|| NEXT_GATE.prepared() == 1));
+    NEXT_GATE.open();
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        host.board().state_of("next_service") == Some(ModuleState::On)
+    }));
+    scheduler.stop();
+    Ok(())
+}
+
 static TWICE_GATE: Gate = Gate::new();
 static TWICE: Gated = Gated { gate: &TWICE_GATE };
 static P_TWICE: PresentModule = present("twice", &[], &TWICE);
@@ -232,25 +290,17 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     ask(&host, "twice", false, 35)?;
     ask(&host, "twice", true, 36)?;
     serve(&mut host, &mut ctx);
+    TWICE_GATE.open();
     // A job posted after anything this pass posted, as a preparation is: once it ran, any
     // second preparation would have run before it.
-    let behind = Arc::new(AtomicBool::new(false));
-    scheduler.job_spawner().spawn_job(
-        Box::new(Behind {
-            ran: Arc::clone(&behind),
-        }),
-        JobTraits {
-            priority: JobPriority::Normal,
-            blocking: true,
-        },
-    )?;
-    TWICE_GATE.open();
-    assert!(until(|| behind.load(Ordering::Acquire)));
+    assert!(behind(&scheduler)?);
     let mut installed = 0;
     assert!(until(|| {
         installed += serve(&mut host, &mut ctx).installed;
         host.board().state_of("twice") == Some(ModuleState::On)
     }));
+    // Nor posted by the pass that installed it.
+    assert!(behind(&scheduler)?);
     assert_eq!((TWICE_GATE.prepared(), installed), (1, 1));
     scheduler.stop();
     Ok(())
@@ -333,6 +383,15 @@ fn the_launch_recipe_is_generation_one() -> Outcome {
         track: TRACK,
         world: &mut world,
     };
+    // Prepared, its graphs not in force yet: not installed.
+    let early = host.serve(
+        &mut ctx,
+        ServeLent {
+            settings: None,
+            budget: None,
+        },
+    );
+    assert_eq!(early.installed, 0, "{early:?}");
     assert_eq!(serve(&mut host, &mut ctx).installed, 1);
     assert_eq!(host.board().generation_in_force(), 1);
     let late = host.launch_recipe(target, 0).err().map(|error| error.code);
