@@ -364,7 +364,11 @@ fn outcome_entry(
                     .reasons
                     .get(head.reason)
                     .map_or_else(String::new, ToString::to_string);
-                Some(crate::host::blocked_refused(&first, &entry.capability))
+                Some(crate::host::blocked_refused(
+                    &first,
+                    capability,
+                    head.capability,
+                ))
             } else if code == t3dd_command::codes::PERMISSION_DENIED.as_str() {
                 entry.module.clone_from(&first);
                 Some(crate::host::admin_refused(&first))

@@ -932,8 +932,9 @@ impl ModuleBoard {
             match byte {
                 StateByte::On => return Ok(Vec::new()),
                 StateByte::Blocked => {
-                    let capability = blocked.and_then(|by| by.capability).unwrap_or_default();
-                    return Err(blocked_refused(entry.name.0, capability));
+                    let (capability, head) =
+                        blocked.map_or((None, 0), |by| (by.capability, by.head));
+                    return Err(blocked_refused(entry.name.0, capability, head));
                 }
                 StateByte::Off | StateByte::Starting | StateByte::Stopping => {}
             }
@@ -1292,17 +1293,24 @@ pub(crate) fn list_busy(name: &str, off: bool) -> EngineError {
 }
 
 /// The refusal of a switch-on of the module `name`, asked on and blocked: it misses
-/// `capability`.
-pub(crate) fn blocked_refused(name: &str, capability: &str) -> EngineError {
-    EngineError::new(
-        codes::BLOCKED,
-        t3dd_base::message!(
+/// `capability`; or, the name not kept, the capability the head of whose hash is `head`, which
+/// the journal names.
+pub(crate) fn blocked_refused(name: &str, capability: Option<&str>, head: u64) -> EngineError {
+    let message = match capability {
+        Some(capability) => t3dd_base::message!(
             "the module {module} is asked on already and waits, blocked: it misses {capability}",
             module = name,
             capability = capability;
             hint = "the journal says why; it starts once what it misses comes"
         ),
-    )
+        None => t3dd_base::message!(
+            "the module {module} is asked on already and waits, blocked: it misses a capability whose name was not kept, the head of its hash being {head}; the journal names it",
+            module = name,
+            head = head;
+            hint = "the journal says why; it starts once what it misses comes"
+        ),
+    };
+    EngineError::new(codes::BLOCKED, message)
 }
 
 /// The refusal of a switch-off of the module `name`, required by the modules asked on `by`.
@@ -1908,5 +1916,16 @@ mod tests {
             assert_eq!(writer.join().ok(), Some(0), "the writer allocates nothing");
         });
         Ok(())
+    }
+
+    /// The refusal of a blocked module whose capability name was not kept says so, with the
+    /// head of its hash, and sends to the journal — never a capability left empty.
+    #[test]
+    fn a_block_whose_capability_name_was_not_kept_says_it() {
+        let kept = super::blocked_refused("waiting_part", Some("device.gpu"), 7).to_string();
+        assert!(kept.contains("it misses device.gpu"), "{kept}");
+        let lost = super::blocked_refused("waiting_part", None, 7).to_string();
+        assert!(lost.contains("whose name was not kept"), "{lost}");
+        assert!(lost.contains("being 7; the journal names it"), "{lost}");
     }
 }

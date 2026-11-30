@@ -159,8 +159,8 @@ next launch:
   and apart the names of the capabilities that block, kept whole for the life of the process:
   at most this many of each. Past it, a new reason is not kept: the answer says so
   (`reason_kept: false`) and the reason is in the journal; a new capability name is not kept
-  either: the answer gives the head of its hash and says so (`capability_kept: false`), the
-  journal names it. `module.status` counts both (`blocked_reasons_not_kept`,
+  either: the answer gives the head of its hash and says so (`capability_kept: false`, and its
+  message says it in place of the name), the journal names it. `module.status` counts both (`blocked_reasons_not_kept`,
   `blocked_capabilities_not_kept`).
 
 **Following a switch.** `module.started` and `module.stopped` say each change: the place of
