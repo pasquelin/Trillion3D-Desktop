@@ -597,3 +597,34 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
     assert_eq!(cursor(center(line.action(&look, 1))), Cursor::NotAllowed);
     assert_eq!(cursor((200.0, 150.0)), Cursor::Default);
 }
+
+#[test]
+fn a_menu_shows_the_hand_over_a_line_not_allowed_over_a_greyed_one_and_the_status_bar_the_arrow() {
+    let look = Look::chart(1.0);
+    const LINES: [MenuEntry<'static>; 3] = [
+        MenuEntry::Heading("Acteur"),
+        MenuEntry::Item(MenuItem::new("Dupliquer")),
+        MenuEntry::Item(MenuItem {
+            disabled: true,
+            ..MenuItem::new("Coller")
+        }),
+    ];
+    let menu = Menu::default();
+    let size = (200, 200);
+    let seen: Vec<Cursor> = (0..size.1)
+        .map(|y| menu.cursor_at((Level::List, &look), &LINES[..], (size, (100.0, y as f32))))
+        .collect();
+    let first = |cursor: Cursor| seen.iter().position(|seen| *seen == cursor);
+    let (hand, greyed, arrow) = (
+        first(Cursor::Pointer),
+        first(Cursor::NotAllowed),
+        first(Cursor::Default),
+    );
+    assert!(arrow < hand, "the arrow over the heading, above the lines");
+    assert!(
+        hand < greyed,
+        "the hand over « Dupliquer », not allowed over « Coller » under it"
+    );
+    assert!(greyed.is_some());
+    assert_eq!(StatusFlyout::cursor(), Cursor::Default);
+}

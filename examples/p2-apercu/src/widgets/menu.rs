@@ -373,6 +373,37 @@ impl Menu {
         super::Cursor::hand(false)
     }
 
+    /// What the pointer looks like over `point` of the list of `lines` (or of its submenu, at
+    /// `level`) in the pixels of its surface, `size` large: the hand over a line that plays, not
+    /// allowed over a line greyed, the arrow over a heading, a rule or the margin.
+    pub(crate) fn cursor_at<L: Lines + ?Sized>(
+        &self,
+        (level, look): (Level, &Look),
+        lines: &L,
+        (size, point): ((i64, i64), (f32, f32)),
+    ) -> super::Cursor {
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let entry = match level {
+            Level::List => {
+                entry_at(look, lines, self.view(look, lines, frame), point).map(|(_, entry)| entry)
+            }
+            Level::Sub => self.sub_items(lines).and_then(|(_, _, items)| {
+                let view = View {
+                    rect: frame,
+                    offset: 0,
+                    most: 0,
+                };
+                entry_at(look, items, view, point).map(|(_, entry)| entry)
+            }),
+        };
+        match entry {
+            Some(MenuEntry::Item(item) | MenuEntry::Submenu(item, _)) => {
+                super::Cursor::hand(item.disabled)
+            }
+            _ => super::Cursor::Default,
+        }
+    }
+
     /// Opens the list under the field at `field`, the line `lit` lit (the choice of a select).
     pub(crate) fn open_under(&mut self, field: Rect, lit: Option<usize>) {
         *self = Self {

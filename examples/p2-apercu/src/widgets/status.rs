@@ -27,6 +27,13 @@ pub(crate) struct StatusFlyout {
 }
 
 impl StatusFlyout {
+    /// What the pointer looks like over a face of the status bar (the drawers at its start, the
+    /// flyouts at its end): the arrow, as over the status bar of a native window, though a click
+    /// opens it.
+    pub(crate) fn cursor() -> super::Cursor {
+        super::Cursor::Default
+    }
+
     /// Whether it is open.
     pub(crate) fn is_open(&self) -> bool {
         self.anchor.is_some()
