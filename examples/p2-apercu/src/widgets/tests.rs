@@ -222,6 +222,53 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
 }
 
 #[test]
+fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 300, look.control);
+    let inside = center(rect);
+    let away = Event::Down((900.0, 900.0), NONE);
+    // A line of text.
+    let mut line = TextField::new(FieldKind::Text, "Sol", 64);
+    for event in click(inside) {
+        line.event(event, rect, &look, &text);
+    }
+    line.event(Event::Text("eil"), rect, &look, &text);
+    assert_eq!(line.event(away, rect, &look, &text), Intent::Submitted);
+    assert!(line.text().ends_with("eil"));
+    // An axis of a vector.
+    let spec = NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    };
+    let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
+    let first = (rect.x as f32 + 20.0, inside.1);
+    for event in [
+        Event::Down(first, NONE),
+        Event::Up(first, NONE),
+        Event::Key(Key::Letter('a'), COMMAND),
+        Event::Text("7"),
+    ] {
+        vector.event(event, rect, &spec, &look, &text);
+    }
+    assert_eq!(
+        vector.event(away, rect, &spec, &look, &text),
+        VectorIntent::Axis(0, Intent::Committed(7.0))
+    );
+    // A field that proposes, its list open: the text typed is kept.
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    let names = ["Bois", "Métal"];
+    for event in click(inside) {
+        combo.event_field(event, (&text, &look), rect, &names);
+    }
+    combo.event_field(Event::Text("Verre"), (&text, &look), rect, &names);
+    assert_eq!(
+        combo.event_field(away, (&text, &look), rect, &names),
+        ComboIntent::Submitted
+    );
+    assert_eq!(combo.text(), "Verre");
+}
+
+#[test]
 fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);
