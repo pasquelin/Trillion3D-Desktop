@@ -18,6 +18,7 @@ use crate::swarm::{self, EntityKind, Seen};
 use crate::text::{Cut, Style};
 use crate::theme;
 use crate::ui::{Fold, Hit, Paint, Rect, Tool};
+use crate::widgets::ToolHost;
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +185,7 @@ fn bar(
             rect,
             Hit::Inert(0),
             icon,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             Tool {
                 inert: true,
                 ..Tool::default()
@@ -465,7 +466,7 @@ pub(crate) fn tree(
             eye_rect,
             Hit::Act(Action::Show(*entity, !seen.shown)),
             if seen.shown { Icon::Eye } else { Icon::EyeOff },
-            theme::ICON_SMALL,
+            ToolHost::Row,
             Tool::default(),
         );
     }
@@ -949,7 +950,7 @@ pub(crate) fn files(
             Rect::new(x, y, control, control),
             Hit::Inert(0),
             icon,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             inert,
         );
         x += control;
@@ -965,7 +966,7 @@ pub(crate) fn files(
             Rect::new(x, y, control, control),
             Hit::Inert(0),
             icon,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             inert,
         );
         x += control;
@@ -980,7 +981,7 @@ pub(crate) fn files(
         Rect::new(right, y, control, control),
         Hit::Act(Action::Panel(PanelId::Files, false)),
         Icon::Close,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         Tool::default(),
     );
     right -= control;
@@ -988,7 +989,7 @@ pub(crate) fn files(
         Rect::new(right, y, control, control),
         Hit::Inert(0),
         Icon::Collapse,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         inert,
     );
     right -= control + inset;
@@ -996,7 +997,7 @@ pub(crate) fn files(
         Rect::new(right, y, control, control),
         Hit::Inert(0),
         Icon::ListView,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         Tool {
             accented: true,
             inert: true,
@@ -1008,7 +1009,7 @@ pub(crate) fn files(
         Rect::new(right, y, control, control),
         Hit::Inert(0),
         Icon::GridView,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         inert,
     );
     right -= inset;
@@ -1028,7 +1029,7 @@ pub(crate) fn files(
         Rect::new(right, y, control, control),
         Hit::Inert(0),
         Icon::EyeOff,
-        theme::ICON_SMALL,
+        ToolHost::Header,
         inert,
     );
     // The tree of the folders.

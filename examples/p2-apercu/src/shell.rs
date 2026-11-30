@@ -12,6 +12,7 @@ use crate::session::{Editor, PanelId};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
+use crate::widgets::ToolHost;
 
 /// A row of a menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -213,7 +214,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         settings,
         Hit::Act(Action::Settings(true)),
         Icon::Settings,
-        theme::ICON_BAR,
+        ToolHost::Bar,
         Tool::default(),
     );
     let mut right = settings.x - gap;
@@ -364,7 +365,7 @@ fn column(paint: &mut Paint<'_>, rail: Rect, y: i64, buttons: &[RailButton], fro
             button,
             button,
         );
-        paint.tool(rect, entry.hit, entry.icon, theme::RAIL_ICON, entry.tool);
+        paint.rail_tool(rect, entry.hit, entry.icon, entry.tool);
     }
 }
 

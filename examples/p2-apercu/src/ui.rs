@@ -14,7 +14,7 @@ use crate::labels::{Label, Language};
 use crate::session::PanelId;
 use crate::text::{Cut, Style, Text};
 use crate::theme;
-use crate::widgets;
+use crate::widgets::{self, ToolHost};
 
 /// A rectangle of the image, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -429,17 +429,52 @@ impl Paint<'_> {
         self.text.width(style, words)
     }
 
-    /// A square button with an icon (§4.1, `ToolButton`) at `rect`, playing `hit` unless inert:
-    /// transparent and `muted` at rest; `elevated` and `text` under the mouse or active; the
-    /// accent when accented or held.
-    pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, size: f64, state: Tool) {
-        let look = if state.inert {
+    /// How the button of `hit` looks, noted at `rect`: at rest when inert (its tooltip says
+    /// why), else as the mouse leaves it.
+    fn button_look(&mut self, rect: Rect, hit: Hit, inert: bool) -> Look {
+        if inert {
             self.note_inert(rect);
             Look::Resting
         } else {
             self.note(rect, hit);
             self.ui.look(hit)
-        };
+        }
+    }
+
+    /// A square button with an icon (§4.1) in the middle of `rect`, at `host`, playing `hit`
+    /// unless inert: the component of a button with a glyph, lit under the mouse, in the accent
+    /// when accented or held.
+    pub(crate) fn tool(&mut self, rect: Rect, hit: Hit, icon: Icon, host: ToolHost, state: Tool) {
+        let look = self.button_look(rect, hit, state.inert);
+        let (side, _) = widgets::ToolButton::sizes(&self.inputs.look, host);
+        let at = (
+            rect.x + (rect.width - side) / 2,
+            rect.y + (rect.height - side) / 2,
+        );
+        // The mouse over it, as the component reads it: a move to its middle.
+        let mut button = widgets::ButtonState::default();
+        if look == Look::Hovered {
+            let middle = ((at.0 + side / 2) as f32, (at.1 + side / 2) as f32);
+            let mods = widgets::Mods::default();
+            let place = widgets::ToolButton::rect(&self.inputs.look, host, at);
+            let _ = button.event(widgets::Event::Move(middle, mods), place);
+        }
+        widgets::ToolButton::draw(
+            self.canvas,
+            &self.inputs.look,
+            (host, icon),
+            at,
+            &button,
+            (state.active, state.accented || look == Look::Pressed, None),
+        );
+    }
+
+    /// A button of a rail (§1.3) at `rect`, playing `hit` unless inert: larger than the buttons
+    /// of the components (no component has the size of a rail yet), so drawn here: transparent
+    /// and `muted` at rest; `elevated` and `text` under the mouse or active; the accent when
+    /// accented or held.
+    pub(crate) fn rail_tool(&mut self, rect: Rect, hit: Hit, icon: Icon, state: Tool) {
+        let look = self.button_look(rect, hit, state.inert);
         let (ground, ink) = if state.accented || look == Look::Pressed {
             (Some(theme::ACCENT), theme::ACCENT_CONTENT)
         } else if state.active || look == Look::Hovered {
@@ -450,7 +485,7 @@ impl Paint<'_> {
         if let Some(ground) = ground {
             self.round(rect, theme::RADIUS_MIDDLE, ground);
         }
-        self.icon_in(icon, rect, size, ink);
+        self.icon_in(icon, rect, theme::RAIL_ICON, ink);
     }
 
     /// `ink` at the share of what is not in the engine yet, over the ground at the middle of
@@ -489,7 +524,7 @@ impl Paint<'_> {
             close,
             Hit::Act(Action::Panel(panel, false)),
             Icon::Close,
-            theme::ICON_SMALL,
+            ToolHost::Header,
             Tool::default(),
         );
         let mut buttons_left = close.x;
@@ -502,7 +537,7 @@ impl Paint<'_> {
                     section: u8::MAX,
                 }),
                 Icon::Collapse,
-                theme::ICON_SMALL,
+                ToolHost::Header,
                 Tool::default(),
             );
             buttons_left = collapse.x;
@@ -514,7 +549,7 @@ impl Paint<'_> {
                 rect,
                 Hit::Inert(0),
                 icon,
-                theme::ICON_SMALL,
+                ToolHost::Header,
                 Tool {
                     inert: true,
                     ..Tool::default()

@@ -10,6 +10,7 @@ use crate::labels::Label;
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
+use crate::widgets::ToolHost;
 
 /// Paints the band of tabs of the document at `document` (§4.8): on the panel, the tab of the
 /// scene open, its ground raised, its name and its close; the view under it is the caller's.
@@ -142,7 +143,7 @@ pub(crate) fn bars<'a>(paint: &mut Paint<'_>, view: Rect, state: &BarState<'a>) 
                     inert: action.is_none(),
                 };
                 let hit = action.map_or(Hit::Inert(0), Hit::Act);
-                paint.tool(rect, hit, icon, theme::ICON_BAR, tool);
+                paint.tool(rect, hit, icon, ToolHost::Bar, tool);
                 y += button;
             }
             Item::Choice(..) => {}

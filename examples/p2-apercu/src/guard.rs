@@ -4,10 +4,11 @@
 //! How it tells: it reads every source file at the top of `src/` (the components, the text, the
 //! icons and the canvas itself left aside) and counts, line by line outside the comments, the
 //! calls that draw a control without a component: the shapes of a control (`round`, `edged`,
-//! `rounded`, `fill_rounded`) and the button the frame of the editor still paints itself
-//! (`tool`), called on `paint` or `self`, or defined. The frame's list, head of a section, line
-//! of property and switch are drawn by their components (`Paint::select`, `section`, `property`,
-//! `toggle` hand them over), so their calls are not counted.
+//! `rounded`, `fill_rounded`) called on `paint` or `self`, or defined, and the button of a rail
+//! the frame still paints itself (`rail_tool`: no component has its size). The frame's buttons,
+//! lists, heads of sections, lines of property and switches are drawn by their components
+//! (`Paint::tool`, `select`, `section`, `property`, `toggle` hand them over), so their calls are
+//! not counted.
 //!
 //! Its limits: it reads words, not meaning. A control drawn through another name (a pixel loop,
 //! a helper of another name) escapes it; a call of one of these names that draws no control is
@@ -21,15 +22,13 @@ use std::path::Path;
 const ASIDE: [&str; 5] = ["widgets.rs", "text.rs", "icons.rs", "canvas.rs", "guard.rs"];
 
 /// The calls that draw a control by hand, as written.
-const NEEDLES: [&str; 10] = [
+const NEEDLES: [&str; 8] = [
     "paint.round(",
     "paint.edged(",
-    "paint.tool(",
     "self.round(",
     "self.edged(",
-    "self.tool(",
     "rounded(",
-    "fn tool(",
+    "rail_tool(",
     "fn round(",
     "fn edged(",
 ];
@@ -37,10 +36,10 @@ const NEEDLES: [&str; 10] = [
 /// The files of the frame that still draw controls by hand, and how many calls: to lower as they
 /// move onto the components, never to raise.
 const ALLOWED: [(&str, usize); 4] = [
-    ("panels.rs", 15),
-    ("shell.rs", 3),
-    ("ui.rs", 11),
-    ("viewbar.rs", 5),
+    ("panels.rs", 6),
+    ("shell.rs", 2),
+    ("ui.rs", 8),
+    ("viewbar.rs", 4),
 ];
 
 /// The calls of `source` that draw a control by hand, outside its comments.
