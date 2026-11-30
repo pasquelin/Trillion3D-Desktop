@@ -84,7 +84,7 @@ fn refused(error: InputError, at: usize) -> CommandError {
             hint_command = "input.device.list"
         ),
         InputError::MissingArgument => t3dd_base::message!(
-            "the event {at} of the call is refused: the kind touch needs phase, the kind text needs text",
+            "the event {at} of the call is refused: the kind touch needs phase, the kind text needs a non-empty text",
             at = at
         ),
         InputError::TextTooLong => t3dd_base::message!(
@@ -171,6 +171,7 @@ impl InputState {
                 let text = asked
                     .text
                     .as_deref()
+                    .filter(|text| !text.is_empty())
                     .ok_or_else(|| refused(InputError::MissingArgument, at))?;
                 for (piece_at, piece) in text_pieces(text).enumerate() {
                     if piece_at >= most {

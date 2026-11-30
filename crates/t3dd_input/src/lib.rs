@@ -66,7 +66,7 @@ pub mod codes {
         pub KIND_NOT_INJECTABLE = "input.kind_not_injectable"
     );
     t3dd_base::error_code!(
-        /// The kind `touch` needs `phase`; the kind `text` needs `text`.
+        /// The kind `touch` needs `phase`; the kind `text` needs a non-empty `text`.
         pub MISSING_ARGUMENT = "input.missing_argument"
     );
     t3dd_base::error_code!(

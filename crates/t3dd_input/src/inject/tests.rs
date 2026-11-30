@@ -88,6 +88,10 @@ fn injection_refuses_without_writing() -> Outcome {
         text: Some("a text longer than one record carries"),
         ..InjectedEvent::bare(InputKind::Text, 0, [0.0, 0.0], Nanos(1))
     };
+    let empty = InjectedEvent {
+        text: Some(""),
+        ..InjectedEvent::bare(InputKind::Text, 0, [0.0, 0.0], Nanos(1))
+    };
     for (event, refusal) in [
         (
             key(0, true, 1).with_kind(InputKind::Attach),
@@ -106,6 +110,8 @@ fn injection_refuses_without_writing() -> Outcome {
             InputError::MissingArgument,
         ),
         (long, InputError::TextTooLong),
+        // An empty piece is no keystroke.
+        (empty, InputError::MissingArgument),
         (key(64, true, 1), InputError::UnknownCode),
         (
             key(0, true, 1).with_kind(InputKind::Axis).with_code(4),

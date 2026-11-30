@@ -76,7 +76,8 @@ pub(crate) enum InputError {
     /// An attach or a detach: the injected devices are opened by the module
     /// (`input.kind_not_injectable`).
     KindNotInjectable,
-    /// A touch without its phase, or a text without its text (`input.missing_argument`).
+    /// A touch without its phase, or a text without its text or with an empty one: an empty
+    /// text is no keystroke (`input.missing_argument`).
     MissingArgument,
     /// A text longer than one record carries (`input.text_too_long`): the command cuts it.
     TextTooLong,
@@ -209,7 +210,7 @@ impl InjectionPort {
                 )
             }
             InputKind::Text => {
-                let Some(text) = event.text else {
+                let Some(text) = event.text.filter(|text| !text.is_empty()) else {
                     return Err(InputError::MissingArgument);
                 };
                 InputRecord::text_piece(compact, window, text).ok_or(InputError::TextTooLong)?

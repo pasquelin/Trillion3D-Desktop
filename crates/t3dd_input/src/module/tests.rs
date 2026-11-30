@@ -634,6 +634,11 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
             r#"{"events":[{"kind":"text","code":0,"value":[0.0,0.0]}]}"#,
             codes::MISSING_ARGUMENT,
         ),
+        // An empty text is no keystroke: refused before it is cut.
+        (
+            r#"{"events":[{"kind":"text","code":0,"value":[0.0,0.0],"text":""}]}"#,
+            codes::MISSING_ARGUMENT,
+        ),
         (
             r#"{"events":[{"kind":"attach","code":0,"value":[0.0,0.0]}]}"#,
             codes::KIND_NOT_INJECTABLE,
