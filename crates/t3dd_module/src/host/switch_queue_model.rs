@@ -14,7 +14,7 @@
 //! places refused by their command), then, for Q-6 and Q-7, I7 (`each wait gives the outcome of
 //! its request`, and each late reader that of its own or « not found », never another), then
 //! I8 (`each place comes back once`, counted on the list of the free places and the places
-//! held).
+//! held; and checked at each giving back, a rank never entering a list twice).
 //!
 //! An exchange of the command that would compare the state alone, without the use count, has
 //! no interleaving here that shows it: a place comes back only once the wait of its command
@@ -86,6 +86,11 @@ impl Ranks for LockedRanks {
     fn push(&self, rank: u32) -> Result<(), u32> {
         match self.0.lock() {
             Ok(mut ranks) => {
+                // I8 at each giving back: a rank is never in a list twice.
+                assert!(
+                    !ranks.contains(&rank),
+                    "each place comes back once: {rank} is given back twice"
+                );
                 ranks.push_back(rank);
                 Ok(())
             }
