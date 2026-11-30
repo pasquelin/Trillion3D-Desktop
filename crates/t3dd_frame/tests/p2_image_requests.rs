@@ -641,6 +641,7 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
         assert_eq!(shown.count(), 1);
-        assert!(calls.load(Ordering::Acquire) >= 2, "asked again");
+        // Once for the request, once again after the refusal, and no more.
+        assert_eq!(calls.load(Ordering::Acquire), 2, "asked again once");
     });
 }
