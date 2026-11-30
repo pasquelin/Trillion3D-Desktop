@@ -303,7 +303,11 @@ impl PublishFeed {
         }
         let planned = WorldVersion(self.planned.load(Ordering::Relaxed));
         if !step.is_some_and(|step| step.contains(planned)) {
-            // The round of a step that failed: closed, its records never given.
+            // The round of a step that failed: its records thrown, their capacity kept, nothing
+            // given, the cursor where it was; the round closed.
+            for part in 0..parts {
+                self.output.write(part, PartCase::restart)?;
+            }
             return self.output.begin(0);
         }
         for part in 0..parts {

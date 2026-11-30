@@ -622,6 +622,36 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
 }
 
 #[test]
+fn publish_moves_its_cursor_without_work() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let (node, feed) = bound_node(&world)?;
+    feed.move_cursor(PublishCursor::at(world.version()));
+    // An entity of a display set born without a placement: a type watched moves, yet no row is
+    // there to publish.
+    one_step(&mut world, 0, |_, _| {})?;
+    world.create_now(&mut ReflectedValues(&[(
+        LatePresented::DECL,
+        &LatePresented,
+    )]))?;
+    let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
+    assert_eq!(node.plan_at(next).blocks, 0);
+    // No round to hand over: the plan moved the cursor itself.
+    assert_eq!(feed.output.cases(), 0, "no round begun");
+    assert_eq!(feed.cursor(), PublishCursor::at(next));
+    // The steps after plan nothing, without even borrowing the state of the plan.
+    let _held = node
+        .state
+        .try_borrow_mut()
+        .map_err(|_| "the state is free")?;
+    for later in 1..4 {
+        let version = t3dd_ecs::change::WorldVersion(next.0 + later);
+        assert_eq!(node.plan_at(version).blocks, 0);
+        assert!(!node.refused.load(core::sync::atomic::Ordering::Relaxed));
+    }
+    Ok(())
+}
+
+#[test]
 fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
@@ -645,7 +675,7 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
 }
 
 #[test]
-fn publish_never_hands_over_the_round_of_a_failed_step() -> Outcome {
+fn a_failed_step_hands_over_nothing() -> Outcome {
     use crate::ring::FrameSlot;
     use t3dd_ecs::change::{VersionRange, WorldVersion};
     let mut world = world(SMALL_L1D)?;
@@ -680,10 +710,22 @@ fn publish_never_hands_over_the_round_of_a_failed_step() -> Outcome {
     assert_eq!(feed.output.cases(), 0, "the round closed");
     assert_eq!(slot.publication().transforms().used(), 0, "nothing given");
     assert_eq!(feed.cursor(), PublishCursor::NEVER, "the cursor stays");
-    // The next publication gives those rows again, in its own step.
+    // Its records thrown: no case holds one for a round to come.
+    let capacity = feed.output.capacity();
+    feed.output.begin(capacity)?;
+    for case in feed.output.read_in_order() {
+        let case = case.value().ok_or("a case read")?;
+        assert!(case.transforms.is_empty() && case.sets.is_empty());
+    }
+    feed.output.begin(0)?;
+    // The next publication gives those rows again, in its own step, still complete: the run
+    // of publications was never opened.
     let next = publish(&mut world, &mut slot, 2, 0)?;
     assert!(slot.publication().transforms().used() > 0);
     assert_eq!(feed.cursor(), PublishCursor::at(WorldVersion(next)));
+    slot.close_tick(crate::clock::SimClock::default())
+        .map_err(|_| "the index of the slot")?;
+    assert!(slot.steps().all(|step| step.complete));
     Ok(())
 }
 
