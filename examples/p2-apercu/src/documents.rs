@@ -82,9 +82,17 @@ impl Documents {
         self.shown() == Some(SCENE)
     }
 
-    /// What the pointer looks like over the band of the tabs, as the band says.
-    pub(crate) fn cursor(&self) -> widgets::Cursor {
-        self.strip.cursor()
+    /// What the pointer looks like over `point` of the band of the tabs at `band`, as the band
+    /// says.
+    pub(crate) fn cursor_at(
+        &self,
+        setup: (&Text, &Look),
+        band: widgets::Rect,
+        point: (f32, f32),
+    ) -> widgets::Cursor {
+        let (tabs, count) = self.tabs();
+        self.strip
+            .cursor_at(setup, band, (&tabs[..count], self.chosen), point)
     }
 
     /// The count of the documents open.

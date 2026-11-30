@@ -30,7 +30,7 @@ use crate::text::{Cut, Style, Text};
 use crate::theme;
 use crate::widgets::WindowHead;
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, Cells, Column, EmptyState, Event, FieldKind,
+    self, Button, ButtonKind, ButtonState, Cells, Column, Cursor, EmptyState, Event, FieldKind,
     FileNameField, FolderColumns, FolderTree, Intent, Key, Look, NavList, Order, Rect, ScrollBar,
     Table, TableIntent, TextField, TileIntent, TileLay, TileSpec, Tiles, Toggle,
 };
@@ -917,6 +917,84 @@ impl EditorWindow {
             _ => return None,
         };
         Some(((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32))
+    }
+
+    /// What the pointer looks like over `point`, in the pixels of its window: what the control
+    /// under it says, the arrow elsewhere.
+    pub(crate) fn cursor_at(&self, (text, look): (&Text, &Look), point: (f32, f32)) -> Cursor {
+        let layout = self.layout(text, look);
+        match &self.content {
+            Content::Modules {
+                search,
+                shown,
+                switches,
+                offset,
+                ..
+            } => {
+                if layout.field.contains(point) {
+                    return search.cursor();
+                }
+                if !layout.list.contains(point) {
+                    return Cursor::Default;
+                }
+                let mut y = layout.list.y - offset;
+                for place in shown.iter().copied() {
+                    let height = self.module_height(text, look, place, layout.list.w);
+                    let row = Rect::new(layout.list.x, y, layout.list.w, height);
+                    y = row.bottom();
+                    if Toggle::at_end(look, row, look.scroll_room).contains(point) {
+                        return switches.get(place).map_or(Cursor::Default, Toggle::cursor);
+                    }
+                }
+                Cursor::Default
+            }
+            Content::NewDocument {
+                nav,
+                kind,
+                name,
+                templates,
+                folders,
+                places,
+                project,
+                buttons,
+                ..
+            } => {
+                let page = page_of(*kind);
+                let has_place = *kind < NEW_KIND_COUNT;
+                if layout.project.contains(point) {
+                    return project.cursor();
+                }
+                if layout.nav.contains(point) {
+                    return nav.cursor_at(look, layout.nav, NEW_KIND_COUNT, point);
+                }
+                if layout.field.contains(point) {
+                    return name.cursor((text, look), layout.field, (page.extension, point));
+                }
+                if !page.templates.is_empty() && layout.list.contains(point) {
+                    let side = theme::px(theme::TEMPLATE_TILE, look.scale);
+                    let count = self.templates(*kind, look.muted).1;
+                    let lay = (TileLay::Cards(side), count);
+                    return templates.cursor_at((text, look), (layout.list, 0), lay, point);
+                }
+                if has_place && layout.folders.contains(point) {
+                    return folders.cursor((text, look), layout.folders, (places, point));
+                }
+                buttons
+                    .iter()
+                    .zip(layout.buttons)
+                    .enumerate()
+                    .filter(|(index, _)| has_place || *index != NEW_FOLDER)
+                    .find(|(_, (_, rect))| rect.contains(point))
+                    .map_or(Cursor::Default, |(_, (state, _))| state.cursor())
+            }
+            Content::Licences { table, .. } => {
+                if layout.list.contains(point) {
+                    table.cursor()
+                } else {
+                    Cursor::Default
+                }
+            }
+        }
     }
 
     /// The kind of document chosen, if the window is a new document's.

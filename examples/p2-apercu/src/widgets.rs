@@ -425,6 +425,8 @@ pub(crate) enum Cursor {
     RowResize,
     /// Not allowed.
     NotAllowed,
+    /// The open hand of what can be taken and moved (the empty band of the tabs).
+    Grab,
 }
 
 impl Cursor {

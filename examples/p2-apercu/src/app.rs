@@ -853,7 +853,21 @@ impl Running {
             self.language,
         );
         let intent = field.map_or(widgets::ColorIntent::None, |(field, _)| {
-            field.event_window(event, (&self.text, &look), (size, words))
+            let intent = field.event_window(event, (&self.text, &look), (size, words));
+            // The pointer as the part under it says: its head, or its content in its pixels.
+            if let Some(window) = self.picker.as_mut()
+                && let Some(at) = window.pane.cursor
+            {
+                let head = widgets::WindowHead::height(&look) as f64;
+                let shape = if at.1 < head {
+                    window.head_cursor(&look, (at.0 as f32, at.1 as f32))
+                } else {
+                    let point = (at.0 as f32, (at.1 - head) as f32);
+                    field.cursor_window((&self.text, &look), (size, words), point)
+                };
+                window.pane.follow_pointer(shape);
+            }
+            intent
         });
         self.follow_picked(owner, intent);
     }
@@ -1810,7 +1824,13 @@ impl Running {
         };
         self.woken = true;
         let look = &self.inputs.look;
-        match window.event(event, (&self.text, look), &self.session.editor.modules) {
+        let asked = window.event(event, (&self.text, look), &self.session.editor.modules);
+        // The pointer as the control under it says, after what the event changed.
+        if let Some(at) = window.pane.cursor {
+            let shape = window.cursor_at((&self.text, look), (at.0 as f32, at.1 as f32));
+            window.pane.follow_pointer(shape);
+        }
+        match asked {
             Some(Asked::Call(action)) => self.call(action, Source::Button),
             Some(Asked::Question(question, place)) => {
                 self.asked = Some((question, Asker::Module(place)));
@@ -1915,6 +1935,13 @@ impl Running {
             return false;
         };
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
+        // The pointer as the piece under it says, after what the event changed.
+        if let Some(pane) = self.settings_pane.as_mut()
+            && let Some(at) = pane.cursor
+        {
+            let point = (at.0 as f32, at.1 as f32);
+            pane.follow_pointer(config.cursor_at((&self.text, &self.inputs.look), point));
+        }
         self.woken = true;
         self.surface.touch();
         // A value of a line typed while the picker of its colour is open: the picker shows it.
@@ -2627,7 +2654,7 @@ impl Running {
         let wanted = self.pointer_wanted();
         if wanted != self.pointer_shape {
             self.pointer_shape = wanted;
-            self.window.set_cursor(pointer_icon(wanted));
+            self.window.set_cursor(crate::panes::system_pointer(wanted));
         }
     }
 
@@ -2695,9 +2722,54 @@ impl Running {
             };
         }
         let inputs = &self.inputs;
+        // Where the piece lies and the point over it, for the pieces that say it point by point.
+        let rect = self.ui.rect_of(hit).unwrap_or_default().control();
+        let point = self
+            .cursor
+            .map_or((-1.0, -1.0), |at| (at.0 as f32, at.1 as f32));
+        let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs.shelves.cursor(&panels::Palette(self.language)),
-            Hit::Tabs => inputs.documents.cursor(),
+            Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
+            Hit::Form(place) => {
+                let (fields, count) = panels::form_fields(place, self.language);
+                let offset = inputs
+                    .form_offsets
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or_default();
+                inputs
+                    .forms
+                    .get(usize::from(place))
+                    .map_or(Cursor::Default, |form| {
+                        form.cursor_at(&inputs.look, (rect, offset), (&fields[..count], point))
+                    })
+            }
+            Hit::Browser => {
+                let orders = panels::browser_orders(self.language);
+                let view = panels::browser_view(inputs, self.session.editor.descending, &orders);
+                inputs
+                    .browser
+                    .cursor_at(setup, (rect, widgets::BarLay::Header), (&view, point))
+            }
+            Hit::FileTiles => {
+                let side = inputs.files_tile.unwrap_or(inputs.look.tile.0);
+                let count = panels::files_shown(&self.project, &self.session.editor.filters[3]);
+                let lay = (widgets::TileLay::Grid(side), count);
+                inputs.files_tiles.cursor_at(setup, (rect, 0), lay, point)
+            }
+            Hit::LibraryTiles => {
+                let searched = crate::ui::search_of(PanelId::Library)
+                    .and_then(|place| self.session.editor.filters.get(usize::from(place)))
+                    .map_or("", String::as_str);
+                let (_, count) =
+                    panels::library_templates(inputs.library_kind, searched, self.language);
+                let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+                let lay = (widgets::TileLay::Grid(side), count);
+                inputs.library_tiles.cursor_at(setup, (rect, 0), lay, point)
+            }
+            // The faces of the status bar keep the arrow, as a bar of the system's.
+            Hit::Status(_) => widgets::StatusFlyout::cursor(),
             Hit::Asset(place) => inputs
                 .assets
                 .get(usize::from(place))
@@ -2728,22 +2800,16 @@ impl Running {
                 .lists
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
-            // A form is its fields of text.
-            Hit::Form(_) => Cursor::Text,
             Hit::Inert(_) => Cursor::NotAllowed,
             Hit::Act(_)
             | Hit::Fold(_)
             | Hit::Row(_)
             | Hit::RootFold
             | Hit::LibraryKinds
-            | Hit::LibraryTiles
-            | Hit::Browser
             | Hit::Project
             | Hit::Collections
-            | Hit::FileTiles
             | Hit::Tools(_)
-            | Hit::Home
-            | Hit::Status(_) => Cursor::hand(false),
+            | Hit::Home => Cursor::hand(false),
         }
     }
 
@@ -5595,21 +5661,6 @@ fn apply(window: &Window, order: WindowOrder) {
 fn bring_front(window: &Window, quiet: bool) {
     if !quiet {
         window.focus_window();
-    }
-}
-
-/// The pointer of the system that shows `shape`.
-fn pointer_icon(shape: widgets::Cursor) -> winit::window::CursorIcon {
-    use widgets::Cursor;
-    use winit::window::CursorIcon;
-    match shape {
-        Cursor::Default => CursorIcon::Default,
-        Cursor::Pointer => CursorIcon::Pointer,
-        Cursor::Text => CursorIcon::Text,
-        Cursor::ResizeHorizontal => CursorIcon::EwResize,
-        Cursor::ColumnResize => CursorIcon::ColResize,
-        Cursor::RowResize => CursorIcon::RowResize,
-        Cursor::NotAllowed => CursorIcon::NotAllowed,
     }
 }
 

@@ -68,6 +68,8 @@ pub(crate) struct Pane {
     pub(crate) stale: bool,
     /// Where the pointer is over it, in pixels, if it is.
     pub(crate) cursor: Option<(f64, f64)>,
+    /// The shape of the pointer it was last given.
+    pointer: crate::widgets::Cursor,
 }
 
 impl std::fmt::Debug for Pane {
@@ -80,6 +82,15 @@ impl std::fmt::Debug for Pane {
 }
 
 impl Pane {
+    /// Gives its window the pointer `shape` (what its control under the pointer says), when it
+    /// changed.
+    pub(crate) fn follow_pointer(&mut self, shape: crate::widgets::Cursor) {
+        if shape != self.pointer {
+            self.pointer = shape;
+            self.window.set_cursor(system_pointer(shape));
+        }
+    }
+
     /// Opens a window of `kind` at `place`, `size` points large (the size of the content, in
     /// points of the window it opens over). Off the images: it makes a window, a device and a
     /// surface.
@@ -162,6 +173,7 @@ impl Pane {
             canvas: Canvas::with_capacity(pixels),
             stale: true,
             cursor: None,
+            pointer: crate::widgets::Cursor::Default,
         })
     }
 
@@ -205,5 +217,21 @@ impl Pane {
             Shown::NoImage | Shown::InFlight => {}
         }
         Ok(())
+    }
+}
+
+/// The pointer of the system that shows `shape`: the one mapping of every window.
+pub(crate) fn system_pointer(shape: crate::widgets::Cursor) -> winit::window::CursorIcon {
+    use crate::widgets::Cursor;
+    use winit::window::CursorIcon;
+    match shape {
+        Cursor::Default => CursorIcon::Default,
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::ResizeHorizontal => CursorIcon::EwResize,
+        Cursor::ColumnResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::Grab => CursorIcon::Grab,
     }
 }

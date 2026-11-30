@@ -122,6 +122,19 @@ impl PickerWindow {
         Some(under_head(event, WindowHead::height(look) as f32))
     }
 
+    /// What the pointer looks like over `point` of its head, in its pixels: the hand over a
+    /// button it draws, the arrow elsewhere.
+    pub(crate) fn head_cursor(&self, look: &Look, point: (f32, f32)) -> crate::widgets::Cursor {
+        let bounds = self.pane.bounds();
+        match self
+            .head
+            .part_at(look, ((bounds.w, bounds.h), false), point)
+        {
+            crate::widgets::WindowPart::Button(_) => crate::widgets::Cursor::hand(false),
+            _ => crate::widgets::Cursor::Default,
+        }
+    }
+
     /// Whether it lies over the windows of the editor: while the application is the active one;
     /// behind another application's windows when it is not.
     pub(crate) fn lie_over(&mut self, over: bool) {

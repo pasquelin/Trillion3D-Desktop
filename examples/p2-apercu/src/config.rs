@@ -30,9 +30,9 @@ use crate::text::{Cut, Style, Text};
 use crate::widgets::WindowHead;
 use crate::widgets::{
     self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
-    DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods, NavIntent,
-    NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead,
-    SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
+    Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods,
+    NavIntent, NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar,
+    SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
 
 /// The value of the frame that says where the values of the window go: the whole project, or the
@@ -1194,6 +1194,74 @@ impl Config {
                 *item == Item::Row(index) && rect.y >= view.y && rect.bottom() <= view.bottom()
             })
             .map(|(_, rect)| SettingLine::at(text, look, *rect).control)
+    }
+
+    /// What the pointer looks like over `point`: over the search, the list of pages, a chip of
+    /// where the values go, a button of the foot, the control of a line or its button of the
+    /// default, what that piece says (not allowed over what cannot be played); the arrow
+    /// elsewhere.
+    pub(crate) fn cursor_at(&self, (text, look): (&Text, &Look), point: (f32, f32)) -> Cursor {
+        let layout = self.layout(text, look);
+        if layout.search.contains(point) {
+            return self.search.cursor();
+        }
+        if layout.list.contains(point) {
+            return self
+                .nav
+                .cursor_at(look, layout.list, self.nav_pages.len(), point);
+        }
+        if let Some(rects) = layout.scopes
+            && let Some(index) = rects.iter().position(|rect| rect.contains(point))
+        {
+            return self
+                .scope_buttons
+                .get(index)
+                .map_or(Cursor::Default, ButtonState::cursor);
+        }
+        if let Some(index) = layout.buttons.iter().position(|rect| rect.contains(point)) {
+            // Apply plays only while a value waits.
+            return Cursor::hand(index == 1 && !self.pending());
+        }
+        if !layout.view.contains(point) {
+            return Cursor::Default;
+        }
+        let Some((index, line)) = self.visible.iter().find_map(|(item, rect)| match item {
+            Item::Row(index) if rect.contains(point) => {
+                Some((*index, SettingLine::at(text, look, *rect)))
+            }
+            _ => None,
+        }) else {
+            return Cursor::Default;
+        };
+        let Some(row) = self.rows.get(index) else {
+            return Cursor::Default;
+        };
+        if line.reset.contains(point) {
+            let differs = match &row.control {
+                Control::Capture(shortcut) => shortcut.slots != shortcut.defaults,
+                Control::Action(..) => return Cursor::Default,
+                _ if row.source == Source::Shown || !row.settable => return Cursor::Default,
+                _ => row.differs || row.staged.is_some(),
+            };
+            return Cursor::hand(!differs);
+        }
+        if !line.control.contains(point) {
+            return Cursor::Default;
+        }
+        if !row.settable {
+            return Cursor::NotAllowed;
+        }
+        match &row.control {
+            Control::Toggle(toggle, _) => toggle.cursor(),
+            Control::Choice(select, ..) => select.cursor(),
+            Control::Number(field, _) => field.cursor(),
+            Control::Slider(slider, ..) => slider.cursor(),
+            Control::Text(field) => field.cursor(),
+            Control::Color(field) => field.cursor(),
+            Control::Action(state, _) => state.cursor(),
+            Control::Capture(_) => Cursor::hand(false),
+            Control::Readout(_) | Control::Keys(_) | Control::None => Cursor::Default,
+        }
     }
 
     /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
@@ -2688,6 +2756,53 @@ mod tests {
         let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
         let intent = config.event(Event::Key(Key::Escape, mods), setup, &session);
         assert_eq!(intent, ConfigIntent::Close);
+    }
+
+    #[test]
+    fn the_pointer_of_the_window_of_settings_is_what_the_piece_under_it_says() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(PageId::General),
+        );
+        // Laid in its window as it opens; the pointer comes over it.
+        config.resize(Rect::new(0, 0, 2000, 1500), &text, &look);
+        let _ = config.event(Event::Move((1.0, 1.0), Mods::NONE), setup, &session);
+        let layout = config.layout(&text, &look);
+        assert_eq!(config.cursor_at(setup, middle(layout.search)), Cursor::Text);
+        // OK and Cancel play; Apply waits for a value changed.
+        assert_eq!(
+            config.cursor_at(setup, middle(layout.buttons[0])),
+            Cursor::Pointer
+        );
+        assert_eq!(
+            config.cursor_at(setup, middle(layout.buttons[1])),
+            Cursor::NotAllowed
+        );
+        // The button of the default of a line at its default: its place, not allowed.
+        let reset = config.visible.iter().find_map(|(item, rect)| match item {
+            Item::Row(index) if config.rows[*index].settable && !config.rows[*index].differs => {
+                Some(SettingLine::at(&text, &look, *rect).reset)
+            }
+            _ => None,
+        });
+        let Some(reset) = reset else {
+            panic!("a line at its default");
+        };
+        assert_eq!(config.cursor_at(setup, middle(reset)), Cursor::NotAllowed);
+        assert_eq!(config.cursor_at(setup, (1.0, 1999.0)), Cursor::Default);
     }
 
     #[test]

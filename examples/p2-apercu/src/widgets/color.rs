@@ -273,6 +273,36 @@ impl ColorField {
         Self::window_parts((text, look), Rect::new(0, 0, size.0, size.1), words).1
     }
 
+    /// What the pointer looks like over `point` of the content of the window of the picker,
+    /// `size` large, `words` the words of its buttons: the hand over the square, the band of hues
+    /// and the two buttons; over a value of a channel, what its field says; the arrow elsewhere.
+    pub(crate) fn cursor_window(
+        &self,
+        (text, look): (&Text, &Look),
+        (size, words): ((i64, i64), PickerWords<'_>),
+        point: (f32, f32),
+    ) -> Cursor {
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let (picker, buttons) = Self::window_parts((text, look), frame, words);
+        if let Some((field, _)) = self
+            .channels
+            .iter()
+            .zip(picker.channels)
+            .find(|(_, rect)| rect.contains(point))
+        {
+            return field.cursor();
+        }
+        let pressed = [picker.square, picker.hue]
+            .into_iter()
+            .chain(buttons)
+            .any(|rect| rect.contains(point));
+        if pressed {
+            Cursor::hand(false)
+        } else {
+            Cursor::Default
+        }
+    }
+
     /// What is seen of the content of the window of the picker: two equal faces draw the same.
     fn window_face(&self) -> WindowFace {
         let [red, green, blue] = &self.channels;

@@ -570,6 +570,11 @@ impl SelfTest {
                 Gesture::Point(Target::View),
                 Expect::Pointer(Cursor::Default),
             ),
+            // The empty band of the tabs, past the tab of the scene: the open hand.
+            step(
+                Gesture::Point(Target::Over(Hit::Tabs)),
+                Expect::Pointer(Cursor::Grab),
+            ),
             // The « + » of the rail opens the window of a new document, as File › New… does;
             // Escape closes it.
             step(

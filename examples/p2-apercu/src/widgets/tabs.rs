@@ -127,6 +127,27 @@ impl TabStrip {
         super::Cursor::hand(false)
     }
 
+    /// What the pointer looks like over `point` of the band at `band` of `tabs`, `chosen` the one
+    /// visible: the hand over a tab, its button that closes and the button of the overflow; the
+    /// open hand over the rest of the band, where the group of tabs is taken.
+    pub(crate) fn cursor_at(
+        &self,
+        (text, look): (&Text, &Look),
+        band: Rect,
+        shown: (&[Tab<'_>], usize),
+        point: (f32, f32),
+    ) -> super::Cursor {
+        let lay = Self::lay(text, look, band, shown);
+        let over_overflow = lay.overflow.is_some_and(|button| button.contains(point));
+        if over_overflow || Self::under((text, look), (band, lay), shown, point).is_some() {
+            self.cursor()
+        } else if band.contains(point) {
+            super::Cursor::Grab
+        } else {
+            super::Cursor::Default
+        }
+    }
+
     /// The width of `tab` with its whole name.
     fn width(text: &Text, look: &Look, tab: &Tab<'_>) -> i64 {
         let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);
@@ -555,6 +576,25 @@ impl NavList {
         Rect {
             h: look.control,
             ..rows.place(index)
+        }
+    }
+
+    /// What the pointer looks like over `point` of the list at `rect` of `count` pages: the hand
+    /// over a page, the arrow elsewhere.
+    pub(crate) fn cursor_at(
+        &self,
+        look: &Look,
+        rect: Rect,
+        count: usize,
+        point: (f32, f32),
+    ) -> super::Cursor {
+        let rows = self.rows(look, rect, count);
+        let over = rows.view.contains(point)
+            && (0..count).any(|index| Self::line(&rows, look, index).contains(point));
+        if over {
+            super::Cursor::hand(false)
+        } else {
+            super::Cursor::Default
         }
     }
 

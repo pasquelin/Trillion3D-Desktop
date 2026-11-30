@@ -809,6 +809,22 @@ fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu
 }
 
 #[test]
+fn the_pointer_is_the_hand_over_a_tab_and_the_open_hand_over_the_empty_band() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let band = Rect::new(0, 0, 900, look.title_bar);
+    let strip = TabStrip::default();
+    let Some((first, Some(cross))) = TabStrip::tab_rect((&text, &look), band, (&TABS, 0), 0) else {
+        panic!("the first tab is shown with its button");
+    };
+    let over = |point| strip.cursor_at((&text, &look), band, (&TABS, 0), point);
+    assert_eq!(over(center(first)), Cursor::Pointer);
+    assert_eq!(over(center(cross)), Cursor::Pointer);
+    // Past the last tab: the band, where the group of tabs is taken.
+    assert_eq!(over((850.0, center(first).1)), Cursor::Grab);
+    assert_eq!(over((850.0, 200.0)), Cursor::Default, "out of the band");
+}
+
+#[test]
 fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let band = Rect::new(0, 0, 600, look.title_bar);
