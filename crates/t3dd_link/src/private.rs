@@ -23,13 +23,32 @@ const TOKEN_SUFFIX: &str = ".token";
 
 /// Fixed (format): the start of the name of the fallback folder, followed by the number of the
 /// user (§3.9.1).
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))
+))]
 const FALLBACK_PREFIX: &str = "t3dd-";
 
-/// Fixed (standard): the shared folder of temporary files of the systems of Unix, under which
-/// the fallback folder is made (§3.9.1).
-#[cfg(unix)]
-pub(crate) const UNIX_TEMPORARY_ROOT: &str = "/tmp";
+/// Fixed (standard): the folder of temporary files every user shares on the systems of Unix
+/// of a desktop or a server (macOS, Linux, the BSD), under which the fallback folder is made
+/// (§3.9.1). Android and the mobile systems of Apple give an application none it can write.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))
+))]
+const UNIX_TEMPORARY_ROOT: &str = "/tmp";
 
 /// Fixed (standard): the rights of the private folder, the user's alone (§9.4).
 #[cfg(unix)]
@@ -37,9 +56,10 @@ const PRIVATE_DIR_MODE: u32 = 0o700;
 /// Fixed (standard): the rights of the socket and of the files of the host (§9.4).
 #[cfg(unix)]
 pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
-/// Fixed (standard): the bits of the rights of a file, without the kind.
+/// Fixed (standard): the bits of the rights of the user, of its group and of the others; the
+/// special bits aside, such as the one a folder takes from a parent shared by a group.
 #[cfg(unix)]
-const RIGHTS_MASK: u32 = 0o7777;
+const RIGHTS_MASK: u32 = 0o777;
 
 /// The paths of the files of one host in its private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,19 +98,24 @@ pub(crate) fn prepare(
     socket_fits: &dyn Fn(&Path) -> bool,
 ) -> Result<HostFiles, LinkError> {
     let mut longest = None;
-    if let Some(set) = set {
-        let files = HostFiles::in_dir(set.to_path_buf(), pid);
-        if socket_fits(&files.socket) {
-            match make_private(set) {
-                Ok(()) => return Ok(files),
-                // A folder that cannot be made (its parent missing): the fallback.
-                Err(LinkError::Io { .. }) => {}
-                Err(refused) => return Err(refused),
+    let why = match set {
+        None => String::from("no private folder is set"),
+        Some(set) => {
+            let files = HostFiles::in_dir(set.to_path_buf(), pid);
+            if !socket_fits(&files.socket) {
+                longest = Some(files.socket);
+                String::from("its path is too long for a socket")
+            } else {
+                match make_private(set) {
+                    Ok(()) => return Ok(files),
+                    // A folder that cannot be made, its parent missing for one: the fallback,
+                    // the cause said.
+                    Err(LinkError::Io { what, error }) => format!("{what}: {error}"),
+                    Err(refused) => return Err(refused),
+                }
             }
-        } else {
-            longest = Some(files.socket);
         }
-    }
+    };
     let fallback = fallback_dir(fallback_root).ok_or(LinkError::NoPrivateDir)?;
     let files = HostFiles::in_dir(fallback, pid);
     if !socket_fits(&files.socket) {
@@ -99,19 +124,77 @@ pub(crate) fn prepare(
         });
     }
     make_private(&files.dir)?;
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the private folder set is not taken ({}): the fallback {} is",
+        why.as_str(),
+        files.dir.to_string_lossy().as_ref()
+    );
     Ok(files)
 }
 
-/// The fallback folder: `t3dd-<uid>` under `root` on the systems of Unix; none elsewhere.
-#[cfg(unix)]
+/// The root of the fallback folder: the shared folder of temporary files.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))
+))]
+pub(crate) fn fallback_root() -> &'static Path {
+    Path::new(UNIX_TEMPORARY_ROOT)
+}
+
+/// The root of the fallback folder: none where the system gives no shared folder of temporary
+/// files an application can write.
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))
+)))]
+pub(crate) fn fallback_root() -> &'static Path {
+    Path::new("")
+}
+
+/// The fallback folder: `t3dd-<uid>` under `root`, on the systems of Unix of a desktop or a
+/// server.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))
+))]
 fn fallback_dir(root: &Path) -> Option<PathBuf> {
-    let uid = nix::unistd::geteuid().as_raw();
+    let uid = crate::system::our_user();
     Some(root.join(format!("{FALLBACK_PREFIX}{uid}")))
 }
 
-/// The fallback folder: none outside the systems of Unix (§3.9.1: the module refuses to
-/// start, `link.no_private_dir`).
-#[cfg(not(unix))]
+/// The fallback folder: none on Windows, Android and the mobile systems of Apple, which give
+/// no shared folder of temporary files an application writes (§3.9.1: the module refuses to
+/// start, `link.no_private_dir`, until the private folder is set).
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))
+)))]
 fn fallback_dir(_root: &Path) -> Option<PathBuf> {
     None
 }
@@ -135,7 +218,7 @@ pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
     if !meta.file_type().is_dir() {
         return Err(refused("it is not a folder"));
     }
-    if meta.uid() != nix::unistd::geteuid().as_raw() {
+    if meta.uid() != crate::system::our_user() {
         return Err(refused("another user owns it"));
     }
     if meta.mode() & RIGHTS_MASK != PRIVATE_DIR_MODE {
@@ -165,9 +248,13 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkEr
     let mut file = options
         .open(path)
         .map_err(LinkError::io("making a file of the host"))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(LinkError::io("writing a file of the host"))
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    if written.is_err() {
+        // A file cut short, the folder full for one, is never left to be read as a host's.
+        drop(file);
+        let _removed = remove_if_there(path);
+    }
+    written.map_err(LinkError::io("writing a file of the host"))
 }
 
 /// Removes `path`; nothing when it is not there.
@@ -295,6 +382,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    )))]
     fn socket_path_too_long_falls_back() -> Result<(), Box<dyn std::error::Error>> {
         let scratch = Scratch::new("long")?;
         let long = scratch
@@ -314,6 +408,46 @@ mod tests {
         }
         // No folder set: the fallback.
         assert_eq!(prepare(None, &scratch.0, 7, &fits)?.dir, files.dir);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos",
+        target_os = "watchos"
+    ))]
+    fn no_fallback_where_no_shared_temporary_folder_is() -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("mobile")?;
+        // No folder set, or one that cannot be made: refused, said by its code.
+        assert!(matches!(
+            prepare(None, fallback_root(), 7, &fits),
+            Err(LinkError::NoPrivateDir)
+        ));
+        let unmade = scratch.0.join("missing").join("t3dd");
+        assert!(matches!(
+            prepare(Some(&unmade), fallback_root(), 7, &fits),
+            Err(LinkError::NoPrivateDir)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_private_folder_keeps_its_special_bits() -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("setgid")?;
+        let dir = scratch.0.join("t3dd");
+        make_private(&dir)?;
+        // The bit a folder takes from a parent of a group: still the user's alone.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o2700))?;
+        make_private(&dir)?;
+        // A right of the group: refused.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o2750))?;
+        assert!(matches!(
+            make_private(&dir),
+            Err(LinkError::UnsafeDir { .. })
+        ));
         Ok(())
     }
 }

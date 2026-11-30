@@ -468,7 +468,13 @@ impl Endpoint {
         host: &HostDescription,
         first_source: u32,
     ) -> Result<Self, LinkError> {
-        Self::open_in(registry, settings, host, first_source, fallback_root())
+        Self::open_in(
+            registry,
+            settings,
+            host,
+            first_source,
+            private::fallback_root(),
+        )
     }
 
     /// [`Endpoint::open`], the fallback folder made under `fallback_root`.
@@ -484,14 +490,6 @@ impl Endpoint {
         let fits = |path: &Path| !unix_wanted || socket_fits(path);
         let set = settings.socket_dir();
         let files = private::prepare(set.as_deref(), fallback_root, pid, &fits)?;
-        if set.as_deref() != Some(files.dir.as_path()) {
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "the private folder set is missing or too long for a socket: the fallback {} is taken",
-                files.dir.to_string_lossy().as_ref()
-            );
-        }
         let mut made = MadeFiles::new();
         let token = SessionToken::draw().map_err(|_| LinkError::NoRandom)?;
         private::write_private_file(&files.token, token.to_text().as_bytes())?;
@@ -1448,18 +1446,6 @@ fn count_one(counter: &AtomicU64) -> Option<u64> {
 /// The keys of request a source keeps, from `link.request_keys_kept`.
 fn keys_kept(settings: &LinkSettings) -> usize {
     usize::try_from(settings.request_keys_kept()).unwrap_or(usize::MAX)
-}
-
-/// The root of the fallback folder.
-#[cfg(unix)]
-fn fallback_root() -> &'static Path {
-    Path::new(private::UNIX_TEMPORARY_ROOT)
-}
-
-/// The root of the fallback folder: none outside the systems of Unix.
-#[cfg(not(unix))]
-fn fallback_root() -> &'static Path {
-    Path::new("")
 }
 
 /// Whether `path` fits the address of a socket of the Unix domain, as the system bounds it.
