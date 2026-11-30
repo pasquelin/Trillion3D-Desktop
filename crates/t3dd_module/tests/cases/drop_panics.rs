@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Fault, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands, prepared_host,
-    present, scheduler, serve, serve_until, until, values, witness, world,
+    present, scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PrepareInputs,
-    PreparedModule, PresentModule, RunningModule, ServeLent, ServiceContext, StartOutput, codes,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, codes,
 };
 use t3dd_settings::FactSet;
 
@@ -129,13 +129,7 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     };
     ask(&host, "fused_cancelled", false, 53)?;
     // A lot with no graphs said in force: the module stays prepared until its switch-off.
-    host.serve(
-        &mut ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    );
+    serve_only(&mut host, &mut ctx);
     assert_eq!(
         host.board().state_of("fused_cancelled"),
         Some(ModuleState::Off)

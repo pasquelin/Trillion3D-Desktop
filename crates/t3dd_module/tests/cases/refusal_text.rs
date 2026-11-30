@@ -22,12 +22,12 @@ fn a_refusal_by_the_scheduler_is_said_in_full() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_REFUSED], false, &scheduler, &commands)?;
     let registry = board_registry(&host, DIRECTORY)?;
-    let refusals: [(u64, &ErrorCode); 2] = [
-        (2, &t3dd_tasks::graph_codes::GRAPH_CYCLE),
-        (3, &t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER),
+    let refusals: [(u64, ErrorCode); 2] = [
+        (2, t3dd_tasks::graph_codes::GRAPH_CYCLE),
+        (3, t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER),
     ];
     for (generation, code) in refusals {
-        host.graphs_refused(generation, *code);
+        host.graphs_refused(generation, code);
         let status: HostStatus = result(&registry, "module.status", "{}")?;
         assert_eq!(
             (status.refused_generation, status.refused_code.as_str()),

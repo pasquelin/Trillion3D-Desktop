@@ -6,8 +6,8 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Latch, Outcome, TRACK, ask, behind, closed, commands, launch_target, prepared_host, present,
-    scheduler, serve_with, settings_service, world, write_setting,
+    Latch, Outcome, TRACK, ask, behind, closed, commands, launched, present, scheduler, serve_with,
+    settings_service, write_setting,
 };
 use super::settings::TunedSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -26,6 +26,7 @@ const WRITTEN_WIDTH: u64 = 12;
 
 /// A module that declares the set of its setting `width`, whose preparation waits for its
 /// latch, and that keeps every width it is told, in order.
+#[derive(Clone, Copy)]
 struct HeldWidth {
     latch: &'static Latch,
     width: SettingRef,
@@ -54,11 +55,7 @@ impl ModuleDefinition for HeldWidth {
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         self.latch.pass()?;
-        Ok(Box::new(Self {
-            latch: self.latch,
-            width: self.width,
-            told: self.told,
-        }))
+        Ok(Box::new(*self))
     }
 }
 
@@ -112,11 +109,7 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
-    let mut host = prepared_host(&[&P_HELD], false, &scheduler, &commands)?;
-    let set_count = service.registry().set_count();
-    let launch = host.launch_recipe(launch_target(&world)?, set_count)?;
+    let (mut host, mut world) = launched(&[&P_HELD], false, &mut service, &scheduler, &commands)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -140,9 +133,6 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     assert_eq!(report.settings_told, 0, "{report:?}");
     assert_eq!(HELD.told(), [WRITTEN_WIDTH]);
     scheduler.stop();
-    drop(commands);
-    drop(service);
-    drop(launch);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -186,17 +176,14 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
         FactSet::new(),
         &[],
     )?;
-    let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    let (mut host, mut world) =
+        launched(&[&P_TRACKWISE], false, &mut service, &scheduler, &commands)?;
     write_setting(
         &mut service,
         &commands,
         "trackwise.width@0",
         SettingValue::Unsigned(TRACK_WIDTH),
     );
-    let mut host = prepared_host(&[&P_TRACKWISE], false, &scheduler, &commands)?;
-    let set_count = service.registry().set_count();
-    let launch = host.launch_recipe(launch_target(&world)?, set_count)?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -216,7 +203,6 @@ fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(TRACKWISE.told(), [COMMON_WIDTH, COMMON_WIDTH]);
     scheduler.stop();
-    drop(launch);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }

@@ -14,18 +14,15 @@ fn lot(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Option<ServeRepor
     host.board().pending().then(|| serve_only(host, ctx))
 }
 
-/// Runs the lots asked until none is: how many ran.
-fn lots_until_rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome<usize> {
-    let mut ran = 0;
+/// Runs the lots asked until none is.
+fn lots_until_rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome {
     if !until(|| {
-        if lot(host, ctx).is_some() {
-            ran += 1;
-        }
+        lot(host, ctx);
         !host.board().pending()
     }) {
         return Err("node S3 never came to rest".into());
     }
-    Ok(ran)
+    Ok(())
 }
 
 static ORDINARY_LATCH: Latch = Latch::new();
