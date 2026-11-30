@@ -8,9 +8,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Log, Outcome, Step, TRACK, Witness, ask, commands, head_of, history, install_launch,
-    prepared_host, present, present_now, said_host, scheduler, serve, serve_with, settings_service,
-    until, witness, world,
+    Heard, Inert, Log, Outcome, Step, TRACK, Witness, ask, commands, head_of, history,
+    install_launch, prepared_host, present, present_now, said_host, scheduler, serve, serve_with,
+    settings_service, until, witness, world,
 };
 use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -21,6 +21,7 @@ use t3dd_module::{
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
     StopContext, codes,
 };
+use t3dd_settings::{FactSet, FactValue, fact_names};
 use t3dd_tasks::{Band, DedicatedThread, LaneSpec, TaskError};
 
 /// The fifth word of an event of a change for the cause of a failure, the state changed.
@@ -69,6 +70,8 @@ struct Fragile {
     panics_in: PanicsIn,
     /// The set of settings it declares, if any.
     set: Option<&'static t3dd_settings::SettingSetDecl>,
+    /// The fact it gives, if any, published at its preparation.
+    gives: Option<&'static str>,
 }
 
 impl ModuleDefinition for Fragile {
@@ -77,6 +80,9 @@ impl ModuleDefinition for Fragile {
         if let Some(set) = self.set {
             declared.settings(set);
         }
+        if let Some(fact) = self.gives {
+            declared.fact(fact);
+        }
         Ok(declared)
     }
 
@@ -84,6 +90,9 @@ impl ModuleDefinition for Fragile {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        if let Some(fact) = self.gives {
+            context.facts_out().publish(fact, FactValue::Bool(true))?;
+        }
         let held = self.held;
         *held.opener.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(context.opener().clone());
@@ -162,6 +171,7 @@ fn remove_serve(_world: &mut World) -> bool {
     true
 }
 static SERVE_FRAGILE: Fragile = Fragile {
+    gives: None,
     held: &SERVE_HELD,
     remove: remove_serve,
     panics_in: PanicsIn::Serve,
@@ -242,6 +252,7 @@ fn remove_install(_world: &mut World) -> bool {
     true
 }
 static INSTALL_FRAGILE: Fragile = Fragile {
+    gives: None,
     held: &INSTALL_HELD,
     remove: remove_install,
     panics_in: PanicsIn::Install,
@@ -311,6 +322,7 @@ fn remove_down(_world: &mut World) -> bool {
     true
 }
 static DOWN_FRAGILE: Fragile = Fragile {
+    gives: None,
     held: &DOWN_HELD,
     remove: remove_down,
     panics_in: PanicsIn::Serve,
@@ -382,12 +394,92 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     Ok(())
 }
 
+/// A module that requires the fragile one and gives a fact, published at its preparation.
+struct Giver {
+    fact: &'static str,
+}
+
+impl ModuleDefinition for Giver {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.fact(self.fact);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        context
+            .facts_out()
+            .publish(self.fact, FactValue::Bool(true))?;
+        Ok(Box::new(Inert))
+    }
+}
+
+static FACTS_HELD: Held = Held::new();
+fn remove_facts(_world: &mut World) -> bool {
+    FACTS_HELD.removed.fetch_add(1, Ordering::Relaxed);
+    true
+}
+/// The fragile module and its dependent are named for the providers of their facts.
+static FACTS_FRAGILE: Fragile = Fragile {
+    gives: Some(fact_names::OS),
+    held: &FACTS_HELD,
+    remove: remove_facts,
+    panics_in: PanicsIn::Serve,
+    set: None,
+};
+static FACTS_CHILD: Giver = Giver {
+    fact: fact_names::CPU_MODEL,
+};
+static P_FACTS_FRAGILE: PresentModule = present("facade", &[], &FACTS_FRAGILE);
+static P_FACTS_CHILD: PresentModule = present("t3dd_topology", &["facade"], &FACTS_CHILD);
+
+/// The facts a module gives go absent when its `serve` panics, and those of the module that
+/// requires it, stopped with it: the registry of the settings not lent, the board says each
+/// absent.
+#[test]
+fn a_panicking_module_makes_its_facts_absent() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, _commands) = said_host(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    let board = host.board();
+    let mut published = FactSet::new();
+    board.take_facts(&mut published);
+    let given = [fact_names::OS, fact_names::CPU_MODEL];
+    for name in given {
+        assert_eq!(published.get(name), &FactValue::Bool(true), "{name}");
+    }
+    FACTS_HELD.opener()?.request_service();
+    assert_eq!(serve(&mut host, &mut ctx).failed, 1);
+    assert_eq!(
+        host.board().state_of("t3dd_topology"),
+        Some(ModuleState::Off)
+    );
+    let mut absent = FactSet::new();
+    board.take_facts(&mut absent);
+    assert_eq!(absent.len(), given.len(), "each fact said");
+    for name in given {
+        assert_eq!(absent.get(name), &FactValue::Absent, "{name}");
+    }
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
 static TUNED_HELD: Held = Held::new();
 fn remove_tuned(_world: &mut World) -> bool {
     TUNED_HELD.removed.fetch_add(1, Ordering::Relaxed);
     true
 }
 static TUNED_FRAGILE: Fragile = Fragile {
+    gives: None,
     held: &TUNED_HELD,
     remove: remove_tuned,
     panics_in: PanicsIn::Serve,
