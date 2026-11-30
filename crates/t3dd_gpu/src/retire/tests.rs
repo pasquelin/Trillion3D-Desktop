@@ -2326,6 +2326,67 @@ fn a_block_of_the_device_is_neither_placed_in_nor_destroyed() {
 }
 
 #[test]
+fn a_heap_destroyed_twice_is_refused_by_its_name() {
+    let mut options = DeviceOptions::default();
+    options.objects.objects.max_heaps = Some(*GpuHandleSettings::MAX_HEAPS_RANGE.start());
+    let device = device(&options);
+    let desc = HeapDesc {
+        bytes: 64 << 10,
+        kind: MemoryKind::Device,
+        account: test_account(),
+        name: test_name(),
+    };
+    let heap = device
+        .create_heap(&desc)
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    // Every other slot of the table taken: the slot of the heap, once given back, is the one
+    // the next block takes.
+    let (_, refused) = fill(device.objects.sizes.max_heaps, || {
+        device.create_heap(&desc).map(|_| ())
+    });
+    assert!(matches!(refused, GpuError::TableFull { .. }), "{refused}");
+    // The other destruction passes between the read of the word and that of the flag: the
+    // heap given back, its slot taken again by a block of the device's own, its flag raised.
+    let block = Arc::new(OnceLock::new());
+    let seen = Arc::clone(&block);
+    *device
+        .objects
+        .blocks
+        .between_word_and_flag
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move |device: &GpuDevice| {
+        device
+            .destroy(DeviceObject::Heap(heap))
+            .unwrap_or_else(|error| panic!("destroyed first: {error}"));
+        pass_every_queue(device);
+        assert_eq!(device.serve_objects().released, 1);
+        let small = device
+            .create_buffer(&buffer_desc(4_096), None)
+            .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+        let placed = device
+            .resource(DeviceObject::Buffer(small))
+            .and_then(|entry| entry.placement)
+            .unwrap_or_else(|| panic!("a small buffer lives in a block"));
+        assert_eq!(placed.heap.raw().index(), heap.raw().index());
+        let _ = seen.set(placed.heap);
+    }));
+    assert_eq!(
+        device.destroy(DeviceObject::Heap(heap)),
+        Err(GpuError::StaleHandle { object: "heap" })
+    );
+    // The block stays live and listed, nothing marked.
+    let block = *block
+        .get()
+        .unwrap_or_else(|| panic!("the other destruction passed"));
+    assert_eq!(device.memory_report().blocks, 1);
+    assert!(
+        device
+            .resource(DeviceObject::Heap(block))
+            .is_some_and(|entry| entry.block && !entry.retiring)
+    );
+}
+
+#[test]
 fn a_critical_pressure_trims_only_once_a_block_empties() {
     let device = device(&DeviceOptions::default());
     let small = device

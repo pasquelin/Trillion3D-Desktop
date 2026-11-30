@@ -775,17 +775,26 @@ impl GpuDevice {
     pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
         if let DeviceObject::Heap(heap) = object {
             let objects = &self.objects;
-            // The word first (acquire), then the flag: set before the heap's publication
-            // (release), the flag read is that of this generation, or of a later one, whose
-            // heap the mark of the retirement then refuses.
-            let live = objects
-                .heaps
-                .word(heap.raw())
-                .is_some_and(|(_, word)| state_of(word) == LIVE);
-            if live && objects.blocks.is_block(heap.raw().index()) {
-                return Err(GpuError::UsageMismatch {
-                    what: "a destruction of a block of the device's own",
-                });
+            let live = || {
+                objects
+                    .heaps
+                    .word(heap.raw())
+                    .is_some_and(|(_, word)| state_of(word) == LIVE)
+            };
+            // The word first (acquire), then the flag (acquire), then the word again if the
+            // flag is raised. The flag read is that of this generation, or of a later one. A
+            // later one was stored (release) after the take of the slot, which follows its
+            // return, so reading it makes the return happen before the word read again: that
+            // read sees the slot past this generation, and the mark refuses it by its name.
+            // A flag lowered refuses nothing: the mark judges by the generation.
+            if live() {
+                #[cfg(test)]
+                objects.blocks.run_between_word_and_flag(self);
+                if objects.blocks.is_block_for_destroy(heap.raw().index()) && live() {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a destruction of a block of the device's own",
+                    });
+                }
             }
         }
         self.retire_object(object)

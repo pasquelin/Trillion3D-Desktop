@@ -42,6 +42,10 @@ use crate::settings::memory::ObjectSizes;
 /// carries.
 const BLOCK_ACCOUNT: &str = "gpu.blocks";
 
+/// For the tests: a step run once on the device, in the middle of a call.
+#[cfg(test)]
+pub(crate) type TestStep = dyn FnOnce(&GpuDevice) + Send;
+
 /// The blocks a device makes itself, and their ranges: behind one lock, taken off the frame
 /// only, at a creation or at the service point.
 pub(crate) struct HeapBlocks {
@@ -53,8 +57,13 @@ pub(crate) struct HeapBlocks {
     /// critical pressure trims only then, and lowers it in the same exchange.
     emptied: AtomicBool,
     /// Per slot of the table of heaps, whether its heap is a block of the device's own: set at
-    /// the creation of every heap, read relaxed, never under a lock.
+    /// the creation of every heap (release), read by a destruction (acquire) and by a
+    /// placement (relaxed), never under a lock.
     is_block: Box<[AtomicBool]>,
+    /// For the tests: what a destruction of a heap runs between the read of its word and that
+    /// of its flag, once.
+    #[cfg(test)]
+    pub(crate) between_word_and_flag: Mutex<Option<Box<TestStep>>>,
     /// The walks of the blocks a trim made, for the tests.
     #[cfg(test)]
     pub(crate) walks: AtomicU32,
@@ -159,6 +168,8 @@ impl HeapBlocks {
             emptied: AtomicBool::new(false),
             is_block: (0..numbers).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
+            between_word_and_flag: Mutex::new(None),
+            #[cfg(test)]
             walks: AtomicU32::new(0),
             #[cfg(test)]
             refuse_new_take: AtomicBool::new(false),
@@ -166,12 +177,38 @@ impl HeapBlocks {
     }
 
     /// Whether the heap of the slot `index` of the table of heaps is a block of the device's
-    /// own: one relaxed load.
+    /// own, as a placement reads it: one relaxed load.
     pub(crate) fn is_block(&self, index: u32) -> bool {
-        // Relaxed: set before the heap's publication (release), which whoever names it read.
+        // Relaxed: read after a dependant taken at the heap's generation, whose word read
+        // (acquire) follows the flag's store; and the slot is not given back while that
+        // dependant lives, so no later occupant changes the flag.
         self.is_block
             .get(widen(index))
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    /// Whether the heap of the slot `index` is a block of the device's own, as a destruction
+    /// reads it, with no dependant held: one acquire load.
+    pub(crate) fn is_block_for_destroy(&self, index: u32) -> bool {
+        // Acquire: a flag stored by a later occupant (release) is read with all that came
+        // before its store, the return of the slot by the earlier generation included.
+        self.is_block
+            .get(widen(index))
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    /// For the tests: runs, once, what a test set to run between the read of the word of a
+    /// heap destroyed and that of its flag.
+    #[cfg(test)]
+    pub(crate) fn run_between_word_and_flag(&self, device: &GpuDevice) {
+        let step = self
+            .between_word_and_flag
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(step) = step {
+            step(device);
+        }
     }
 
     /// Gives `range` back into its block, under the lock: a block left empty is marked so,
@@ -283,8 +320,10 @@ impl GpuDevice {
         let objects = &self.objects;
         let index = objects.heaps.take()?;
         if let Some(flag) = objects.blocks.is_block.get(widen(index)) {
-            // Relaxed: published with the heap's word (release).
-            flag.store(block.is_some(), Ordering::Relaxed);
+            // Release: after the take of the slot, which follows its return by the earlier
+            // generation; a destruction that reads this flag (acquire) sees that return in
+            // the word it reads again. Published with the heap's word (release) as well.
+            flag.store(block.is_some(), Ordering::Release);
         }
         let native = match self.backend_ref().create(&CreateRequest::Heap(desc)) {
             Ok(native) => native,
