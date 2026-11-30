@@ -332,6 +332,9 @@ pub(crate) struct SwitchRules {
     /// Whether the stop of the host was decided, for the fault that mutes what it publishes.
     #[cfg(test)]
     host_stopped: bool,
+    /// The links looked at by the walks of the requirements, for the test that bounds them.
+    #[cfg(test)]
+    links_looked: u64,
 }
 
 impl SwitchRules {
@@ -386,6 +389,8 @@ impl SwitchRules {
             fault: None,
             #[cfg(test)]
             host_stopped: false,
+            #[cfg(test)]
+            links_looked: 0,
         }
     }
 
@@ -851,20 +856,24 @@ impl SwitchRules {
     }
 
     /// Marks in `reach` the module at `x` and its requirements at any depth whose demand is
-    /// withdrawn (R(X)). Nothing allocated.
+    /// withdrawn (R(X)). A module is marked when it is pushed, so it is pushed once at most and
+    /// the stack never outgrows the room made at birth; the walk never goes below a module
+    /// asked, whose requirements are asked already (the invariant D). Each requirement is
+    /// looked at once at most: nothing allocated, at most one look per link.
     fn walk_requirements(&mut self, x: usize) {
         self.reach.fill(false);
         self.stack.clear();
+        if self.modules.get(x).is_none_or(|it| it.asked) {
+            return;
+        }
+        if let Some(flag) = self.reach.get_mut(x) {
+            *flag = true;
+        }
         self.stack.push(x);
         while let Some(at) = self.stack.pop() {
             let Some(it) = self.modules.get(at) else {
                 continue;
             };
-            if !it.asked
-                && let Some(flag) = self.reach.get_mut(at)
-            {
-                *flag = true;
-            }
             fault!(self, EnableWithoutRequirements, continue);
             fault!(
                 self,
@@ -874,7 +883,16 @@ impl SwitchRules {
                 }
             );
             for &required in &it.requires {
-                if !self.reach.get(required).copied().unwrap_or(true) {
+                #[cfg(test)]
+                {
+                    self.links_looked = self.links_looked.saturating_add(1);
+                }
+                let withdrawn = self.modules.get(required).is_some_and(|dep| !dep.asked);
+                if withdrawn
+                    && let Some(flag) = self.reach.get_mut(required)
+                    && !*flag
+                {
+                    *flag = true;
                     self.stack.push(required);
                 }
             }
@@ -1712,6 +1730,54 @@ mod tests {
             .map(|it| (it.invocation, it.head.code))
             .collect();
         assert_eq!(codes, [(2, CODES.host_stopped)]);
+    }
+
+    /// Fixed (test): the modules of the graph whose requirements are all written out.
+    const WRITTEN_OUT: usize = 24;
+
+    /// The links of `count` modules, each requiring every module before it: every requirement
+    /// at any depth written out, as a project may declare them.
+    fn written_out(count: usize) -> Vec<(Vec<usize>, Vec<usize>)> {
+        (0..count)
+            .map(|at| ((0..at).collect(), (at + 1..count).collect()))
+            .collect()
+    }
+
+    /// Switch-ons on a graph whose requirements are all written out: each walk looks at each
+    /// link once at most, and its stack keeps the room made at birth — first with every module
+    /// off, then with all but the last asked already.
+    #[test]
+    fn a_walk_of_requirements_written_out_looks_at_each_link_once() {
+        let count = WRITTEN_OUT;
+        let links = written_out(count);
+        let edges: u64 = links
+            .iter()
+            .map(|(requires, _)| requires.len() as u64)
+            .sum();
+        let places = 4;
+        let mut rules = SwitchRules::new(&links, &[false; WRITTEN_OUT], places, BOUND, CODES);
+        let mut out = Effects::with_room(places, count);
+        let room = rules.stack.capacity();
+        let request = |module: usize| {
+            SwitchRequest {
+                module: u32::try_from(module).unwrap_or(u32::MAX),
+                kind: SwitchKind::Enable,
+                admin: true,
+            }
+            .word()
+        };
+        for (place, module) in [(0, count - 2), (1, count - 1)] {
+            out.clear();
+            rules.links_looked = 0;
+            rules.apply(place, u64::from(place) + 1, request(module), &mut out);
+            assert!(
+                rules.links_looked <= edges,
+                "{} links looked at, {edges} declared",
+                rules.links_looked
+            );
+            assert_eq!(rules.stack.capacity(), room, "the stack of the walk grew");
+            assert!((0..=module).all(|at| rules.asked(at)));
+        }
     }
 
     /// Plays `letters` from `host`, then its rest and the checks.
