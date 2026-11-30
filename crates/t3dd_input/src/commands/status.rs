@@ -280,11 +280,12 @@ impl InputState {
             .take(self.shared.producer_count())
             .map(ProducerKind::from_number)
             .map(|kind| {
-                // The injection queue has its own counts, and its times are those of the calls.
-                let (counts, source) = if kind == ProducerKind::Injection {
-                    (self.shared.injection_status(), COMMAND_TIME)
+                // The times of the injection queue are those of the calls.
+                let counts = self.shared.producer_status(kind);
+                let source = if kind == ProducerKind::Injection {
+                    COMMAND_TIME
                 } else {
-                    (self.shared.producer_status(kind), time_source)
+                    time_source
                 };
                 ProducerEntry {
                     producer: producer_name(kind),

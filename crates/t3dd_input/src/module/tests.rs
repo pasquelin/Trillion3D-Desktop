@@ -1616,6 +1616,19 @@ fn status_tells_the_injection_queue() -> Outcome {
     assert_eq!(second.accepted, 6);
     let line = injection_line(&state)?;
     assert_eq!((line.pushed, line.free_slots, line.overflowed), (16, 0, 2));
+    // The counts of the producer of the injection are those of its line.
+    let counts = state
+        .shared
+        .producer_status(crate::producer::ProducerKind::Injection);
+    assert_eq!(
+        (
+            counts.open,
+            counts.pushed,
+            counts.free_slots,
+            counts.overflowed
+        ),
+        (line.open, line.pushed, line.free_slots, line.overflowed)
+    );
     // A step takes the queue: every place free again.
     assert_eq!(handed(&mut rings, u64::MAX).len(), 16);
     assert_eq!(injection_line(&state)?.free_slots, capacity);

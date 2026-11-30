@@ -401,8 +401,12 @@ impl InputShared {
         &self.devices
     }
 
-    /// The counts of producer `kind`: nothing for a producer whose counts are not kept.
+    /// The counts of producer `kind`, off the frame: nothing for a producer whose counts are
+    /// not kept; for the injection queue, its own sources (`injection_status`).
     pub fn producer_status(&self, kind: ProducerKind) -> ProducerStatus {
+        if kind == ProducerKind::Injection {
+            return self.injection_status();
+        }
         let Some(counters) = self.producers.get(kind.index()) else {
             return ProducerStatus::default();
         };
@@ -428,7 +432,7 @@ impl InputShared {
     /// take, and the times the boundary raised. Relaxed loads of counts that publish nothing,
     /// and one look at the length of the queue: not a picture of one instant. The refusals of
     /// an injection go back to its caller, never counted: they read 0.
-    pub(crate) fn injection_status(&self) -> ProducerStatus {
+    fn injection_status(&self) -> ProducerStatus {
         let Some(counters) = self.producers.get(ProducerKind::Injection.index()) else {
             return ProducerStatus::default();
         };
@@ -1257,9 +1261,8 @@ impl InputRings {
     }
 
     /// Opens the door of the injection, off the frame: attaches one injected device per name
-    /// of `names`, in order, and reserves what the boundary keeps of them; says the door open,
-    /// and the size of its queue, in the counts of the injection. `None` when the injection is
-    /// open already.
+    /// of `names`, in order, and reserves what the boundary keeps of them; says the door open
+    /// in the counts of the injection. `None` when the injection is open already.
     ///
     /// # Errors
     ///
@@ -1272,8 +1275,8 @@ impl InputRings {
         if self.injected.is_some() {
             return None;
         }
-        // The counts of the injection, which `input.status` reads: the door open, the size of
-        // its queue. Always there: the producers of the engine are always counted.
+        // The counts of the injection, which `input.status` reads: the door open. Always there:
+        // the producers of the engine are always counted.
         let counters = Arc::clone(self.shared.producers.get(ProducerKind::Injection.index())?);
         let devices = names
             .iter()
@@ -1302,10 +1305,6 @@ impl InputRings {
         }
         let axes = usize::from(self.shared.board.shape().axes.get());
         counters.open.store(true, Ordering::Relaxed);
-        counters.capacity.store(
-            as_count(self.shared.injection.capacity()),
-            Ordering::Relaxed,
-        );
         self.injected = Some(InjectedSlots {
             slots: devices.iter().map(|device| device.slot()).collect(),
             place_of,
