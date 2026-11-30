@@ -13,6 +13,14 @@
 //! Everything is atomic words: no lock, no `unsafe`. A read under a sequence number that
 //! crosses a write starts again at most `input.read_retries` times, then gives the previous
 //! reading back and counts it (`read_stale`): a read is always bounded.
+//!
+//! Each word but the axes of a real device stands alone: a sum, a word of held bits, an
+//! injected axis, the newest instant. Nothing is published along with it, so it is written
+//! and read relaxed; what a reader must see before it reads the board is ordered by what it
+//! read first (a record taken from a producer's ring, the count of an overflow). An injected
+//! device is the exception: its slot is written after its record is queued, so a record of
+//! the injection queue orders nothing on the board. Only the axes of a real device span
+//! several words, under their sequence number, with its release and acquire.
 
 use core::num::NonZeroU16;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
@@ -26,7 +34,7 @@ use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, PAIR};
 /// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
 /// years at 8 000 Hz. The boundary and the glance of an image read the same sums at the same
 /// scale.
-pub(crate) const MOTION_SUM_FRACTION_BITS: u32 = 16;
+const MOTION_SUM_FRACTION_BITS: u32 = 16;
 
 /// Fixed (format): the steps of a sum of motion in one unit of the device.
 pub const MOTION_SUM_SCALE: f64 = (1_u64 << MOTION_SUM_FRACTION_BITS) as f64;
@@ -111,18 +119,6 @@ impl BoardShape {
             axes: NonZeroU16::new(self.axes.get().min(AXIS_CODES)).unwrap_or(self.axes),
         }
     }
-
-    /// The lines of held buttons of a slot.
-    fn held_lines(self) -> usize {
-        usize::from(self.button_codes.get())
-            .div_ceil(BITS_PER_WORD)
-            .div_ceil(LINE_WORDS)
-    }
-
-    /// The lines of axes of a slot.
-    fn axis_lines(self) -> usize {
-        usize::from(self.axes.get()).div_ceil(LINE_WORDS)
-    }
 }
 
 /// Fixed (structure): the atomic words of one line of `CacheAligned`, the alignment the
@@ -147,8 +143,9 @@ struct SlotLines {
 }
 
 impl SlotLines {
-    /// `words` words for each of `slots` slots, in `per_slot` lines each.
-    fn new(slots: usize, per_slot: usize, words: usize) -> Self {
+    /// `words` words for each of `slots` slots, in whole lines each.
+    fn new(slots: usize, words: usize) -> Self {
+        let per_slot = words.div_ceil(LINE_WORDS);
         Self {
             lines: (0..slots * per_slot)
                 .map(|_| CacheAligned(core::array::from_fn(|_| AtomicU64::new(0))))
@@ -261,9 +258,9 @@ impl InputStateBoard {
             headers: (0..slots)
                 .map(|_| CacheAligned(SlotHeader::default()))
                 .collect(),
-            held: SlotLines::new(slots, shape.held_lines(), held_words),
-            axis_values: SlotLines::new(slots, shape.axis_lines(), axes),
-            axis_times: SlotLines::new(slots, shape.axis_lines(), axes),
+            held: SlotLines::new(slots, held_words),
+            axis_values: SlotLines::new(slots, axes),
+            axis_times: SlotLines::new(slots, axes),
             native_kinds: AtomicU32::new(0),
         }
     }
@@ -292,21 +289,14 @@ impl InputStateBoard {
         let Some(header) = self.headers.get(slot) else {
             return;
         };
-        header.injected.store(injected, Ordering::Release);
+        header.injected.store(injected, Ordering::Relaxed);
         for word in self.held.of(slot) {
             word.store(0, Ordering::Relaxed);
         }
         for word in self.axis_values.of(slot).chain(self.axis_times.of(slot)) {
             word.store(0, Ordering::Relaxed);
         }
-        header.newest_at.store(0, Ordering::Release);
-    }
-
-    /// Whether slot `slot` is written by any thread (an injected device).
-    pub fn is_injected(&self, slot: usize) -> bool {
-        self.headers
-            .get(slot)
-            .is_some_and(|header| header.injected.load(Ordering::Acquire))
+        header.newest_at.store(0, Ordering::Relaxed);
     }
 
     // ----- the writers ------------------------------------------------------------------
@@ -319,7 +309,7 @@ impl InputStateBoard {
             return;
         };
         for (sum, delta) in sums.into_iter().zip(delta) {
-            header.sums[sum as usize].fetch_add(to_sum_steps(delta), Ordering::Release);
+            header.sums[sum as usize].fetch_add(to_sum_steps(delta), Ordering::Relaxed);
         }
     }
 
@@ -332,9 +322,9 @@ impl InputStateBoard {
         };
         let bit = 1_u64 << (usize::from(code) % BITS_PER_WORD);
         let before = if down {
-            word.fetch_or(bit, Ordering::AcqRel)
+            word.fetch_or(bit, Ordering::Relaxed)
         } else {
-            word.fetch_and(!bit, Ordering::AcqRel)
+            word.fetch_and(!bit, Ordering::Relaxed)
         };
         before & bit != 0
     }
@@ -380,15 +370,21 @@ impl InputStateBoard {
     pub(crate) fn inject_axis(&self, slot: usize, axis: u16, value: f32, number: u32) {
         if let Some(word) = self.axis_values.word(slot, usize::from(axis)) {
             let packed = u64::from(value.to_bits()) | (u64::from(number) << INJECTED_VALUE_BITS);
-            word.store(packed, Ordering::Release);
+            word.store(packed, Ordering::Relaxed);
         }
     }
 
-    /// Notes an event of `slot` at `at`: the newest instant of the slot only grows.
+    /// Notes an event of `slot` at `at`: the newest instant of the slot only grows. An
+    /// injected device takes the maximum of its writers; a real device has one producer,
+    /// whose instants never go back, so a store keeps the maximum without a read-modify-write.
     #[inline]
     pub(crate) fn note_time(&self, slot: usize, at: Nanos) {
         if let Some(header) = self.headers.get(slot) {
-            header.newest_at.fetch_max(at.0, Ordering::AcqRel);
+            if header.injected.load(Ordering::Relaxed) {
+                header.newest_at.fetch_max(at.0, Ordering::Relaxed);
+            } else {
+                header.newest_at.store(at.0, Ordering::Relaxed);
+            }
         }
     }
 
@@ -420,7 +416,7 @@ impl InputStateBoard {
     #[inline]
     pub fn motion_sum(&self, slot: usize, sum: MotionSum) -> i64 {
         self.headers.get(slot).map_or(0, |header| {
-            header.sums[sum as usize].load(Ordering::Acquire)
+            header.sums[sum as usize].load(Ordering::Relaxed)
         })
     }
 
@@ -428,7 +424,7 @@ impl InputStateBoard {
     #[inline]
     pub fn is_held(&self, slot: usize, code: u16) -> bool {
         self.held_word(slot, code).is_some_and(|word| {
-            word.load(Ordering::Acquire) & (1_u64 << (usize::from(code) % BITS_PER_WORD)) != 0
+            word.load(Ordering::Relaxed) & (1_u64 << (usize::from(code) % BITS_PER_WORD)) != 0
         })
     }
 
@@ -437,7 +433,7 @@ impl InputStateBoard {
     pub fn held_bits(&self, slot: usize, word: usize) -> u64 {
         self.held
             .word(slot, word)
-            .map_or(0, |bits| bits.load(Ordering::Acquire))
+            .map_or(0, |bits| bits.load(Ordering::Relaxed))
     }
 
     /// The words of held buttons of a slot.
@@ -450,7 +446,7 @@ impl InputStateBoard {
         Nanos(
             self.headers
                 .get(slot)
-                .map_or(0, |header| header.newest_at.load(Ordering::Acquire)),
+                .map_or(0, |header| header.newest_at.load(Ordering::Relaxed)),
         )
     }
 
@@ -469,11 +465,11 @@ impl InputStateBoard {
         let Some(header) = self.headers.get(slot) else {
             return AxisRead::Stale { tries: 0 };
         };
-        if header.injected.load(Ordering::Acquire) {
+        if header.injected.load(Ordering::Relaxed) {
             for (out, word) in snapshot.values.iter_mut().zip(self.axis_values.of(slot)) {
-                *out = injected_value(word.load(Ordering::Acquire));
+                *out = axis_value(word.load(Ordering::Relaxed));
             }
-            let newest = header.newest_at.load(Ordering::Acquire);
+            let newest = header.newest_at.load(Ordering::Relaxed);
             snapshot.times.fill(newest);
             return AxisRead::Fresh { tries: 1 };
         }
@@ -489,7 +485,7 @@ impl InputStateBoard {
                 .iter_mut()
                 .zip(self.axis_values.of(slot))
             {
-                *out = f32::from_bits(low_bits(word.load(Ordering::Relaxed)));
+                *out = axis_value(word.load(Ordering::Relaxed));
             }
             for (out, time) in snapshot
                 .scratch_times
@@ -500,8 +496,9 @@ impl InputStateBoard {
             }
             fence(Ordering::Acquire);
             if header.sequence.load(Ordering::Relaxed) == before {
-                snapshot.values.copy_from_slice(&snapshot.scratch_values);
-                snapshot.times.copy_from_slice(&snapshot.scratch_times);
+                // The whole reading becomes the kept one; the previous one is the next scratch.
+                core::mem::swap(&mut snapshot.values, &mut snapshot.scratch_values);
+                core::mem::swap(&mut snapshot.times, &mut snapshot.scratch_times);
                 return AxisRead::Fresh { tries };
             }
         }
@@ -528,14 +525,10 @@ impl InputStateBoard {
     }
 }
 
-/// The value of an injected axis from its word.
-fn injected_value(word: u64) -> f32 {
-    f32::from_bits(low_bits(word))
-}
-
-/// The low 32 bits of a word.
-fn low_bits(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
+/// The value of an axis from its word: its low 32 bits; an injected axis keeps the number of
+/// its injection above them.
+fn axis_value(word: u64) -> f32 {
+    f32::from_bits(u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0))
 }
 
 #[cfg(test)]

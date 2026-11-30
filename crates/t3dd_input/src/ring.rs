@@ -29,10 +29,16 @@ use crate::settings::Background;
 /// Fixed (format): the bits of a word of held buttons.
 const BITS_PER_WORD: usize = u64::BITS as usize;
 
-/// The place of the lowest bit set in `bits`.
+/// The places of the bits set in `bits`, lowest first.
 #[inline]
-fn lowest_bit(bits: u64) -> usize {
-    usize::try_from(bits.trailing_zeros()).unwrap_or(BITS_PER_WORD)
+fn set_bits(mut bits: u64) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        (bits != 0).then(|| {
+            let bit = usize::try_from(bits.trailing_zeros()).unwrap_or(BITS_PER_WORD);
+            bits &= bits - 1;
+            bit
+        })
+    })
 }
 
 /// A count of slots as the counters keep it.
@@ -136,8 +142,8 @@ impl StampRules {
         }
     }
 
-    /// The instant of an event and its flags, or `None` for the flags when a time of the
-    /// system was refused: later than the receipt, or earlier by more than the skew.
+    /// The instant of an event, its flags, and whether a time of the system was refused:
+    /// later than the receipt, or earlier by more than the skew.
     fn stamp(&self, time: EventTime) -> (Nanos, RecordFlags, bool) {
         let Some(system) = time.system else {
             return (time.received, RecordFlags::NONE, false);
@@ -154,19 +160,21 @@ impl StampRules {
     }
 }
 
-/// The counts of one producer, read by `input.status`.
+/// The counts of one producer, read by `input.status`. What the boundary touches at each
+/// call (`overflowed`, read; `consumed`, written) has a line of its own, so that it never
+/// takes away the line the producer writes at each record.
 #[derive(Default)]
 pub(crate) struct ProducerCounters {
     open: AtomicBool,
     pushed: AtomicU64,
-    overflowed: AtomicU64,
+    overflowed: CacheAligned<AtomicU64>,
     stamp_rejected: AtomicU64,
     unknown_code: AtomicU64,
     stale_device: AtomicU64,
     touch_points_full: AtomicU64,
     time_raised: AtomicU64,
     capacity: AtomicU64,
-    consumed: AtomicU64,
+    consumed: CacheAligned<AtomicU64>,
 }
 
 /// What `input.status` reads of a producer.
@@ -266,22 +274,19 @@ impl InputShared {
     /// The counts of producer `kind`.
     pub fn producer_status(&self, kind: ProducerKind) -> ProducerStatus {
         let counters = &self.producers[kind.index()];
+        let pushed = counters.pushed.load(Ordering::Relaxed);
+        let consumed = counters.consumed.load(Ordering::Relaxed);
+        let capacity = counters.capacity.load(Ordering::Relaxed);
         ProducerStatus {
             open: counters.open.load(Ordering::Relaxed),
-            pushed: counters.pushed.load(Ordering::Relaxed),
+            pushed,
             overflowed: counters.overflowed.load(Ordering::Relaxed),
             stamp_rejected: counters.stamp_rejected.load(Ordering::Relaxed),
             unknown_code: counters.unknown_code.load(Ordering::Relaxed),
             stale_device: counters.stale_device.load(Ordering::Relaxed),
             touch_points_full: counters.touch_points_full.load(Ordering::Relaxed),
             time_raised: counters.time_raised.load(Ordering::Relaxed),
-
-            free_slots: {
-                let pushed = counters.pushed.load(Ordering::Relaxed);
-                let consumed = counters.consumed.load(Ordering::Relaxed);
-                let capacity = counters.capacity.load(Ordering::Relaxed);
-                capacity.saturating_sub(pushed.saturating_sub(consumed))
-            },
+            free_slots: capacity.saturating_sub(pushed.saturating_sub(consumed)),
         }
     }
 
@@ -698,10 +703,7 @@ impl ProducerRing {
     ) -> Released {
         let mut released = Released::default();
         for word in 0..self.shared.board.held_words_per_slot() {
-            let mut bits = self.shared.board.held_bits(slot, word);
-            while bits != 0 {
-                let bit = lowest_bit(bits);
-                bits &= bits - 1;
+            for bit in set_bits(self.shared.board.held_bits(slot, word)) {
                 let Ok(code) = u16::try_from(word * BITS_PER_WORD + bit) else {
                     continue;
                 };
@@ -878,10 +880,11 @@ impl InputRings {
             .capacity
             .store(as_count(records.capacity()), Ordering::Relaxed);
         let consumed = counters.consumed.load(Ordering::Relaxed);
+        let overflowed = counters.overflowed.load(Ordering::Acquire);
         self.feeds.push(Feed {
             kind,
             records: consumer,
-            overflow_seen: counters.overflowed.load(Ordering::Acquire),
+            overflow_seen: overflowed,
             consumed,
             consumed_said: consumed,
         });
@@ -892,7 +895,7 @@ impl InputRings {
             fingers: vec![None; usize::from(self.sizes.touch_points.get())].into_boxed_slice(),
             last_at: Nanos(0),
             pushed: counters.pushed.load(Ordering::Relaxed),
-            overflowed: counters.overflowed.load(Ordering::Relaxed),
+            overflowed,
             seq: 0,
             shared: Arc::clone(&self.shared),
         })
@@ -1073,10 +1076,7 @@ impl InputRings {
             let first = word * BITS_PER_WORD;
             let said = self.held[slot * words + word];
             let board = self.shared.board.held_bits(slot, word);
-            let mut differ = said ^ board;
-            while differ != 0 {
-                let bit = lowest_bit(differ);
-                differ &= differ - 1;
+            for bit in set_bits(said ^ board) {
                 let Ok(code) = u16::try_from(first + bit) else {
                     continue;
                 };

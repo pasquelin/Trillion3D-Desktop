@@ -2,6 +2,7 @@
 //! the devices, the time of an event, the bounded reads, the grouped reports, the release on a
 //! loss of focus and the injection.
 
+use t3dd_base::MS_PER_SECOND;
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 
@@ -10,10 +11,6 @@ pub const RING_RECORDS_LEAST: u32 = 256;
 
 /// Setting bound (input.ring_records): the most records of a ring.
 pub const RING_RECORDS_MOST: u32 = 16_777_216;
-
-/// Fixed (math): the milliseconds of a second, by which the rule of `input.ring_records`
-/// turns a rate in hertz and a span in milliseconds into records.
-const MS_PER_SECOND: u64 = 1_000;
 
 /// Whether a producer dates an event by the system's time where its path gives one.
 #[derive(

@@ -227,7 +227,6 @@ fn trial(
     play(harness, &mut played, HarnessStep::Release(codes[0]));
     written += 1;
     settle(harness, shared, setup, played, written)?;
-    seen.clear();
     drain_into(rings, &mut seen, report);
     let fronts = fronts_of(&seen);
     if fronts != [(codes[0], Some(true)), (codes[0], Some(false))] {
@@ -248,7 +247,6 @@ fn trial(
     written += 1;
     // What was written is read before it is counted: a press written is named.
     taken(harness, setup, played)?;
-    seen.clear();
     drain_into(rings, &mut seen, report);
     let fronts = fronts_of(&seen);
     if fronts != [(codes[0], Some(false))] {
@@ -264,7 +262,6 @@ fn trial(
     play(harness, &mut played, HarnessStep::Release(codes[1]));
     written += 1;
     settle(harness, shared, setup, played, written)?;
-    seen.clear();
     drain_into(rings, &mut seen, report);
     let fronts = fronts_of(&seen);
     if fronts != [(codes[1], Some(true)), (codes[1], Some(false))] {
@@ -287,7 +284,6 @@ fn trial(
         return Err(failed("a full ring counts what did not fit", status));
     }
     report.overflowed = status.overflowed;
-    seen.clear();
     drain_into(rings, &mut seen, report);
     for code in codes.iter().copied().take(presses) {
         if !shared.board.is_held(slot, code) {
@@ -309,7 +305,6 @@ fn trial(
     play(harness, &mut played, HarnessStep::Detach);
     written += count(kept.len()) + 1;
     settle(harness, shared, setup, played, written)?;
-    seen.clear();
     drain_into(rings, &mut seen, report);
     let held_after = codes
         .iter()
@@ -350,8 +345,9 @@ fn button_codes(shape: BoardShape) -> Vec<u16> {
     (0..shape.button_codes.get()).collect()
 }
 
-/// Hands every due record over into `seen`.
+/// Replaces what `seen` holds with every due record.
 fn drain_into(rings: &mut InputRings, seen: &mut Vec<InputRecord>, report: &mut ConformanceReport) {
+    seen.clear();
     let drained = rings.drain(Nanos(u64::MAX), &mut |record| seen.push(*record));
     report.records += drained.records;
     report.resynchronised += drained.resynchronised;

@@ -30,15 +30,6 @@ impl ProducerKind {
     /// Fixed (format): the producers, one ring each.
     pub const COUNT: usize = 5;
 
-    /// Every producer, in the order of its number.
-    pub const ALL: [Self; Self::COUNT] = [
-        Self::Window,
-        Self::GameController,
-        Self::Pads,
-        Self::Raw,
-        Self::Injection,
-    ];
-
     /// The producer of its number.
     pub const fn from_number(number: u8) -> Option<Self> {
         match number {

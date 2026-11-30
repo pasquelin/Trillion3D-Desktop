@@ -44,6 +44,9 @@ pub const PAIR: usize = 2;
 /// Fixed (math): the bytes of a number of 32 bits in the payload.
 const WORD32_BYTES: usize = core::mem::size_of::<u32>();
 
+/// Fixed (math): the bytes of a number of 64 bits in the payload.
+const WORD64_BYTES: usize = core::mem::size_of::<u64>();
+
 /// Fixed (format): what a record carries; its number is written in each record.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -72,19 +75,6 @@ pub enum InputKind {
 }
 
 impl InputKind {
-    /// Fixed (format): every kind, in the order of its number.
-    pub const ALL: [Self; 9] = [
-        Self::Key,
-        Self::Button,
-        Self::Axis,
-        Self::Relative,
-        Self::Wheel,
-        Self::Touch,
-        Self::Text,
-        Self::Attach,
-        Self::Detach,
-    ];
-
     /// The bit of this kind in a word of kinds (the kinds served natively, read by the other
     /// producer before it writes).
     pub const fn bit(self) -> u32 {
@@ -160,7 +150,7 @@ impl TouchPhase {
     }
 }
 
-/// One input event, 64 bytes, aligned on its own line of cache.
+/// One input event, 64 bytes, aligned on its size.
 ///
 /// The payload, by kind (little-endian numbers):
 /// - `Key`, `Button`: byte 0, 1 when pressed, 0 when released;
@@ -333,11 +323,7 @@ pub(crate) fn text_pieces(text: &str) -> impl Iterator<Item = &str> {
         if rest.is_empty() {
             return None;
         }
-        let mut end = rest.len().min(TEXT_PIECE_BYTES);
-        while !rest.is_char_boundary(end) {
-            end -= 1;
-        }
-        let (piece, after) = rest.split_at(end);
+        let (piece, after) = rest.split_at(rest.floor_char_boundary(TEXT_PIECE_BYTES));
         rest = after;
         Some(piece)
     })
@@ -354,12 +340,12 @@ fn read_f32(payload: &[u8; PAYLOAD_BYTES], at: usize) -> f32 {
 }
 
 fn write_f64(payload: &mut [u8; PAYLOAD_BYTES], at: usize, value: f64) {
-    payload[at..at + SECOND].copy_from_slice(&value.to_le_bytes());
+    payload[at..at + WORD64_BYTES].copy_from_slice(&value.to_le_bytes());
 }
 
 fn read_f64(payload: &[u8; PAYLOAD_BYTES], at: usize) -> f64 {
-    let mut bytes = [0; SECOND];
-    bytes.copy_from_slice(&payload[at..at + SECOND]);
+    let mut bytes = [0; WORD64_BYTES];
+    bytes.copy_from_slice(&payload[at..at + WORD64_BYTES]);
     f64::from_le_bytes(bytes)
 }
 
@@ -402,12 +388,5 @@ mod tests {
         let flags = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
         assert!(flags.contains(RecordFlags::OVERFLOW));
         assert!(!flags.contains(RecordFlags::INJECTED));
-        assert_eq!(InputKind::ALL.len(), 9);
-        assert!(
-            InputKind::ALL
-                .iter()
-                .enumerate()
-                .all(|(at, kind)| *kind as usize == at)
-        );
     }
 }

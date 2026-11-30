@@ -122,6 +122,9 @@ impl InjectionPort {
     pub fn push(&self, event: &InjectedEvent) -> Result<InjectionId, InputError> {
         self.check(event)?;
         let number = self.shared.injection_seq.fetch_add(1, Ordering::Relaxed);
+        // The order in the queue, and the number an injected axis keeps: the low bits of the
+        // number of the injection.
+        let seq = low_word(number);
         let compact = self.device.compact();
         let mut record = match event.kind {
             InputKind::Key | InputKind::Button => InputRecord::front(
@@ -138,8 +141,7 @@ impl InjectionPort {
         };
         record.at_ns = event.at.0;
         record.flags = RecordFlags::INJECTED;
-        // The order in the queue: the low bits of the number of the injection.
-        record.seq = low_word(number);
+        record.seq = seq;
         self.shared
             .injection
             .push(record)
@@ -151,7 +153,7 @@ impl InjectionPort {
                 board.set_held(slot, event.code, pressed(event));
             }
             InputKind::Axis => {
-                board.inject_axis(slot, event.code, axis_value(event), low_word(number));
+                board.inject_axis(slot, event.code, axis_value(event), seq);
             }
             _ => board.add_motion(slot, event.kind, event.value),
         }
