@@ -28,10 +28,10 @@ use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Val
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, Chip, ColorField, ColorIntent, Dialog, DialogIntent,
-    DialogKind, DialogWords, EmptyState, Event, FieldKind, Intent, Key, Look, NavIntent, NavList,
-    NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead, SectionSpec,
-    Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
+    self, Button, ButtonKind, ButtonState, Chip, ColorField, ColorIntent, DialogWords, EmptyState,
+    Event, FieldKind, Intent, Key, Look, NavIntent, NavList, NavPage, NumberField, NumberSpec,
+    Rect, ResetButton, ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider,
+    SliderSpec, TextField, Toggle,
 };
 use crate::window_head;
 
@@ -182,6 +182,9 @@ pub(crate) enum ConfigIntent {
     /// Play these calls: a setting given a value in words (`Some`), or put back to its default
     /// (`None`); then close it if `close`.
     Calls(Vec<(String, Option<String>)>, bool),
+    /// Ask this question in a dialog, a window of the system over this one; its answer comes
+    /// back by [`Config::answer`].
+    Ask(DialogWords<'static>),
 }
 
 /// The parts of the window, in pixels.
@@ -234,7 +237,9 @@ pub(crate) struct Config {
     words: [&'static str; 5],
     /// The question asked before closing on values not applied, while it is asked, and its
     /// words.
-    dialog: Option<Dialog>,
+    /// The question before closing on values not applied is asked, in its own window: this one
+    /// takes no input meanwhile.
+    asking: bool,
     discard: Discard,
     /// Where the values are written: the whole project (0) or this scene only (1); its two
     /// choices, their words and what each does.
@@ -261,7 +266,7 @@ struct Discard {
 }
 
 impl Discard {
-    fn dialog(&self) -> DialogWords<'static> {
+    pub(crate) fn dialog(&self) -> DialogWords<'static> {
         DialogWords {
             title: self.title,
             message: self.message,
@@ -389,7 +394,7 @@ impl Config {
                 Label::SetSearch.text(language),
                 Label::SetResults.text(language),
             ],
-            dialog: None,
+            asking: false,
             discard: Discard {
                 title: Label::SetDiscardTitle.text(language),
                 message: Label::SetDiscardBody.text(language),
@@ -1084,21 +1089,9 @@ impl Config {
         bounds: Rect,
         session: &Session,
     ) -> ConfigIntent {
-        // The question asked before closing takes everything first.
-        if let Some(dialog) = self.dialog.as_mut() {
-            let words = self.discard;
-            return match dialog.event(event, (text, look), bounds, &words.dialog()) {
-                DialogIntent::Confirmed => {
-                    self.dialog = None;
-                    self.cancel(session);
-                    ConfigIntent::Close
-                }
-                DialogIntent::Cancelled => {
-                    self.dialog = None;
-                    ConfigIntent::None
-                }
-                DialogIntent::None => ConfigIntent::None,
-            };
+        // While the question before closing is asked, its window alone takes the input.
+        if self.asking {
+            return ConfigIntent::None;
         }
         // An open list or picker takes everything next.
         let layout = self.layout(text, look);
@@ -1111,7 +1104,7 @@ impl Config {
         }
         let keys = !event.is_pointer() && !matches!(event, Event::Tick(_));
         if keys && self.focus.is_none() && matches!(event, Event::Key(Key::Escape, _)) {
-            return self.close((text, look), bounds);
+            return self.close();
         }
         if keys {
             return self.key_event(event, text, look, bounds);
@@ -1241,18 +1234,34 @@ impl Config {
 
     /// The window is asked to close: at once when no value waits; else the question first,
     /// whether to drop what was not applied (Cancel first, as the editor of the style asks it).
-    fn close(&mut self, setup: (&Text, &Look), bounds: Rect) -> ConfigIntent {
+    fn close(&mut self) -> ConfigIntent {
         if !self.pending() {
             return ConfigIntent::Close;
         }
-        let words = self.discard;
-        self.dialog = Some(Dialog::new(
-            DialogKind::Confirm { danger: true },
-            setup,
-            bounds,
-            (&words.dialog(), 0),
-        ));
-        ConfigIntent::None
+        self.asking = true;
+        ConfigIntent::Ask(self.discard.dialog())
+    }
+
+    /// The question before closing was answered: `drop` the values not applied and close, or
+    /// keep the window and its values.
+    pub(crate) fn answer(&mut self, drop: bool, session: &Session) -> ConfigIntent {
+        self.asking = false;
+        if drop {
+            self.cancel(session);
+            ConfigIntent::Close
+        } else {
+            ConfigIntent::None
+        }
+    }
+
+    /// Stages `words` as the value of the line named `name`, waiting for Apply, as typed in its
+    /// control; whether there is such a line (the self-test plays it).
+    pub(crate) fn stage(&mut self, name: &str, words: &str) -> bool {
+        let Some(row) = self.rows.iter_mut().find(|row| row.name == name) else {
+            return false;
+        };
+        row.staged = Some(Value::Text(words.to_owned()));
+        true
     }
 
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
@@ -1549,9 +1558,6 @@ impl Config {
             );
         }
         // What floats, last.
-        if let Some(dialog) = self.dialog.as_mut() {
-            dialog.draw(canvas, (text, look), bounds, &self.discard.dialog());
-        }
         if let Some(index) = self.open_popup()
             && let Some(control) = self.control_of(index, text, look)
         {
@@ -1927,22 +1933,23 @@ mod tests {
         );
         assert!(config.pending());
         let escape = Event::Key(Key::Escape, mods);
+        assert!(matches!(
+            config.event(escape, setup, bounds, &session),
+            ConfigIntent::Ask(_)
+        ));
+        assert!(config.asking, "the question is asked");
         assert_eq!(
             config.event(escape, setup, bounds, &session),
-            ConfigIntent::None
+            ConfigIntent::None,
+            "the window takes no input while it is asked"
         );
-        assert!(config.dialog.is_some(), "the question is asked");
-        assert_eq!(
+        assert_eq!(config.answer(false, &session), ConfigIntent::None);
+        assert!(!config.asking && config.pending(), "kept");
+        assert!(matches!(
             config.event(escape, setup, bounds, &session),
-            ConfigIntent::None
-        );
-        assert!(config.dialog.is_none() && config.pending(), "kept");
-        let _ = config.event(escape, setup, bounds, &session);
-        let enter = Event::Key(Key::Enter, mods);
-        assert_eq!(
-            config.event(enter, setup, bounds, &session),
-            ConfigIntent::Close
-        );
+            ConfigIntent::Ask(_)
+        ));
+        assert_eq!(config.answer(true, &session), ConfigIntent::Close);
         assert!(!config.pending(), "dropped");
         // The search finds a line of another page.
         let mods = Mods::default();

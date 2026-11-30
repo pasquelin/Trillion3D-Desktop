@@ -18,6 +18,8 @@ mod command;
 #[cfg(target_os = "macos")]
 mod config;
 #[cfg(target_os = "macos")]
+mod dialogs;
+#[cfg(target_os = "macos")]
 mod editor;
 // The engine's settings the window of settings reads and writes.
 #[cfg(target_os = "macos")]

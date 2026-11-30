@@ -124,6 +124,12 @@ pub(crate) enum Gesture {
     SystemMenu(Row),
     /// The button of the system that closes the window of settings, as the system reports it.
     CloseSettingsBySystem,
+    /// Changes the line of this name of the window of settings to these words, waiting for Apply,
+    /// as typed in its control.
+    Stage(&'static str, &'static str),
+    /// Presses the button of this place of the question open (0 its default, 1 the one that
+    /// cancels).
+    DialogButton(usize),
     /// Applies this value to the setting of this name (none: its default), as OK in the window
     /// of settings does.
     Setting(&'static str, Option<&'static str>),
@@ -169,6 +175,8 @@ pub(crate) struct Seen {
     pub(crate) chosen: Option<u32>,
     /// The rows the tree of the scene shows.
     pub(crate) rows: usize,
+    /// Whether a question is open in its window.
+    pub(crate) dialog: bool,
     /// Whether the window of settings is open.
     pub(crate) settings: bool,
     /// The language of the window, and the one it opened in.
@@ -202,6 +210,8 @@ enum Expect {
     Rows(usize),
     /// Images where the window of settings is open, or not.
     Settings(bool),
+    /// Images where a question is open in its window, or not.
+    Dialog(bool),
     /// Images in this language; in the language of the opening.
     Language(Language),
     OpeningLanguage,
@@ -398,6 +408,19 @@ impl SelfTest {
                 Expect::Played("preview.settings.open"),
             ),
             step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
+            // A value waiting for Apply: closing asks first, in a window of its own; Escape and
+            // its button that cancels keep the window and the value, its default drops them.
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::Stage("general.autosave", "true"),
+                Expect::Dialog(false),
+            ),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(key(KeyCode::Escape), Expect::Dialog(false)),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(Gesture::DialogButton(1), Expect::Dialog(false)),
+            step(key(KeyCode::Escape), Expect::Dialog(true)),
+            step(Gesture::DialogButton(0), Expect::Settings(false)),
             step(
                 Gesture::Click(Action::Settings(true)),
                 Expect::Settings(true),
@@ -640,6 +663,7 @@ impl SelfTest {
             Expect::Refused => refused_last && !seen.making,
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
+            Expect::Dialog(open) => seen.dialog == open,
             Expect::Played(name) => {
                 let new = self
                     .before
@@ -740,6 +764,7 @@ mod tests {
             chosen: None,
             rows: 5,
             settings: false,
+            dialog: false,
             language: Language::French,
             opening_language: Language::French,
         }
