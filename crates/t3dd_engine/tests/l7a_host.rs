@@ -622,6 +622,11 @@ fn energy_state_follows_power_facts() {
 #[test]
 fn service_only_loop_sleeps_at_rest() {
     let _alone = alone();
+    // The journal never wakes this loop: its wake, given once in a process, is taken here by
+    // a waker that does nothing, unless an earlier host holds it already. Otherwise a wake of
+    // the journal could be on its way while the test reads the loop at rest, and its lot be
+    // counted with the one of the test.
+    let _journal_wake = t3dd_journal::set_idle_waker(std::task::Waker::noop().clone());
     let project = Project::new(None);
     let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
     // Nothing is due: no period wakes the loop, only a wake runs a lot.
@@ -635,8 +640,16 @@ fn service_only_loop_sleeps_at_rest() {
         host.service_loop()
             .run_until(&|_| stop.load(Ordering::Acquire));
     });
-    // At rest: asleep, and no record of the journal left that would wake it.
-    let at_rest = || state.asleep() && !t3dd_journal::any_ring_pending();
+    // At rest: asleep, and no record of the journal left for its next lot. The rest is
+    // judged on this loop alone: other threads of the test process may write to the journal
+    // while it sleeps, and the journal does not wake it: the test moves those records itself
+    // before it looks.
+    let at_rest = || {
+        state.asleep() && {
+            let _drained = t3dd_journal::drain();
+            !t3dd_journal::any_ring_pending()
+        }
+    };
     for _ in 0..3 {
         wait_for("the rest of the loop", at_rest);
         // The sleeps read before the lots, then the lots before the sleeps: a sleep counted
