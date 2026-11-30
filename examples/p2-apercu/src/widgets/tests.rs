@@ -1,42 +1,10 @@
 //! The tests of the controls: the events of a real use give the intent expected, and the sheet of
 //! every control in its states.
 
-use std::path::Path;
-
+use super::test_kit::*;
 use super::*;
 use crate::canvas::Canvas;
 use crate::text::{Style, Text};
-
-/// The font of the system the preview reads by default.
-const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
-
-const NONE: Mods = Mods {
-    shift: false,
-    command: false,
-    alt: false,
-};
-const SHIFT: Mods = Mods {
-    shift: true,
-    command: false,
-    alt: false,
-};
-
-/// The text at `scale`: the fonts of the system, or the font of dots where they are missing (the
-/// controls work the same).
-fn text(scale: f64) -> Text {
-    let mut text = Text::load(Path::new(SYSTEM_FONT));
-    text.prepare(scale);
-    text
-}
-
-/// The events of a press at `from`, a move to `to`, and a release there.
-fn drag(from: (f32, f32), to: (f32, f32), mods: Mods) -> [Event<'static>; 3] {
-    [
-        Event::Down(from, mods),
-        Event::Move(to, mods),
-        Event::Up(to, mods),
-    ]
-}
 
 /// Plays `events` on the field of a number; gives the intents that are not `None`.
 fn play_number(
@@ -1012,11 +980,7 @@ fn the_sheet_of_the_controls() {
         let mut state = SheetState::new(&look, &text);
         sheet(&mut canvas, &text, &look, (x, 10), &mut state);
     }
-    if let Some(path) = std::env::var_os("P2_APERCU_WIDGET_SHEET")
-        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&canvas, "P2_APERCU_WIDGET_SHEET");
 }
 
 #[test]

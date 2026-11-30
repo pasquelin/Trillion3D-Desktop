@@ -1,44 +1,11 @@
 //! The tests of the controls added from the rest of the chart: the events of a real use give the
 //! intent expected.
 
-use std::path::Path;
-
+use super::test_kit::*;
 use super::*;
 use crate::canvas::{Canvas, rgb};
 use crate::icons::Icon;
 use crate::text::Text;
-
-/// The font of the system the preview reads by default.
-const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
-
-const NONE: Mods = Mods {
-    shift: false,
-    command: false,
-    alt: false,
-};
-
-/// The text at `scale`: the fonts of the system, or the font of dots where they are missing.
-fn text(scale: f64) -> Text {
-    let mut text = Text::load(Path::new(SYSTEM_FONT));
-    text.prepare(scale);
-    text
-}
-
-fn canvas(width: u32, height: u32) -> Canvas {
-    let mut canvas = Canvas::with_capacity(width as usize * height as usize);
-    canvas.resize(width, height);
-    canvas
-}
-
-/// The center of `rect`.
-fn center(rect: Rect) -> (f32, f32) {
-    ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
-}
-
-/// A press and a release at `point`.
-fn click(point: (f32, f32)) -> [Event<'static>; 2] {
-    [Event::Down(point, NONE), Event::Up(point, NONE)]
-}
 
 /// The entries of a context menu of a row of the scene.
 const SUBMENU: [MenuEntry<'static>; 2] = [
@@ -421,18 +388,8 @@ fn the_sheet_of_the_controls_of_the_chart() {
     canvas.fill(0, 0, 1340, 1130, crate::theme::CHASSIS);
     chart_sheet(&mut canvas, 0, 1.0);
     chart_sheet(&mut canvas, 450, 2.0);
-    if let Some(path) = std::env::var_os("P2_APERCU_CHART_SHEET")
-        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&canvas, "P2_APERCU_CHART_SHEET");
 }
-
-const SHIFT: Mods = Mods {
-    shift: true,
-    command: false,
-    alt: false,
-};
 
 const TABS: [Tab<'static>; 3] = [
     Tab {
@@ -1053,11 +1010,7 @@ fn the_sheet_of_the_components_of_the_windows() {
         &TABS,
     );
     draw_panels(&mut canvas, &text, &look, &mut state);
-    if let Some(path) = std::env::var_os("P2_APERCU_PANELS_SHEET")
-        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&canvas, "P2_APERCU_PANELS_SHEET");
 }
 
 #[test]
@@ -1365,11 +1318,7 @@ fn the_sheet_of_the_small_components() {
     canvas.fill(0, 0, 1000, 900, crate::theme::PANEL);
     let mut state = SmallState::new();
     draw_small(&mut canvas, &text, &look, &mut state, 300);
-    if let Some(path) = std::env::var_os("P2_APERCU_SMALL_SHEET")
-        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&canvas, "P2_APERCU_SMALL_SHEET");
 }
 
 const WORDS: DialogWords<'static> = DialogWords {
@@ -1724,9 +1673,5 @@ fn the_sheet_of_the_second_group() {
     canvas.fill(0, 0, 1400, 1000, crate::theme::PANEL);
     let mut state = SecondState::new(&text, &look);
     draw_second(&mut canvas, &text, &look, &mut state);
-    if let Some(path) = std::env::var_os("P2_APERCU_SECOND_SHEET")
-        && let Err(error) = crate::snapshot::write(&canvas, Path::new(&path))
-    {
-        panic!("{error}");
-    }
+    keep_sheet(&canvas, "P2_APERCU_SECOND_SHEET");
 }

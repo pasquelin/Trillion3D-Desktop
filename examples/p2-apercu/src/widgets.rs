@@ -29,7 +29,7 @@
 //! |---|---|---|
 //! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail | `event` → `Changed`, `Committed` |
+//! | `Slider` | a value on a rail; a span, two thumbs on it | `event` → `Changed`, `Committed`; `event_span` → `SpanIntent` |
 //! | `Select` | a list to choose from | `event` → `Chosen`; `draw`, then `draw_menu` last |
 //! | `Menu` | a context menu, a submenu | `open(point)`; `event` → `Chosen`, `ChosenIn`; `draw` last |
 //! | `ColorField` | a swatch, its value, its picker | `event` → `ColorIntent`; `draw`, then `draw_picker` |
@@ -127,7 +127,7 @@ pub(crate) use scroll::ScrollBar;
 pub(crate) use section::{SectionHead, SectionSpec};
 pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
-pub(crate) use slider::{Slider, SliderSpec};
+pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
 pub(crate) use table::{Cells, Column, Order, Table, TableIntent};
 pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
@@ -677,5 +677,9 @@ impl std::fmt::Debug for Small {
 
 #[cfg(test)]
 mod chart_tests;
+#[cfg(test)]
+mod composed_tests;
+#[cfg(test)]
+mod test_kit;
 #[cfg(test)]
 mod tests;
