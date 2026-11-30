@@ -29,17 +29,15 @@ fn serve_only(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeRepor
     )
 }
 
-/// Serves until the preparation of `log`'s module has run and its outcome is taken.
-fn serve_until_prepared(
-    host: &mut ModuleHost,
-    ctx: &mut ServiceContext<'_>,
-    log: &Log,
-    count: usize,
-) -> bool {
-    until(|| {
-        serve_only(host, ctx);
-        log.of(Step::Prepare).len() >= count && !host.board().pending()
-    })
+/// Serves until the outcome of the preparation of `log`'s module, asked on, is taken: the pass
+/// that posts the preparation, then, once its outcome is given — the log written, the outcome
+/// put in its queue, then the word of work raised —, the one pass that takes it. Whether it was
+/// taken, nothing left to do.
+fn serve_until_prepared(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, log: &Log) -> bool {
+    serve_only(host, ctx);
+    let given = until(|| !log.of(Step::Prepare).is_empty() && host.board().pending());
+    serve_only(host, ctx);
+    given && !host.board().pending()
 }
 
 /// Serves without the facade until `name` runs: its outcome may come after its log says it
@@ -66,7 +64,7 @@ fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
         world: &mut world,
     };
     ask(&host, "early", true, 5)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &EARLY_LOG, 1));
+    assert!(serve_until_prepared(&mut host, &mut ctx, &EARLY_LOG));
     // Prepared, its graphs not in force: it waits, and node S3 runs no lot in a loop for it.
     assert_eq!(host.board().state_of("early"), Some(ModuleState::Starting));
     assert!(EARLY_LOG.of(Step::Install).is_empty());
@@ -155,15 +153,11 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
         world: &mut world,
     };
     ask(&host, "refused", true, 8)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG, 1));
+    assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG));
     let wanted = host.board().wanted_generation();
     host.graphs_refused(wanted, codes::GRAPHS_REFUSED);
-    // Off at once, or once the outcome of its preparation, which may come after its log, is
-    // taken.
-    assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
-        host.board().state_of("refused") == Some(ModuleState::Off)
-    }));
+    // Prepared, it waited for these graphs: off at once.
+    assert_eq!(host.board().state_of("refused"), Some(ModuleState::Off));
     // The module left the set wanted: a generation without it is wanted now.
     assert!(host.board().wanted_generation() > wanted);
     // Graphs said in force later install nothing: the switch-on is over.
@@ -300,7 +294,7 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
         world: &mut world,
     };
     ask(&host, "patient", true, 12)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG, 1));
+    assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG));
     let mut lots_with_work = 0;
     for _ in 0..SERVICE_POINTS_AT_REST {
         if host.board().pending() {
@@ -476,7 +470,7 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
         world: &mut world,
     };
     ask(&host, "spared", true, 31)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &SPARED_LOG, 1));
+    assert!(serve_until_prepared(&mut host, &mut ctx, &SPARED_LOG));
     // Its graphs come in force; node S3 has not installed it yet.
     host.graphs_in_force(host.board().wanted_generation());
     ask(&host, "spared_other", true, 32)?;
