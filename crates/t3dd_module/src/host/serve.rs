@@ -229,7 +229,6 @@ impl ModuleHost {
                 if let Err(error) = self.post(place, inputs(name), false) {
                     // Refused, it goes back off with the code of the refusal, said failed; those
                     // of its rank posted are awaited first.
-                    self.modules[place].starting = true;
                     self.fail_start(place, ChangeCause::Failure, error.code, None);
                     failure = Some(step_failed("prepare", name, &error));
                     break;
@@ -662,7 +661,6 @@ impl ModuleHost {
                                     self.modules[place].present.name.0,
                                     error.code.as_str()
                                 );
-                                self.modules[place].starting = true;
                                 self.fail_start(place, ChangeCause::Failure, error.code, facts);
                                 report.failed += 1;
                             }
@@ -1210,10 +1208,11 @@ impl ModuleHost {
         again: bool,
     ) -> Result<(), EngineError> {
         let name = self.modules[place].present.name;
+        // A switch-on under way from here: refused or not, its end is said once.
+        self.modules[place].starting = true;
         if !again {
             // A new life of the module: its handles carry its number, never given before.
             let Some(next) = next_life(self.lives) else {
-                self.modules[place].starting = true;
                 drop_caught(&self.board.counts, name, inputs);
                 return Err(lives_exhausted(name));
             };
@@ -1273,9 +1272,7 @@ impl ModuleHost {
                 ),
             )
         })?;
-        let module = &mut self.modules[place];
-        module.phase = Phase::Preparing;
-        module.starting = true;
+        self.modules[place].phase = Phase::Preparing;
         Ok(())
     }
 
