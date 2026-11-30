@@ -540,7 +540,7 @@ impl ModuleHost {
                 Phase::Off => {
                     let facts = facts_of(settings.as_deref());
                     match self.waits_to_start(place) {
-                        Some(Ok(())) => keep_awake = true,
+                        Some(Ok(awake)) => keep_awake |= awake,
                         Some(Err(code)) => {
                             self.fail_start(place, ChangeCause::Failure, code, facts);
                             report.failed += 1;
@@ -596,8 +596,9 @@ impl ModuleHost {
             }
         }
         if keep_awake {
-            // A switch-on waits for a thread or a lease of an earlier life, whose end wakes
-            // nobody: one lot per period, bounded by the time of the stop.
+            // A switch-on waits for a thread of an earlier life, whose end wakes nobody, or for
+            // a lease that may never come back: one lot per period, bounded by the time of the
+            // stop.
             self.board.wake();
         }
         true
@@ -605,10 +606,14 @@ impl ModuleHost {
 
     /// Whether the preparation of the module at `place`, asked on again, waits: for a thread
     /// of an earlier life, or for a lease of an earlier life of an offer it takes —
-    /// `Some(Ok)` while within the time its stop gives them; `Some(Err)` with the code of its
-    /// failure past that time; `None` when nothing holds it. One atomic load per thread or
-    /// lease watched.
-    fn waits_to_start(&mut self, place: usize) -> Option<Result<(), ErrorCode>> {
+    /// `Some(Ok)` while within the time its stop gives them, with whether node S3 stays at
+    /// work for it; `Some(Err)` with the code of its failure past that time; `None` when
+    /// nothing holds it. A wait for the outcome of the module that makes an offer keeps
+    /// nothing at work: that outcome, its unblocking or its failure wakes node S3. A wait for
+    /// a thread does, since its end wakes nobody; so does a wait for a lease, the one that
+    /// never comes back — a lease forgotten — failing past its time. One atomic load per
+    /// thread or lease watched.
+    fn waits_to_start(&mut self, place: usize) -> Option<Result<bool, ErrorCode>> {
         let mut thread_alive = false;
         let mut past = false;
         let mut now = None;
@@ -624,7 +629,7 @@ impl ModuleHost {
             return Some(if past {
                 Err(codes::EARLIER_THREAD_ALIVE)
             } else {
-                Ok(())
+                Ok(true)
             });
         }
         if !self.offers_wait(place) {
@@ -634,7 +639,7 @@ impl ModuleHost {
         if !self.lease_held(place) {
             // The module that makes an offer it takes is not prepared yet: the outcome of its
             // preparation wakes node S3.
-            return Some(Ok(()));
+            return Some(Ok(false));
         }
         let at = self.clock.now();
         let module = &mut self.modules[place];
@@ -647,7 +652,7 @@ impl ModuleHost {
             module.held_since = None;
             Err(codes::OFFER_HELD)
         } else {
-            Ok(())
+            Ok(true)
         })
     }
 

@@ -491,3 +491,89 @@ fn an_offer_taken_twice_is_refused() {
         Some(codes::OFFER_TAKEN_TWICE)
     );
 }
+
+/// A module that offers `RING`, and whose preparation says itself blocked, for the session.
+struct BlockedOfferer;
+
+impl ModuleDefinition for BlockedOfferer {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.offers(RING);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Err(context.blocked(
+            "test.device",
+            t3dd_base::message!("the device of the tests never comes"),
+            None,
+        ))
+    }
+}
+
+static STUCK_SEEN: Seen = Seen::new();
+static STUCK_OFFERER: BlockedOfferer = BlockedOfferer;
+static STUCK_TAKER: Taker = Taker {
+    from: "stuck_ring",
+    seen: &STUCK_SEEN,
+    on_thread: false,
+};
+static P_STUCK_OFFERER: PresentModule = present("stuck_ring", &[], &STUCK_OFFERER);
+static P_STUCK_TAKER: PresentModule = present("stuck_window", &["stuck_ring"], &STUCK_TAKER);
+
+/// The service points a test looks at, at rest.
+const SERVICE_POINTS_AT_REST: usize = 100;
+/// The service points a test gives the host to settle, before it looks at the rest.
+const SERVICE_POINTS_TO_SETTLE: usize = 8;
+
+/// A taker waiting for the outcome of a module that makes its offer, blocked for the whole
+/// session, keeps nothing at work: the outcome, the unblocking or the failure of that module
+/// wakes node S3, so no lot of service runs while nothing changes.
+#[test]
+fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(
+        &[&P_STUCK_OFFERER, &P_STUCK_TAKER],
+        false,
+        &scheduler,
+        &commands,
+    )?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    ask(&host, "stuck_window", true, 7)?;
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        matches!(
+            host.board().state_of("stuck_ring"),
+            Some(ModuleState::Blocked { .. })
+        )
+    }));
+    for _ in 0..SERVICE_POINTS_TO_SETTLE {
+        if !host.board().pending() {
+            break;
+        }
+        serve(&mut host, &mut ctx);
+    }
+    let mut lots_with_work = 0;
+    for _ in 0..SERVICE_POINTS_AT_REST {
+        if host.board().pending() {
+            lots_with_work += 1;
+        }
+        serve(&mut host, &mut ctx);
+    }
+    assert_eq!(lots_with_work, 0);
+    assert_eq!(
+        host.board().state_of("stuck_window"),
+        Some(ModuleState::Starting)
+    );
+    assert!(STUCK_SEEN.found().is_empty(), "never prepared");
+    scheduler.stop();
+    Ok(())
+}
