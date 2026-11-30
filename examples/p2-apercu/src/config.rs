@@ -30,13 +30,13 @@ use crate::text::{Cut, Style, Text};
 use crate::widgets::{
     self, Button, ButtonKind, ButtonState, Chip, ColorField, ColorIntent, Dialog, DialogIntent,
     DialogKind, DialogWords, EmptyState, Event, FieldKind, FloatingWindow, Intent, Key, Look,
-    NavList, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead, SectionSpec,
-    Select, SettingLine, Slider, SliderSpec, TextField, Toggle, WindowIntent,
+    NavIntent, NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar,
+    SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
+    WindowIntent,
 };
 
-/// The size the window opens at, in points: the editor of the style's width; 60 points taller,
-/// for the list of the pages does not scroll yet.
-const SIZE: (f64, f64) = (760.0, 600.0);
+/// The size the window opens at, in points: the editor of the style's.
+const SIZE: (f64, f64) = (760.0, 540.0);
 
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
@@ -64,7 +64,7 @@ const PAGES: [PageDecl; 15] = [
     PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
     PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
-    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: true },
+    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
     PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
     PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
@@ -83,6 +83,8 @@ struct Page {
     title: &'static str,
     about: &'static str,
     scoped: bool,
+    /// The group of the rendering it is, for a page under the page of the rendering.
+    group: Option<usize>,
 }
 
 /// The control of a line, its state, and what it shows.
@@ -203,8 +205,12 @@ pub(crate) struct Config {
     search: TextField,
     nav: NavList,
     pages: Vec<Page>,
-    /// The lines of the list of pages.
-    nav_items: Vec<(Option<Icon>, &'static str)>,
+    /// The lines of the list of pages shown (the pages under a folded page left out), and the
+    /// page of each.
+    nav_pages: Vec<NavPage<'static>>,
+    nav_map: Vec<usize>,
+    /// Whether the pages under the page of the rendering are shown.
+    groups_open: bool,
     page: usize,
     rows: Vec<Row>,
     sections: Vec<Section>,
@@ -342,9 +348,21 @@ impl Config {
                 title: decl.title.text(language),
                 about: decl.about.map_or("", |about| about.text(language)),
                 scoped: decl.scoped,
+                group: None,
             });
+            // The groups of the rendering, each a page under it.
+            if decl.id == PageId::Rendering {
+                for (group, label) in RENDER_GROUPS.iter().enumerate() {
+                    pages.push(Page {
+                        id: PageId::Rendering,
+                        title: label.text(language),
+                        about: "",
+                        scoped: true,
+                        group: Some(group),
+                    });
+                }
+            }
         }
-        let nav_items = pages.iter().map(|page| (None, page.title)).collect();
         let mut config = Self {
             window,
             language,
@@ -354,7 +372,9 @@ impl Config {
                 .and_then(|id| pages.iter().position(|known| known.id == id))
                 .unwrap_or(0),
             pages,
-            nav_items,
+            nav_pages: Vec::new(),
+            nav_map: Vec::new(),
+            groups_open: false,
             rows: Vec::new(),
             sections: Vec::new(),
             items: Vec::new(),
@@ -396,22 +416,62 @@ impl Config {
         config.add_samples(&session.samples);
         config.add_specials();
         config.add_engine(&session.settings);
-        config.add_render_groups();
+        config.groups_open = config
+            .pages
+            .get(config.page)
+            .is_some_and(|page| page.group.is_some());
+        config.list_pages();
         config.sync(session);
         config.show(text, look);
         config
     }
 
-    /// The groups of the rendering, each a section of its page, folded; the engine has no
-    /// rendering yet: each says so when unfolded.
-    fn add_render_groups(&mut self) {
-        for group in RENDER_GROUPS {
-            self.sections.push(Section {
-                page: PageId::Rendering,
-                title: Cow::Borrowed(group.text(self.language)),
-                count: String::new(),
-                head: SectionHead::new(false),
+    /// Makes the lines of the list of pages: every page, those under the page of the rendering
+    /// only while it is open.
+    fn list_pages(&mut self) {
+        self.nav_pages.clear();
+        self.nav_map.clear();
+        for (index, page) in self.pages.iter().enumerate() {
+            if page.group.is_some() && !self.groups_open {
+                continue;
+            }
+            let fold =
+                (page.id == PageId::Rendering && page.group.is_none()).then_some(self.groups_open);
+            self.nav_pages.push(NavPage {
+                answer: (None, page.title),
+                depth: usize::from(page.group.is_some()),
+                fold,
             });
+            self.nav_map.push(index);
+        }
+    }
+
+    /// The line of the list that shows the page chosen; none while a search shows its results.
+    fn nav_chosen(&self) -> usize {
+        if self.searching() {
+            return usize::MAX;
+        }
+        self.nav_map
+            .iter()
+            .position(|page| *page == self.page)
+            .unwrap_or(usize::MAX)
+    }
+
+    /// What the list of pages meant: a page chosen, or the pages under one shown or folded.
+    fn nav_intent(&mut self, intent: NavIntent, text: &Text, look: &Look) -> bool {
+        match intent {
+            NavIntent::Chosen(line) => {
+                if let Some(page) = self.nav_map.get(line).copied() {
+                    self.choose(page, text, look);
+                }
+                true
+            }
+            NavIntent::Fold(_, open) => {
+                self.groups_open = open;
+                self.list_pages();
+                true
+            }
+            NavIntent::None => false,
         }
     }
 
@@ -696,6 +756,15 @@ impl Config {
     /// Makes the list of what the page area shows: the page chosen, or what the search finds.
     fn show(&mut self, text: &Text, look: &Look) {
         self.items.clear();
+        // The bar of title keeps room for the choices of where the values go, when they show.
+        self.window.tools = if self.scoped() {
+            self.scope_words
+                .iter()
+                .map(|(words, _)| Chip::width(text, look, words) + look.gap / 2)
+                .sum()
+        } else {
+            0
+        };
         if self.searching() {
             let words = self.search.text().trim().to_lowercase();
             for (index, row) in self.rows.iter().enumerate() {
@@ -778,11 +847,13 @@ impl Config {
         let width = (inside.right() - across - left).max(0);
         let title_height = text.line_height(Style::Title);
         let title = Rect::new(left, inside.y + down, width, title_height);
+        let legend = self.pages.get(self.page).map_or("", |page| page.about);
+        let legend = if self.searching() { "" } else { legend };
         let about = Rect::new(
             left,
             title.bottom() + look.gap / 2,
             width,
-            text.line_height(Style::Label),
+            widgets::legend_height(text, look, width, legend),
         );
         let footer_height = look.control + 2 * look.gap;
         let footer = Rect::new(
@@ -822,10 +893,10 @@ impl Config {
     /// The two choices of where the values are written, at the end of the bar of title, before
     /// its button that closes.
     fn scope_rects(&self, text: &Text, look: &Look) -> [Rect; 2] {
-        let window = self.window.rect();
+        let room = self.window.tools_rect(look);
         let height = look.control_inline;
-        let y = window.y + (look.title_bar - height) / 2;
-        let mut right = window.right() - look.gap / 2 - look.control - look.gap;
+        let y = room.y + (room.h - height) / 2;
+        let mut right = room.right();
         let mut rects = [Rect::default(); 2];
         for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
             let width = Chip::width(text, look, words);
@@ -858,6 +929,7 @@ impl Config {
         let mut config = Self::open(session, (language, look, text), bounds, self.page_id());
         config.window = self.window;
         config.scope = self.scope;
+        config.show(text, look);
         config
     }
 
@@ -1029,18 +1101,13 @@ impl Config {
         if let Event::Move(point, _) = event {
             self.follow_tip(point, &layout, text, look);
         }
-        // The choices of where the values are written, in the bar of title: before the window,
-        // which would take a press there as the start of a move.
+        // The choices of where the values are written, in the room the bar of title keeps for
+        // them.
         if let Some(rects) = layout.scopes {
             for (index, rect) in rects.into_iter().enumerate() {
                 if self.scope_buttons[index].event(event, rect) == Intent::Pressed {
                     self.scope = index;
                 }
-            }
-            let on_a_choice = matches!(event, Event::Down(point, _) | Event::Up(point, _)
-                if rects.iter().any(|rect| rect.contains(point)));
-            if on_a_choice {
-                return ConfigIntent::None;
             }
         }
         match self.window.event(event, look, bounds) {
@@ -1076,12 +1143,11 @@ impl Config {
             self.show(text, look);
         }
         // The list of pages.
-        let chosen = self.page;
-        if let Intent::Chosen(page) =
-            self.nav
-                .event(event, look, layout.list, (&self.nav_items, chosen))
-        {
-            self.choose(page, text, look);
+        let chosen = self.nav_chosen();
+        let intent = self
+            .nav
+            .event_pages(event, look, layout.list, (&self.nav_pages, chosen));
+        if self.nav_intent(intent, text, look) {
             return ConfigIntent::None;
         }
         // The bar of scrolling, and the wheel over the page.
@@ -1202,13 +1268,11 @@ impl Config {
                 }
             }
             None => {
-                let chosen = self.page;
-                if let Intent::Chosen(page) =
+                let chosen = self.nav_chosen();
+                let intent =
                     self.nav
-                        .event(event, look, layout.list, (&self.nav_items, chosen))
-                {
-                    self.choose(page, text, look);
-                }
+                        .event_pages(event, look, layout.list, (&self.nav_pages, chosen));
+                self.nav_intent(intent, text, look);
             }
         }
         ConfigIntent::None
@@ -1232,7 +1296,12 @@ impl Config {
 
     /// Opens the page of the line `line` of the list.
     fn choose(&mut self, line: usize, text: &Text, look: &Look) {
-        if line < self.pages.len() {
+        if let Some(page) = self.pages.get(line) {
+            // The page of the rendering shows the pages of its groups under it.
+            if page.id == PageId::Rendering && !self.groups_open {
+                self.groups_open = true;
+                self.list_pages();
+            }
             self.page = line;
             self.offset = 0.0;
             self.search.set("");
@@ -1361,12 +1430,12 @@ impl Config {
         let placeholder = self.words[3];
         self.search
             .draw(canvas, text, look, layout.search, placeholder);
-        self.nav.draw(
+        self.nav.draw_pages(
             canvas,
             text,
             look,
             layout.list,
-            (&self.nav_items, self.page),
+            (&self.nav_pages, self.nav_chosen()),
         );
         let (title, about) = if self.searching() {
             (self.words[4], "")
@@ -1384,12 +1453,11 @@ impl Config {
             layout.title.w,
             Cut::End,
         );
-        widgets::draw_help(
+        widgets::draw_legend(
             canvas,
             text,
             look,
-            (layout.about.x, layout.about.y),
-            layout.about.w,
+            ((layout.about.x, layout.about.y), layout.about.w),
             about,
         );
         let whole = canvas.clip_to((layout.view.x, layout.view.y, layout.view.w, layout.view.h));
@@ -1941,6 +2009,62 @@ mod tests {
         assert_eq!(english.page_id(), Some(PageId::World));
         assert_eq!(english.scope(), 1);
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
+    }
+
+    #[test]
+    fn the_groups_of_the_rendering_are_pages_under_its_page() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_host, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            bounds,
+            Some(PageId::General),
+        );
+        // Folded at first: the fifteen pages.
+        assert_eq!(config.nav_pages.len(), PAGES.len());
+        // The page of the rendering chosen: its groups shown under it, one level down.
+        let rendering = config.nav_map[config
+            .nav_pages
+            .iter()
+            .position(|page| page.fold.is_some())
+            .unwrap_or_default()];
+        config.choose(rendering, &text, &look);
+        assert_eq!(config.nav_pages.len(), PAGES.len() + RENDER_GROUPS.len());
+        assert_eq!(
+            config
+                .nav_pages
+                .iter()
+                .filter(|page| page.depth == 1)
+                .count(),
+            RENDER_GROUPS.len()
+        );
+        // A group chosen: its page, which has the choice of where the values go, empty for now.
+        config.choose(rendering + 1, &text, &look);
+        assert_eq!(config.items, vec![Item::Empty]);
+        assert!(config.layout(&text, &look).scopes.is_some());
+        assert!(
+            config.window.tools > 0,
+            "the bar keeps room for the choices"
+        );
+        // Folded by its chevron: the fifteen pages again.
+        assert!(config.nav_intent(NavIntent::Fold(5, false), &text, &look));
+        assert_eq!(config.nav_pages.len(), PAGES.len());
+        // The window opens at the size of the style.
+        let size = |points: f64| (points * look.scale).round() as i64;
+        assert_eq!(
+            (config.window.rect().w, config.window.rect().h),
+            (size(760.0), size(540.0))
+        );
     }
 
     #[test]
