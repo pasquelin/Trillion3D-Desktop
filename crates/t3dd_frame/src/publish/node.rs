@@ -24,12 +24,13 @@
 //!   only when the generation moved. The first step of a track never publishes under the
 //!   defaults.
 
+use core::num::NonZeroU32;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
+use t3dd_alloc::{CacheAligned, FrameBuffer, MemoryAccount, declare_account};
 use t3dd_base::HasErrorCode;
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::query::{
@@ -198,12 +199,22 @@ pub(crate) struct PublishFeed {
     /// The cursor (`PublishCursor`): the version of the last publication handed over, what the
     /// next walk keeps the rows changed after.
     published: AtomicU64,
+    /// The account the room of the cases is counted under, given back when the feed falls.
+    account: MemoryAccount,
 }
 
+/// The room of one case of the output of the publication: its value and its mark of writing,
+/// alone on its line, as the output holds it.
+const CASE_BYTES: usize =
+    core::mem::size_of::<CacheAligned<(AtomicRefCell<PartCase>, AtomicBool)>>();
+
 impl PublishFeed {
-    /// The feed of a graph whose steps publish under `policy`, its cases made for the most
-    /// threads the setting allows, under `account`: never grown.
-    fn new(policy: PublishPolicy, account: MemoryAccount) -> Self {
+    /// The feed of a graph whose steps publish under `policy`, its `cases` cases made once
+    /// and counted under `account`: never grown. The room is taken even when the world never
+    /// publishes: a fixed reserve, off the frame; the records of the cases grow only by
+    /// publishing.
+    fn new(policy: PublishPolicy, cases: NonZeroU32, account: MemoryAccount) -> Self {
+        account.block_taken(Self::room(cases.get()));
         Self {
             policy,
             generation: AtomicU64::new(0),
@@ -212,13 +223,17 @@ impl PublishFeed {
             last_of_lot: AtomicBool::new(false),
             read_at: AtomicU64::new(0),
             read: AtomicBool::new(false),
-            output: BlockOutput::with_capacity(crate::settings::PUBLISH_THREADS_MOST, || {
-                PartCase::new(account)
-            }),
+            output: BlockOutput::with_capacity(cases.get(), || PartCase::new(account)),
             planned: AtomicU64::new(0),
             complete: AtomicBool::new(false),
             published: AtomicU64::new(PublishCursor::NEVER.raw()),
+            account,
         }
+    }
+
+    /// The room of `cases` cases.
+    fn room(cases: u32) -> usize {
+        CASE_BYTES.saturating_mul(cases as usize)
     }
 
     /// The cursor of the publication.
@@ -341,6 +356,32 @@ impl PublishFeed {
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
+}
+
+impl Drop for PublishFeed {
+    fn drop(&mut self) {
+        self.account
+            .block_given_back(Self::room(self.output.capacity()));
+    }
+}
+
+/// Says once in the journal, off the frame, that a publication of `cases` cases is compiled
+/// for a scheduler of `places` places of participants: it runs in fewer parts than it could.
+/// Whether it said it.
+pub(crate) fn say_cases_short(cases: NonZeroU32, places: u32) -> bool {
+    let short = cases.get() < places;
+    if short {
+        t3dd_journal::journal!(
+            info,
+            "frame",
+            "{}: the publication of a graph of steps holds {} cases for {} places of participants: it runs in {} parts at most",
+            super::codes::PUBLISH_CASES_SHORT.as_str(),
+            cases.get(),
+            places,
+            cases.get()
+        );
+    }
+    short
 }
 
 /// What a plan that has work leaves to its tasks.
@@ -642,7 +683,7 @@ pub(crate) struct Publication {
 
 impl Publication {
     /// The publication of the world `world` of the types `types`, its steps publishing under
-    /// `policy`; none for a world without the types it reads (the placement and the display
+    /// `policy` in at most `cases` parts; none for a world without the types it reads (the placement and the display
     /// sets): it has nothing to publish. Off the frame: it allocates.
     ///
     /// # Errors
@@ -653,6 +694,7 @@ impl Publication {
         types: &FrozenTypes,
         world: WorldId,
         policy: PublishPolicy,
+        cases: NonZeroU32,
     ) -> Result<Option<Self>, EcsError> {
         let watched = [
             types.key_of::<GlobalPlacement>(),
@@ -678,7 +720,7 @@ impl Publication {
         let mut accesses = AccessList::new();
         query.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
         let account = declare_account(PUBLISH_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
-        let feed = Arc::new(PublishFeed::new(policy, account));
+        let feed = Arc::new(PublishFeed::new(policy, cases, account));
         let defaults = &*feed;
         let state = PlanState {
             query,

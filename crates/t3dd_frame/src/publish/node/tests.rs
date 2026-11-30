@@ -325,6 +325,15 @@ fn born_with_threads(threads: u64) -> Outcome<PublishedCopies> {
     Ok(registry.track_born(TRACK, "publish_world"))
 }
 
+/// The ordinary template, its publication of `cases` cases: as many as the threads a test sets,
+/// for a scheduler of the tests without as many places.
+fn cased(cases: u64) -> StepTemplate {
+    let cases = u32::try_from(cases)
+        .ok()
+        .and_then(core::num::NonZeroU32::new);
+    StepTemplate::ordinary().publish_cases(cases.unwrap_or(core::num::NonZeroU32::MIN))
+}
+
 /// The ordinary template with the drift.
 fn drifting() -> [StepSystem; 1] {
     [StepSystem {
@@ -483,7 +492,7 @@ fn scene_on(threads: u64) -> Outcome<(Vec<Seen>, u32)> {
     }
     let blocks = blocks_of(&world)?;
     let copies = born_with_threads(threads)?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &drifting(), Some(copies))?;
+    let mut bench = Bench::new(world, cased(threads), &drifting(), Some(copies))?;
     let mut seen = vec![bench.step(|_| Ok(()))?];
     for round in 0..4_usize {
         let moved: BTreeSet<EntityHandle> =
@@ -549,7 +558,7 @@ fn publish_runs_on_at_most_its_threads() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     let blocks = blocks_of(&world)?;
-    let (node, feed) = bound_node(&world)?;
+    let (node, feed) = bound_node(&world, blocks + 3)?;
     for threads in [1, 2, 5, blocks + 3] {
         feed.threads
             .store(threads, core::sync::atomic::Ordering::Relaxed);
@@ -562,10 +571,45 @@ fn publish_runs_on_at_most_its_threads() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn publish_cases_follow_the_participant_places() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let capacity = |template: StepTemplate| -> Outcome<u32> {
+        let graph = template.assemble(&StepTarget::of(&world), &[])?;
+        Ok(graph
+            .publication()
+            .ok_or("a world that publishes")?
+            .output
+            .capacity())
+    };
+    // A template not given its cases holds one; given n, n.
+    assert_eq!(capacity(StepTemplate::ordinary())?, 1);
+    for cases in [2, 5, 12] {
+        assert_eq!(u64::from(capacity(cased(cases))?), cases);
+    }
+    // Fewer cases than places: said; as many or more: nothing said.
+    let places = u32::try_from(scheduler()?.0.participant_slots())?;
+    let cases = |n: u32| core::num::NonZeroU32::new(n).ok_or("one case at least");
+    assert_eq!(super::say_cases_short(cases(1)?, places), places > 1);
+    assert!(super::say_cases_short(cases(3)?, 4));
+    assert!(!super::say_cases_short(cases(4)?, 4));
+    assert!(!super::say_cases_short(cases(5)?, 4));
+    // The parts never pass the cases: five threads, one case, one lane.
+    let blocks = blocks_of(&world)?;
+    assert!(blocks >= 5);
+    let copies = born_with_threads(5)?;
+    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], Some(copies))?;
+    assert_eq!(bench.step(|_| Ok(()))?.lanes, 1);
+    Ok(())
+}
+
 /// Node 9 of `world`, made and bound as the template and the binding make it, and its feed.
-fn bound_node(world: &World) -> Outcome<(PublishNode, Arc<PublishFeed>)> {
-    let mut publication = Publication::of(world.types(), world.id(), PublishPolicy::EveryStep)?
-        .ok_or("a world that publishes")?;
+fn bound_node(world: &World, cases: u32) -> Outcome<(PublishNode, Arc<PublishFeed>)> {
+    let cases = core::num::NonZeroU32::new(cases).ok_or("one case at least")?;
+    let mut publication =
+        Publication::of(world.types(), world.id(), PublishPolicy::EveryStep, cases)?
+            .ok_or("a world that publishes")?;
     let mut node = publication.node.take().ok_or("the node")?;
     let mut binding = world.storage_binding()?;
     t3dd_tasks::FrameTask::bind(&mut node, &mut binding)
@@ -577,7 +621,7 @@ fn bound_node(world: &World) -> Outcome<(PublishNode, Arc<PublishFeed>)> {
 fn publish_plans_nothing_when_nothing_moved() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
-    let (node, feed) = bound_node(&world)?;
+    let (node, feed) = bound_node(&world, 1)?;
     let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
     let input = PlanInput {
         participants: 1,
@@ -624,7 +668,7 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
 #[test]
 fn publish_moves_its_cursor_without_work() -> Outcome {
     let mut world = world(SMALL_L1D)?;
-    let (node, feed) = bound_node(&world)?;
+    let (node, feed) = bound_node(&world, 1)?;
     feed.move_cursor(PublishCursor::at(world.version()));
     // An entity of a display set born without a placement: a type watched moves, yet no row is
     // there to publish.
@@ -655,7 +699,7 @@ fn publish_moves_its_cursor_without_work() -> Outcome {
 fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
-    let (node, _feed) = bound_node(&world)?;
+    let (node, _feed) = bound_node(&world, 1)?;
     let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
     // The state of the plan held elsewhere while rows moved: the plan gives one block, whose
     // task gives the fault.
@@ -680,7 +724,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     use t3dd_ecs::change::{VersionRange, WorldVersion};
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
-    let (node, feed) = bound_node(&world)?;
+    let (node, feed) = bound_node(&world, 1)?;
     let mut slot = FrameSlot::new(TRACK, 4);
     // Node 9 plays in the step `tick` of the world; the node 10 that runs next is that of the
     // step `later` versions on: its own when `later` is 0.
@@ -823,7 +867,7 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
     let blocks = blocks_of(&world)?;
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
+    let mut bench = Bench::new(world, cased(2), &[], None)?;
     // Its very first step publishes under them: two parts, the child not sheared.
     let first = bench.step(|_| Ok(()))?;
     assert!(blocks >= 2);
@@ -848,7 +892,7 @@ fn publish_settings_read_once_per_change() -> Outcome {
     let entities = row_of(&mut world, ENTITIES)?;
     let mut registry = registry();
     let copies = registry.track_born(TRACK, "publish_world");
-    let mut bench = Bench::new(world, StepTemplate::ordinary(), &drifting(), Some(copies))?;
+    let mut bench = Bench::new(world, cased(3), &drifting(), Some(copies))?;
     let _ = bench.step(|_| Ok(()))?;
     assert_eq!(bench.feed.generation(), 1, "read at the first step");
     let some: BTreeSet<EntityHandle> = entities.iter().copied().step_by(4).collect();
@@ -929,7 +973,7 @@ fn publish_allocates_nothing_once_warm() -> Outcome {
     let copies = born_with_threads(3)?;
     world.install_settings(copies)?;
     let mut test = scheduler()?;
-    let bound = StepTemplate::ordinary()
+    let bound = cased(3)
         .assemble(&StepTarget::of(&world), &drifting())?
         .compile(&test.0, None)?
         .bind(&mut world)

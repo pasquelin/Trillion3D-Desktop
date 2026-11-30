@@ -26,10 +26,20 @@ mod settings_copy;
 
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
 pub use lanes::{Lanes, PublishedStep, SegmentEnds, SlotPublication};
-pub(crate) use node::{Publication, PublishFeed};
+pub(crate) use node::{Publication, PublishFeed, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };
 pub use saturation::copy_saturation_threads;
 pub use sets::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented};
 pub use settings_copy::{CopyRefused, SettingsExtraction, SlotSettings};
+
+/// The codes of the domain `frame` that the publication of the steps gives.
+pub mod codes {
+    t3dd_base::error_code!(
+        /// A graph of steps is compiled with fewer cases of publication than the places of the
+        /// participants of its scheduler: its publication runs in fewer parts. Information,
+        /// said once in the journal.
+        pub PUBLISH_CASES_SHORT = "frame.publish_cases_short"
+    );
+}

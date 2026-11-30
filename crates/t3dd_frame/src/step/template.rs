@@ -9,6 +9,7 @@
 //! boundary, after node 1, and the systems of `simulate` after it.
 
 use core::cmp::Reverse;
+use core::num::NonZeroU32;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
@@ -130,12 +131,13 @@ pub struct StepSystem {
 }
 
 /// The template of the step, with the variant it is compiled in, the families its systems
-/// may be members of, and, when it plays the commands of its tracks, the registry of the
-/// commands and the reader of the settings of the boundary.
+/// may be members of, when it plays the commands of its tracks, the registry of the
+/// commands and the reader of the settings of the boundary, and the cases of its publication.
 pub struct StepTemplate {
     variant: StepVariant,
     families: Families,
     commands: Option<BoundaryCommands>,
+    publish_cases: NonZeroU32,
 }
 
 impl StepTemplate {
@@ -145,6 +147,7 @@ impl StepTemplate {
             variant,
             families: Families::new(),
             commands: None,
+            publish_cases: NonZeroU32::MIN,
         }
     }
 
@@ -161,6 +164,18 @@ impl StepTemplate {
     pub fn with_commands(self, registry: Arc<Registry>, reader: BoundarySettingsReader) -> Self {
         Self {
             commands: Some(BoundaryCommands { registry, reader }),
+            ..self
+        }
+    }
+
+    /// The same template, whose publication holds `cases` cases: the places of the
+    /// participants of the scheduler that plays the graph (`Scheduler::participant_slots`),
+    /// given by whoever compiles it. A template not given them holds one case; the publication
+    /// of a step runs in at most as many parts.
+    #[must_use]
+    pub fn publish_cases(self, cases: NonZeroU32) -> Self {
+        Self {
+            publish_cases: cases,
             ..self
         }
     }
@@ -217,6 +232,7 @@ impl StepTemplate {
         } = self.variant;
         let families = self.families;
         let commands = self.commands;
+        let publish_cases = self.publish_cases;
         let source = commands.as_ref().map(BoundaryCommands::share);
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
@@ -249,7 +265,7 @@ impl StepTemplate {
         let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
         let mut foreign: Vec<usize> = Vec::new();
         let mut written_ranks: Vec<u32> = Vec::new();
-        let mut publication = Publication::of(target.types, id, publish)
+        let mut publication = Publication::of(target.types, id, publish, publish_cases)
             .map_err(|error| errors::of_code(error.code(), "the publication"))?;
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
@@ -370,6 +386,7 @@ impl StepTemplate {
             families,
             layout,
             keeping_awake,
+            publish_cases: publication.as_ref().map(|_| publish_cases),
             #[cfg(test)]
             written,
             #[cfg(test)]
@@ -1067,6 +1084,8 @@ pub struct StepGraph {
     families: Families,
     layout: Vec<FamilyNodes>,
     keeping_awake: Vec<&'static str>,
+    /// The cases of its publication, for a world that publishes.
+    publish_cases: Option<NonZeroU32>,
     #[cfg(test)]
     written: NodeSet,
     #[cfg(test)]
@@ -1111,7 +1130,9 @@ impl StepGraph {
 
     /// Compiles the graph, off the frame, once the hook of its track, when one is placed,
     /// accepted it (`TrackHook::validate_graph`): a graph the hook refuses is never compiled,
-    /// nor installed.
+    /// nor installed. A publication of fewer cases than the places of the participants of
+    /// `scheduler` is said once in the journal (`frame.publish_cases_short`): it runs in fewer
+    /// parts.
     ///
     /// # Errors
     ///
@@ -1126,6 +1147,9 @@ impl StepGraph {
         }
         let lanes = u32::try_from(scheduler.participant_slots())
             .map_err(|_| errors::of_code(t3dd_ecs::codes::FULL, "the lanes of the participants"))?;
+        if let Some(cases) = self.publish_cases {
+            let _ = crate::publish::say_cases_short(cases, lanes);
+        }
         let graph = scheduler
             .compile_graph(self.spec)
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
