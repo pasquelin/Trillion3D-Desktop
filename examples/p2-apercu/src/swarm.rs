@@ -19,13 +19,14 @@ use t3dd_base::{Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
-    StepTime, TypeRegistry, World, component_set,
+    Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle,
+    ReflectedValues, StepTime, TypeRegistry, World, component_set,
 };
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 
 use crate::canvas::{Canvas, Pixel, rgb};
+use crate::panel::Rect;
 
 /// The entities of the swarm at the start.
 pub(crate) const BASE_ENTITIES: u64 = 400;
@@ -118,6 +119,38 @@ impl Tint {
     }
 }
 
+/// The components of one entity: what the history keeps of an entity removed, to make it again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct EntityValues {
+    pub(crate) position: Position,
+    pub(crate) velocity: Velocity,
+    pub(crate) tint: Tint,
+}
+
+impl EntityValues {
+    /// The values of an entity made by a command: still, in the middle of the box, over the floor,
+    /// its colour the `rank`-th of the palette (it cycles).
+    pub(crate) fn newborn(rank: u64) -> Self {
+        let [red, green, blue] = PALETTE[(rank % PALETTE.len() as u64) as usize];
+        Self {
+            position: Position {
+                at: Vec3::new(0.0, NEWBORN_HEIGHT, 0.0),
+            },
+            velocity: Velocity::default(),
+            tint: Tint { red, green, blue },
+        }
+    }
+}
+
+/// The height an entity made by a command is born at, in metres.
+const NEWBORN_HEIGHT: f32 = 2.0;
+
+/// The number of an entity, as the list and the fiche write it: its index in the table of the
+/// entities.
+pub(crate) fn number(entity: EntityHandle) -> u32 {
+    entity.raw().index()
+}
+
 /// The types of the swarm.
 static SWARM: ComponentSet = component_set!(apercu: Position, Velocity, Tint);
 
@@ -137,6 +170,8 @@ pub(crate) struct Swarm {
     all_timed: u32,
     movement: QueryState<(&'static mut Position, &'static mut Velocity)>,
     reading: QueryState<(&'static Position, &'static Tint)>,
+    /// The query that reads one entity whole, by its handle.
+    inspecting: QueryState<(&'static Position, &'static Velocity, &'static Tint)>,
     /// The nodes of a step: none, the walks run as one exclusive node; made once.
     no_nodes: NodeSet,
     anchor: RateAnchor,
@@ -187,18 +222,16 @@ impl Swarm {
             };
             let [red, green, blue] =
                 PALETTE[((draw() * PALETTE.len() as f32) as usize).min(PALETTE.len() - 1)];
-            let tint = Tint { red, green, blue };
-            let values: [(&ComponentDecl, &dyn Reflect); 3] = [
-                (Position::DECL, &position),
-                (Velocity::DECL, &velocity),
-                (Tint::DECL, &tint),
-            ];
-            world
-                .create_now(&mut ReflectedValues(&values))
-                .map_err(failed)?;
+            let values = EntityValues {
+                position,
+                velocity,
+                tint: Tint { red, green, blue },
+            };
+            create(&mut world, &values).map_err(failed)?;
         }
         let movement = QueryState::new(world.types()).map_err(failed)?;
         let reading = QueryState::new(world.types()).map_err(failed)?;
+        let inspecting = QueryState::new(world.types()).map_err(failed)?;
         Ok(Self {
             world,
             entities,
@@ -211,6 +244,7 @@ impl Swarm {
             all_timed: 0,
             movement,
             reading,
+            inspecting,
             no_nodes: NodeSet::with_capacity(0),
             anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
             steps: 0,
@@ -318,23 +352,104 @@ impl Swarm {
         Ok(())
     }
 
-    /// Calls `visit` with the position and the colour of every entity, in the order of the world.
-    /// One walk that reads; no allocation once it has run once.
-    pub(crate) fn visit(&mut self, mut visit: impl FnMut(Vec3, Tint)) -> Result<(), String> {
+    /// Calls `visit` with the handle, the position and the colour of every entity, in the order
+    /// of the world. One walk that reads; no allocation once it has run once.
+    pub(crate) fn visit(
+        &mut self,
+        mut visit: impl FnMut(EntityHandle, Vec3, Tint),
+    ) -> Result<(), String> {
         let failed = |error: EcsError| format!("a reading of the swarm: {error:?}");
         self.world
             .query(&mut self.reading, WorldVersion(0))
-            .and_then(|mut query| query.for_each(|(position, tint)| visit(position.at, *tint)))
+            .and_then(|mut query| {
+                query.for_each_chunk(|chunk| {
+                    let entities = chunk.entities();
+                    let (positions, tints) = chunk.split();
+                    for ((entity, position), tint) in entities.iter().zip(positions).zip(tints) {
+                        visit(*entity, position.at, *tint);
+                    }
+                })
+            })
             .map_err(failed)
     }
 
-    /// Draws every entity as a square seen from the side (across, and its height), within the
-    /// `free` width and height of the top left of `canvas`, `scale` pixels to the point.
+    /// The handles and the colours of the entities from the `skip`-th on, in the order of the
+    /// world, into `out`: how many it holds. The chunks wholly before are passed over by their
+    /// length alone.
+    pub(crate) fn rows(
+        &mut self,
+        skip: usize,
+        out: &mut [(EntityHandle, Tint)],
+    ) -> Result<usize, String> {
+        let failed = |error: EcsError| format!("a reading of the swarm: {error:?}");
+        let (mut seen, mut filled) = (0_usize, 0_usize);
+        self.world
+            .query(&mut self.reading, WorldVersion(0))
+            .and_then(|mut query| {
+                query.for_each_chunk(|chunk| {
+                    let length = chunk.len();
+                    if seen + length <= skip || filled == out.len() {
+                        seen += length;
+                        return;
+                    }
+                    let entities = chunk.entities();
+                    let (_, tints) = chunk.split();
+                    let first = skip.saturating_sub(seen);
+                    for (entity, tint) in entities.iter().zip(tints).skip(first) {
+                        let Some(slot) = out.get_mut(filled) else {
+                            break;
+                        };
+                        *slot = (*entity, *tint);
+                        filled += 1;
+                    }
+                    seen += length;
+                })
+            })
+            .map_err(failed)?;
+        Ok(filled)
+    }
+
+    /// The components of `entity`, if it lives.
+    pub(crate) fn read(&mut self, entity: EntityHandle) -> Option<EntityValues> {
+        let query = self
+            .world
+            .query(&mut self.inspecting, WorldVersion(0))
+            .ok()?;
+        let (position, velocity, tint) = query.get(entity).ok()?;
+        Some(EntityValues {
+            position: *position,
+            velocity: *velocity,
+            tint: *tint,
+        })
+    }
+
+    /// Makes an entity of `values`, at once; its handle.
+    pub(crate) fn create(&mut self, values: &EntityValues) -> Result<EntityHandle, String> {
+        let entity = create(&mut self.world, values)
+            .map_err(|error| format!("an entity made: {error:?}"))?;
+        self.entities += 1;
+        Ok(entity)
+    }
+
+    /// Removes `entity`, at once: its components, to make it again; `None` if it was gone.
+    pub(crate) fn remove(&mut self, entity: EntityHandle) -> Result<Option<EntityValues>, String> {
+        let Some(values) = self.read(entity) else {
+            return Ok(None);
+        };
+        self.world
+            .destroy_now(entity)
+            .map_err(|error| format!("an entity removed: {error:?}"))?;
+        self.entities = self.entities.saturating_sub(1);
+        Ok(Some(values))
+    }
+
+    /// Draws every entity as a square seen from the side (across, and its height), within `area`
+    /// of `canvas`, `scale` pixels to the point.
     pub(crate) fn draw_flat(
         &mut self,
         canvas: &mut Canvas,
         scale: f64,
-        free: (i64, i64),
+        area: Rect,
     ) -> Result<(), String> {
         // Ten times the entities, squares of a third of the side: about the same area covered.
         let shrink = (self.entities as f64 / BASE_ENTITIES as f64)
@@ -343,19 +458,26 @@ impl Swarm {
         let side = (SQUARE_POINTS * scale / shrink).round().max(1.0) as i64;
         // The squares stay inside the edge of the image, which the pattern frames.
         let room = |length: i64| (length - side - 2).max(0) as f64;
-        let (width, height) = (
-            room(free.0.clamp(0, i64::from(canvas.width()))),
-            room(free.1.clamp(0, i64::from(canvas.height()))),
-        );
+        let (width, height) = (room(area.width), room(area.height));
         let span = BOX_MAX - BOX_MIN;
-        self.visit(|at, tint| {
+        self.visit(|_, at, tint| {
             let across = f64::from((at.x - BOX_MIN.x) / span.x);
             let down = f64::from((BOX_MAX.y - at.y) / span.y);
-            let x = 1 + (across * width) as i64;
-            let y = 1 + (down * height) as i64;
+            let x = area.x + 1 + (across * width) as i64;
+            let y = area.y + 1 + (down * height) as i64;
             canvas.fill(x, y, side, side, tint.pixel());
         })
     }
+}
+
+/// Makes an entity of `values` in `world`, at once.
+fn create(world: &mut World, values: &EntityValues) -> Result<EntityHandle, EcsError> {
+    let components: [(&ComponentDecl, &dyn Reflect); 3] = [
+        (Position::DECL, &values.position),
+        (Velocity::DECL, &values.velocity),
+        (Tint::DECL, &values.tint),
+    ];
+    world.create_now(&mut ReflectedValues(&components))
 }
 
 /// A point `at` reached by a step of `per_step`, kept within the box: on an axis where it went
@@ -377,17 +499,27 @@ fn bounced(at: Vec3, per_step: Vec3) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
 
+    /// The area of `width` by `height` pixels at the top left corner.
+    fn corner(width: i64, height: i64) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
     #[test]
     fn the_swarm_moves_and_is_drawn() -> Result<(), String> {
         let mut swarm = Swarm::new(BASE_ENTITIES, Some(120))?;
         let mut canvas = Canvas::with_capacity(200 * 100);
         canvas.resize(200, 100);
         for _ in 0..3 {
-            swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, (200, 100)))?;
+            swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, corner(200, 100)))?;
         }
         assert_eq!(swarm.steps, 3);
         swarm.toggle_pause();
-        swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, (120, 70)))?;
+        swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, corner(120, 70)))?;
         assert_eq!(swarm.steps, 3, "a paused world does not step");
         assert!(swarm.paused());
         let (step_ms, draw_ms) = swarm.take_times_ms();
@@ -405,7 +537,7 @@ mod tests {
         // The last drawing kept to the 120 by 70 pixels of the top left.
         let mut canvas = Canvas::with_capacity(200 * 100);
         canvas.resize(200, 100);
-        swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, (120, 70)))?;
+        swarm.step_and_draw(|swarm| swarm.draw_flat(&mut canvas, 1.0, corner(120, 70)))?;
         for y in 0..100 {
             for x in 0..200 {
                 let drawn = colors
@@ -424,11 +556,31 @@ mod tests {
             swarm.step_and_draw(|_| Ok(()))?;
         }
         let mut seen = 0_u64;
-        swarm.visit(|at, _| {
+        swarm.visit(|_, at, _| {
             seen += 1;
             assert_eq!(at.max(BOX_MIN).min(BOX_MAX), at, "{at:?} out of the box");
         })?;
         assert_eq!(seen, BASE_ENTITIES);
+        Ok(())
+    }
+
+    #[test]
+    fn an_entity_is_made_read_listed_and_removed() -> Result<(), String> {
+        let mut swarm = Swarm::new(BASE_ENTITIES, Some(120))?;
+        let values = EntityValues::newborn(3);
+        let made = swarm.create(&values)?;
+        assert_eq!(swarm.entities(), BASE_ENTITIES + 1);
+        assert_eq!(swarm.read(made), Some(values));
+        let mut rows = [(made, Tint::default()); 4];
+        let total = usize::try_from(BASE_ENTITIES + 1).unwrap_or_default();
+        assert_eq!(swarm.rows(total - 2, &mut rows)?, 2, "the last two rows");
+        assert!(rows[..2].iter().any(|(entity, _)| *entity == made));
+        assert_eq!(swarm.rows(0, &mut rows)?, 4);
+        let values = swarm.read(made).ok_or("alive")?;
+        assert_eq!(swarm.remove(made)?, Some(values));
+        assert_eq!(swarm.read(made), None, "gone");
+        assert_eq!(swarm.remove(made)?, None);
+        assert_eq!(swarm.entities(), BASE_ENTITIES);
         Ok(())
     }
 

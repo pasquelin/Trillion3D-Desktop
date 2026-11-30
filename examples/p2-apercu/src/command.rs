@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::canvas::{Canvas, Pixel, rgb};
+use crate::editor::palette;
 use crate::font;
+use crate::panel::Rect;
 
 /// What a command does: one action, whether a key or a button plays it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,15 @@ pub(crate) enum Action {
     /// Bring the camera closer to the world, or take it farther.
     Closer,
     Farther,
+    /// Make an entity, and choose it.
+    CreateEntity,
+    /// Remove the entity chosen.
+    RemoveEntity,
+    /// Undo the last edit of the world, or redo the last undone.
+    Undo,
+    Redo,
+    /// Hide the list of the entities, or show it again.
+    ToggleList,
 }
 
 /// A key that plays a command.
@@ -49,6 +60,8 @@ pub(crate) enum KeyMatch {
     Place(KeyCode),
     /// The key at this place, with Command held.
     CommandPlace(KeyCode),
+    /// The key at this place, with Command and Shift held.
+    CommandShiftPlace(KeyCode),
 }
 
 impl KeyMatch {
@@ -60,6 +73,11 @@ impl KeyMatch {
             Self::Place(code) => physical == PhysicalKey::Code(code),
             Self::CommandPlace(code) => {
                 modifiers.super_key() && physical == PhysicalKey::Code(code)
+            }
+            Self::CommandShiftPlace(code) => {
+                modifiers.super_key()
+                    && modifiers.shift_key()
+                    && physical == PhysicalKey::Code(code)
             }
         }
     }
@@ -87,7 +105,9 @@ pub(crate) struct Command {
 pub(crate) const BUTTONS: usize = 7;
 
 /// The commands: those with a button first, in the order of the buttons of the panel, top first.
-pub(crate) const COMMANDS: [Command; 13] = [
+/// A key is read in this order: a key with Command and Shift comes before the same with Command,
+/// which comes before the same alone.
+pub(crate) const COMMANDS: [Command; 18] = [
     Command {
         name: "preview.world.pause",
         action: Action::TogglePause,
@@ -145,7 +165,7 @@ pub(crate) const COMMANDS: [Command; 13] = [
         action: Action::TogglePanel,
         keys: &[KeyMatch::Place(KeyCode::KeyH)],
         key_label: "H",
-        label: "HIDE THE PANEL",
+        label: "HIDE THE COLUMN",
         label_on: None,
     },
     Command {
@@ -157,6 +177,49 @@ pub(crate) const COMMANDS: [Command; 13] = [
         ],
         key_label: "ESC",
         label: "QUIT",
+        label_on: None,
+    },
+    Command {
+        name: "preview.edit.redo",
+        action: Action::Redo,
+        keys: &[KeyMatch::CommandShiftPlace(KeyCode::KeyZ)],
+        key_label: "CMD SHIFT Z",
+        label: "REDO",
+        label_on: None,
+    },
+    Command {
+        name: "preview.edit.undo",
+        action: Action::Undo,
+        keys: &[KeyMatch::CommandPlace(KeyCode::KeyZ)],
+        key_label: "CMD Z",
+        label: "UNDO",
+        label_on: None,
+    },
+    Command {
+        name: "preview.entity.create",
+        action: Action::CreateEntity,
+        keys: &[KeyMatch::Place(KeyCode::KeyN)],
+        key_label: "N",
+        label: "NEW",
+        label_on: None,
+    },
+    Command {
+        name: "preview.entity.remove",
+        action: Action::RemoveEntity,
+        keys: &[
+            KeyMatch::Named(NamedKey::Delete),
+            KeyMatch::Named(NamedKey::Backspace),
+        ],
+        key_label: "DELETE",
+        label: "DELETE",
+        label_on: None,
+    },
+    Command {
+        name: "preview.list.toggle",
+        action: Action::ToggleList,
+        keys: &[KeyMatch::Place(KeyCode::KeyL)],
+        key_label: "L",
+        label: "LIST",
         label_on: None,
     },
     Command {
@@ -245,6 +308,13 @@ pub(crate) enum Refusal {
     Fewest(u64),
     /// A world of that many entities is being made: one at a time.
     Making(u64),
+    /// No entity is chosen.
+    NoneChosen,
+    /// Nothing to undo, or to redo.
+    NothingToUndo,
+    NothingToRedo,
+    /// The entity the edit names is gone.
+    Gone,
 }
 
 /// What a command answered.
@@ -257,6 +327,8 @@ pub(crate) enum Source {
     Key,
     /// A button of the panel.
     Button,
+    /// A button of the bar of tools.
+    Tool,
 }
 
 /// The room reserved for the text of the band, in bytes.
@@ -268,26 +340,17 @@ const DOT_POINTS: f64 = 1.5;
 /// The space around the text of the band, in dots.
 const PADDING_DOTS: i64 = 3;
 
-/// The thickness of the rule over the band, in pixels.
-const RULE_PIXELS: i64 = 1;
-
 /// What the band says before any command.
 const NO_COMMAND: &str = "NONE YET";
 
 /// What the band says before the command.
 const HEAD: &str = "LAST COMMAND  ";
 
-/// The background of the band.
-const BACKGROUND: Pixel = rgb(10, 10, 14);
-
-/// The rule over the band: the color of the banner's.
-const RULE: Pixel = rgb(0, 220, 255);
-
-/// The words that say what the band shows.
-const HEAD_INK: Pixel = rgb(140, 145, 160);
-
-/// The name of the command.
-const INK: Pixel = rgb(235, 235, 235);
+/// The background of the band, the words that say what it shows, the name of the command: the
+/// colors of the window.
+const BACKGROUND: Pixel = palette::BAR;
+const HEAD_INK: Pixel = palette::NAME;
+const INK: Pixel = palette::INK;
 
 /// The answer of a command played.
 const DONE_INK: Pixel = rgb(60, 210, 90);
@@ -334,6 +397,7 @@ impl Band {
         let by = match source {
             Source::Key => "KEY",
             Source::Button => "BUTTON",
+            Source::Tool => "TOOL",
         };
         self.command.clear();
         let _ = write!(self.command, "{} ({by})", command_of(action).name);
@@ -352,6 +416,10 @@ impl Band {
             Err(Refusal::Making(making)) => {
                 write!(self.answer, "REFUSED: A WORLD OF {making} IS BEING MADE")
             }
+            Err(Refusal::NoneChosen) => write!(self.answer, "REFUSED: NO ENTITY CHOSEN"),
+            Err(Refusal::NothingToUndo) => write!(self.answer, "REFUSED: NOTHING TO UNDO"),
+            Err(Refusal::NothingToRedo) => write!(self.answer, "REFUSED: NOTHING TO REDO"),
+            Err(Refusal::Gone) => write!(self.answer, "REFUSED: THE ENTITY IS GONE"),
         };
         self.stale = true;
     }
@@ -361,20 +429,17 @@ impl Band {
         self.stale = true;
     }
 
-    /// Paints the band across the bottom of `layer`, `scale` pixels to the point, if what it says
-    /// changed since. No allocation.
-    pub(crate) fn paint(&mut self, layer: &mut Canvas, scale: f64) {
+    /// Paints the band in `rect` of `layer`, `scale` pixels to the point, if what it says changed
+    /// since. No allocation.
+    pub(crate) fn paint(&mut self, layer: &mut Canvas, rect: Rect, scale: f64) {
         if !self.stale {
             return;
         }
         self.stale = false;
         let dot = dot_px(scale);
-        let (width, height) = (i64::from(layer.width()), i64::from(layer.height()));
-        let top = height - height_px(scale);
-        layer.fill(0, top - RULE_PIXELS, width, RULE_PIXELS, RULE);
-        layer.fill(0, top, width, height - top, BACKGROUND);
-        let y = top + PADDING_DOTS * dot;
-        let mut x = PADDING_DOTS * dot;
+        layer.fill(rect.x, rect.y, rect.width, rect.height, BACKGROUND);
+        let y = rect.y + PADDING_DOTS * dot;
+        let mut x = rect.x + PADDING_DOTS * dot;
         for (text, ink) in [
             (HEAD, HEAD_INK),
             (self.command.as_str(), INK),
@@ -398,14 +463,9 @@ fn dot_px(scale: f64) -> i64 {
     (DOT_POINTS * scale).round().max(1.0) as i64
 }
 
-/// The height of the band, in pixels, at `scale` pixels to the point; its rule is the row over it.
+/// The height of the band, in pixels, at `scale` pixels to the point.
 pub(crate) fn height_px(scale: f64) -> i64 {
     (font::GLYPH_HEIGHT + 2 * PADDING_DOTS) * dot_px(scale)
-}
-
-/// The rows above the band and its rule, in an image `height` pixels high.
-pub(crate) fn above_band(height: u32, scale: f64) -> i64 {
-    (i64::from(height) - height_px(scale) - RULE_PIXELS).max(0)
 }
 
 #[cfg(test)]
@@ -502,16 +562,22 @@ mod tests {
         assert_eq!((band.command.capacity(), band.answer.capacity()), rooms);
         let mut layer = Canvas::with_capacity(640 * 400);
         layer.resize(640, 400);
-        band.paint(&mut layer, 1.0);
+        let rect = Rect {
+            x: 0,
+            y: 400 - height_px(1.0),
+            width: 640,
+            height: height_px(1.0),
+        };
+        band.paint(&mut layer, rect, 1.0);
         assert_eq!(layer.pixel(0, 399), Some(BACKGROUND));
         assert_eq!(
-            layer.pixel(0, i64::from(400u32) - height_px(1.0) - 1),
-            Some(RULE)
+            layer.pixel(0, rect.y - 1),
+            Some(Pixel::default()),
+            "nothing above"
         );
-        assert_eq!(above_band(400, 1.0), 400 - height_px(1.0) - 1);
         // Painted once: not again while nothing changed.
         layer.fill(0, 399, 1, 1, INK);
-        band.paint(&mut layer, 1.0);
+        band.paint(&mut layer, rect, 1.0);
         assert_eq!(layer.pixel(0, 399), Some(INK));
     }
 }

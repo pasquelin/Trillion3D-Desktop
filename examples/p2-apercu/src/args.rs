@@ -6,11 +6,12 @@ use std::path::PathBuf;
 
 use crate::card::Pattern;
 
-/// Default: the width of the window at its opening, in points (logical pixels).
-const DEFAULT_WIDTH_POINTS: f64 = 1280.0;
+/// Default: the width of the window at its opening, in points (logical pixels): room for the
+/// list, the view and the fiche side by side.
+const DEFAULT_WIDTH_POINTS: f64 = 1440.0;
 
 /// Default: the height of the window at its opening, in points (logical pixels).
-const DEFAULT_HEIGHT_POINTS: f64 = 800.0;
+const DEFAULT_HEIGHT_POINTS: f64 = 900.0;
 
 /// Default: the entities of the world at the opening.
 const DEFAULT_ENTITIES: u64 = 400;
@@ -28,20 +29,27 @@ Usage: p2-apercu [options]
 Options:
   --seconds <n>      close by itself after n seconds (exit code 0)
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
-  --width <points>   width of the window at its opening, in points (default 1280)
-  --height <points>  height of the window at its opening, in points (default 800)
+  --width <points>   width of the window at its opening, in points (default 1440)
+  --height <points>  height of the window at its opening, in points (default 900)
   --pattern <name>   at the opening: space (default, the 3D view), card or field
   --entities <n>     the entities of the world at the opening (default 400; keys + and - change
                      them by ten times)
-  --self-test        resize, minimize, hide the window by itself, click every button of the
-                     panel, check every image, then close (exit code 0 if every check passed)
+  --self-test        resize, minimize, hide the window by itself, click the buttons, choose an
+                     entity by the list and by the view, check every image, then close (exit
+                     code 0 if every check passed); the mouse and keys of a person are ignored
+                     meanwhile
   --help             print this help
 
-In the 3D view, drag with the mouse (or A, D, W, S) to turn the camera around the world, the wheel
-(or Z, X) brings it closer or farther, C puts it back. A panel of buttons on the right; each says
-its key. Escape or Cmd+Q closes, Space changes the pattern (the 3D view, the test card, a field of
-colors), + and - change the entities, P pauses the world, H hides or shows the panel; on the card
-or the field, a click leaves a mark. The band at the bottom says the last command and its answer.";
+The window is laid out as an editor: a bar of tools at the top (pause, new entity, delete, undo,
+redo, camera back, show or hide each column), the list of the entities on the left (the wheel
+scrolls it, a click chooses), the 3D view in the middle, the fiche of the entity chosen and a panel
+of commands on the right, the band of the last command and a status bar at the bottom.
+
+In the 3D view, a click chooses the entity under the mouse; drag (or A, D, W, S) to turn the camera,
+the wheel (or Z, X) brings it closer or farther, C puts it back. N makes an entity, Delete removes
+the one chosen, Cmd+Z undoes, Cmd+Shift+Z redoes, L hides or shows the list, H the right column.
+Escape or Cmd+Q closes, Space changes the pattern (the 3D view, the test card, a field of colors),
++ and - change the entities, P pauses the world. The band says the last command and its answer.";
 
 /// What the preview runs with.
 #[derive(Debug, Clone)]

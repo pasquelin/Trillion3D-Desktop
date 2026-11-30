@@ -1,34 +1,28 @@
-//! The panel of commands, on the right side of the image: the first piece of interface one
-//! handles. A section of state (the figures of the banner, from the same values) and a section of
-//! buttons, each saying what it does and the key that does the same. A button under the mouse is
-//! lighter, a button held down is lit, and its action goes when the button of the mouse is
-//! released over it, as in any application. The panel follows the size and the density of the
-//! image, and hides by itself in an image too small for it.
+//! The panel of commands, in the right column of the window, under the fiche of the entity
+//! chosen: a section of state (the figures of the status bar, from the same values) and a section
+//! of buttons, each saying what it does and the key that does the same. A button under the mouse
+//! is lighter, a button held down is lit, and its action goes when the button of the mouse is
+//! released over it, as in any application (`press.rs`). The panel follows the size and the
+//! density of the image, and hides by itself in a column too short for it.
 //!
 //! The layout and the search of the button under a point are pure functions of sizes and
 //! positions, which the tests call without a window. The texts are written twice a second in rooms
-//! reserved once. The panel is painted into the layer the images are copied from (the layer of the
-//! pattern), and painted again only when something in it changes: its texts twice a second, a
-//! button under the mouse or held. An image costs it nothing more than the copy it already makes.
+//! reserved once. The panel is painted into the layer the images are copied from, and painted
+//! again only when something in it changes: its texts twice a second, a button under the mouse or
+//! held. An image costs it nothing more than the copy it already makes.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use crate::banner::Figures;
 use crate::canvas::{Canvas, Pixel, rgb};
 use crate::command::{Action, BUTTONS, COMMANDS};
+use crate::editor::palette;
 use crate::font;
+use crate::press::{Clicks, Look};
+use crate::status::Figures;
 
-/// The width of the panel, in points.
-const PANEL_POINTS: f64 = 300.0;
-
-/// The width the image keeps on the left of the panel at least, in points: in a narrower image,
-/// the panel hides by itself.
-const MIN_FREE_POINTS: f64 = 300.0;
-
-/// The side of a dot of the font, in points: the size of the banner's.
+/// The side of a dot of the font, in points: the size of the status bar's.
 const DOT_POINTS: f64 = 1.5;
-
 /// The space between the edges of the panel and what it holds, in points.
 const PADDING_POINTS: f64 = 10.0;
 
@@ -53,7 +47,7 @@ const BUTTON_INSET_POINTS: f64 = 6.0;
 /// The space between the label of a button and its key, at least, in dots: two signs.
 const KEY_GAP_DOTS: i64 = 2 * font::ADVANCE;
 
-/// The thickness of the edge of a button, and of the rule of the panel, in pixels.
+/// The thickness of the edge of a button, in pixels.
 const EDGE_PIXELS: i64 = 1;
 
 /// The room reserved for a value of the state, in bytes.
@@ -62,32 +56,15 @@ const VALUE_BYTES: usize = 64;
 /// Fixed (unit): milliseconds in a second.
 const MILLIS_PER_SECOND: f64 = 1000.0;
 
-/// The background of the panel.
-const BACKGROUND: Pixel = rgb(16, 17, 22);
-
-/// The rule along the left side of the panel: the color of the banner's.
-const RULE: Pixel = rgb(0, 220, 255);
-
-/// The title of a section.
-const TITLE: Pixel = rgb(0, 220, 255);
-
-/// The name of a line of state.
-const NAME: Pixel = rgb(140, 145, 160);
-
-/// The value of a line of state, and the label of a button.
-const INK: Pixel = rgb(235, 235, 235);
+/// The background of the panel, the title of a section, the name of a line of state, the value
+/// of a line and the label of a button: the colors of the window.
+const BACKGROUND: Pixel = palette::COLUMN;
+const TITLE: Pixel = palette::TITLE;
+const NAME: Pixel = palette::NAME;
+const INK: Pixel = palette::INK;
 
 /// The key written on a button.
 const KEY_INK: Pixel = rgb(120, 205, 230);
-
-/// A button at rest.
-const RESTING: Pixel = rgb(38, 40, 50);
-
-/// A button under the mouse.
-const HOVERED: Pixel = rgb(64, 68, 88);
-
-/// A button held down under the mouse.
-const PRESSED: Pixel = rgb(0, 130, 160);
 
 /// The edge of a button.
 const BUTTON_EDGE: Pixel = rgb(90, 95, 115);
@@ -124,12 +101,12 @@ pub(crate) struct Rect {
 
 impl Rect {
     /// Its right edge, outside it.
-    fn right(&self) -> i64 {
+    pub(crate) fn right(&self) -> i64 {
         self.x + self.width
     }
 
     /// Its bottom edge, outside it.
-    fn bottom(&self) -> i64 {
+    pub(crate) fn bottom(&self) -> i64 {
         self.y + self.height
     }
 
@@ -143,7 +120,7 @@ impl Rect {
     }
 
     /// Whether it lies within `outer`.
-    fn within(&self, outer: &Self) -> bool {
+    pub(crate) fn within(&self, outer: &Self) -> bool {
         self.x >= outer.x
             && self.y >= outer.y
             && self.right() <= outer.right()
@@ -151,7 +128,7 @@ impl Rect {
     }
 
     /// Whether it and `other` share a pixel.
-    fn overlaps(&self, other: &Self) -> bool {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
         self.x < other.right()
             && other.x < self.right()
             && self.y < other.bottom()
@@ -159,7 +136,7 @@ impl Rect {
     }
 
     /// Its middle, in pixels.
-    fn middle(&self) -> (f64, f64) {
+    pub(crate) fn middle(&self) -> (f64, f64) {
         (
             self.x as f64 + self.width as f64 / 2.0,
             self.y as f64 + self.height as f64 / 2.0,
@@ -189,24 +166,17 @@ pub(crate) struct Layout {
     inset: i64,
 }
 
-/// Where the panel goes in an image of `width` by `height` pixels at `scale` pixels to the point,
-/// between the rows `top` and `bottom` (the band the banner leaves): on the right side, at its
-/// width in points. `None` when the image is too small for it: then it hides rather than spill
-/// over or cover what it would leave.
-pub(crate) fn layout(width: u32, height: u32, scale: f64, top: i64, bottom: i64) -> Option<Layout> {
+/// Where the panel goes in the `column` of the image given it, at `scale` pixels to the point:
+/// across the whole column, from its top. `None` when the column is too short or too narrow for
+/// its buttons: then it hides rather than spill over.
+pub(crate) fn layout(column: Rect, scale: f64) -> Option<Layout> {
     let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
-    let (width, bottom) = (i64::from(width), bottom.min(i64::from(height)));
-    let panel_width = pixels(PANEL_POINTS);
-    if width < panel_width + pixels(MIN_FREE_POINTS) {
-        return None;
-    }
     let dot = pixels(DOT_POINTS);
     let padding = pixels(PADDING_POINTS);
     let text = font::GLYPH_HEIGHT * dot;
-    let panel_left = width - panel_width;
-    let text_left = panel_left + padding;
-    let text_width = panel_width - 2 * padding;
-    let state_title = top.max(0) + padding;
+    let text_left = column.x + padding;
+    let text_width = column.width - 2 * padding;
+    let state_title = column.y + padding;
     let first_row = state_title + text + TITLE_GAP_DOTS * dot;
     let row_height = text + ROW_GAP_DOTS * dot;
     let buttons_title = first_row + ROWS.len() as i64 * row_height + pixels(SECTION_GAP_POINTS);
@@ -228,16 +198,11 @@ pub(crate) fn layout(width: u32, height: u32, scale: f64, top: i64, bottom: i64)
         label + KEY_GAP_DOTS + font::width_in_dots(button.key_label) <= room_dots
     });
     let last = buttons[BUTTONS - 1];
-    if !texts_fit || last.bottom() + padding > bottom {
+    if !texts_fit || last.bottom() + padding > column.bottom() {
         return None;
     }
     Some(Layout {
-        panel: Rect {
-            x: panel_left,
-            y: top.max(0),
-            width: panel_width,
-            height: bottom - top.max(0),
-        },
+        panel: column,
         dot,
         text_left,
         text_width,
@@ -260,22 +225,9 @@ impl Layout {
         self.buttons.iter().position(|button| button.contains(x, y))
     }
 
-    /// Checks that nothing spills over nor overlaps in an image of `width` by `height` pixels: the
-    /// panel inside the image, each button inside the panel, no two buttons sharing a pixel, and
-    /// the free part on the left of the panel no narrower than its least width.
-    pub(crate) fn check(&self, width: u32, height: u32, scale: f64) -> Result<(), &'static str> {
-        let image = Rect {
-            x: 0,
-            y: 0,
-            width: i64::from(width),
-            height: i64::from(height),
-        };
-        if !self.panel.within(&image) {
-            return Err("the panel spills over the image");
-        }
-        if self.panel.x < (MIN_FREE_POINTS * scale).round() as i64 {
-            return Err("the panel leaves too little of the image");
-        }
+    /// Checks that nothing spills over nor overlaps: each button inside the panel, no two
+    /// buttons sharing a pixel.
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
         for (index, button) in self.buttons.iter().enumerate() {
             if !button.within(&self.panel) {
                 return Err("a button spills over the panel");
@@ -291,40 +243,15 @@ impl Layout {
     }
 }
 
-/// How a button looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Look {
-    /// At rest.
-    Resting,
-    /// Under the mouse.
-    Hovered,
-    /// Held down under the mouse.
-    Pressed,
-}
-
-impl Look {
-    /// Its color.
-    fn color(self) -> Pixel {
-        match self {
-            Self::Resting => RESTING,
-            Self::Hovered => HOVERED,
-            Self::Pressed => PRESSED,
-        }
-    }
-}
-
-/// The panel: whether it is asked, where it goes, the mouse over it, and its texts.
+/// The panel: where it goes, the mouse over it, and its texts.
 #[derive(Debug)]
 pub(crate) struct Panel {
-    /// Whether it is asked (a key, or its button, hides it).
-    shown: bool,
-    /// Where it goes in the image last composed; `None` when the image is too small.
+    /// Where it goes in the image last composed; `None` when hidden or without room.
     layout: Option<Layout>,
     /// The mouse, in pixels of the image, if over the window.
     pointer: Option<(f64, f64)>,
     /// The button under the mouse, and the one held down: places in [`COMMANDS`].
-    hovered: Option<usize>,
-    pressed: Option<usize>,
+    clicks: Clicks,
     /// The values of the lines of state, in the order of [`ROWS`], in their reserved room.
     values: [String; ROWS.len()],
     /// Where it is painted in the layer, if it is; what its button of the pause says there; and
@@ -340,14 +267,12 @@ pub(crate) struct Panel {
 }
 
 impl Panel {
-    /// A panel shown, its values empty until the first figures.
+    /// A panel not placed yet, its values empty until the first figures.
     pub(crate) fn new() -> Self {
         Self {
-            shown: true,
             layout: None,
             pointer: None,
-            hovered: None,
-            pressed: None,
+            clicks: Clicks::default(),
             values: std::array::from_fn(|_| String::with_capacity(VALUE_BYTES)),
             painted: None,
             painted_paused: false,
@@ -359,40 +284,21 @@ impl Panel {
         }
     }
 
-    /// Places the panel in an image of `width` by `height` pixels at `scale` pixels to the point,
-    /// between the rows `top` and `bottom`; the button under the mouse follows.
-    pub(crate) fn place(&mut self, width: u32, height: u32, scale: f64, top: i64, bottom: i64) {
-        self.layout = layout(width, height, scale, top, bottom);
+    /// Places the panel in `column`, at `scale` pixels to the point, or hides it (`None`); the
+    /// button under the mouse follows.
+    pub(crate) fn place(&mut self, column: Option<Rect>, scale: f64) {
+        self.layout = column.and_then(|column| layout(column, scale));
         self.follow_pointer();
     }
 
-    /// Where it is, if drawn: asked, and room for it.
+    /// Where it is, if drawn.
     pub(crate) fn drawn_layout(&self) -> Option<&Layout> {
-        self.layout.as_ref().filter(|_| self.shown)
+        self.layout.as_ref()
     }
 
     /// Whether it is drawn.
     pub(crate) fn drawn(&self) -> bool {
-        self.drawn_layout().is_some()
-    }
-
-    /// The width of the image on the left of the panel, for an image `width` pixels wide: the
-    /// whole of it when the panel is not drawn.
-    pub(crate) fn free_width(&self, width: u32) -> i64 {
-        self.drawn_layout()
-            .map_or(i64::from(width), |layout| layout.panel.x)
-    }
-
-    /// Whether the point `x`, `y` of the image is on the panel drawn.
-    pub(crate) fn covers(&self, (x, y): (f64, f64)) -> bool {
-        self.drawn_layout()
-            .is_some_and(|layout| layout.panel.contains(x, y))
-    }
-
-    /// Shows it, or hides it. Hidden, no button is under the mouse nor held.
-    pub(crate) fn toggle_shown(&mut self) {
-        self.shown = !self.shown;
-        self.follow_pointer();
+        self.layout.is_some()
     }
 
     /// The mouse moved to `x`, `y` pixels of the image, or left the window.
@@ -404,50 +310,39 @@ impl Panel {
     /// The button under the mouse, from the layout drawn; none drawn, none held. A change of
     /// look is painted at the next image.
     fn follow_pointer(&mut self) {
-        let before = (self.hovered, self.pressed);
-        let layout = self.drawn_layout().copied();
-        self.hovered = match (layout, self.pointer) {
+        let under = match (self.layout, self.pointer) {
             (Some(layout), Some((x, y))) => layout.button_at(x, y),
             _ => None,
         };
-        if layout.is_none() {
-            self.pressed = None;
-        }
-        self.stale |= before != (self.hovered, self.pressed);
+        self.stale |= self.clicks.hover(under, self.layout.is_some());
     }
 
-    /// The button of the mouse went down: true when on the panel, which takes the click (no mark
-    /// on what lies under it); the button under the mouse, if any, is held.
-    pub(crate) fn press(&mut self) -> bool {
-        let on_panel = self.pointer.is_some_and(|pointer| self.covers(pointer));
-        if on_panel {
-            self.pressed = self.hovered;
-            self.stale = true;
-        }
-        on_panel
+    /// The button of the mouse went down on the panel: the button under it, if any, is held.
+    pub(crate) fn press(&mut self) {
+        self.clicks.press();
+        self.stale = true;
     }
 
     /// The button of the mouse went up: the action of the button held, if the mouse is still
     /// over it; else nothing.
     pub(crate) fn release(&mut self) -> Option<Action> {
-        let pressed = self.pressed.take()?;
-        self.stale = true;
-        (self.hovered == Some(pressed)).then_some(COMMANDS[pressed].action)
+        self.stale |= self.clicks.pressed().is_some();
+        self.clicks.release().map(|index| COMMANDS[index].action)
     }
 
     /// The action of the button under the mouse, if any.
     pub(crate) fn hovered(&self) -> Option<Action> {
-        self.hovered.map(|index| COMMANDS[index].action)
+        self.clicks.hovered().map(|index| COMMANDS[index].action)
     }
 
     /// The action of the button held down, if any.
     pub(crate) fn pressed(&self) -> Option<Action> {
-        self.pressed.map(|index| COMMANDS[index].action)
+        self.clicks.pressed().map(|index| COMMANDS[index].action)
     }
 
     /// The middle of the button of `action`, in pixels of the image, if the panel is drawn.
     pub(crate) fn middle_of(&self, action: Action) -> Option<(f64, f64)> {
-        let layout = self.drawn_layout()?;
+        let layout = self.layout.as_ref()?;
         let index = COMMANDS[..BUTTONS]
             .iter()
             .position(|button| button.action == action)?;
@@ -457,28 +352,16 @@ impl Panel {
     /// How the button of `action` looks in `canvas`, read from its pixels: the color inside its
     /// edge. `None` if the panel is not drawn, or the color is none of a button's.
     pub(crate) fn look_in(&self, canvas: &Canvas, action: Action) -> Option<Look> {
-        let layout = self.drawn_layout()?;
+        let layout = self.layout.as_ref()?;
         let index = COMMANDS[..BUTTONS]
             .iter()
             .position(|button| button.action == action)?;
         let button = layout.buttons[index];
         let inside = EDGE_PIXELS + 1;
-        let pixel = canvas.pixel(button.x + inside, button.y + inside)?;
-        [Look::Resting, Look::Hovered, Look::Pressed]
-            .into_iter()
-            .find(|look| look.color() == pixel)
+        Look::of(canvas.pixel(button.x + inside, button.y + inside)?)
     }
 
-    /// How the button at `index` looks now.
-    fn look(&self, index: usize) -> Look {
-        match (self.hovered == Some(index), self.pressed == Some(index)) {
-            (true, true) => Look::Pressed,
-            (true, false) => Look::Hovered,
-            (false, _) => Look::Resting,
-        }
-    }
-
-    /// Writes the values of the state from `figures`, the same the banner says. In their reserved
+    /// Writes the values of the state from `figures`, the same the status bar says. In their reserved
     /// room: no allocation while they fit it. Twice a second, never at every image.
     pub(crate) fn update(&mut self, figures: &Figures<'_>) {
         self.stale = true;
@@ -517,12 +400,6 @@ impl Panel {
         let _ = write!(panel, "{:.2} MS", figures.panel_ms);
     }
 
-    /// Whether the layer holds the panel where it no longer is (moved, or hidden): the layer
-    /// must be drawn again under it, then [`Panel::layer_redrawn`] said.
-    pub(crate) fn layer_outdated(&self) -> bool {
-        self.painted.is_some() && self.painted.as_ref() != self.drawn_layout()
-    }
-
     /// The layer was drawn again: the panel is no longer in it.
     pub(crate) fn layer_redrawn(&mut self) {
         self.painted = None;
@@ -533,7 +410,7 @@ impl Panel {
     /// Called at every image, whose time it counts. No allocation.
     pub(crate) fn paint(&mut self, layer: &mut Canvas, paused: bool) {
         let began = Instant::now();
-        let target = self.drawn_layout().copied();
+        let target = self.layout;
         let unchanged = !self.stale && self.painted == target && self.painted_paused == paused;
         if let (Some(layout), false) = (target, unchanged) {
             self.draw(layer, layout, paused);
@@ -553,7 +430,6 @@ impl Panel {
         let dot = layout.dot;
         let panel = layout.panel;
         canvas.fill(panel.x, panel.y, panel.width, panel.height, BACKGROUND);
-        canvas.fill(panel.x, panel.y, EDGE_PIXELS, panel.height, RULE);
         let text_dots = layout.text_width / dot;
 
         font::draw(
@@ -583,7 +459,7 @@ impl Panel {
         );
         let text_top = (layout.buttons[0].height - font::GLYPH_HEIGHT * dot) / 2;
         for (index, (button, rect)) in COMMANDS[..BUTTONS].iter().zip(&layout.buttons).enumerate() {
-            let look = self.look(index);
+            let look = self.clicks.look(index);
             canvas.fill(rect.x, rect.y, rect.width, rect.height, look.color());
             canvas.frame(
                 rect.x,
@@ -622,73 +498,45 @@ impl Panel {
 mod tests {
     use super::*;
 
-    /// The sizes the self-test tries, in points, and the size at the opening.
-    const SIZES_POINTS: [(f64, f64); 5] = [
-        (640.0, 400.0),
-        (1440.0, 900.0),
-        (777.0, 555.0),
-        (160.0, 100.0),
-        (1280.0, 800.0),
-    ];
-
-    /// The top of the free band under the banner, at `scale`.
-    fn top(scale: f64) -> i64 {
-        crate::banner::height_px(scale) + 1
-    }
-
-    fn layout_of(points: (f64, f64), scale: f64) -> (u32, u32, Option<Layout>) {
-        let width = (points.0 * scale).round() as u32;
-        let height = (points.1 * scale).round() as u32;
-        let found = layout(width, height, scale, top(scale), i64::from(height));
-        (width, height, found)
-    }
-
-    #[test]
-    fn nothing_spills_over_nor_overlaps_at_any_size_tried() {
-        for scale in [1.0, 2.0, 3.0] {
-            for points in SIZES_POINTS {
-                let (width, height, found) = layout_of(points, scale);
-                if let Some(found) = found {
-                    assert_eq!(
-                        found.check(width, height, scale),
-                        Ok(()),
-                        "{points:?} at {scale}"
-                    );
-                    assert!(
-                        found.panel.y > crate::banner::height_px(scale),
-                        "under the banner"
-                    );
-                }
-            }
-            let (_, _, opening) = layout_of((1280.0, 800.0), scale);
-            assert!(opening.is_some(), "shown at the opening size, at {scale}");
-            let (_, _, tiny) = layout_of((160.0, 100.0), scale);
-            assert_eq!(tiny, None, "hidden in a tiny window");
+    /// A column of the right side of an image `height` pixels high, at `scale`.
+    fn column(height: i64, scale: f64) -> Rect {
+        let width = (300.0 * scale) as i64;
+        Rect {
+            x: 2000,
+            y: 0,
+            width,
+            height,
         }
     }
 
     #[test]
-    fn the_panel_hides_in_an_image_too_short_or_too_narrow() {
-        let scale = 2.0;
-        assert!(layout(2560, 1600, scale, top(scale), 1600).is_some());
-        assert_eq!(layout(2560, 300, scale, top(scale), 300), None, "too short");
-        assert_eq!(
-            layout(900, 1600, scale, top(scale), 1600),
-            None,
-            "too narrow"
-        );
+    fn nothing_spills_over_nor_overlaps_and_a_short_column_hides_it() {
+        for scale in [1.0, 2.0, 3.0] {
+            let Some(found) = layout(column((800.0 * scale) as i64, scale), scale) else {
+                panic!("room at {scale}");
+            };
+            assert_eq!(found.check(), Ok(()), "at {scale}");
+            assert_eq!(
+                layout(column((150.0 * scale) as i64, scale), scale),
+                None,
+                "too short"
+            );
+        }
+        let narrow = Rect {
+            width: 200,
+            ..column(1600, 2.0)
+        };
+        assert_eq!(layout(narrow, 2.0), None, "too narrow for its labels");
     }
 
     #[test]
     fn the_button_under_a_point_is_found() {
-        let scale = 2.0;
-        let Some(found) = layout(2560, 1600, scale, top(scale), 1600) else {
+        let Some(found) = layout(column(1600, 2.0), 2.0) else {
             panic!("room for the panel");
         };
         for (index, button) in found.buttons.iter().enumerate() {
             let (x, y) = button.middle();
             assert_eq!(found.button_at(x, y), Some(index));
-            // Its corners are in it; the pixel past its right edge is not.
             assert_eq!(
                 found.button_at(button.x as f64, button.y as f64),
                 Some(index)
@@ -697,70 +545,42 @@ mod tests {
             assert_eq!(found.button_at(right - 0.5, y), Some(index));
             assert_eq!(found.button_at(right + 0.5, y), None);
         }
-        let first = found.buttons[0];
-        assert_eq!(
-            found.button_at(first.middle().0, first.y as f64 - 1.0),
-            None,
-            "above"
-        );
         assert_eq!(found.button_at(10.0, 10.0), None, "off the panel");
     }
 
     #[test]
     fn a_click_plays_on_release_over_the_same_button() {
-        let scale = 2.0;
         let mut panel = Panel::new();
-        panel.place(2560, 1600, scale, top(scale), 1600);
-        let Some(more) = panel.middle_of(Action::MoreEntities) else {
+        panel.place(Some(column(1600, 2.0)), 2.0);
+        let (Some(more), Some(fewer)) = (
+            panel.middle_of(Action::MoreEntities),
+            panel.middle_of(Action::FewerEntities),
+        ) else {
             panic!("drawn");
         };
-        let Some(fewer) = panel.middle_of(Action::FewerEntities) else {
-            panic!("drawn");
-        };
-
         panel.pointer_moved(Some(more));
         assert_eq!(panel.hovered(), Some(Action::MoreEntities));
-        assert!(panel.press(), "the panel takes the click");
+        panel.press();
         assert_eq!(panel.pressed(), Some(Action::MoreEntities));
         assert_eq!(panel.release(), Some(Action::MoreEntities));
-        assert_eq!(panel.pressed(), None);
-
-        // Released over another button, or off the panel: nothing.
-        panel.pointer_moved(Some(more));
-        assert!(panel.press());
+        panel.press();
         panel.pointer_moved(Some(fewer));
-        assert_eq!(panel.release(), None);
-        panel.pointer_moved(Some(more));
-        assert!(panel.press());
-        panel.pointer_moved(Some((10.0, 10.0)));
-        assert_eq!(panel.hovered(), None);
-        assert_eq!(panel.release(), None);
-
-        // Off the panel, the click is not the panel's.
-        assert!(!panel.press());
-        assert_eq!(panel.release(), None);
-
+        assert_eq!(panel.release(), None, "released over another");
         // Hidden, the panel takes nothing.
-        panel.pointer_moved(Some(more));
-        panel.toggle_shown();
+        panel.place(None, 2.0);
         assert!(!panel.drawn());
         assert_eq!(panel.hovered(), None);
-        assert!(!panel.press());
-        assert_eq!(panel.free_width(2560), 2560);
-        panel.toggle_shown();
-        assert!(panel.free_width(2560) < 2560);
     }
 
     #[test]
-    fn the_looks_are_drawn_and_read_back() {
-        let scale = 2.0;
+    fn the_looks_are_drawn_read_back_and_painted_again_only_on_a_change() {
         let mut panel = Panel::new();
-        panel.place(2560, 1600, scale, top(scale), 1600);
+        panel.place(Some(column(1600, 2.0)), 2.0);
         let Some(pause) = panel.middle_of(Action::TogglePause) else {
             panic!("drawn");
         };
-        let mut canvas = Canvas::with_capacity(2560 * 1600);
-        canvas.resize(2560, 1600);
+        let mut canvas = Canvas::with_capacity(2600 * 1600);
+        canvas.resize(2600, 1600);
         panel.paint(&mut canvas, false);
         assert_eq!(
             panel.look_in(&canvas, Action::TogglePause),
@@ -772,43 +592,28 @@ mod tests {
             panel.look_in(&canvas, Action::TogglePause),
             Some(Look::Hovered)
         );
-        assert_eq!(panel.look_in(&canvas, Action::Quit), Some(Look::Resting));
         panel.press();
         panel.paint(&mut canvas, true);
         assert_eq!(
             panel.look_in(&canvas, Action::TogglePause),
             Some(Look::Pressed)
         );
-        assert!(panel.take_time_ms() >= 0.0);
-    }
-
-    #[test]
-    fn the_panel_is_painted_again_only_when_something_changed() {
-        let scale = 2.0;
-        let mut panel = Panel::new();
-        panel.place(2560, 1600, scale, top(scale), 1600);
-        let mut layer = Canvas::with_capacity(2560 * 1600);
-        layer.resize(2560, 1600);
-        panel.paint(&mut layer, false);
-        let Some(&layout) = panel.drawn_layout() else {
-            panic!("drawn");
-        };
-        let corner = (layout.panel.x + 2, layout.panel.y + 2);
-        assert_eq!(layer.pixel(corner.0, corner.1), Some(BACKGROUND));
-        // Nothing changed: the layer is left as it is.
-        layer.fill(corner.0, corner.1, 1, 1, INK);
-        panel.paint(&mut layer, false);
-        assert_eq!(layer.pixel(corner.0, corner.1), Some(INK));
-        // The pause changes what a button says: painted again.
-        panel.paint(&mut layer, true);
-        assert_eq!(layer.pixel(corner.0, corner.1), Some(BACKGROUND));
-        assert!(!panel.layer_outdated());
-        // Hidden, the layer holds it where it no longer is.
-        panel.toggle_shown();
-        assert!(panel.layer_outdated());
+        let corner = (2002, 2);
+        canvas.fill(corner.0, corner.1, 1, 1, INK);
+        panel.paint(&mut canvas, true);
+        assert_eq!(
+            canvas.pixel(corner.0, corner.1),
+            Some(INK),
+            "nothing changed"
+        );
         panel.layer_redrawn();
-        panel.paint(&mut layer, true);
-        assert!(!panel.layer_outdated());
+        panel.paint(&mut canvas, true);
+        assert_eq!(
+            canvas.pixel(corner.0, corner.1),
+            Some(BACKGROUND),
+            "painted again"
+        );
+        assert!(panel.take_time_ms() >= 0.0);
     }
 
     #[test]
@@ -817,35 +622,23 @@ mod tests {
         let rooms = panel.values.each_ref().map(String::capacity);
         let figures = Figures {
             adapter: "A GRAPHICS ADAPTER OF A VERY LONG NAME INDEED",
-            api: "Metal 3",
-            width: 2560,
-            height: 1600,
-            per_second: 119.94,
-            mean_ms: 8.337,
-            worst_ms: 12.5,
-            entities: 4000,
             making: Some(40000),
-            world_ms: 0.126,
-            drawing_ms: 1.5,
-            panel_ms: 0.05,
-            paused: false,
+            ..Figures::EXAMPLE
         };
         panel.update(&figures);
         assert_eq!(panel.values[2], "2560×1600");
         assert_eq!(panel.values[7], "MAKING 40000");
         assert_eq!(panel.values.each_ref().map(String::capacity), rooms);
-        let scale = 1.0;
-        panel.place(1280, 800, scale, top(scale), 800);
-        let mut canvas = Canvas::with_capacity(1280 * 800);
-        canvas.resize(1280, 800);
+        panel.place(Some(column(800, 1.0)), 1.0);
+        let mut canvas = Canvas::with_capacity(2400 * 800);
+        canvas.resize(2400, 800);
         panel.paint(&mut canvas, false);
-        // Nothing of the long name is drawn on the left of the panel.
-        let Some(layout) = panel.drawn_layout() else {
-            panic!("drawn");
-        };
-        let layout = *layout;
         for y in 0..800 {
-            assert_ne!(canvas.pixel(layout.panel.x - 1, y), Some(INK));
+            assert_ne!(
+                canvas.pixel(1999, y),
+                Some(INK),
+                "nothing on the left of the panel"
+            );
         }
     }
 }

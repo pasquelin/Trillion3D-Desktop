@@ -12,82 +12,95 @@ cargo run --release -p p2-apercu -- --seconds 5 --snapshot /path/to/image.bmp
 
 `--help` lists the arguments.
 
-It opens on the **3D view** (`--pattern space`, the default): the entities of a world of the
-engine's ECS (`t3dd_ecs`), each with a position in space (three coordinates, in metres), a velocity
-and a colour, moving and bouncing in a box, each drawn as a cube of its colour over a floor of
-lines, with the three axes at the origin (x red, y green, z blue). **The view is drawn by the
-processor, not by a renderer of the engine, which is not written yet**: faces filled one by one
-with a buffer of depth (the nearer hides the farther), each face lit by one fixed light, what is
-behind the camera cut at its near plane, what falls out of the view cut at its edges. Its maths are
-the engine's (`t3dd_math`): a quaternion turns the camera, a rigid transform gives the view, the
-engine's perspective projection (without a far plane, its depth reversed) gives the screen, a
-`Plane` cuts. Past 40 000 entities, each is drawn as a dot rather than a cube.
+It opens as an **editor** (`src/editor.rs`), its zones placed from the size of the window:
+
+- **at the top, a bar of tools** (`src/toolbar.rs`): PAUSE (PLAY while paused), NEW ENTITY, DELETE,
+  UNDO, REDO, CAMERA BACK, LIST and ENTITY (show or hide each column; lit while shown). Every button
+  plays its command; one that cannot play now (nothing chosen, nothing to undo) is written dim and,
+  clicked, is refused with its reason in the band;
+- **on the left, the list of the entities of the world** (`src/browser.rs`): one row each, its
+  colour and its number, read from the ECS; the wheel scrolls it, a click chooses its entity, the
+  row chosen is lit;
+- **in the middle, the 3D view**, the largest part: a floor of lines, the axes at the origin, each
+  entity a cube of its colour, the axes x y z in the bottom left corner turning with the camera,
+  and **the entity chosen outlined in white, carrying its three axes**. A click in the view chooses
+  the entity under the mouse (the nearest of those the ray through the mouse meets: `space::hit`
+  and `space::ray_through`, pure functions with their tests), a click on nothing chooses none;
+- **on the right, the fiche of the entity chosen**: its number and colour, then its components as
+  the ECS names them (`apercu.position`, `apercu.velocity`, `apercu.tint`) and their values, read
+  in the ECS by its handle twice a second; under it, the panel of the commands that were there
+  before (its state and its buttons, each saying its key);
+- **at the bottom, the band** of the last command, then **the status bar** (`src/status.rs`): images
+  per second, mean and worst time of an image, entities, step and drawing of the world, the entity
+  chosen, the tool, the graphics adapter, Metal, the size. The status bar and the panel write the
+  same figures, made once.
+
+The zones have their titles, are parted by rules of one pixel, and share one dark palette. The window
+opens at 1440 by 900 points, room for all three columns. In a window too narrow, the columns hide by
+themselves (the list first) rather than squeeze the view under 320 points; L shows and hides the
+list, H the right column. The layout is a pure function of the size, the density and the columns
+asked (`editor::arrange`), tried at several sizes by its tests.
+
+**The view is drawn by the processor, not by a renderer of the engine, which is not written yet**:
+faces filled one by one with a buffer of depth (the nearer hides the farther), each face lit by one
+fixed light, what is behind the camera cut at its near plane, what falls out of the view cut at its
+edges. Its maths are the engine's (`t3dd_math`): a quaternion turns the camera, a rigid transform
+gives the view, the engine's perspective projection (without a far plane, its depth reversed) gives
+the screen, a `Plane` cuts, a `Ray` and an `Aabb` find the entity under the mouse. Past 40 000
+entities, each is drawn as a dot rather than a cube.
 
 The camera turns around the world: **drag with the mouse** (or A and D to turn, W and S to raise and
-lower it); **the wheel** (or two fingers on a trackpad, or Z and X) brings it closer or farther;
-**C** (or Home, or the button CAMERA BACK) puts it back where it started. Each key is a command of
-the table below; the drag and the wheel move the camera by the same code. On the machine of measure,
-the view of 400 entities at 2560x1600 pixels takes about 2 to 3 ms an image, under the period of
-the screen (8.3 ms): the preview keeps its 120 images a second.
+lower it); **the wheel** over the view (or two fingers on a trackpad, or Z and X) brings it closer or
+farther; **C** (or Home, or CAMERA BACK) puts it back where it started. On the machine of measure,
+the view of 400 entities in a window of 1440 by 900 points (2880 by 1800 pixels) takes about 2 to
+3 ms an image, under the period of the screen (8.3 ms): the preview keeps its 120 images a second.
 
-On the right of the image, a **panel of commands**. Its section of state repeats the figures of
-the banner, from the same values (the graphics adapter, the generation of Metal, the size, the
-images per second, the mean and the worst time of an image, the entities, what the step of the
-world and the drawing of its squares cost, and what the panel itself costs). Its buttons each say
-what they do and the key that does the same. A button under the mouse turns lighter, a button held
-down turns blue, and its command plays when the mouse button is released over it; released off
-it, nothing plays. A click on the panel leaves no mark, and the cross of the mouse is not drawn
-over it. The panel follows the size and the density of the image; in a window too small for it,
-it hides by itself. The swarm, the graph and the cross keep to the part of the image it leaves.
+A button under the mouse turns lighter, a button held down turns blue, and its command plays when
+the mouse button is released over it; released off it, nothing plays (`src/press.rs`, for the bar
+and the panel alike).
 
 Every action is a **command with a name**, in one table (`src/command.rs`) that feeds the keys,
-the buttons and the band at the bottom of the image. The band says the last command played, what
-played it (a key or a button) and its answer: `ok`, or why it was refused.
+the buttons and the band. The band says the last command played, what played it (a key, a button of
+the panel, a tool of the bar) and its answer: `ok`, or why it was refused.
 
 | Command | Button | Keys |
 |---|---|---|
-| `preview.world.pause` | pause the world (resume the world, when paused) | P |
-| `preview.world.grow` | 10× more entities, up to 4 000 000 | `+` (or `=`), the `+` of the keypad, the up arrow |
-| `preview.world.shrink` | 10× fewer entities, down to 400 | `-`, the `-` of the keypad, the down arrow |
-| `preview.pattern.next` | next pattern (the 3D view, the test card, a field of colors under a grid of single-pixel lines) | Space |
-| `preview.camera.reset` | camera back | C, Home |
-| `preview.panel.toggle` | hide the panel (H shows it again) | H |
-| `preview.app.quit` | quit | Escape, Cmd+Q |
+| `preview.world.pause` | PAUSE (bar), PAUSE THE WORLD (panel) | P |
+| `preview.world.grow` | 10× MORE ENTITIES, up to 4 000 000 | `+` (or `=`), the `+` of the keypad, the up arrow |
+| `preview.world.shrink` | 10× FEWER ENTITIES, down to 400 | `-`, the `-` of the keypad, the down arrow |
+| `preview.pattern.next` | NEXT PATTERN (the 3D view, the test card, a field of colors under a grid of single-pixel lines) | Space |
+| `preview.camera.reset` | CAMERA BACK (bar and panel) | C, Home |
+| `preview.panel.toggle` | ENTITY (bar), HIDE THE COLUMN (panel): the right column | H |
+| `preview.list.toggle` | LIST (bar): the left column | L |
+| `preview.entity.create` | NEW ENTITY: an entity still, over the middle of the floor, chosen | N |
+| `preview.entity.remove` | DELETE: the entity chosen | Delete, Backspace |
+| `preview.edit.undo` | UNDO: the last entity made or removed | Cmd+Z |
+| `preview.edit.redo` | REDO | Cmd+Shift+Z |
+| `preview.app.quit` | QUIT | Escape, Cmd+Q |
 | `preview.camera.left`, `.right` | (no button) turn the camera around the world | A, D |
 | `preview.camera.up`, `.down` | (no button) raise or lower the camera | W, S |
 | `preview.camera.closer`, `.farther` | (no button) bring the camera closer or farther | Z, X |
 
-The close button of the window closes it too, and on the test card or the field a click on the
-image leaves a mark where the mouse is (in the 3D view, it starts a drag). The table is the preview's own: the engine's registry of commands is not wired here.
+Undo and redo keep at most 64 edits (`history::DEPTH`); a world made anew by `+` or `-` forgets
+them, and the entity chosen. The close button of the window closes it too. On the test card or the
+field, a click in the middle leaves a mark, and the graph of the time of the last 240 images (one bar
+each, green on time, red late, with the lines of one and two periods of the screen), a white square
+that slides by a fixed step per image and a cross that follows the mouse are drawn over the pattern;
+the 3D view keeps to the world. The table is the preview's own: the engine's registry of commands is
+not wired here.
 
-The panel and the band are painted in the layer the image is copied from at each image (the layer
-of the pattern), again only when something in them changes (their texts twice a second, a button
-under the mouse or held): an image costs them almost nothing (about 0.01 to 0.02 ms on the
-machine of measure).
+The bar, the list, the fiche, the panel, the band and the status bar are painted in the layer the
+image is copied from at each image, again only when what they show changes (their texts twice a
+second, a button under the mouse or held, a row chosen, an entity made or removed): an image costs
+them almost nothing (about 0.01 to 0.02 ms on the machine of measure).
 
 A world of other entities is made on a thread of its own, while the images go on; it takes the
-place of the one before once ready, and the one before ends on a thread of its own too. The banner
-says the entities, the world being made, and what a step of the world and the drawing of its
-squares cost. The step is one walk on one thread: the preview does not run the engine's scheduler.
-The squares are drawn by the processor, one by one, and cost about three times the world at every
-number of entities: that is a limit of the preview, not of the engine. `--entities <n>` opens with
+place of the one before once ready, and the one before ends on a thread of its own too. The step is
+one walk on one thread: the preview does not run the engine's scheduler. `--entities <n>` opens with
 another number.
 
-At the top of the image, a status banner: the name, the graphics adapter, the generation of
-Metal, the size of the image, the images per second, the mean and the worst time of an image over
-the last half second, and the entities of the world, written again twice a second. Its text, and
-the labels of the graph (one and two periods of the screen, and its top, in milliseconds), are
-drawn with a small font of 5 by 7 dots (`src/font.rs`) on the processor: **the engine has no
-rendering of text yet; this font is for the preview alone.**
-
-What it shows over the pattern, at every image: a swarm of 400 small squares, the entities of a
-world of the engine's ECS (`t3dd_ecs`), each with a position and a velocity, moved by one step of
-the world per image and bouncing on the edges (yellow going right, blue going left); a white square that moves by a fixed step per
-image (it slides smoothly when every image is shown in time); the graph of the time of the last
-240 images, one bar each, green when on time and red when late, with the line of the period of
-the screen (cyan) and of two periods; a cross that follows the mouse, and the marks of the clicks.
-The title of the window gives the graphics adapter, the size of the image, the images per second
-and the mean time of an image, written twice a second.
+All the text is drawn with a small font of 5 by 7 dots (`src/font.rs`) on the processor: **the
+engine has no rendering of text yet; this font is for the preview alone.**
 
 `--self-test` tries by itself what a person would do by hand, without any permission of the
 system: through the window library, it resizes its own window (smaller, larger, odd in points, very
@@ -96,12 +109,18 @@ back to its starting size. Then, through the very functions the events of the mo
 call, with positions and clicks given, it points at a button (seen lighter, no cross over it),
 holds it (seen blue), releases it (the world paused), and clicks every button in turn: the world
 started again, ten times the entities and back, a refusal at the fewest, the next pattern and
-back, the panel hidden then shown again by H; a button held and released off it does nothing; the
-band says each command and its answer. In the 3D view, the world paused, it puts the camera back
+back, the right column hidden then shown again by H, the list hidden by its tool then shown by L, an
+entity made, the edit undone, redone, the entity removed; a button held and released off it does
+nothing; the band says each command and its answer. In the 3D view, the world paused, it clicks a row
+of the list and then, in the view, the entity nearest the eye, and checks each time that the entity
+clicked is chosen and that the fiche shows it; it puts the camera back
 and notes the view, turns the camera by a key and by a drag, brings it closer by the wheel, takes
 it farther by a key, checks that the view changes each time, then puts the camera back and checks
-that the view is the one noted. At last it clicks the button that quits. At every size
-the panel stays inside the image, above the band, its buttons apart. Every image presented is checked: the image composed, the images of
+that the view is the one noted. At last it clicks the button that quits. At every size the zones
+stay inside the image without overlapping, the view keeps its least width beside a column, and the
+panel's buttons stay apart. While it runs, the mouse and the keys of a person at the machine are
+ignored (the test plays them itself), and a turn of the loop woken by the mouse of the machine
+(macOS tells a hidden window of it) is not counted as a spin. Every image presented is checked: the image composed, the images of
 the surface and the window have one size; a size asked is reached in time and held for 30
 images; the surface does not refuse more than three images in a row; nothing is presented while
 the window is hidden, and the loop sleeps meanwhile; the images come back once it shows. Any
@@ -118,7 +137,7 @@ read, from `t3dd_alloc`), and the bridge to Metal,
 which opens the device (on Metal 3: under Metal 4 the bridge has a known fault being corrected
 elsewhere), attaches the surface to the window, takes the upload of each image, copies it into the
 image of the surface and presents it. What is not: the image itself, the 3D view included, drawn on the
-processor, since the bridge has no shader nor render pipeline yet; the panel, its buttons and the band, the
+processor, since the bridge has no shader nor render pipeline yet; the bar of tools, the list, the fiche, the panel, the band and the status bar, the
 preview's own (the engine has no interface nor rendering of text yet); and the table of commands,
 local to the preview, in place of the engine's registry of commands.
 

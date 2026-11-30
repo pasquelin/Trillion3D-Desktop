@@ -30,7 +30,7 @@ use winit::keyboard::KeyCode;
 
 use crate::card::Pattern;
 use crate::command::{Action, Answer};
-use crate::panel::Look;
+use crate::press::Look;
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -77,6 +77,9 @@ const DRAG_PIXELS: (f64, f64) = (120.0, 40.0);
 /// The lines of the wheel that bring the camera closer.
 const WHEEL_LINES: f32 = 2.0;
 
+/// The row of the list the test clicks, among those shown.
+const LIST_ROW: usize = 2;
+
 /// What the loop of events does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Order {
@@ -117,6 +120,11 @@ pub(crate) enum Gesture {
     Drag(f64, f64),
     /// Moves the mouse to the middle of the view, turns the wheel by this many lines.
     Wheel(f32),
+    /// Clicks the row of this rank among those the list shows: its entity is to be chosen.
+    ChooseRow(usize),
+    /// Clicks in the view where the entity nearest the eye among those in it is seen: it is to
+    /// be chosen.
+    ChooseNearest,
 }
 
 /// A place the mouse is moved to.
@@ -161,6 +169,11 @@ pub(crate) struct Seen {
     pub(crate) last: Option<(Action, Answer)>,
     /// A fingerprint of what the view in space shows, when it is drawn.
     pub(crate) view: Option<u64>,
+    /// Whether the list is drawn.
+    pub(crate) list: bool,
+    /// The number of the entity chosen, and of the entity the fiche shows.
+    pub(crate) chosen: Option<u32>,
+    pub(crate) shown: Option<u32>,
 }
 
 /// What a step waits for once its order is given.
@@ -183,6 +196,11 @@ enum Expect {
     Pattern(Pattern),
     /// Images where the panel is drawn, or not.
     Panel(bool),
+    /// Images where the list is drawn, or not.
+    List(bool),
+    /// Images where the entity the loop of events said it clicked is chosen, and the fiche shows
+    /// it.
+    Chosen,
     /// Images where nothing changed: the entities, the pattern and the panel as at the start, the
     /// world playing, no world being made, the cross drawn.
     Calm,
@@ -231,8 +249,10 @@ pub(crate) struct SelfTest {
     held: u32,
     /// Images the surface refused in a row.
     misses_in_a_row: u32,
-    /// Turns of the loop while nothing was shown, in this step.
+    /// Turns of the loop while nothing was shown, in this step; and whether the turn under way was
+    /// woken by an event of the machine (its mouse), which is not a spin.
     idle_turns: u32,
+    woken: bool,
     /// Sizes reached, for the line of the end.
     sizes_reached: u32,
     /// The size of the window at the start: the last step comes back to it.
@@ -249,6 +269,8 @@ pub(crate) struct SelfTest {
     noted_view: Option<u64>,
     latest_view: Option<u64>,
     view_before: Option<u64>,
+    /// The number of the entity the loop of events clicked, to be chosen.
+    to_choose: Option<u32>,
 }
 
 impl SelfTest {
@@ -359,10 +381,29 @@ impl SelfTest {
                 Gesture::Key(KeyCode::KeyH, Action::TogglePanel),
                 Expect::Panel(true),
             ),
+            step(Gesture::Click(Action::ToggleList), Expect::List(false)),
+            step(
+                Gesture::Key(KeyCode::KeyL, Action::ToggleList),
+                Expect::List(true),
+            ),
+            // The edits of the bar of tools: made, undone, redone, removed.
+            step(
+                Gesture::Click(Action::CreateEntity),
+                Expect::Entities(entities + 1),
+            ),
+            step(Gesture::Click(Action::Undo), Expect::Entities(entities)),
+            step(Gesture::Click(Action::Redo), Expect::Entities(entities + 1)),
+            step(
+                Gesture::Click(Action::RemoveEntity),
+                Expect::Entities(entities),
+            ),
         ]);
         if pattern == Pattern::Space {
             steps.extend([
                 step(Gesture::Click(Action::TogglePause), Expect::Paused(true)),
+                // An entity chosen by the list, then by the view; the fiche shows each.
+                step(Gesture::ChooseRow(LIST_ROW), Expect::Chosen),
+                step(Gesture::ChooseNearest, Expect::Chosen),
                 step(
                     Gesture::Key(KeyCode::KeyC, Action::ResetCamera),
                     Expect::ViewNoted,
@@ -402,6 +443,7 @@ impl SelfTest {
             held: 0,
             misses_in_a_row: 0,
             idle_turns: 0,
+            woken: false,
             sizes_reached: 0,
             start,
             failure: None,
@@ -411,7 +453,14 @@ impl SelfTest {
             noted_view: None,
             latest_view: None,
             view_before: None,
+            to_choose: None,
         }
+    }
+
+    /// The loop of events clicked the entity of number `number` (in the list or in the view): it
+    /// is to be chosen, and shown by the fiche.
+    pub(crate) fn clicked_entity(&mut self, number: u32) {
+        self.to_choose = Some(number);
     }
 
     /// The step under way, once its order is given.
@@ -444,6 +493,11 @@ impl SelfTest {
         self.step >= self.steps.len()
     }
 
+    /// The loop was woken by an event of the machine (its mouse moved): this turn is not a spin.
+    pub(crate) fn woken_by_the_machine(&mut self) {
+        self.woken = true;
+    }
+
     /// A failure the loop of events saw while it applied an order.
     pub(crate) fn report(&mut self, reason: String) {
         self.fail(reason);
@@ -470,6 +524,7 @@ impl SelfTest {
         if let Some(reason) = self.failure.take() {
             return Next::Failed(reason);
         }
+        let woken = std::mem::take(&mut self.woken);
         let Some(step) = self.steps.get(self.step).copied() else {
             return Next::Passed;
         };
@@ -480,6 +535,7 @@ impl SelfTest {
             self.held_steps = None;
             self.idle_turns = 0;
             self.view_before = self.latest_view;
+            self.to_choose = None;
             if step.expect == Expect::ViewNoted {
                 self.noted_view = None;
             }
@@ -488,7 +544,7 @@ impl SelfTest {
         let elapsed = now - self.since;
         match step.expect {
             Expect::Hidden => {
-                if !showing {
+                if !showing && !woken {
                     self.idle_turns += 1;
                 }
                 if elapsed >= HIDDEN_HOLD {
@@ -527,6 +583,8 @@ impl SelfTest {
             | Expect::Paused(_)
             | Expect::Pattern(_)
             | Expect::Panel(_)
+            | Expect::List(_)
+            | Expect::Chosen
             | Expect::Calm
             | Expect::Refused(_)
             | Expect::ViewNoted
@@ -535,7 +593,7 @@ impl SelfTest {
                 if elapsed >= SETTLE_TIMEOUT && self.held < HOLD_IMAGES =>
             {
                 Next::Failed(format!(
-                    "the panel did not show {:?} in time ({} images)",
+                    "the window did not show {:?} in time ({} images)",
                     step.expect, self.held
                 ))
             }
@@ -548,6 +606,8 @@ impl SelfTest {
             | Expect::Paused(_)
             | Expect::Pattern(_)
             | Expect::Panel(_)
+            | Expect::List(_)
+            | Expect::Chosen
             | Expect::Calm
             | Expect::Refused(_)
             | Expect::ViewNoted
@@ -621,13 +681,20 @@ impl SelfTest {
                 }
                 Expect::Pattern(pattern) => seen.pattern == pattern,
                 Expect::Panel(drawn) => seen.panel == drawn,
+                Expect::List(drawn) => seen.list == drawn,
+                Expect::Chosen => {
+                    self.to_choose.is_some()
+                        && seen.chosen == self.to_choose
+                        && seen.shown == self.to_choose
+                }
                 Expect::Calm => {
                     let calm = seen.entities == self.start_entities
                         && !seen.making
                         && !seen.paused
                         && seen.pattern == self.start_pattern
                         && seen.panel
-                        && seen.cross
+                        // The cross is drawn over a flat pattern, not over the view in space.
+                        && (seen.cross || seen.pattern == Pattern::Space)
                         && seen.last.map(|(action, _)| action) != Some(Action::MoreEntities);
                     if !calm {
                         self.fail(format!("a button released off it did something: {seen:?}"));
@@ -727,6 +794,12 @@ mod tests {
         buttons_work: bool,
         /// The camera of the view: its turn, its height and its distance, in steps.
         camera: (i64, i64, i64),
+        /// Whether the list is drawn, and the entity chosen.
+        list: bool,
+        chosen: Option<u32>,
+        /// The edits to undo and to redo: the change of the entities each made.
+        done: Vec<i64>,
+        undone: Vec<i64>,
     }
 
     impl Obedient {
@@ -745,6 +818,10 @@ mod tests {
                 last: None,
                 buttons_work: true,
                 camera: (0, 0, 0),
+                list: true,
+                chosen: None,
+                done: Vec::new(),
+                undone: Vec::new(),
             }
         }
 
@@ -770,8 +847,29 @@ mod tests {
                 Action::TiltDown => self.camera.1 -= 1,
                 Action::Closer => self.camera.2 += 1,
                 Action::Farther => self.camera.2 -= 1,
+                Action::ToggleList => self.list = !self.list,
+                Action::CreateEntity => self.edit(1),
+                Action::RemoveEntity => self.edit(-1),
+                Action::Undo => {
+                    if let Some(change) = self.done.pop() {
+                        self.entities = self.entities.saturating_add_signed(-change);
+                        self.undone.push(change);
+                    }
+                }
+                Action::Redo => {
+                    if let Some(change) = self.undone.pop() {
+                        self.entities = self.entities.saturating_add_signed(change);
+                        self.done.push(change);
+                    }
+                }
             }
             self.last = Some((action, answer));
+        }
+
+        fn edit(&mut self, change: i64) {
+            self.entities = self.entities.saturating_add_signed(change);
+            self.done.push(change);
+            self.undone.clear();
         }
 
         fn apply(&mut self, test: &mut SelfTest, order: Order) {
@@ -806,6 +904,15 @@ mod tests {
                 Order::Gesture(Gesture::Key(_, action)) => self.act(test, action),
                 Order::Gesture(Gesture::Drag(..)) => self.camera.0 -= 1,
                 Order::Gesture(Gesture::Wheel(_)) => self.camera.2 += 1,
+                Order::Gesture(Gesture::ChooseRow(rank)) => {
+                    let number = u32::try_from(rank).unwrap_or_default();
+                    test.clicked_entity(number);
+                    self.chosen = Some(number);
+                }
+                Order::Gesture(Gesture::ChooseNearest) => {
+                    test.clicked_entity(99);
+                    self.chosen = Some(99);
+                }
             }
         }
 
@@ -843,6 +950,9 @@ mod tests {
                 marks: 0,
                 last: self.last,
                 view,
+                list: self.list,
+                chosen: self.chosen,
+                shown: self.chosen,
             });
         }
 
@@ -880,7 +990,7 @@ mod tests {
         assert_eq!(obedient.entities, 400);
         assert_eq!(obedient.pattern, Pattern::Space);
         assert_eq!(obedient.camera, (0, 0, 0), "the camera put back");
-        assert!(obedient.panel && !obedient.paused);
+        assert!(obedient.panel && obedient.list && !obedient.paused);
         Ok(())
     }
 
@@ -919,6 +1029,9 @@ mod tests {
             marks: 0,
             last: None,
             view: None,
+            list: true,
+            chosen: None,
+            shown: None,
         };
         test.presented(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
@@ -951,6 +1064,9 @@ mod tests {
             marks: 0,
             last: None,
             view: None,
+            list: true,
+            chosen: None,
+            shown: None,
         }
     }
 
@@ -980,6 +1096,33 @@ mod tests {
             assert!(matches!(test.next(now, true), Next::Apply(_)));
             test.presented(&seen);
             assert!(matches!(test.next(now, true), Next::Failed(_)));
+        }
+    }
+
+    #[test]
+    fn a_loop_that_spins_hidden_fails_unless_the_mouse_of_the_machine_woke_it() {
+        for woken in [false, true] {
+            let mut now = Instant::now();
+            let mut test = SelfTest::new(START, 2.0, 400, Pattern::Card, now);
+            test.step = test
+                .steps
+                .iter()
+                .position(|step| step.expect == Expect::Hidden)
+                .unwrap_or_default();
+            assert!(matches!(test.next(now, true), Next::Apply(_)));
+            let mut last = Next::Passed;
+            // A hundred turns a second, hidden, for the time the window stays hidden.
+            for _ in 0..160 {
+                now += Duration::from_millis(10);
+                if woken {
+                    test.woken_by_the_machine();
+                }
+                last = test.next(now, false);
+                if !matches!(last, Next::WaitUntil(_)) {
+                    break;
+                }
+            }
+            assert_eq!(matches!(last, Next::Failed(_)), !woken, "woken: {woken}");
         }
     }
 

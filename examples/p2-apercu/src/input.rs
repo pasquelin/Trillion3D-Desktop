@@ -26,12 +26,12 @@ mod tests {
         let mut overlay = Overlay::new();
         overlay.set_cursor(Some(cursor_in_image(PhysicalPosition::new(120.0, 80.0))));
         let mut image = canvas();
-        overlay.draw(&mut image, 1.0, 8.3, (400, 300));
+        overlay.draw(&mut image, 1.0, 8.3, crate::overlay::tests::whole(400, 300));
         assert_eq!(image.pixel(120, 80), Some(CROSS));
         assert_eq!(image.pixel(125, 80), Some(CROSS), "an arm of the cross");
         overlay.set_cursor(None);
         let mut image = canvas();
-        overlay.draw(&mut image, 1.0, 8.3, (400, 300));
+        overlay.draw(&mut image, 1.0, 8.3, crate::overlay::tests::whole(400, 300));
         assert_ne!(
             image.pixel(120, 80),
             Some(CROSS),
@@ -46,7 +46,7 @@ mod tests {
         overlay.mark();
         overlay.set_cursor(Some(cursor_in_image(PhysicalPosition::new(300.0, 40.0))));
         let mut image = canvas();
-        overlay.draw(&mut image, 1.0, 8.3, (400, 300));
+        overlay.draw(&mut image, 1.0, 8.3, crate::overlay::tests::whole(400, 300));
         assert_eq!(
             image.pixel(50, 40),
             Some(MARK),

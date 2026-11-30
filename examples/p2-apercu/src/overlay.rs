@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use crate::canvas::{Canvas, Pixel, rgb};
 use crate::font;
+use crate::panel::Rect;
 
 /// The images the graph shows, the newest on the right.
 pub(crate) const GRAPH_IMAGES: usize = 240;
@@ -171,21 +172,14 @@ impl Overlay {
     }
 
     /// Draws the live elements over `canvas`, `scale` pixels to the point; the period of the
-    /// screen, `period_ms`, sets the scale of the graph. Everything keeps to the `free` width and
-    /// height of the top left of the image, which the panel and the band do not cover. Moves the
-    /// square by one step.
-    pub(crate) fn draw(
-        &mut self,
-        canvas: &mut Canvas,
-        scale: f64,
-        period_ms: f32,
-        free: (i64, i64),
-    ) {
+    /// screen, `period_ms`, sets the scale of the graph. Everything keeps to `area`, the view,
+    /// which the other zones of the window do not cover. Moves the square by one step.
+    pub(crate) fn draw(&mut self, canvas: &mut Canvas, scale: f64, period_ms: f32, area: Rect) {
         let pixels = |points: f64| (points * scale).round().max(1.0) as i64;
-        let (width, height) = (
-            free.0.clamp(0, i64::from(canvas.width())),
-            free.1.clamp(0, i64::from(canvas.height())),
-        );
+        let (left, top) = (area.x.max(0), area.y.max(0));
+        let right = area.right().min(i64::from(canvas.width()));
+        let bottom = area.bottom().min(i64::from(canvas.height()));
+        let (width, height) = ((right - left).max(0), (bottom - top).max(0));
         let margin = pixels(MARGIN_POINTS);
 
         // The graph, at the bottom left.
@@ -194,8 +188,8 @@ impl Overlay {
             .max(1);
         let graph_width = bar * GRAPH_IMAGES as i64;
         let graph_height = pixels(GRAPH_POINTS).min(height / 3);
-        let graph_left = margin;
-        let graph_top = height - margin - graph_height;
+        let graph_left = left + margin;
+        let graph_top = bottom - margin - graph_height;
         self.draw_graph(
             canvas,
             (graph_left, graph_top, graph_width, graph_height),
@@ -208,7 +202,7 @@ impl Overlay {
         let side = pixels(MOVER_POINTS);
         let track = (width - 2 * margin - side).max(1);
         let travelled = (self.images as i64).wrapping_mul(pixels(MOVER_STEP_POINTS));
-        let x = margin + travelled.rem_euclid(track);
+        let x = left + margin + travelled.rem_euclid(track);
         let y = graph_top - pixels(MOVER_GAP_POINTS) - side;
         canvas.fill(x, y, side, side, MOVER);
         canvas.frame(x, y, side, side, 1, MOVER_OUTLINE);
@@ -217,26 +211,30 @@ impl Overlay {
         // The marks of the clicks.
         let mark = pixels(MARK_POINTS);
         for &(mark_x, mark_y) in &self.marks[..self.mark_count] {
-            let (left, top) = (mark_x - mark / 2, mark_y - mark / 2);
-            // A mark left where the panel or the band now is stays under it.
-            if left + mark > width || top + mark > height {
+            // A mark left where another zone now is stays under it.
+            let (mark_left, mark_top) = (mark_x - mark / 2, mark_y - mark / 2);
+            if mark_left < left
+                || mark_top < top
+                || mark_left + mark > right
+                || mark_top + mark > bottom
+            {
                 continue;
             }
-            canvas.fill(left, top, mark, mark, MARK);
-            canvas.frame(left, top, mark, mark, 1, MARK_OUTLINE);
+            canvas.fill(mark_left, mark_top, mark, mark, MARK);
+            canvas.frame(mark_left, mark_top, mark, mark, 1, MARK_OUTLINE);
         }
 
         // The cross of the mouse, on top.
         if let Some((cursor_x, cursor_y)) = self.cursor {
             let arm = pixels(CROSS_POINTS);
             let thickness = pixels(CROSS_THICKNESS_POINTS);
-            // Its arms stop at the panel and at the band: never over a button.
-            if cursor_x < width && cursor_y < height {
-                let (left, top) = (cursor_x - arm, cursor_y - arm);
-                let right = (cursor_x + arm + 1).min(width);
-                let bottom = (cursor_y + arm + 1).min(height);
-                canvas.fill(left, cursor_y, right - left, thickness, CROSS);
-                canvas.fill(cursor_x, top, thickness, bottom - top, CROSS);
+            // Its arms stop at the edges of the view: never over a button.
+            if (left..right).contains(&cursor_x) && (top..bottom).contains(&cursor_y) {
+                let (arm_left, arm_top) = ((cursor_x - arm).max(left), (cursor_y - arm).max(top));
+                let arm_right = (cursor_x + arm + 1).min(right);
+                let arm_bottom = (cursor_y + arm + 1).min(bottom);
+                canvas.fill(arm_left, cursor_y, arm_right - arm_left, thickness, CROSS);
+                canvas.fill(cursor_x, arm_top, thickness, arm_bottom - arm_top, CROSS);
             }
         }
     }
@@ -310,8 +308,18 @@ impl Overlay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The area from the top left corner, `width` by `height` pixels.
+    pub(crate) fn whole(width: u32, height: u32) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width: i64::from(width),
+            height: i64::from(height),
+        }
+    }
 
     #[test]
     fn rings_keep_their_newest() {
@@ -340,7 +348,7 @@ mod tests {
         for (width, height) in [(1, 1), (7, 3), (640, 400)] {
             let mut canvas = Canvas::with_capacity(640 * 400);
             canvas.resize(width, height);
-            overlay.draw(&mut canvas, 2.0, 8.3, (i64::from(width), i64::from(height)));
+            overlay.draw(&mut canvas, 2.0, 8.3, whole(width, height));
         }
     }
 
@@ -354,7 +362,7 @@ mod tests {
         overlay.set_cursor(Some((295.0, 200.0)));
         let mut canvas = Canvas::with_capacity(640 * 400);
         canvas.resize(640, 400);
-        overlay.draw(&mut canvas, 1.0, 8.3, (300, 400));
+        overlay.draw(&mut canvas, 1.0, 8.3, whole(300, 400));
         for x in 300..640 {
             for y in 0..400 {
                 assert_eq!(canvas.pixel(x, y), Some(Pixel::default()), "{x}, {y}");

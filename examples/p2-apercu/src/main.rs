@@ -11,7 +11,7 @@ mod app;
 #[cfg(target_os = "macos")]
 mod args;
 #[cfg(target_os = "macos")]
-mod banner;
+mod browser;
 #[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
@@ -19,7 +19,11 @@ mod card;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
+mod editor;
+#[cfg(target_os = "macos")]
 mod font;
+#[cfg(target_os = "macos")]
+mod history;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
@@ -29,13 +33,19 @@ mod panel;
 #[cfg(target_os = "macos")]
 mod presenter;
 #[cfg(target_os = "macos")]
+mod press;
+#[cfg(target_os = "macos")]
 mod selftest;
 #[cfg(target_os = "macos")]
 mod snapshot;
 #[cfg(target_os = "macos")]
 mod space;
 #[cfg(target_os = "macos")]
+mod status;
+#[cfg(target_os = "macos")]
 mod swarm;
+#[cfg(target_os = "macos")]
+mod toolbar;
 
 use std::process::ExitCode;
 

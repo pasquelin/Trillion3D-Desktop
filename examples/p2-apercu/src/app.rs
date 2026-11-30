@@ -1,7 +1,7 @@
 //! The window and its loop of events (`winit`, on the main thread, as macOS asks): it opens the
-//! window, composes each image on the processor and gives it to the presenter, follows the size
-//! and the density of the window, the mouse and the keys, and closes by its button, by Escape and
-//! by Cmd+Q.
+//! window, laid out as an editor (`editor.rs`), composes each image on the processor and gives it
+//! to the presenter, follows the size and the density of the window, the mouse and the keys, plays
+//! the commands on the world, and closes by its button, by Escape and by Cmd+Q.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -12,30 +12,48 @@ use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NativeKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use t3dd_ecs::EntityHandle;
+
 use crate::args::{self, Options, Parsed};
-use crate::banner::{self, Banner, Figures};
+use crate::browser::{self, EntityList, Inspector};
 use crate::canvas::{Canvas, pixel_count};
 use crate::card::{self, Pattern};
 use crate::command::{self, Action, Answer, Band, Refusal, Source};
+use crate::editor::{self, Columns, Zones};
+use crate::history::{Edit, History};
 use crate::input;
 use crate::overlay::Overlay;
-use crate::panel::Panel;
+use crate::panel::{Panel, Rect};
 use crate::presenter::{self, Presenter, Shown};
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::snapshot;
-use crate::space::{self, Camera, Space, Viewport};
-use crate::swarm::{BASE_ENTITIES, Swarm};
+use crate::space::{self, Camera, Space};
+use crate::status::{Figures, Status};
+use crate::swarm::{self, BASE_ENTITIES, EntityValues, Swarm};
+use crate::toolbar::{ToolState, Toolbar};
 
 /// The title of the window, before the figures.
 const TITLE: &str = "Trillion3D Desktop";
 
-/// The name the status banner starts with.
-const BANNER_NAME: &str = "TRILLION3D DESKTOP";
+/// The columns shown at the opening: both.
+const OPENING_COLUMNS: Columns = Columns {
+    list: true,
+    right: true,
+};
+
+/// The tool of the mouse in the view: a click chooses the entity under it, a drag turns the camera.
+const TOOL_NAME: &str = "CHOOSE";
+
+/// How far the mouse may move between the press and the release of a click in the view, in
+/// pixels, and still be a click rather than a drag.
+const CLICK_SLOP_PIXELS: f64 = 4.0;
 
 /// How often the figures of the title are written: twice a second, never at every image.
 const TITLE_PERIOD: Duration = Duration::from_millis(500);
@@ -210,9 +228,24 @@ struct Running {
     swarm: Swarm,
     /// The view in space: its camera, the drag of the mouse that turns it, its buffer of depth.
     space: Space,
-    /// Where the view goes in the image last composed: the part under the banner that the panel
-    /// and the band leave.
-    viewport: Viewport,
+    /// The zones of the window in the image last composed, and those painted in the layer.
+    zones: Zones,
+    painted_zones: Option<Zones>,
+    /// The columns asked.
+    columns: Columns,
+    /// The bar of tools, the list of the entities, the fiche of the entity chosen, the status bar.
+    toolbar: Toolbar,
+    list: EntityList,
+    inspector: Inspector,
+    status: Status,
+    /// The entity chosen, if one is.
+    chosen: Option<EntityHandle>,
+    /// The edits of the world that can be undone and redone.
+    history: History,
+    /// The entities made by a command: the colour of the next one.
+    made: u64,
+    /// Where a press of the mouse in the view in space started: a release near it is a click.
+    pressed_at: Option<(f64, f64)>,
     /// The world being made on a thread of its own, if one is: its entities, and where it comes.
     making: Option<(u64, Receiver<Result<Swarm, String>>)>,
     /// The rate of the screen, which a world numbers its steps at.
@@ -220,9 +253,7 @@ struct Running {
     /// The period of the screen of the window, in milliseconds.
     period_ms: f32,
     title: Title,
-    /// The status banner at the top of the image.
-    banner: Banner,
-    /// The panel of commands, on the right side of the image.
+    /// The panel of commands, in the right column under the fiche.
     panel: Panel,
     /// The band at the bottom of the image: the last command played and its answer.
     band: Band,
@@ -276,7 +307,8 @@ impl Running {
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
-    /// own (the end of millions of entities takes a while). One receive, which never waits.
+    /// own (the end of millions of entities takes a while). One receive, which never waits. The
+    /// entity chosen and the edits belonged to the world before: forgotten.
     fn take_made_world(&mut self) -> Result<(), String> {
         let Some((_, receiver)) = &self.making else {
             return Ok(());
@@ -298,15 +330,74 @@ impl Running {
         if let Err(error) = ended {
             eprintln!("p2-apercu: the end of a world: {error}");
         }
+        self.history.clear();
+        self.choose(None);
         Ok(())
     }
 
-    /// Gives the mouse to the panel, and to the cross and the marks where the panel does not
-    /// cover the image: no cross over a button, no mark under the panel.
+    /// Chooses `entity`, or none; the fiche says it at once.
+    fn choose(&mut self, entity: Option<EntityHandle>) {
+        self.chosen = entity;
+        self.refresh_inspector();
+    }
+
+    /// The fiche reads the entity chosen again in the ECS; an entity gone is no longer chosen.
+    fn refresh_inspector(&mut self) {
+        let read = self
+            .chosen
+            .and_then(|entity| self.swarm.read(entity).map(|values| (entity, values)));
+        if read.is_none() {
+            self.chosen = None;
+        }
+        self.inspector.update(read);
+    }
+
+    /// The entity whose cube is under `point` of the view, the nearer of those met, if any.
+    fn pick(&mut self, point: (f64, f64)) -> Option<EntityHandle> {
+        let ray = space::ray_through(self.space.camera(), self.zones.view(), point);
+        let mut nearest: Option<(f32, EntityHandle)> = None;
+        let walked = self.swarm.visit(|entity, at, _| {
+            if let Some(distance) = space::hit(&ray, at)
+                && nearest.is_none_or(|(best, _)| distance < best)
+            {
+                nearest = Some((distance, entity));
+            }
+        });
+        if let Err(message) = walked {
+            eprintln!("p2-apercu: {message}");
+        }
+        nearest.map(|(_, entity)| entity)
+    }
+
+    /// Of the entities whose middle the view shows, the one nearest the eye, and where it is in
+    /// the view: no other cube can hide it there. For the self-test.
+    fn nearest_in_view(&mut self) -> Option<((f64, f64), EntityHandle)> {
+        let view = self.zones.view();
+        let scene = self.space.scene(view);
+        let eye = self.space.camera().eye();
+        let mut nearest: Option<(f32, (f64, f64), EntityHandle)> = None;
+        let walked = self.swarm.visit(|entity, at, _| {
+            let distance = (at - eye).length();
+            if let Some(point) = scene.screen_of(at).filter(|point| view.contains(*point))
+                && nearest.is_none_or(|(best, _, _)| distance < best)
+            {
+                nearest = Some((distance, point, entity));
+            }
+        });
+        walked.ok()?;
+        nearest.map(|(_, point, entity)| (point, entity))
+    }
+
+    /// Gives the mouse to the bar of tools and to the panel, and to the cross of a flat pattern
+    /// over the view: no cross over a button.
     fn follow_cursor(&mut self) {
+        self.toolbar.pointer_moved(self.cursor);
         self.panel.pointer_moved(self.cursor);
-        let over_image = self.cursor.filter(|cursor| !self.panel.covers(*cursor));
-        self.overlay.set_cursor(over_image);
+        let view = self.zones.view();
+        let over_view = self
+            .cursor
+            .filter(|cursor| self.pattern != Pattern::Space && view.contains(*cursor));
+        self.overlay.set_cursor(over_view);
     }
 
     /// The size of the image composed last, in pixels.
@@ -314,9 +405,10 @@ impl Running {
         PhysicalSize::new(self.frame.width(), self.frame.height())
     }
 
-    /// Writes the figures in the title, and reads the period of the screen again (the window may
-    /// have moved to another screen), once every [`TITLE_PERIOD`]. Off the image: the title is
-    /// written in its reserved room, the system copies it.
+    /// Writes the figures in the title, the status bar and the panel, reads the entity chosen
+    /// again for the fiche, and reads the period of the screen again (the window may have moved to
+    /// another screen), once every [`TITLE_PERIOD`]. Off the image: the texts are written in their
+    /// reserved rooms.
     fn update_title(&mut self, now: Instant) {
         let elapsed = now - self.title.since;
         if elapsed < TITLE_PERIOD {
@@ -354,13 +446,170 @@ impl Running {
             drawing_ms,
             panel_ms,
             paused: self.swarm.paused(),
+            chosen: self.chosen.map(swarm::number),
+            tool: TOOL_NAME,
         };
-        self.banner.update(BANNER_NAME, &figures);
+        self.status.update(&figures);
         self.panel.update(&figures);
+        self.refresh_inspector();
         self.title.since = now;
         self.title.intervals = 0;
         self.title.total = Duration::ZERO;
         self.title.worst = Duration::ZERO;
+    }
+
+    /// What the bar of tools shows of the state of the window.
+    fn tool_state(&self) -> ToolState {
+        let (undo, redo) = self.history.counts();
+        ToolState {
+            paused: self.swarm.paused(),
+            chosen: self.chosen.is_some(),
+            undo: undo > 0,
+            redo: redo > 0,
+            list: self.zones.list.is_some(),
+            right: self.zones.right.is_some(),
+        }
+    }
+
+    /// Places every zone for an image of `width` by `height` pixels at `scale`: the bar of tools,
+    /// the list, the fiche and the panel under it; the mouse follows.
+    fn place(&mut self, width: u32, height: u32, scale: f64) {
+        let zones = editor::arrange(width, height, scale, self.columns);
+        self.zones = zones;
+        self.toolbar.place(zones.top, scale);
+        self.list
+            .place(zones.list.map(|list| zones.below_title(list)), scale);
+        let below_fiche = self.inspector_area(scale).and_then(|fiche| {
+            let right = zones.below_title(zones.right?);
+            let top = fiche.bottom();
+            (right.bottom() > top).then_some(Rect {
+                y: top,
+                height: right.bottom() - top,
+                ..right
+            })
+        });
+        self.panel.place(below_fiche, scale);
+        self.follow_cursor();
+    }
+
+    /// Where the fiche goes: the top of the right column, under its title, if shown.
+    fn inspector_area(&self, scale: f64) -> Option<Rect> {
+        let right = self.zones.below_title(self.zones.right?);
+        Some(Rect {
+            height: browser::inspector_height(scale).min(right.height),
+            ..right
+        })
+    }
+
+    /// Paints into the layer the zones that changed: all of them over the pattern drawn again
+    /// when the layout or the pattern changed.
+    fn paint_layer(&mut self, scale: f64) -> Result<(), String> {
+        let zones = self.zones;
+        if !self.card_drawn || self.painted_zones != Some(zones) {
+            self.card.resize(self.frame_width(), self.frame_height());
+            card::draw(&mut self.card, scale, self.pattern);
+            editor::paint_frame(&mut self.card, &zones);
+            self.panel.layer_redrawn();
+            self.band.layer_redrawn();
+            self.toolbar.layer_redrawn();
+            self.list.layer_redrawn();
+            self.inspector.layer_redrawn();
+            self.status.layer_redrawn();
+            self.card_drawn = true;
+            self.painted_zones = Some(zones);
+        }
+        let state = self.tool_state();
+        self.toolbar.paint(&mut self.card, zones.top, scale, state);
+        self.panel.paint(&mut self.card, self.swarm.paused());
+        self.list
+            .paint(&mut self.card, &mut self.swarm, self.chosen)?;
+        if let Some(area) = self.inspector_area(scale) {
+            self.inspector.paint(&mut self.card, area, scale);
+        }
+        self.band.paint(&mut self.card, zones.band, scale);
+        self.status.paint(&mut self.card, zones.status, scale);
+        Ok(())
+    }
+
+    /// The size of the surface, in pixels.
+    fn frame_width(&self) -> u32 {
+        self.presenter.extent().width
+    }
+
+    fn frame_height(&self) -> u32 {
+        self.presenter.extent().height
+    }
+
+    /// Plays an edit of the world asked by a command: makes an entity, removes the one chosen,
+    /// undoes or redoes the last edit. The entity chosen follows; the edit is kept to undo.
+    fn edit(&mut self, action: Action) -> Answer {
+        if let Some((making, _)) = &self.making {
+            return Err(Refusal::Making(*making));
+        }
+        let failed = |message: String| {
+            eprintln!("p2-apercu: {message}");
+            Refusal::Gone
+        };
+        match action {
+            Action::CreateEntity => {
+                let values = EntityValues::newborn(self.made);
+                self.made += 1;
+                let entity = self.swarm.create(&values).map_err(failed)?;
+                self.history.record(Edit::Made(values, entity));
+                self.choose(Some(entity));
+            }
+            Action::RemoveEntity => {
+                let entity = self.chosen.ok_or(Refusal::NoneChosen)?;
+                let values = self
+                    .swarm
+                    .remove(entity)
+                    .map_err(failed)?
+                    .ok_or(Refusal::Gone)?;
+                self.history.record(Edit::Removed(values, entity));
+                self.choose(None);
+            }
+            Action::Undo => {
+                let edit = self.history.undo().ok_or(Refusal::NothingToUndo)?;
+                let undone = self.play_back(edit, true).map_err(failed)?;
+                self.history.undone(undone);
+            }
+            Action::Redo => {
+                let edit = self.history.redo().ok_or(Refusal::NothingToRedo)?;
+                let redone = self.play_back(edit, false).map_err(failed)?;
+                self.history.redone(redone);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made again
+    /// has a new handle). The entity chosen follows what is played.
+    fn play_back(&mut self, edit: Edit, undo: bool) -> Result<Edit, String> {
+        Ok(match (edit, undo) {
+            // Made, then undone; or removed, then redone: the entity goes.
+            (Edit::Made(values, entity), true) | (Edit::Removed(values, entity), false) => {
+                self.swarm.remove(entity)?;
+                if self.chosen == Some(entity) {
+                    self.choose(None);
+                }
+                if undo {
+                    Edit::Made(values, entity)
+                } else {
+                    Edit::Removed(values, entity)
+                }
+            }
+            // Removed, then undone; or made, then redone: the entity comes back, chosen.
+            (Edit::Removed(values, _), true) | (Edit::Made(values, _), false) => {
+                let entity = self.swarm.create(&values)?;
+                self.choose(Some(entity));
+                if undo {
+                    Edit::Removed(values, entity)
+                } else {
+                    Edit::Made(values, entity)
+                }
+            }
+        })
     }
 }
 
@@ -458,12 +707,17 @@ impl App {
             frame: Canvas::with_capacity(largest_pixels),
             overlay: Overlay::new(),
             space: Space::new(largest_pixels),
-            viewport: Viewport {
-                left: 0,
-                top: 0,
-                width: 0,
-                height: 0,
-            },
+            zones: editor::arrange(0, 0, 1.0, OPENING_COLUMNS),
+            painted_zones: None,
+            columns: OPENING_COLUMNS,
+            toolbar: Toolbar::new(),
+            list: EntityList::new(),
+            inspector: Inspector::new(),
+            status: Status::new(),
+            chosen: None,
+            history: History::new(),
+            made: 0,
+            pressed_at: None,
             swarm,
             making: None,
             rate_hz,
@@ -475,7 +729,6 @@ impl App {
                 worst: Duration::ZERO,
                 text: String::with_capacity(TITLE_BYTES),
             },
-            banner: Banner::new(BANNER_NAME),
             panel: Panel::new(),
             band: Band::new(),
             cursor: None,
@@ -486,9 +739,9 @@ impl App {
 
     /// Composes and presents one image.
     ///
-    /// Cost: the copy of the pattern into the image composed, the live elements drawn over it,
-    /// the presentation. No allocation, no file, no change of the title but every
-    /// [`TITLE_PERIOD`].
+    /// Cost: the zones placed again (a few sums), the layer painted again where something in it
+    /// changed, its copy into the image composed, the view or the swarm drawn over it, the
+    /// presentation. No allocation, no file, no change of the title but every [`TITLE_PERIOD`].
     fn draw(&mut self) -> Result<(), String> {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
@@ -506,71 +759,51 @@ impl App {
             running.card_drawn = false;
         }
         let scale = running.window.scale_factor();
-        // The panel under the banner, down to the band at the bottom; the mouse follows it.
-        let (width, height) = (extent.width, extent.height);
-        let free_height = command::above_band(height, scale);
-        running.panel.place(
-            width,
-            height,
-            scale,
-            banner::height_px(scale) + 1,
-            free_height,
-        );
-        running.follow_cursor();
-        // The panel and the band are painted in the layer of the pattern, which is drawn again
-        // when the panel leaves a place.
-        if !running.card_drawn || running.panel.layer_outdated() {
-            running.card.resize(width, height);
-            card::draw(&mut running.card, scale, running.pattern);
-            running.panel.layer_redrawn();
-            running.band.layer_redrawn();
-            running.card_drawn = true;
-        }
-        running
-            .panel
-            .paint(&mut running.card, running.swarm.paused());
-        running.band.paint(&mut running.card, scale);
-        running.frame.copy_from(&running.card);
         running.take_made_world()?;
-        // What lives keeps to the part of the image the panel and the band leave; the view in
-        // space, to that part under the banner.
-        let free = (running.panel.free_width(width), free_height);
-        let banner_bottom = banner::height_px(scale) + 1;
-        let viewport = Viewport {
-            left: 0,
-            top: banner_bottom,
-            width: free.0,
-            height: free_height - banner_bottom,
+        running.place(extent.width, extent.height, scale);
+        running.paint_layer(scale)?;
+        running.frame.copy_from(&running.card);
+        let view = running.zones.view();
+        let view_rect = Rect {
+            x: view.left,
+            y: view.top,
+            width: view.width,
+            height: view.height,
         };
-        running.viewport = viewport;
         let frame = &mut running.frame;
         if running.pattern == Pattern::Space {
+            let chosen_at = running
+                .chosen
+                .and_then(|entity| running.swarm.read(entity))
+                .map(|values| values.position.at);
             let space = &mut running.space;
             running
                 .swarm
-                .step_and_draw(|swarm| space.draw(frame, viewport, scale, swarm))?;
+                .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, chosen_at))?;
         } else {
             running
                 .swarm
-                .step_and_draw(|swarm| swarm.draw_flat(frame, scale, free))?;
+                .step_and_draw(|swarm| swarm.draw_flat(frame, scale, view_rect))?;
         }
         // What the view shows, for the self-test alone, before anything is drawn over it.
-        let view = (self.self_test.is_some() && running.pattern == Pattern::Space)
-            .then(|| space::fingerprint(&running.frame, viewport));
-        running
-            .overlay
-            .draw(&mut running.frame, scale, running.period_ms, free);
-        running.banner.draw(&mut running.frame, scale);
+        let fingerprint = (self.self_test.is_some() && running.pattern == Pattern::Space)
+            .then(|| space::fingerprint(&running.frame, view));
+        // The graph of the times, the square that slides and the cross go over a flat pattern;
+        // the view in space keeps to the world (the status bar says the times).
+        if running.pattern != Pattern::Space {
+            running
+                .overlay
+                .draw(&mut running.frame, scale, running.period_ms, view_rect);
+        }
         let shown = running.presenter.present(running.frame.bytes())?;
         if let Some(test) = self.self_test.as_mut() {
             match shown {
                 Shown::Presented => {
                     let surface = running.presenter.extent();
-                    let layout = running.panel.drawn_layout().map_or(Ok(()), |layout| {
-                        // Above the band: nothing of the panel under it.
-                        let above = u32::try_from(free_height).unwrap_or_default();
-                        layout.check(width, above, scale)
-                    });
+                    let layout = running
+                        .zones
+                        .check(extent.width, extent.height, scale)
+                        .and_then(|()| running.panel.drawn_layout().map_or(Ok(()), |l| l.check()));
                     let look = test
                         .watched()
                         .and_then(|action| running.panel.look_in(&running.frame, action));
@@ -590,7 +823,10 @@ impl App {
                         cross: running.overlay.has_cursor(),
                         last: running.band.last(),
                         marks: running.overlay.marks(),
-                        view,
+                        view: fingerprint,
+                        list: running.zones.list.is_some(),
+                        chosen: running.chosen.map(swarm::number),
+                        shown: running.inspector.shown(),
                     });
                 }
                 Shown::NoImage => test.missed(),
@@ -610,8 +846,8 @@ impl App {
         Ok(())
     }
 
-    /// Plays `action`, whether a key or a button of the panel asks it, `source` saying which: one
-    /// code per action. The band says its command and its answer.
+    /// Plays `action`, whether a key, a button of the panel or a button of the bar of tools asks
+    /// it, `source` saying which: one code per action. The band says its command and its answer.
     fn perform(&mut self, event_loop: &ActiveEventLoop, action: Action, source: Source) {
         let Some(running) = self.running.as_mut() else {
             return;
@@ -636,9 +872,15 @@ impl App {
                 Ok(())
             }
             Action::TogglePanel => {
-                running.panel.toggle_shown();
-                running.follow_cursor();
+                running.columns.right = !running.columns.right;
                 Ok(())
+            }
+            Action::ToggleList => {
+                running.columns.list = !running.columns.list;
+                Ok(())
+            }
+            Action::CreateEntity | Action::RemoveEntity | Action::Undo | Action::Redo => {
+                running.edit(action)
             }
             Action::ResetCamera => {
                 *running.space.camera_mut() = Camera::START;
@@ -686,51 +928,80 @@ impl App {
         }
     }
 
-    /// The wheel of the mouse, or two fingers on a trackpad, moved by `delta`: over the view in
-    /// space, the camera comes closer (or goes farther).
+    /// The wheel of the mouse, or two fingers on a trackpad, moved by `delta`: over the list, it
+    /// scrolls; over the view in space, the camera comes closer (or goes farther).
     fn wheel(&mut self, delta: MouseScrollDelta) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let over_view = running.cursor.is_some_and(|cursor| {
-            !running.panel.covers(cursor) && running.viewport.contains(cursor)
-        });
-        if running.pattern != Pattern::Space || !over_view {
+        let Some(cursor) = running.cursor else {
             return;
-        }
-        let steps = match delta {
+        };
+        let lines = match delta {
             MouseScrollDelta::LineDelta(_, lines) => lines,
             MouseScrollDelta::PixelDelta(position) => {
                 (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
             }
         };
-        running.space.camera_mut().approach(steps);
+        if running
+            .zones
+            .list
+            .is_some_and(|list| list.contains(cursor.0, cursor.1))
+        {
+            let entities = running.swarm.entities();
+            running.list.scroll(lines, entities);
+        } else if running.pattern == Pattern::Space && running.zones.view().contains(cursor) {
+            running.space.camera_mut().approach(lines);
+        }
     }
 
-    /// The left button of the mouse went down or up. Down on the panel, it holds the button
-    /// under it; down on the view in space, it starts a drag that turns the camera; down
-    /// elsewhere, it leaves a mark. Up, the drag ends, and the button held plays its action if
-    /// the mouse is still over it.
+    /// The left button of the mouse went down or up. Down on a button of the bar of tools or of
+    /// the panel, it holds it; on a row of the list, it chooses its entity; on the view in space,
+    /// it starts a drag that turns the camera, or a click that chooses; on a flat pattern, it
+    /// leaves a mark. Up, the drag ends, a click in the view chooses the entity under it, and the
+    /// button held plays its action if the mouse is still over it.
     fn left_button(&mut self, event_loop: &ActiveEventLoop, state: ElementState) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
         match state {
             ElementState::Pressed => {
-                if running.panel.press() {
+                if running.toolbar.hovered().is_some() {
+                    running.toolbar.press();
                     return;
                 }
-                match (running.pattern, running.cursor) {
-                    (Pattern::Space, Some(at)) if running.viewport.contains(at) => {
-                        running.space.begin_drag(at);
-                    }
-                    (Pattern::Space, _) => {}
-                    _ => running.overlay.mark(),
+                if running.panel.hovered().is_some() {
+                    running.panel.press();
+                    return;
+                }
+                let Some(at) = running.cursor else {
+                    return;
+                };
+                if let Some(entity) = running.list.entity_at(at) {
+                    running.choose(Some(entity));
+                    return;
+                }
+                if !running.zones.view().contains(at) {
+                    return;
+                }
+                if running.pattern == Pattern::Space {
+                    running.space.begin_drag(at);
+                    running.pressed_at = Some(at);
+                } else {
+                    running.overlay.mark();
                 }
             }
             ElementState::Released => {
                 running.space.end_drag();
-                if let Some(action) = running.panel.release() {
+                if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
+                    && (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+                {
+                    let picked = running.pick(to);
+                    running.choose(picked);
+                }
+                if let Some(action) = running.toolbar.release() {
+                    self.perform(event_loop, action, Source::Tool);
+                } else if let Some(action) = running.panel.release() {
                     self.perform(event_loop, action, Source::Button);
                 }
             }
@@ -828,14 +1099,31 @@ impl App {
             Gesture::Click(action) => {
                 self.point_at(Target::Button(action))?;
                 self.left_button(event_loop, ElementState::Pressed);
-                let held = self
-                    .running
-                    .as_ref()
-                    .and_then(|running| running.panel.pressed());
+                let held = self.running.as_ref().and_then(|running| {
+                    running
+                        .panel
+                        .pressed()
+                        .or_else(|| running.toolbar.pressed())
+                });
                 if held != Some(action) {
                     return Err(format!("{action:?} not held once pressed ({held:?} held)"));
                 }
                 self.left_button(event_loop, ElementState::Released);
+                Ok(())
+            }
+            Gesture::ChooseRow(rank) => {
+                let row = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.list.row(rank));
+                let (point, entity) = row.ok_or_else(|| format!("no row {rank} in the list"))?;
+                self.click_entity_at(event_loop, point, entity);
+                Ok(())
+            }
+            Gesture::ChooseNearest => {
+                let nearest = self.running.as_mut().and_then(Running::nearest_in_view);
+                let (point, entity) = nearest.ok_or("no entity in the view")?;
+                self.click_entity_at(event_loop, point, entity);
                 Ok(())
             }
             // By its place on the keyboard, as the keys of the panel and of the pause are read.
@@ -859,18 +1147,17 @@ impl App {
             Target::Button(action) => running
                 .panel
                 .middle_of(action)
-                .ok_or_else(|| format!("no button {action:?}: the panel is not drawn"))?,
-            Target::Away => {
-                let free = running.panel.free_width(running.frame.width());
-                (free as f64 / 2.0, f64::from(running.frame.height()) / 2.0)
-            }
-            Target::View => running.viewport.middle(),
+                .or_else(|| running.toolbar.middle_of(action))
+                .ok_or_else(|| format!("no button {action:?}: neither the panel nor the bar"))?,
+            Target::Away | Target::View => running.zones.view().middle(),
         };
         self.cursor_moved(Some(point));
-        let hovered = self
-            .running
-            .as_ref()
-            .and_then(|running| running.panel.hovered());
+        let hovered = self.running.as_ref().and_then(|running| {
+            running
+                .panel
+                .hovered()
+                .or_else(|| running.toolbar.hovered())
+        });
         let expected = match target {
             Target::Button(action) => Some(action),
             Target::Away | Target::View => None,
@@ -879,6 +1166,22 @@ impl App {
             Ok(())
         } else {
             Err(format!("{expected:?} not under the mouse ({hovered:?} is)"))
+        }
+    }
+
+    /// Moves the mouse to `point`, presses and releases there, and tells the self-test that the
+    /// entity seen there is `entity`.
+    fn click_entity_at(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        point: (f64, f64),
+        entity: EntityHandle,
+    ) {
+        self.cursor_moved(Some(point));
+        self.left_button(event_loop, ElementState::Pressed);
+        self.left_button(event_loop, ElementState::Released);
+        if let Some(test) = self.self_test.as_mut() {
+            test.clicked_entity(swarm::number(entity));
         }
     }
 
@@ -966,6 +1269,14 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// The mouse of the machine moved, wherever it is: macOS says so even to a window hidden,
+    /// which wakes the loop. Nothing to do; the self-test does not count that turn as a spin.
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, _: DeviceEvent) {
+        if let Some(test) = self.self_test.as_mut() {
+            test.woken_by_the_machine();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.finished {
             return;
@@ -991,6 +1302,19 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // The self-test plays the mouse and the keys itself: those of a person at the machine
+        // meanwhile would change what it checks.
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::ModifiersChanged(modifiers) => {
