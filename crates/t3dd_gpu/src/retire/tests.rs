@@ -16,6 +16,7 @@ use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
+use crate::memory::heap::TrimReport;
 use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, TextureDesc,
     TextureFormat, TextureUsage,
@@ -530,7 +531,7 @@ fn memory_pressure_trims() {
     realization.set_budget(used * 1_000 / 900);
     let report = device.serve_objects();
     assert_eq!(report.budget.pressure, Some(MemoryPressure::Warning));
-    assert_eq!(report.trimmed_bytes, 0);
+    assert_eq!(report.trim, TrimReport::default());
     for buffer in buffers {
         device
             .destroy(DeviceObject::Buffer(buffer))
@@ -541,7 +542,10 @@ fn memory_pressure_trims() {
     realization.set_budget(used);
     let report = device.serve_objects();
     assert_eq!(report.budget.pressure, Some(MemoryPressure::Critical));
-    assert_eq!(report.trimmed_bytes, device.objects.sizes.block_bytes);
+    assert_eq!(
+        report.trim.given_back_bytes,
+        device.objects.sizes.block_bytes
+    );
     // No queue holds the block: it is released by the same service point.
     assert_eq!(report.released, 1, "the block retires and is released");
     assert_eq!(report.waiting, 0);
@@ -781,6 +785,53 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
     assert_eq!(device.destroy(DeviceObject::Texture(texture)), Ok(()));
+}
+
+#[test]
+fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
+    let mut options = DeviceOptions::default();
+    options.objects.retire.capacity = RETIRE_CAPACITY_LOWEST;
+    let device = device(&options);
+    // An empty block: its one buffer released.
+    let buffer = device
+        .create_buffer(&buffer_desc(256), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    device
+        .destroy(DeviceObject::Buffer(buffer))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.serve_objects().released, 1);
+    assert_eq!(device.memory_report().blocks, 1);
+    // Every place of the queue of retirements taken, by the views of a texture of its own.
+    let texture = device
+        .create_texture(&texture_desc(1_024), None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let capacity = device.objects.sizes.retire_capacity;
+    for _ in 0..capacity {
+        let view = view_of(&device, ViewResource::Texture(texture));
+        device
+            .destroy(DeviceObject::View(view))
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    // The block cannot be destroyed: it stays open, and nothing is counted as given back.
+    assert_eq!(
+        device.trim(false),
+        TrimReport {
+            given_back_bytes: 0,
+            refused_blocks: 1,
+        }
+    );
+    assert_eq!(device.memory_report().blocks, 1);
+    // Once the views left, a later trim takes it again.
+    device.serve_objects();
+    device.serve_objects();
+    assert_eq!(
+        device.trim(false),
+        TrimReport {
+            given_back_bytes: device.objects.sizes.block_bytes,
+            refused_blocks: 0,
+        }
+    );
+    assert_eq!(device.memory_report().blocks, 0);
 }
 
 #[test]

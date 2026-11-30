@@ -44,6 +44,16 @@ pub(crate) struct HeapBlocks {
     name: NameId,
 }
 
+/// What a trim gave back.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct TrimReport {
+    /// The bytes of the empty blocks destroyed: given back once the counters pass them.
+    pub given_back_bytes: u64,
+    /// The empty blocks whose destruction was refused (the queue of retirements full): they
+    /// stay open, and a later trim takes them again.
+    pub refused_blocks: u32,
+}
+
 /// What the lock of the blocks holds.
 struct BlockSet {
     ranges: SubAllocator,
@@ -443,12 +453,14 @@ impl GpuDevice {
         objects.dependant_left(RetiredKind::Heap, heap.raw());
     }
 
-    /// The empty blocks, closed and handed to `retire`: what a trim gives back. With `dry_run`,
-    /// counted only. At the service point.
-    pub(crate) fn trim_blocks(&self, dry_run: bool, mut retire: impl FnMut(HeapId)) -> u64 {
+    /// Gives back the empty blocks of the device's own heaps: each is destroyed first, and
+    /// closed and counted only once its destruction is taken; refused (the queue of
+    /// retirements full), it stays open, counted apart, and a later trim takes it again. With
+    /// `dry_run`, counted only, nothing destroyed. Off the frame.
+    pub fn trim(&self, dry_run: bool) -> TrimReport {
         let objects = &self.objects;
         let mut set = objects.blocks.lock();
-        let mut freed = 0;
+        let mut report = TrimReport::default();
         for number in 0..set.open.len() {
             let Ok(block) = u32::try_from(number) else {
                 break;
@@ -459,14 +471,19 @@ impl GpuDevice {
             if !set.ranges.is_empty(block) {
                 continue;
             }
-            freed += objects.blocks.block_bytes;
+            // Destroying takes no lock of the blocks: it is called under this one, so that no
+            // creation takes a range of the block in between.
+            if !dry_run && self.destroy(DeviceObject::Heap(open.heap)).is_err() {
+                report.refused_blocks += 1;
+                continue;
+            }
+            report.given_back_bytes += objects.blocks.block_bytes;
             if !dry_run {
                 set.ranges.close_block(block);
                 set.open[number] = BlockSlot::Free;
-                retire(open.heap);
             }
         }
-        freed
+        report
     }
 
     /// Whether `buffer` may be named now: one load of its word of state, then one indirect

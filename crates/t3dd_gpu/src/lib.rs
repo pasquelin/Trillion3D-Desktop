@@ -62,6 +62,7 @@ pub use commands::memory::{
 pub use commands::queue::{QueueEntry, QueuePriority};
 pub use device::GpuDevice;
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
+pub use memory::heap::TrimReport;
 pub use memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,

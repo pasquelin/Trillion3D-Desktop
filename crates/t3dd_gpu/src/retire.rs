@@ -41,7 +41,7 @@ use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
-use crate::memory::heap::{HeapBlocks, account_and_name};
+use crate::memory::heap::{HeapBlocks, TrimReport, account_and_name};
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc};
 use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
@@ -508,9 +508,10 @@ pub struct ServiceReport {
     pub waiting: u32,
     /// What the reading of the budget changed.
     pub budget: BudgetChange,
-    /// The bytes of the empty blocks given back under a critical pressure. No event says it
-    /// yet (`gpu.memory.trimmed` waits until a running module may emit one): it is read here.
-    pub trimmed_bytes: u64,
+    /// The empty blocks given back under a critical pressure, and those whose destruction was
+    /// refused. No event says it yet (`gpu.memory.trimmed` waits until a running module may
+    /// emit one): it is read here.
+    pub trim: TrimReport,
 }
 
 /// The part of a device that holds its objects, made once at the opening.
@@ -724,7 +725,7 @@ impl GpuDevice {
             ..ServiceReport::default()
         };
         if objects.budget.pressure() == MemoryPressure::Critical {
-            report.trimmed_bytes = self.trim(false);
+            report.trim = self.trim(false);
         }
         for _ in 0..objects.aside.len() {
             let Some(request) = objects.aside.pop() else {
@@ -757,16 +758,6 @@ impl GpuDevice {
         let waiting = objects.retiring.len() + objects.aside.len() + usize::from(held.is_some());
         report.waiting = u32::try_from(waiting).unwrap_or(u32::MAX);
         report
-    }
-
-    /// Gives back the empty blocks of the device's own heaps: the bytes they held. With
-    /// `dry_run`, counted only. Off the frame.
-    pub fn trim(&self, dry_run: bool) -> u64 {
-        self.trim_blocks(dry_run, |heap| {
-            // A block closed is a live heap of the device: its destruction is not refused,
-            // unless the queue is full, and then it stays until the realization closes.
-            let _ = self.destroy(DeviceObject::Heap(heap));
-        })
     }
 
     /// One try of the release of `request`, out of its queue: it leaves for good when it is
