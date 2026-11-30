@@ -17,6 +17,7 @@ use super::{
     ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord, StateWord,
     StatusBoard, StatusReader, StepMode, TrackRecord, WaitMethod,
 };
+use crate::clock::SimSpeed;
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
@@ -266,6 +267,34 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     assert!(after.now > before.now);
     assert_eq!(after.in_flight, 0);
     assert!(after.deadline.is_some(), "its next step is a deadline");
+    Ok(())
+}
+
+/// The clock of a paused track read again with another speed, as a lot of service of the main
+/// track asks: no lot of the track leaves, and the cycle that takes the speed marks the track;
+/// the board says it, the guard of debugging checking every track not marked.
+#[test]
+fn status_board_sees_a_clock_read_again() -> Outcome {
+    let mut rig = Rig::new()?;
+    let paused = rig.add_track("board_test.read_again", true)?;
+    let now = rig.step()?;
+    let speed = |rig: &Rig| {
+        rig.reader
+            .track(paused)
+            .map(|record| f64::from_bits(record.speed_bits))
+    };
+    assert_eq!(speed(&rig), Some(1.0));
+    let mut clock = FrameSettings::default().track_clock();
+    clock.time_scale = SimSpeed::new(2.0).ok_or("a speed of two")?;
+    let lots = rig.conductor.track_lots(paused);
+    assert!(rig.conductor.read_clock_again(paused, clock), "at home");
+    rig.cycle(now)?;
+    assert_eq!(
+        rig.conductor.track_lots(paused),
+        lots,
+        "no lot of the track left"
+    );
+    assert_eq!(speed(&rig), Some(2.0), "the speed taken is said");
     Ok(())
 }
 

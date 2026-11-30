@@ -682,6 +682,22 @@ impl FrameConductor {
         &self.touched
     }
 
+    /// The tests of the board: `track`, at home, as if node 1 had read `clock` in the copies of
+    /// its world and a lot of service of the main track had told waits for it; its clock is
+    /// read again at its next cycle at home. Whether the track is at home.
+    #[cfg(test)]
+    pub(crate) fn read_clock_again(&mut self, track: TrackId, clock: TrackClockSettings) -> bool {
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return false;
+        };
+        let Some(lot) = track_lot(&mut entry.carrier) else {
+            return false;
+        };
+        lot.boundary = TrackBoundary::new(clock);
+        mark_clock_fresh(entry, &mut self.clock_fresh);
+        true
+    }
+
     /// The time of the last cycle, or of the start: what a track added now is anchored at.
     pub fn time(&self) -> Nanos {
         self.last_now
@@ -2566,6 +2582,8 @@ impl FrameConductor {
                 continue;
             };
             entry.clock_fresh = false;
+            // Its speed, its bounds and its sleep may change.
+            self.touched.track(track);
             let waits = entry.clock_waits;
             if follow_clock((sim, entry, &mut self.rest), waits.over(clock), how, now) {
                 if let Some(lot) = track_lot(&mut entry.carrier) {
