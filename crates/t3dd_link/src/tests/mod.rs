@@ -16,7 +16,7 @@ use t3dd_command::{
 };
 
 use crate::private::Scratch;
-use crate::wire::{self, CallHeader, Hello, ToClient, WIRE};
+use crate::wire::{self, Hello, ToClient, WIRE};
 use crate::{
     AnnouncedTransport, ClientCall, ClientIdentity, Endpoint, EndpointHandle, HostAnnouncement,
     HostDescription, LinkClient, LinkError, LinkSettings, SessionToken,
@@ -295,18 +295,11 @@ fn push_call_with(
     id: u64,
     name: &str,
     args: &str,
-    adjust: impl FnOnce(&mut CallHeader),
+    adjust: impl FnOnce(&mut ClientCall<'_>),
 ) {
-    let mut header = CallHeader {
-        id,
-        name: name.to_owned(),
-        track: None,
-        dry_run: false,
-        wait_ms: 0,
-        request_key: None,
-    };
-    adjust(&mut header);
-    assert!(wire::write_call(out, &header, args, u64::MAX));
+    let mut call = ClientCall::new(name, args);
+    adjust(&mut call);
+    assert!(wire::write_call(out, id, &call, u64::MAX).is_ok());
 }
 
 /// A host played by the test itself, on a socket of a folder of its own: it accepts one

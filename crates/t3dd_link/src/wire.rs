@@ -21,6 +21,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::client::ClientCall;
+
 /// Fixed (format): the identifier of the wire.
 pub const WIRE: &str = "t3dd.link.v1";
 
@@ -37,13 +39,47 @@ const ANSWER_HEADER_OPEN: &[u8] = br#"{"kind":"answer","id":"#;
 /// Fixed (format): what closes an object of JSON.
 const OBJECT_CLOSE: u8 = b'}';
 
+/// Fixed (format): the header of a call before its number, written straight like the one of an
+/// answer, so that a call costs one allocation, its own room.
+const CALL_HEADER_OPEN: &[u8] = br#"{"kind":"call","id":"#;
+/// Fixed (format): the key of the name of a call, before its text.
+const CALL_NAME: &[u8] = br#","name":"#;
+/// Fixed (format): the key of the track of a call, before its number.
+const CALL_TRACK: &[u8] = br#","track":"#;
+/// Fixed (format): a call that is a dry run.
+const CALL_DRY_RUN: &[u8] = br#","dry_run":true"#;
+/// Fixed (format): the key of the wait of a call, before its number.
+const CALL_WAIT: &[u8] = br#","wait_ms":"#;
+/// Fixed (format): the key of the key of request of a call, before its text.
+const CALL_KEY: &[u8] = br#","request_key":"#;
+/// Fixed (format): the numbers a header of a call holds at most: its id, its track, its wait.
+const CALL_NUMBERS: usize = 3;
+/// Fixed (format): the texts a header of a call holds at most: its name, its key of request.
+const CALL_TEXTS: usize = 2;
+/// Fixed (format): the two quotes around a text of JSON.
+const TEXT_QUOTES: usize = 2;
+/// Fixed (format): the room of a header of a call but its texts: its prefix, its keys, its
+/// numbers at their widest (a `u64` as JSON writes it), the quotes of its texts, what closes it
+/// and the line break before its arguments.
+const CALL_HEADER_ROOM: usize = LENGTH_PREFIX_BYTES
+    + CALL_HEADER_OPEN.len()
+    + CALL_NAME.len()
+    + CALL_TRACK.len()
+    + CALL_DRY_RUN.len()
+    + CALL_WAIT.len()
+    + CALL_KEY.len()
+    + CALL_NUMBERS * (u64::MAX.ilog10() as usize + 1)
+    + CALL_TEXTS * TEXT_QUOTES
+    + size_of::<u8>()
+    + size_of::<u8>();
+
 /// What a message is, by the key `kind` of its header.
 mod kind {
     /// Fixed (format): a client greets the host.
     pub const HELLO: &str = "hello";
     /// Fixed (format): the host takes the client.
     pub const WELCOME: &str = "welcome";
-    /// Fixed (format): a client calls a command.
+    /// Fixed (format): a client calls a command; `CALL_HEADER_OPEN` writes it too.
     pub const CALL: &str = "call";
     /// Fixed (format): the host answers a call; `ANSWER_HEADER_OPEN` writes it too.
     pub const ANSWER: &str = "answer";
@@ -351,6 +387,11 @@ impl<'o> MessageWriter<'o> {
         self.head
     }
 
+    /// The length of the message so far, its prefix aside: what its prefix will say.
+    pub fn length(&self) -> usize {
+        self.out.len() - self.start - LENGTH_PREFIX_BYTES
+    }
+
     /// Takes the message back: nothing of it stays in the vector.
     pub fn abandon(self) {
         self.out.truncate(self.start);
@@ -359,8 +400,7 @@ impl<'o> MessageWriter<'o> {
     /// Ends the message: its prefix set to its length. A message longer than `most` is taken
     /// back and `false` comes back.
     pub fn end(self, most: u64) -> bool {
-        let length = self.out.len() - self.start - LENGTH_PREFIX_BYTES;
-        match u32::try_from(length) {
+        match u32::try_from(self.length()) {
             Ok(length) if u64::from(length) <= most => {
                 self.out[self.start..self.start + LENGTH_PREFIX_BYTES]
                     .copy_from_slice(&length.to_be_bytes());
@@ -388,27 +428,48 @@ pub fn write_hello(out: &mut Vec<u8>, hello: &Hello, most: u64) -> bool {
     MessageWriter::start(out, &Value::Object(header)).end(most)
 }
 
-/// Writes a call and its arguments at the end of `out`.
-pub fn write_call(out: &mut Vec<u8>, call: &CallHeader, args: &str, most: u64) -> bool {
-    let mut header = Map::new();
-    header.insert("kind".into(), kind::CALL.into());
-    header.insert("id".into(), call.id.into());
-    header.insert("name".into(), call.name.clone().into());
-    if let Some(track) = call.track {
-        header.insert("track".into(), track.into());
+/// Writes the call `id` at the end of `out`, its header straight, borrowing its texts, then its
+/// arguments. A call longer than `most` is taken back, and its length comes back.
+pub fn write_call(
+    out: &mut Vec<u8>,
+    id: u64,
+    call: &ClientCall<'_>,
+    most: u64,
+) -> Result<(), usize> {
+    let key = call.request_key.unwrap_or_default();
+    // Its whole room asked once: the texts as they are, their quotes, the numbers at their
+    // widest; only a text that JSON escapes asks more.
+    out.reserve(CALL_HEADER_ROOM + call.name.len() + key.len() + call.args.len());
+    let mut message = MessageWriter::open(out, |out| {
+        // Writing a number or a text of JSON into a vector cannot fail.
+        out.extend_from_slice(CALL_HEADER_OPEN);
+        let _id = serde_json::to_writer(&mut *out, &id);
+        out.extend_from_slice(CALL_NAME);
+        let _name = serde_json::to_writer(&mut *out, call.name);
+        if let Some(track) = call.track {
+            out.extend_from_slice(CALL_TRACK);
+            let _track = serde_json::to_writer(&mut *out, &track);
+        }
+        if call.dry_run {
+            out.extend_from_slice(CALL_DRY_RUN);
+        }
+        if call.wait_ms != 0 {
+            out.extend_from_slice(CALL_WAIT);
+            let _wait = serde_json::to_writer(&mut *out, &call.wait_ms);
+        }
+        if let Some(key) = call.request_key {
+            out.extend_from_slice(CALL_KEY);
+            let _key = serde_json::to_writer(&mut *out, key);
+        }
+        out.push(OBJECT_CLOSE);
+    });
+    message.body().extend_from_slice(call.args.as_bytes());
+    let length = message.length();
+    if message.end(most) {
+        Ok(())
+    } else {
+        Err(length)
     }
-    if call.dry_run {
-        header.insert("dry_run".into(), true.into());
-    }
-    if call.wait_ms != 0 {
-        header.insert("wait_ms".into(), call.wait_ms.into());
-    }
-    if let Some(key) = &call.request_key {
-        header.insert("request_key".into(), key.clone().into());
-    }
-    let mut message = MessageWriter::start(out, &Value::Object(header));
-    message.body().extend_from_slice(args.as_bytes());
-    message.end(most)
 }
 
 /// Writes a welcome at the end of `out`.
@@ -450,4 +511,54 @@ pub fn write_refused(out: &mut Vec<u8>, id: Option<u64>, code: &str, message: &s
 #[cfg(all(test, unix))]
 pub fn prefix(out: &mut Vec<u8>, length: u32) {
     out.extend_from_slice(&length.to_be_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_reads_back_as_written() -> Result<(), WireFault> {
+        // Every field, and texts that JSON escapes.
+        let call = ClientCall {
+            track: Some(2),
+            dry_run: true,
+            wait_ms: 40,
+            request_key: Some("k \"1\"\n"),
+            ..ClientCall::new("probe.\"text\".get", r#"{"bytes":1}"#)
+        };
+        let mut out = Vec::new();
+        assert_eq!(write_call(&mut out, u64::MAX, &call, u64::MAX), Ok(()));
+        let read = read_to_host(out.get(LENGTH_PREFIX_BYTES..).unwrap_or_default())
+            .map_err(|(fault, _)| fault)?;
+        let header = CallHeader {
+            id: u64::MAX,
+            name: call.name.to_owned(),
+            track: call.track,
+            dry_run: call.dry_run,
+            wait_ms: call.wait_ms,
+            request_key: call.request_key.map(str::to_owned),
+        };
+        assert_eq!(read, ToHost::Call(header, call.args));
+        // Nothing asked but the name: the header holds the name alone.
+        let mut bare = Vec::new();
+        assert_eq!(
+            write_call(
+                &mut bare,
+                0,
+                &ClientCall::new("command.status", "{}"),
+                u64::MAX
+            ),
+            Ok(())
+        );
+        assert!(bare.ends_with(
+            br#"{"kind":"call","id":0,"name":"command.status"}
+{}"#
+        ));
+        // Past the bound: taken back, its length said.
+        let mut long = Vec::new();
+        let length = write_call(&mut long, 0, &call, 8).err();
+        assert!(long.is_empty() && length.is_some_and(|length| length > 8));
+        Ok(())
+    }
 }

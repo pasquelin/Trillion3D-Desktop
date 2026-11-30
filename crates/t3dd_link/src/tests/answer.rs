@@ -27,7 +27,7 @@ fn whole_catalogue(request_key: Option<&str>) -> ClientCall<'_> {
 fn an_answer_past_the_bound_says_the_call_ran() -> Outcome {
     let served = serve(small())?;
     let mut client = served.client()?;
-    let refused = |outcome: Result<Vec<u8>, LinkError>| match outcome {
+    let refused = |outcome: Result<crate::ClientEnvelope, LinkError>| match outcome {
         Err(LinkError::Refused { code, message }) => {
             code == "link.answer_too_large" && message.contains("applied")
         }

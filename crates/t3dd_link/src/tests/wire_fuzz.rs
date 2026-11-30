@@ -1,7 +1,8 @@
 //! `malformed_wire_never_panics`: bytes drawn from a seed written here, and the bytes of real
 //! messages cut and flipped, through every reader of the wire.
 
-use crate::wire::{self, CallHeader, Hello, WIRE};
+use crate::ClientCall;
+use crate::wire::{self, Hello, WIRE};
 
 /// Fixed (structure): the seed of the draws, written so that a failure replays.
 const SEED: u64 = 0x005e_ed0f_114b;
@@ -50,20 +51,14 @@ fn malformed_wire_never_panics() {
         resume: Some(3),
     };
     assert!(wire::write_hello(&mut real, &greeting, u64::MAX));
-    let call = CallHeader {
-        id: 9,
-        name: "command.status".to_owned(),
+    let call = ClientCall {
         track: Some(1),
         dry_run: true,
         wait_ms: 5,
-        request_key: Some("k".to_owned()),
+        request_key: Some("k"),
+        ..ClientCall::new("command.status", r#"{"a":[1,{"b":null}]}"#)
     };
-    assert!(wire::write_call(
-        &mut real,
-        &call,
-        r#"{"a":[1,{"b":null}]}"#,
-        u64::MAX
-    ));
+    assert!(wire::write_call(&mut real, 9, &call, u64::MAX).is_ok());
     wire::write_welcome(&mut real, 4, true, 2);
     wire::write_refused(&mut real, Some(9), "command.busy", "full");
     let mut answer = wire::start_answer(&mut real, 9);

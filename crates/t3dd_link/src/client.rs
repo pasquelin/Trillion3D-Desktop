@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
 use crate::error::LinkError;
 use crate::token::SessionToken;
-use crate::wire::{self, CallHeader, Hello, LENGTH_PREFIX_BYTES, ToClient, WIRE};
+use crate::wire::{self, Hello, LENGTH_PREFIX_BYTES, ToClient, WIRE};
 
 /// What a client says of itself when it greets a host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -73,7 +73,47 @@ pub struct ClientAnswer {
     /// The number of the call it answers; `None` for a refusal of no call.
     pub id: Option<u64>,
     /// The envelope `t3dd.result.v1`, as JSON; or the refusal of the host.
-    pub outcome: Result<Vec<u8>, LinkError>,
+    pub outcome: Result<ClientEnvelope, LinkError>,
+}
+
+/// The envelope `t3dd.result.v1` of an answer, as JSON: read in the room of its message and
+/// never copied out of it. It reads as its bytes.
+pub struct ClientEnvelope {
+    /// The message, its header first.
+    message: Vec<u8>,
+    /// Where the envelope starts in it.
+    start: usize,
+}
+
+impl ClientEnvelope {
+    /// The bytes of the envelope.
+    pub fn bytes(&self) -> &[u8] {
+        self.message.get(self.start..).unwrap_or_default()
+    }
+}
+
+impl std::ops::Deref for ClientEnvelope {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
+impl PartialEq for ClientEnvelope {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+impl Eq for ClientEnvelope {}
+
+impl std::fmt::Debug for ClientEnvelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ClientEnvelope")
+            .field(&String::from_utf8_lossy(self.bytes()))
+            .finish()
+    }
 }
 
 /// The socket of a client.
@@ -316,18 +356,10 @@ impl LinkClient {
     pub fn send(&mut self, call: &ClientCall<'_>) -> Result<u64, LinkError> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        let header = CallHeader {
-            id,
-            name: call.name.to_owned(),
-            track: call.track,
-            dry_run: call.dry_run,
-            wait_ms: call.wait_ms,
-            request_key: call.request_key.map(str::to_owned),
-        };
         let mut bytes = Vec::new();
-        if !wire::write_call(&mut bytes, &header, call.args, self.most) {
+        if let Err(length) = wire::write_call(&mut bytes, id, call, self.most) {
             return Err(LinkError::TooLarge {
-                bytes: u64::try_from(call.args.len()).unwrap_or(u64::MAX),
+                bytes: u64::try_from(length).unwrap_or(u64::MAX),
                 most: self.most,
             });
         }
@@ -339,10 +371,14 @@ impl LinkClient {
     pub fn receive(&mut self) -> Result<ClientAnswer, LinkError> {
         let message = self.read_message()?;
         match wire::read_to_client(&message) {
-            Ok(ToClient::Answer { id, envelope }) => Ok(ClientAnswer {
-                id: Some(id),
-                outcome: Ok(envelope.to_vec()),
-            }),
+            Ok(ToClient::Answer { id, envelope }) => {
+                // The envelope ends the message.
+                let start = message.len() - envelope.len();
+                Ok(ClientAnswer {
+                    id: Some(id),
+                    outcome: Ok(ClientEnvelope { message, start }),
+                })
+            }
             Ok(ToClient::Refused { id, code, message }) => Ok(ClientAnswer {
                 id,
                 outcome: Err(LinkError::Refused { code, message }),
@@ -355,7 +391,7 @@ impl LinkClient {
     }
 
     /// Sends `call` and waits for its answer, alone on the connection: the envelope, as JSON.
-    pub fn call(&mut self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+    pub fn call(&mut self, call: &ClientCall<'_>) -> Result<ClientEnvelope, LinkError> {
         let id = self.send(call)?;
         loop {
             let answer = self.receive()?;

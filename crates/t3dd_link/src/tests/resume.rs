@@ -18,7 +18,7 @@ const LARGER_THAN_THE_BUFFERS: u32 = 1 << 20;
 /// Writes after `out` the call `id` of `probe.text.run` with the key of these tests.
 fn push_keyed(out: &mut Vec<u8>, id: u64) {
     push_call_with(out, id, "probe.text.run", r#"{"bytes":1}"#, |call| {
-        call.request_key = Some(KEY.to_owned());
+        call.request_key = Some(KEY);
         call.wait_ms = WAITS_FOR_ITS_JOB_MS;
     });
 }

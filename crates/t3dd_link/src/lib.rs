@@ -33,7 +33,7 @@ pub mod wire;
 mod tests;
 
 pub use announce::{AnnouncedTransport, HostAnnouncement};
-pub use client::{ClientAnswer, ClientCall, ClientIdentity, LinkClient};
+pub use client::{ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkClient};
 pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
 pub use error::{LinkError, codes};
 pub use settings::{
