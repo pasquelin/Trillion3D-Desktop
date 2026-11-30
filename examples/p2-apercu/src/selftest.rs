@@ -42,8 +42,7 @@ use crate::panels::{
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::surfaces::Owner;
-use crate::ui::Hit;
-use crate::ui::Look;
+use crate::ui::{Edge, Hit, Look};
 use crate::view_tools::{self, Bar};
 use crate::widgets::{Key, Mods};
 
@@ -77,6 +76,9 @@ const MAX_IDLE_TURNS_PER_SECOND: f64 = 30.0;
 /// A drag in the view, in pixels across and down; turns of the wheel, in lines.
 const DRAG_PIXELS: (f64, f64) = (120.0, 40.0);
 const WHEEL_LINES: f32 = 2.0;
+
+/// How far the test drags the handle of an edge, in pixels.
+const EDGE_DRAG: f64 = 40.0;
 
 /// The row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
@@ -210,6 +212,8 @@ pub(crate) enum Gesture {
     ReplaceShortcut,
     /// Drags across the square of the picker of a colour open in its surface.
     DragPicker,
+    /// Drags the handle of this edge between the zones by this many pixels across and down.
+    DragEdge(Edge, f64, f64),
 }
 
 /// A place the mouse is moved to.
@@ -290,6 +294,8 @@ pub(crate) struct Seen {
     pub(crate) document: (Option<usize>, usize),
     /// What the capture of the shortcut [`SelfTest::watched_capture`] names shows.
     pub(crate) capture: Option<CaptureSeen>,
+    /// The sizes of the zones the edges bound, by the rank of their edge.
+    pub(crate) zone_sizes: [f64; 4],
 }
 
 /// What a step waits for once its order is given.
@@ -364,6 +370,8 @@ enum Expect {
     Category(Option<usize>),
     /// Images where the capture of the shortcut of this action shows this.
     Capture(Action, CaptureSeen),
+    /// Images where the size of the zone this edge bounds is other than before the order.
+    EdgeMoved(Edge),
     /// The preview asked to quit.
     Quit,
 }
@@ -964,6 +972,15 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
             ),
+            // The handles between the zones: the right column and the low band dragged wider.
+            step(
+                Gesture::DragEdge(Edge::Right, -EDGE_DRAG, 0.0),
+                Expect::EdgeMoved(Edge::Right),
+            ),
+            step(
+                Gesture::DragEdge(Edge::Low, 0.0, -EDGE_DRAG),
+                Expect::EdgeMoved(Edge::Low),
+            ),
             // The documents: the tab of the scene closed shows the welcome; its button opens the
             // window of a new document; a recent material opened shows its editor, closed shows
             // the welcome again, whose scene opened shows the view.
@@ -1210,6 +1227,9 @@ impl SelfTest {
             Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Capture(_, shows) => seen.capture == Some(shows),
+            Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
+                before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
+            }),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1335,6 +1355,7 @@ mod tests {
             recent: None,
             document: (Some(crate::documents::SCENE), 1),
             capture: None,
+            zone_sizes: [0.0; 4],
         }
     }
 

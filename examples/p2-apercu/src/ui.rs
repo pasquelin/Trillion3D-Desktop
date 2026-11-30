@@ -193,6 +193,21 @@ pub(crate) enum Edge {
     Split,
 }
 
+impl Edge {
+    /// Every edge, in the order of their ranks.
+    pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Low, Self::Split];
+
+    /// Its rank among [`Self::ALL`].
+    pub(crate) fn rank(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::Low => 2,
+            Self::Split => 3,
+        }
+    }
+}
+
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Look {

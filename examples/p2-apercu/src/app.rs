@@ -50,6 +50,7 @@ use crate::surfaces::{Owner, SurfaceHost};
 use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
+use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
 use crate::widgets::{self, Intent};
@@ -246,8 +247,8 @@ enum Drag {
         from: Vec3,
         grab: f32,
     },
-    /// The edge of a zone moves: which, and where the mouse was last.
-    Edge(Edge, (f64, f64)),
+    /// The handle of the edge of a zone moves: which.
+    Edge(Edge),
 }
 
 /// What the properties show of the actor chosen: its position, its colour, whether it shows.
@@ -304,6 +305,8 @@ struct Running {
     space: Space,
     zones: Zones,
     sizes: Sizes,
+    /// The handles between the zones, by the rank of their edge.
+    sashes: [widgets::Sash; 4],
     ui: Ui,
     /// The controls that take the keys, the one that has the focus, and the gesture of a field of
     /// the position under way: the actor, where it was, where it is now.
@@ -454,6 +457,119 @@ impl Running {
             self.log.answered(name, &envelope, self.language);
         }
         self.woken = true;
+    }
+
+    /// Where the handle of `edge` lies, what it moves, and its boundary (the start of the handle),
+    /// in pixels: none when its panels are not shown.
+    fn sash_place(&self, edge: Edge) -> Option<(widgets::Rect, widgets::SashSpec, f64)> {
+        use widgets::{SashAxis, SashSpec};
+        let zones = &self.zones;
+        let scale = self.scale();
+        let gutter = theme::px(theme::GUTTER, scale);
+        let column = theme::px(theme::COLUMN_LEAST, scale);
+        let document = theme::px(editor::MIN_DOCUMENT_POINTS, scale);
+        let place = |rect: Rect, axis, span, least, boundary: i64| {
+            Some((
+                rect.control(),
+                SashSpec { axis, span, least },
+                boundary as f64,
+            ))
+        };
+        match edge {
+            Edge::Left => {
+                let palette = zones.palette?;
+                let span = (palette.x, zones.document.right());
+                place(
+                    Rect::new(palette.right(), palette.y, gutter, palette.height),
+                    SashAxis::Columns,
+                    span,
+                    (column, gutter + document),
+                    palette.right(),
+                )
+            }
+            Edge::Right => {
+                let side = zones.tree.or(zones.properties)?;
+                let start = zones.document.x;
+                place(
+                    Rect::new(side.x - gutter, side.y, gutter, zones.left_rail.height),
+                    SashAxis::Columns,
+                    (start, side.right()),
+                    (document, gutter + column),
+                    side.x - gutter,
+                )
+            }
+            Edge::Split => {
+                let (tree, properties) = (zones.tree?, zones.properties?);
+                let whole = (properties.bottom() - tree.y - gutter) as f64;
+                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                place(
+                    Rect::new(tree.x, tree.bottom(), tree.width, gutter),
+                    SashAxis::Rows,
+                    (tree.y, properties.bottom()),
+                    (least, gutter + least),
+                    tree.bottom(),
+                )
+            }
+            Edge::Low => {
+                let band = match (zones.low, zones.log) {
+                    (Some(low), Some(log)) => {
+                        Rect::new(low.x, low.y, log.right() - low.x, low.height)
+                    }
+                    (low, log) => low.or(log)?,
+                };
+                let (top, bottom) = (zones.header.bottom(), zones.status.y);
+                let half = (bottom - top) / 2;
+                place(
+                    Rect::new(band.x, band.y - gutter, band.width, gutter),
+                    SashAxis::Rows,
+                    (top, bottom),
+                    (bottom - top - half - gutter, gutter + column),
+                    band.y - gutter,
+                )
+            }
+        }
+    }
+
+    /// Gives `event` to the handle of `edge`; the sizes of the zones follow the boundary it moves.
+    fn give_sash(&mut self, edge: Edge, event: widgets::Event<'_>) {
+        let Some((rect, spec, boundary)) = self.sash_place(edge) else {
+            return;
+        };
+        let look = self.inputs.look;
+        let intent = self.sashes[edge.rank()].event(event, &look, (rect, &spec), boundary);
+        self.layer_stale = true;
+        self.woken = true;
+        let (Intent::Changed(now) | Intent::Committed(now)) = intent else {
+            return;
+        };
+        let points = |pixels: f64| pixels / self.scale();
+        let gutter = theme::px(theme::GUTTER, self.scale()) as f64;
+        let zones = self.zones;
+        match edge {
+            Edge::Left => {
+                if let Some(palette) = zones.palette {
+                    self.sizes.left = points(now - palette.x as f64);
+                }
+            }
+            Edge::Right => {
+                if let Some(side) = zones.tree.or(zones.properties) {
+                    self.sizes.right = points(side.right() as f64 - now - gutter);
+                }
+            }
+            Edge::Split => {
+                if let (Some(tree), Some(properties)) = (zones.tree, zones.properties) {
+                    let whole = (properties.bottom() - tree.y) as f64 - gutter;
+                    self.sizes.split = ((now - tree.y as f64) / whole.max(1.0))
+                        .clamp(editor::SPLIT_RANGE.0, editor::SPLIT_RANGE.1);
+                }
+            }
+            Edge::Low => self.sizes.low = points(zones.status.y as f64 - now - gutter),
+        }
+        self.sizes.left = self.sizes.left.max(theme::COLUMN_LEAST);
+        self.sizes.right = self.sizes.right.max(theme::COLUMN_LEAST);
+        self.sizes.low = self.sizes.low.max(theme::COLUMN_LEAST);
+        // The zones follow at once: the next event of the handle reads its boundary from them.
+        self.place(self.frame.width(), self.frame.height());
     }
 
     /// Plays what the field of the colour of the entity chosen asks. While its picker changes it,
@@ -2161,6 +2277,7 @@ impl Running {
         let scale = self.scale();
         self.inputs.look = self.chart();
         let zones = self.zones;
+        let handles = Edge::ALL.map(|edge| self.sash_place(edge));
         let texts = std::mem::replace(
             &mut self.texts,
             Texts {
@@ -2257,38 +2374,13 @@ impl Running {
                 &mut self.details,
             );
         }
-        // The edges a drag moves: in the gutters.
-        let gutter = paint.p(crate::theme::GUTTER);
-        if let Some(palette) = zones.palette {
-            paint.note(
-                Rect::new(palette.right(), palette.y, gutter, palette.height),
-                Hit::Edge(Edge::Left),
-            );
-        }
-        if let Some(tree) = zones.tree.or(zones.properties) {
-            paint.note(
-                Rect::new(tree.x - gutter, tree.y, gutter, zones.left_rail.height),
-                Hit::Edge(Edge::Right),
-            );
-        }
-        if let (Some(tree), Some(_)) = (zones.tree, zones.properties) {
-            paint.note(
-                Rect::new(tree.x, tree.bottom(), tree.width, gutter),
-                Hit::Edge(Edge::Split),
-            );
-        }
-        // The edge above the low band, over its start and its end.
-        let band = match (zones.low, zones.log) {
-            (Some(low), Some(log)) => {
-                Some(Rect::new(low.x, low.y, log.right() - low.x, low.height))
+        // The handles a drag moves, in the gutters between the zones.
+        let look = paint.inputs.look;
+        for (edge, handle) in Edge::ALL.into_iter().zip(handles) {
+            if let Some((rect, _, _)) = handle {
+                paint.note(Rect::new(rect.x, rect.y, rect.w, rect.h), Hit::Edge(edge));
+                self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
             }
-            (low, log) => low.or(log),
-        };
-        if let Some(low) = band {
-            paint.note(
-                Rect::new(low.x, low.y - gutter, low.width, gutter),
-                Hit::Edge(Edge::Low),
-            );
         }
         self.texts = Texts { items, ..texts };
         self.layer_stale = false;
@@ -2415,6 +2507,7 @@ impl App {
             space: Space::new(largest_pixels),
             zones: Zones::default(),
             sizes: Sizes::OPENING,
+            sashes: [widgets::Sash::default(); 4],
             ui: Ui::new(),
             inputs: Inputs::new(),
             focus: None,
@@ -2669,6 +2762,12 @@ impl App {
                         capture: test
                             .watched_capture()
                             .and_then(|action| running.config.as_ref()?.capture_seen(action)),
+                        zone_sizes: [
+                            running.sizes.left,
+                            running.sizes.right,
+                            running.sizes.low,
+                            running.sizes.split,
+                        ],
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2772,25 +2871,10 @@ impl App {
                     running.call(Action::Place(entity, point), Source::Mouse);
                 }
             }
-            (Some(Drag::Edge(edge, from)), Some(at)) => {
-                let scale = running.scale();
-                let points = |pixels: f64| pixels / scale;
-                let sizes = &mut running.sizes;
-                match edge {
-                    Edge::Left => sizes.left += points(at.0 - from.0),
-                    Edge::Right => sizes.right -= points(at.0 - from.0),
-                    Edge::Low => sizes.low -= points(at.1 - from.1),
-                    Edge::Split => {
-                        let height = running.zones.left_rail.height.max(1) as f64;
-                        sizes.split += (at.1 - from.1) / height;
-                    }
-                }
-                sizes.left = sizes.left.max(crate::theme::COLUMN_LEAST);
-                sizes.right = sizes.right.max(crate::theme::COLUMN_LEAST);
-                sizes.low = sizes.low.max(crate::theme::COLUMN_LEAST);
-                sizes.split = sizes.split.clamp(0.1, 0.9);
-                running.drag = Some(Drag::Edge(edge, at));
-                running.woken = true;
+            (Some(Drag::Edge(edge)), Some(at)) => {
+                let mods = mods_of(running.modifiers);
+                running.give_sash(edge, widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.drag = Some(Drag::Edge(edge));
             }
             (None, Some(at)) if running.button_down && running.focus.is_some() => {
                 let mods = mods_of(running.modifiers);
@@ -2994,7 +3078,8 @@ impl App {
                     return;
                 }
                 if let Some(Hit::Edge(edge)) = under {
-                    running.drag = Some(Drag::Edge(edge, at));
+                    running.give_sash(edge, widgets::Event::Down(point, mods));
+                    running.drag = Some(Drag::Edge(edge));
                     return;
                 }
                 if under.is_some() {
@@ -3015,6 +3100,11 @@ impl App {
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
                 }
                 let drag = running.drag.take();
+                if let (Some(Drag::Edge(edge)), Some(at)) = (drag, running.cursor) {
+                    let mods = mods_of(running.modifiers);
+                    running.give_sash(edge, widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
+                    return;
+                }
                 if let Some(Drag::Axis {
                     entity,
                     axis,
@@ -3673,6 +3763,19 @@ impl App {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;
                 }
+                Ok(())
+            }
+            Gesture::DragEdge(edge, across, down) => {
+                let (x, y) = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(Hit::Edge(edge)))
+                    .map(|rect| rect.middle())
+                    .ok_or_else(|| format!("no handle of the edge {edge:?} drawn"))?;
+                self.cursor_moved(Some((x, y)));
+                self.left_button(ElementState::Pressed);
+                self.cursor_moved(Some((x + across, y + down)));
+                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::DragPicker => {
