@@ -140,8 +140,12 @@ impl TextField {
         text: &Text,
     ) -> Intent {
         if self.disabled {
-            self.editing = false;
             self.selecting = false;
+            // Greyed while it was edited: the edit is undone, never left open.
+            if std::mem::take(&mut self.editing) {
+                self.edit.revert();
+                return Intent::Reverted;
+            }
             return Intent::None;
         }
         let clear = self.clear_button(rect, look);
@@ -184,14 +188,26 @@ impl TextField {
             Event::Key(key, mods) if self.editing => match key {
                 Key::Enter | Key::Tab => {
                     self.editing = key == Key::Enter && self.kind == FieldKind::Search;
+                    if self.editing {
+                        // A search validated stays edited: what Escape puts back is what it holds
+                        // now.
+                        self.edit.keep();
+                    }
                     Intent::Submitted
                 }
                 Key::Escape => {
-                    if self.kind == FieldKind::Search && !self.edit.text().is_empty() {
+                    self.editing = false;
+                    if self.kind == FieldKind::Search {
+                        // Escape empties a search, then leaves it empty: an old search never
+                        // comes back.
+                        if self.edit.text().is_empty() {
+                            self.edit.keep();
+                            return Intent::Reverted;
+                        }
+                        self.editing = true;
                         self.edit.set("");
                         return Intent::Edited;
                     }
-                    self.editing = false;
                     self.edit.revert();
                     Intent::Reverted
                 }

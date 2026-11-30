@@ -81,9 +81,14 @@ pub(crate) fn rounded(
                     let inner_half = (half.0 - edge as f32, half.1 - edge as f32);
                     let inner = box_distance(point, center, inner_half, inner_radius);
                     let inside = (HALF - inner).clamp(0.0, 1.0);
-                    lay(canvas, x, y, color, outside);
-                    if let Some(fill) = fill {
-                        lay(canvas, x, y, fill, inside);
+                    match fill {
+                        // The edge, then the fill over what lies inside it.
+                        Some(fill) => {
+                            lay(canvas, x, y, color, outside);
+                            lay(canvas, x, y, fill, inside);
+                        }
+                        // An outline alone: only its ring, the inside left as it was.
+                        None => lay(canvas, x, y, color, outside - inside),
                     }
                 }
                 _ => {
@@ -259,6 +264,28 @@ mod tests {
             Some((red, 2)),
         );
         rounded(&mut canvas, Rect::new(10, 10, 0, 5), 8, Some(blue), None);
+    }
+
+    #[test]
+    fn an_outline_alone_leaves_the_inside_of_its_corners_as_it_was() {
+        let mut canvas = canvas(60, 40);
+        let red = rgb(255, 0, 0);
+        rounded(
+            &mut canvas,
+            Rect::new(5, 5, 50, 30),
+            8,
+            None,
+            Some((red, 1)),
+        );
+        assert_eq!(canvas.pixel(30, 5), Some(red), "the top edge");
+        for y in 6..13 {
+            assert_eq!(
+                canvas.pixel(30, y),
+                Some(rgb(0, 0, 0)),
+                "inside, in the rows of the corners, at {y}"
+            );
+        }
+        assert_eq!(canvas.pixel(30, 20), Some(rgb(0, 0, 0)), "inside");
     }
 
     #[test]

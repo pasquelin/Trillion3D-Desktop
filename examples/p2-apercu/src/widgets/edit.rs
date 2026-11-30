@@ -80,9 +80,16 @@ impl Edit {
 
     /// Begins an edit: the text is kept to be put back, and all of it is selected.
     pub(crate) fn begin(&mut self) {
+        self.keep();
+        self.scroll = 0;
+        self.select_all();
+    }
+
+    /// Keeps the text as it is now as the one an undo puts back (a search validated stays in
+    /// its field, edited still).
+    pub(crate) fn keep(&mut self) {
         self.before.clear();
         push_within(&mut self.before, &self.text);
-        self.select_all();
     }
 
     /// Puts back the text of when the edit began.
@@ -199,7 +206,8 @@ impl Edit {
                     self.select_all();
                     Edited::Nothing
                 }
-                'c' => {
+                // Nothing selected, nothing copied: the clipboard keeps what it holds.
+                'c' if self.range().0 != self.range().1 => {
                     self.copy_selection();
                     Edited::Copy
                 }
@@ -215,23 +223,26 @@ impl Edit {
     }
 
     /// The byte of the text nearest the point `x` (in pixels) of a line drawn from `left` in
-    /// `style`, as shown from its scroll.
+    /// `style`, as shown from its scroll (a scroll the text no longer reaches, after an edit not
+    /// drawn yet, is read from the boundary before it). The widths only grow: the walk stops at
+    /// the first one past `x`.
     pub(crate) fn hit(&self, text: &Text, style: Style, left: i64, x: f32) -> usize {
-        let shown = &self.text[self.scroll..];
+        let scroll = floor_boundary(&self.text, self.scroll);
+        let shown = &self.text[scroll..];
         let mut best = (0, f32::INFINITY);
         let mut at = 0;
         loop {
-            let width = text.width(style, &shown[..at]) as f32;
-            let distance = (left as f32 + width - x).abs();
+            let reach = left as f32 + text.width(style, &shown[..at]) as f32;
+            let distance = (reach - x).abs();
             if distance < best.1 {
                 best = (at, distance);
             }
-            if at >= shown.len() {
+            if at >= shown.len() || reach >= x {
                 break;
             }
             at = next_boundary(shown, at);
         }
-        self.scroll + best.0
+        scroll + best.0
     }
 
     /// Draws the line in `inner` (its text, and its selection and its caret of `caret` pixels

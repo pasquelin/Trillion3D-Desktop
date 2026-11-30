@@ -362,6 +362,101 @@ fn a_search_clears_by_escape_and_by_its_button() {
 }
 
 #[test]
+fn a_search_validated_then_emptied_by_escape_never_brings_an_old_search_back() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut field = TextField::new(FieldKind::Search, "foo", 64);
+    let inside = (60.0, 20.0);
+    play_text(
+        &mut field,
+        &[
+            Event::Down(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text("bar"),
+            Event::Key(Key::Enter, NONE),
+            Event::Key(Key::Escape, NONE),
+            Event::Key(Key::Escape, NONE),
+        ],
+        &look,
+        &text,
+    );
+    assert_eq!(field.text(), "", "neither foo nor bar comes back");
+}
+
+#[test]
+fn copy_with_nothing_selected_keeps_the_clipboard() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut field = TextField::new(FieldKind::Text, "Main", 64);
+    let end = (200.0, 20.0);
+    let intents = play_text(
+        &mut field,
+        &[
+            Event::Down(end, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Key(Key::Letter('c'), COMMAND),
+            Event::Key(Key::End, NONE),
+            Event::Key(Key::Letter('c'), COMMAND),
+        ],
+        &look,
+        &text,
+    );
+    assert_eq!(
+        intents,
+        vec![Intent::Copy],
+        "the second copy copies nothing"
+    );
+    assert_eq!(field.clip(), "Main");
+}
+
+#[test]
+fn a_field_greyed_while_it_is_edited_undoes_its_edit() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut field = TextField::new(FieldKind::Text, "ff8800", 64);
+    play_text(
+        &mut field,
+        &[Event::Down((60.0, 20.0), NONE), Event::Text("12")],
+        &look,
+        &text,
+    );
+    field.disabled = true;
+    let intents = play_text(&mut field, &[Event::Move((60.0, 20.0), NONE)], &look, &text);
+    assert_eq!(intents, vec![Intent::Reverted]);
+    assert_eq!(field.text(), "ff8800");
+    assert!(!field.is_editing());
+}
+
+#[test]
+fn a_press_after_a_long_text_was_edited_and_cut_lands_where_it_points_without_failing() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let long = "Une très longue phrase écrite dans un champ étroit pour qu'elle défile";
+    let mut field = TextField::new(FieldKind::Text, long, 128);
+    let rect = Rect::new(10, 10, 120, look.control);
+    let mut canvas = canvas(200, 60);
+    let end = (125.0, 20.0);
+    field.event(Event::Down(end, NONE), rect, &look, &text);
+    field.event(Event::Key(Key::End, NONE), rect, &look, &text);
+    // Drawn with the caret at the end: the text scrolls.
+    field.draw(&mut canvas, &text, &look, rect, "");
+    field.event(Event::Key(Key::Enter, NONE), rect, &look, &text);
+    // A new edit begins shown from the start: a press near the start lands near the start.
+    let start = ((10 + look.field_padding + 2) as f32, 20.0);
+    field.event(Event::Down(start, NONE), rect, &look, &text);
+    field.event(Event::Up(start, NONE), rect, &look, &text);
+    field.event(Event::Text("X"), rect, &look, &text);
+    assert!(
+        field.text().starts_with('X') || field.text().starts_with("UX"),
+        "{}",
+        field.text()
+    );
+    // All cut, then a press before any drawing: the scroll no longer within the text.
+    field.event(Event::Key(Key::End, NONE), rect, &look, &text);
+    field.draw(&mut canvas, &text, &look, rect, "");
+    field.event(Event::Key(Key::Letter('a'), COMMAND), rect, &look, &text);
+    field.event(Event::Key(Key::Backspace, NONE), rect, &look, &text);
+    field.event(Event::Down(end, NONE), rect, &look, &text);
+    assert_eq!(field.text(), "");
+}
+
+#[test]
 fn a_section_folds_by_its_row_and_turns_by_its_switch() {
     let look = Look::chart(1.0);
     let row = Rect::new(0, 0, 300, look.control);
