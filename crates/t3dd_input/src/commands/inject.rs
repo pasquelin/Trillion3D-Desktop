@@ -7,6 +7,7 @@ use t3dd_base::{HasErrorCode, Nanos};
 use t3dd_command::CommandError;
 
 use super::status::{InputState, kind_name};
+use super::unknown_device;
 use crate::devices::InputDeviceId;
 use crate::inject::{CheckedInjection, InjectedEvent, InputError, QueueFull};
 use crate::record::{InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
@@ -73,8 +74,10 @@ fn refused(error: InputError, at: usize) -> CommandError {
             at = at;
             hint_command = "input.device.list"
         ),
+        // A device the event names is refused by `unknown_device`, which names it: here, the
+        // door has no injected device to give an event that names none.
         InputError::UnknownDevice => t3dd_base::message!(
-            "the event {at} of the call is refused: its device no longer exists, or is not an injected device",
+            "the event {at} of the call is refused: the door of the injection holds no injected device",
             at = at;
             hint_command = "input.device.list"
         ),
@@ -125,8 +128,10 @@ pub(super) fn phase_of(name: &str) -> Option<TouchPhase> {
 }
 
 impl InputState {
-    /// The events of `args`, a text cut into its pieces, each checked as the door checks it
-    /// and its record made: nothing is written. One pass, in the order of the call.
+    /// The events of `args`, each checked as the door checks it and its record made, a text
+    /// cut into its pieces: its first piece checked, its pieces counted before any other is
+    /// made, each made from the first without reading its device again. Nothing is written.
+    /// One pass, in the order of the call.
     ///
     /// # Errors
     ///
@@ -134,10 +139,7 @@ impl InputState {
     /// (`command.limit_exceeded`), before anything is reserved; then, event by event, what the
     /// door refuses, or a text of more pieces than that bound (`input.text_too_long`); and,
     /// once the pieces of the events so far are more than it, `command.limit_exceeded`.
-    pub(crate) fn check<'a>(
-        &self,
-        args: &'a SimulateArgs,
-    ) -> Result<Vec<CheckedInjection<'a>>, CommandError> {
+    pub(crate) fn check(&self, args: &SimulateArgs) -> Result<Vec<CheckedInjection>, CommandError> {
         let most = usize::try_from(self.max_events).unwrap_or(usize::MAX);
         if args.events.len() > most {
             return Err(too_many(self.max_events));
@@ -153,9 +155,8 @@ impl InputState {
             let device = asked
                 .device
                 .as_deref()
-                .map(InputDeviceId::parse)
-                .transpose()
-                .map_err(|_| refused(InputError::UnknownDevice, at))?;
+                .map(|named| InputDeviceId::parse(named).map_err(|_| unknown_device(named)))
+                .transpose()?;
             let event = InjectedEvent {
                 kind,
                 code: asked.code,
@@ -167,32 +168,45 @@ impl InputState {
                 pressure: asked.pressure,
                 text: None,
             };
+            let refusal = |error| match (error, asked.device.as_deref()) {
+                (InputError::UnknownDevice, Some(named)) => unknown_device(named),
+                (error, _) => refused(error, at),
+            };
             if kind == InputKind::Text {
                 let text = asked
                     .text
                     .as_deref()
                     .filter(|text| !text.is_empty())
                     .ok_or_else(|| refused(InputError::MissingArgument, at))?;
-                for (piece_at, piece) in text_pieces(text).enumerate() {
-                    if piece_at >= most {
-                        return Err(refused(InputError::TextTooLong, at));
-                    }
-                    let piece = InjectedEvent {
-                        text: Some(piece),
+                // The first piece checked as the door checks it: its device is refused before
+                // the length of its text.
+                let first = self
+                    .port
+                    .check(&InjectedEvent {
+                        text: text_pieces(text).next(),
                         ..event
-                    };
+                    })
+                    .map_err(refusal)?;
+                // Then the pieces counted, none made: a text too long, or one past the bound of
+                // the call, is refused before anything is reserved for it.
+                let pieces = text_pieces(text).take(most.saturating_add(1)).count();
+                if pieces > most {
+                    return Err(refused(InputError::TextTooLong, at));
+                }
+                if checked.len() + pieces > most {
+                    return Err(too_many(self.max_events));
+                }
+                checked.reserve(pieces);
+                checked.push(first);
+                for piece in text_pieces(text).skip(1) {
                     checked.push(
-                        self.port
-                            .check(&piece)
-                            .map_err(|error| refused(error, at))?,
+                        first
+                            .with_text(piece)
+                            .ok_or_else(|| refused(InputError::TextTooLong, at))?,
                     );
                 }
             } else {
-                checked.push(
-                    self.port
-                        .check(&event)
-                        .map_err(|error| refused(error, at))?,
-                );
+                checked.push(self.port.check(&event).map_err(refusal)?);
             }
             if checked.len() > most {
                 return Err(too_many(self.max_events));

@@ -394,3 +394,13 @@ fn finished_injection_is_never_undone() -> Outcome {
     assert!(rings.shared().board.is_held(slot, 7));
     Ok(())
 }
+
+#[test]
+fn a_checked_injection_is_its_record_and_its_slot() {
+    // The record is aligned on its 64 bytes: the slot beside it takes a second line, and no
+    // copy of the event rides along.
+    assert_eq!(
+        core::mem::size_of::<super::CheckedInjection>(),
+        2 * crate::record::RECORD_BYTES
+    );
+}

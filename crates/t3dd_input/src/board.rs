@@ -40,7 +40,7 @@ const MOTION_SUM_FRACTION_BITS: u32 = 16;
 pub const MOTION_SUM_SCALE: f64 = (1_u64 << MOTION_SUM_FRACTION_BITS) as f64;
 
 /// Fixed (format): the bits of a word of held buttons.
-const BITS_PER_WORD: usize = u64::BITS as usize;
+pub(crate) const BITS_PER_WORD: usize = u64::BITS as usize;
 
 /// Fixed (math): the bytes of an atomic word.
 const WORD_BYTES: usize = core::mem::size_of::<u64>();

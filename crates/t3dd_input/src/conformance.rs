@@ -26,7 +26,9 @@ use crate::board::{AxisSnapshot, BoardShape, MotionSum};
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, LentRing, ProducerKind};
 use crate::record::{InputKind, InputRecord, PAIR, RecordFlags};
-use crate::ring::{FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules};
+use crate::ring::{
+    FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules, as_count,
+};
 use crate::settings::Background;
 
 /// What the suite asks the device of a realisation to do.
@@ -123,6 +125,8 @@ pub fn check_producer(
         records: setup.ring_records,
         touch_points: setup.touch_points,
     };
+    // Any time of the system not later than its receipt is taken: the suite checks the order
+    // and the content of the records, never how a realisation dates them.
     let shared = Arc::new(InputShared::new(
         setup.shape,
         StampRules::new(true, u32::MAX),
@@ -149,7 +153,7 @@ pub fn check_producer(
     // The ring of the window, the one writer of the bit of the focus of the process.
     let mut focus = rings
         .open_producer(ProducerKind::Window)
-        .ok_or_else(|| failed("the ring of the window opens", setup.producer))?;
+        .ok_or_else(|| failed("the ring of the window opens", ProducerKind::Window))?;
     let spec = DedicatedSpec {
         name: "t3dd-input-trial",
         role: DedicatedRole::Peripheral { clock: false },
@@ -210,11 +214,6 @@ const KEPT_AT_DETACH: usize = 2;
 /// Fixed (structure): a value of an axis away from its rest, for the trial of the focus.
 const AXIS_AWAY: f32 = 0.5;
 
-/// A count of records as the counters keep it.
-fn count(records: usize) -> u64 {
-    u64::try_from(records).unwrap_or(u64::MAX)
-}
-
 /// The checks, the producer running.
 fn trial(
     harness: &mut dyn ProducerHarness,
@@ -232,8 +231,8 @@ fn trial(
     settle(harness, shared, setup, played, written)?;
     drain_into(rings, &mut seen, report);
     let attach = seen
-        .iter()
-        .find(|record| record.kind == InputKind::Attach)
+        .first()
+        .filter(|record| record.kind == InputKind::Attach)
         .copied()
         .ok_or_else(|| failed("an attach record comes first", &seen))?;
     let slot = crate::devices::InputDeviceId::slot_of_compact(attach.device);
@@ -273,7 +272,7 @@ fn trial(
         return Err(failed("a loss of focus stops the presses", setup.producer));
     }
     play(harness, &mut played, HarnessStep::Press(codes[2]));
-    written += count(held.len());
+    written += as_count(held.len());
     // What was written is read before it is counted: a press written is named.
     taken(harness, setup, played)?;
     drain_into(rings, &mut seen, report);
@@ -338,7 +337,7 @@ fn trial(
     for code in codes.iter().copied().take(presses) {
         play(harness, &mut played, HarnessStep::Press(code));
     }
-    written += count(presses);
+    written += as_count(presses);
     settle(harness, shared, setup, played, written)?;
     let status = shared.producer_status(setup.producer);
     if status.overflowed == 0 {
@@ -368,12 +367,12 @@ fn trial(
         for code in chunk {
             play(harness, &mut played, HarnessStep::Release(*code));
         }
-        written += count(chunk.len());
+        written += as_count(chunk.len());
         settle(harness, shared, setup, played, written)?;
         drain_into(rings, &mut seen, report);
     }
     play(harness, &mut played, HarnessStep::Detach);
-    written += count(kept.len()) + 1;
+    written += as_count(kept.len()) + 1;
     settle(harness, shared, setup, played, written)?;
     drain_into(rings, &mut seen, report);
     let held_after = codes

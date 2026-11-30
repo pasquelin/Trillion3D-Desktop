@@ -9,12 +9,12 @@ use t3dd_base::MonotonicClock;
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_reflect::Reflect;
 
-use crate::board::{AxisSnapshot, MotionSum, from_sum_steps};
+use crate::board::{AxisSnapshot, BITS_PER_WORD, MotionSum, from_sum_steps};
 use crate::devices::{DeviceKind, DeviceState, DeviceView, InputDeviceId, InputPath};
 use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::InputKind;
-use crate::ring::InputShared;
+use crate::ring::{InputShared, set_bits};
 use crate::settings::OsTimestamp;
 
 /// The name of the state of the module, as its installation registers it: its stable name.
@@ -337,11 +337,10 @@ impl InputState {
         let slot = view.id.slot();
         let mut held = Vec::new();
         for word in 0..board.held_words_per_slot() {
-            let bits = board.held_bits(slot, word);
+            // One step per bit set, never one per place of the word.
             held.extend(
-                (0..u64::BITS)
-                    .filter(|bit| bits & (1 << bit) != 0)
-                    .filter_map(|bit| u16::try_from(word * u64::BITS as usize + bit as usize).ok()),
+                set_bits(board.held_bits(slot, word))
+                    .filter_map(|bit| u16::try_from(word * BITS_PER_WORD + bit).ok()),
             );
         }
         let mut axes = AxisSnapshot::new(board.shape().axes);

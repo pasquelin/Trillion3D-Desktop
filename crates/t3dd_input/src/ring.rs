@@ -16,7 +16,7 @@ use t3dd_base::{NS_PER_MS, Nanos};
 use t3dd_collections::{BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing};
 
 use crate::board::injected_axis_word;
-use crate::board::{BoardShape, InputStateBoard};
+use crate::board::{BITS_PER_WORD, BoardShape, InputStateBoard};
 use crate::devices::{
     DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, InputDeviceId,
     InputPath,
@@ -28,12 +28,9 @@ use crate::record::{
 };
 use crate::settings::Background;
 
-/// Fixed (format): the bits of a word of held buttons.
-const BITS_PER_WORD: usize = u64::BITS as usize;
-
 /// The places of the bits set in `bits`, lowest first.
 #[inline]
-fn set_bits(mut bits: u64) -> impl Iterator<Item = usize> {
+pub(crate) fn set_bits(mut bits: u64) -> impl Iterator<Item = usize> {
     core::iter::from_fn(move || {
         (bits != 0).then(|| {
             let bit = usize::try_from(bits.trailing_zeros()).unwrap_or(BITS_PER_WORD);
@@ -45,7 +42,7 @@ fn set_bits(mut bits: u64) -> impl Iterator<Item = usize> {
 
 /// A count of slots as the counters keep it.
 #[inline]
-fn as_count(slots: usize) -> u64 {
+pub(crate) fn as_count(slots: usize) -> u64 {
     u64::try_from(slots).unwrap_or(u64::MAX)
 }
 
@@ -314,8 +311,9 @@ pub struct InputShared {
 
 /// The counts of the writers of the injection queue: the number of the next injection; the
 /// injections between their start and the end of their write on the board; those whose
-/// record entered the queue. Each writer writes them in release, the boundary reads them in
-/// acquire, only at a step that took an injection.
+/// record entered the queue. The number is taken relaxed: it only tells the injections apart,
+/// and publishes nothing. The writers change the two others in release, and the boundary reads
+/// them in acquire, only at a step that took an injection.
 #[derive(Default)]
 pub(crate) struct InjectionCounts {
     pub(crate) seq: AtomicU64,

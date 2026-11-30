@@ -1181,3 +1181,97 @@ fn a_refusal_of_the_preparation_keeps_the_text_of_its_cause() {
     let said = refused.message.to_string();
     assert!(said.contains("every 32-bit name number"), "{said}");
 }
+
+/// The module of the game, prepared with `settings`, installed in a world, and the gate of its
+/// commands; the scheduler it was prepared on.
+fn running_with(
+    settings: &[Box<dyn SettingSetValue>],
+) -> Outcome<(Scheduler, ModuleHost, World, Gate)> {
+    let scheduler = scheduler()?;
+    let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
+    let mut world = new_world(types_of(&host))?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    install(&mut host, &mut ctx)?;
+    let gate = Gate::new(&registry)?;
+    Ok((scheduler, host, world, gate))
+}
+
+/// A call of `keys` presses of the keys 1, 2…
+fn presses(keys: u16) -> String {
+    let events: Vec<String> = (1..=keys)
+        .map(|code| format!(r#"{{"kind":"key","code":{code},"value":[1.0,0.0]}}"#))
+        .collect();
+    format!(r#"{{"events":[{}]}}"#, events.join(","))
+}
+
+#[test]
+fn a_full_queue_says_what_passed_and_warns() -> Outcome {
+    let settings: Vec<Box<dyn SettingSetValue>> = vec![
+        Box::new(InputBaseSettings {
+            ring_records: Some(4),
+            ..InputBaseSettings::default()
+        }),
+        Box::new(InputInjectSettings {
+            max_events: 6,
+            ..InputInjectSettings::default()
+        }),
+    ];
+    let (scheduler, mut host, mut world, mut gate) = running_with(&settings)?;
+    // Six events into a queue of four places: the first four pass, said with the warning.
+    let envelope = gate.run(&mut world, "input.event.simulate", &presses(6))?;
+    assert_eq!(envelope.status, Status::Done);
+    assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
+    let result = envelope
+        .result_as::<SimulateResult>()
+        .ok_or("the result of the call")?;
+    assert_eq!(result.accepted, 4);
+    assert_eq!(result.injections.len(), 4);
+    // The queue still full: nothing passes, the answer is unchanged, with the same warning.
+    let envelope = gate.run(&mut world, "input.event.simulate", &presses(1))?;
+    assert_eq!(envelope.status, Status::Unchanged);
+    assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn a_text_past_the_bound_is_refused_before_its_pieces_are_made() -> Outcome {
+    let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
+        max_events: 3,
+        ..InputInjectSettings::default()
+    })];
+    let (scheduler, mut host, mut world, _gate) = running_with(&settings)?;
+    // Five pieces where the call takes three.
+    let args = crate::commands::inject::SimulateArgs {
+        events: vec![crate::commands::inject::SimulatedEvent {
+            kind: "text".to_owned(),
+            text: Some("é".repeat(80)),
+            ..crate::commands::inject::SimulatedEvent::default()
+        }],
+    };
+    let mut refused = None;
+    let counted = {
+        let state = world.resource::<InputState>()?;
+        allocation_counter::measure(|| {
+            refused = state.check(&args).err().map(|error| error.code());
+        })
+    };
+    assert_eq!(refused, Some(codes::TEXT_TOO_LONG));
+    // The room of the events of the call, and no piece made.
+    assert_eq!(counted.count_total, 1, "{counted:?}");
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}

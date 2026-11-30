@@ -169,10 +169,7 @@ impl InjectionPort {
     /// # Errors
     ///
     /// `UnknownDevice`, `KindNotInjectable`, `MissingArgument`, `TextTooLong`, `UnknownCode`.
-    pub(crate) fn check<'a>(
-        &self,
-        event: &InjectedEvent<'a>,
-    ) -> Result<CheckedInjection<'a>, InputError> {
+    pub(crate) fn check(&self, event: &InjectedEvent<'_>) -> Result<CheckedInjection, InputError> {
         let device = self.device_of(event)?;
         let board = &self.shared.board;
         let compact = device.compact();
@@ -220,7 +217,6 @@ impl InjectionPort {
         record.at_ns = event.at.0;
         record.flags = RecordFlags::INJECTED;
         Ok(CheckedInjection {
-            event: *event,
             slot: device.slot(),
             record,
         })
@@ -248,7 +244,7 @@ impl InjectionPort {
     /// allocates, takes no lock.
     pub(crate) fn write(
         &self,
-        checked: &CheckedInjection<'_>,
+        checked: &CheckedInjection,
         queued: impl FnOnce(),
     ) -> Result<InjectionId, QueueFull> {
         let counts = &self.shared.injections;
@@ -262,36 +258,46 @@ impl InjectionPort {
         self.shared.injection.push(record).map_err(|_| QueueFull)?;
         counts.accepted.fetch_add(1, Ordering::Release);
         queued();
-        let event = &checked.event;
         let slot = checked.slot;
         let board = &self.shared.board;
-        match event.kind {
-            InputKind::Key | InputKind::Button => {
-                board.set_held(slot, event.code, pressed(event));
-            }
-            InputKind::Axis => board.inject_axis(slot, event.code, axis_value(event), seq),
-            InputKind::Relative | InputKind::Wheel => {
-                board.add_motion(slot, event.kind, event.value);
-            }
-            InputKind::Touch | InputKind::Text | InputKind::Attach | InputKind::Detach => {}
+        // What the slot takes is read from the record, which carries it.
+        if let Some(down) = record.pressed() {
+            board.set_held(slot, record.code, down);
+        } else if let Some(value) = record.axis_value() {
+            board.inject_axis(slot, record.code, value, seq);
+        } else if let Some(delta) = record.motion_delta() {
+            board.add_motion(slot, record.kind, delta);
         }
-        if !matches!(event.kind, InputKind::Touch | InputKind::Text) {
-            board.note_time(slot, event.at);
+        if !matches!(record.kind, InputKind::Touch | InputKind::Text) {
+            board.note_time(slot, record.at());
         }
         drop(flight);
         Ok(InjectionId(number))
     }
 }
 
-/// An event the door checked, its record made: writing it can only find the queue full.
+/// An event the door checked, its record made: writing it can only find the queue full. Its
+/// record carries all the slot takes.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CheckedInjection<'a> {
-    /// The event, as it was checked.
-    event: InjectedEvent<'a>,
+pub(crate) struct CheckedInjection {
     /// The slot of its injected device.
     slot: usize,
     /// Its record, but for its order in the queue, given as it is written.
     record: InputRecord,
+}
+
+impl CheckedInjection {
+    /// The same injection for another piece of its text, `piece`: its device checked once,
+    /// its window, time and flags kept. `None` for a piece longer than a record carries.
+    pub(crate) fn with_text(&self, piece: &str) -> Option<Self> {
+        let mut record = InputRecord::text_piece(self.record.device, self.record.window, piece)?;
+        record.at_ns = self.record.at_ns;
+        record.flags = self.record.flags;
+        Some(Self {
+            slot: self.slot,
+            record,
+        })
+    }
 }
 
 /// The injection queue was full: the event checked was not written.
