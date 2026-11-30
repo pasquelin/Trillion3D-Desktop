@@ -77,7 +77,8 @@ pub(crate) struct GpuStatus {
     /// `open`, `off` (no device in this host) or `blocked`.
     #[reflect(trusted)]
     pub(crate) state: String,
-    /// Why it is off or blocked; empty when open.
+    /// Off, why; blocked, the capability it misses (`gpu.adapter`), its reason said by the host
+    /// in its journal as it blocks the module (`module.blocked`); empty when open.
     #[reflect(trusted)]
     pub(crate) detail: String,
     /// The realization the device opened on (`metal`, `vulkan`, `d3d12`, `console`,
