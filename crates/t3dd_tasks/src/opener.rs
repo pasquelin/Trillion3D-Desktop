@@ -204,33 +204,15 @@ impl TaskOpener {
 mod tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicBool, Ordering};
-    use core::time::Duration;
     use std::sync::mpsc;
-    use std::time::Instant;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
 
-    use crate::participant::given_machine;
+    use crate::participant::{given_machine, until};
     use crate::{
         Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler,
         SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
     };
-
-    /// The bound of a wait for something that must come: past it, the test fails instead of
-    /// hanging. Only a hang reaches it; a slow machine does not change the result.
-    const WAIT_LIMIT: Duration = Duration::from_secs(60);
-
-    /// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
-    fn until(mut done: impl FnMut() -> bool) -> bool {
-        let start = Instant::now();
-        while !done() {
-            if start.elapsed() > WAIT_LIMIT {
-                return false;
-            }
-            std::thread::yield_now();
-        }
-        true
-    }
 
     /// Whether the fixed task the opener posted ran.
     static FIXED_RAN: AtomicBool = AtomicBool::new(false);

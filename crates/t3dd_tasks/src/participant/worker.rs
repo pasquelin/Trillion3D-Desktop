@@ -930,10 +930,9 @@ pub(super) mod tests {
         held.store(false, Ordering::Release);
     }
 
-    /// The one wait of the tests of the participants: until `done`, `POLL` between two
-    /// looks — the test leaves the cores to what it waits for — at most `LIMIT`: whether it
-    /// came.
-    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
+    /// The one wait of the tests of the crate: until `done`, `POLL` between two looks — the
+    /// test leaves the cores to what it waits for — at most `LIMIT`: whether it came.
+    pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
