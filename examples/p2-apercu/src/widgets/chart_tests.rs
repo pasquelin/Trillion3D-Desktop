@@ -1865,7 +1865,7 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     );
     assert_eq!(
         play(&mut tiles, Event::Key(Key::Right, NONE)),
-        TileIntent::Choose(4, false),
+        TileIntent::None,
         "the last stays"
     );
     assert_eq!(
@@ -1875,6 +1875,57 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     // In lines, the fourth line lies four heights down.
     let line = Tiles::place(&text, &look, (rect, 0), TileLay::Lines, 3);
     assert_eq!(line.y, 3 * look.tile_row);
+}
+
+#[test]
+fn the_keys_of_a_grid_pass_to_the_next_row_at_its_ends_and_jump_to_its_ends_and_by_pages() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let side = look.tile.1;
+    // Three to a row: rows 0 1 2, 3 4 5, 6 7; a view two rows high, a page of six tiles.
+    let lay = TileLay::Grid(side);
+    let wide = Rect::new(0, 0, 3 * side + 2 * look.gap, 0);
+    let pitch = Tiles::place(&text, &look, (wide, 0), lay, 3).y;
+    let rect = Rect {
+        h: 2 * pitch,
+        ..wide
+    };
+    let mut tiles = Tiles::default();
+    let mut key = |key| tiles.event(Event::Key(key, NONE), (&text, &look), (rect, 0), (lay, 8));
+    assert_eq!(key(Key::End), TileIntent::Choose(7, false));
+    assert_eq!(key(Key::Home), TileIntent::Choose(0, false));
+    assert_eq!(
+        key(Key::Up),
+        TileIntent::None,
+        "up on the first row does nothing"
+    );
+    assert_eq!(key(Key::Left), TileIntent::None, "nothing before the first");
+    key(Key::Right);
+    key(Key::Right);
+    assert_eq!(
+        key(Key::Right),
+        TileIntent::Choose(3, false),
+        "right at the end of a row: the start of the next"
+    );
+    assert_eq!(
+        key(Key::Left),
+        TileIntent::Choose(2, false),
+        "left at the start of a row: the end of the one before"
+    );
+    assert_eq!(
+        key(Key::PageDown),
+        TileIntent::Choose(7, false),
+        "past the end: the last"
+    );
+    assert_eq!(
+        key(Key::PageUp),
+        TileIntent::Choose(1, false),
+        "two rows up"
+    );
+    assert_eq!(
+        key(Key::PageUp),
+        TileIntent::None,
+        "on the first row it stays"
+    );
 }
 
 #[test]
@@ -1898,8 +1949,8 @@ fn the_keys_of_tiles_start_from_the_first_stay_in_the_source_and_bring_the_choic
     );
     assert_eq!(
         play(&mut tiles, key(Key::Up), 5),
-        TileIntent::Choose(0, false),
-        "up on the first row stays"
+        TileIntent::None,
+        "up on the first row does nothing"
     );
     play(&mut tiles, key(Key::Right), 5);
     play(&mut tiles, key(Key::Right), 5);

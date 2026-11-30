@@ -264,6 +264,10 @@ pub(crate) enum Key {
     Home,
     /// The end.
     End,
+    /// A page up: as many rows as the view shows.
+    PageUp,
+    /// A page down: as many rows as the view shows.
+    PageDown,
     /// A space: presses a button, a switch.
     Space,
     /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is text given.
