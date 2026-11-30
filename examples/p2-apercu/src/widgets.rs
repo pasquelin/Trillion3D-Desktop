@@ -59,7 +59,6 @@
 //! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
-//! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
 //! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room; `tools_rect` holds controls in its bar |
 //! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
@@ -118,7 +117,6 @@ mod table;
 mod tabs;
 mod tick;
 mod tile;
-mod toast;
 mod toolbar;
 mod tooltip;
 mod tree;
@@ -164,7 +162,6 @@ pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
-pub(crate) use toast::{Toast, ToastIntent};
 pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
@@ -536,8 +533,6 @@ pub(crate) struct Look {
     pub(crate) chip_padding: i64,
     /// The space across and down inside a tag, and inside a key of a shortcut.
     pub(crate) tag_padding: (i64, i64),
-    /// The width of a notification, and the milliseconds it stays.
-    pub(crate) toast: (i64, u64),
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
     /// The veil over the editor under a dialog.
@@ -670,7 +665,6 @@ impl Look {
             window_min: (px(320.0), px(200.0)),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),
-            toast: (px(360.0), 6000),
             danger_hover: DANGER_HOVER,
             veil: VEIL,
             legend_width: px(512.0),

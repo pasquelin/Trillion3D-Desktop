@@ -1090,45 +1090,6 @@ fn a_trail_opens_a_folder_before_the_last_and_gives_way_at_its_start() {
     );
 }
 
-#[test]
-fn a_notification_closes_by_its_button_and_expires_unless_the_pointer_rests_on_it() {
-    let look = Look::chart(1.0);
-    let bounds = Rect::new(0, 0, 1200, 800);
-    let rect = Toast::place(&look, bounds, 0);
-    assert!(rect.right() < bounds.right() && rect.bottom() < bounds.bottom());
-    assert!(
-        Toast::place(&look, bounds, 1).bottom() < rect.y,
-        "older above"
-    );
-    let mut toast = Toast::default();
-    toast.event(Event::Move(center(rect), NONE), &look, rect);
-    assert_eq!(
-        toast.event(Event::Tick(look.toast.1), &look, rect),
-        ToastIntent::None,
-        "held"
-    );
-    toast.event(Event::Move((0.0, 0.0), NONE), &look, rect);
-    assert_eq!(
-        toast.event(Event::Tick(look.toast.1 - 1), &look, rect),
-        ToastIntent::None
-    );
-    assert_eq!(
-        toast.event(Event::Tick(1), &look, rect),
-        ToastIntent::Expired
-    );
-    let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
-    let close = (
-        (rect.right() - look.menu_padding - side / 2) as f32,
-        (rect.y + rect.h / 2) as f32,
-    );
-    let mut toast = Toast::default();
-    toast.event(Event::Down(close, NONE), &look, rect);
-    assert_eq!(
-        toast.event(Event::Up(close, NONE), &look, rect),
-        ToastIntent::Closed
-    );
-}
-
 const TOOLS: [ToolItem; 5] = [
     ToolItem::Tool(Icon::Select, true, false),
     ToolItem::Tool(Icon::Move, false, false),
@@ -1245,22 +1206,6 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
     state
         .toolbar
         .draw(canvas, look, (unit / 2, y), &TOOLS, None);
-    let toast = Rect::new(
-        unit / 2,
-        y + 2 * unit,
-        look.toast.0,
-        unit + 2 * look.menu_padding,
-    );
-    state.toast.draw(
-        canvas,
-        (text, look),
-        toast,
-        (
-            Icon::Alert,
-            look.warning,
-            "Le fichier ciel.hdr est introuvable.",
-        ),
-    );
 }
 
 /// The state of the small components drawn.
@@ -1270,7 +1215,6 @@ struct SmallState {
     radio: RadioList,
     crumbs: Crumbs,
     toolbar: Toolbar,
-    toast: Toast,
 }
 
 impl SmallState {
@@ -1281,7 +1225,6 @@ impl SmallState {
             radio: RadioList::default(),
             crumbs: Crumbs::default(),
             toolbar: Toolbar::new(TOOLS.len(), ToolHost::Bar, Lay::Row),
-            toast: Toast::default(),
         }
     }
 }
