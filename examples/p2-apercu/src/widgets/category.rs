@@ -30,10 +30,10 @@ pub(crate) trait Catalog {
 
 /// What a panel of categories means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CategoryIntent {
+pub(crate) enum ShelfIntent {
     /// Nothing to do (a fold, a scroll, a hover).
     None,
-    /// The search changed: read it with [`CategoryPanel::query`].
+    /// The search changed: read it with [`Shelves::query`].
     Searched,
     /// The thing at the category and the index is lit.
     Lit(usize, usize),
@@ -52,7 +52,7 @@ enum Place {
 
 /// The state of a panel of categories, kept by the caller.
 #[derive(Clone, Debug)]
-pub(crate) struct CategoryPanel {
+pub(crate) struct Shelves {
     /// The search.
     search: TextField,
     /// The head of each category, whether it is open.
@@ -69,7 +69,7 @@ pub(crate) struct CategoryPanel {
     pressed: Option<usize>,
 }
 
-impl CategoryPanel {
+impl Shelves {
     /// A panel of `categories` categories, all open, its search holding `capacity` bytes. Off the
     /// images.
     pub(crate) fn new(categories: usize, capacity: usize) -> Self {
@@ -261,30 +261,30 @@ impl CategoryPanel {
         (text, look): (&Text, &Look),
         rect: Rect,
         catalog: &C,
-    ) -> CategoryIntent {
+    ) -> ShelfIntent {
         let (field, body) = Self::parts(look, rect);
         let content = self.walk(look, (catalog, body, false), |_, _| false);
         self.offset = self.offset.clamp(0, (content - body.h).max(0));
         let scroll = (content as f64, self.offset as f64);
         if let Intent::Scrolled(place) = self.bar.event(event, look, body, scroll) {
             self.offset = place.round() as i64;
-            return CategoryIntent::None;
+            return ShelfIntent::None;
         }
         if self.bar.holds() {
-            return CategoryIntent::None;
+            return ShelfIntent::None;
         }
         match event {
             Event::Key(key @ (Key::Up | Key::Down), _) => {
                 let Some(at) = self.next(look, catalog, body, key == Key::Down) else {
-                    return CategoryIntent::None;
+                    return ShelfIntent::None;
                 };
                 self.lit = Some(at);
                 self.offset = self.reveal(look, catalog, body, at);
-                return CategoryIntent::Lit(at.0, at.1);
+                return ShelfIntent::Lit(at.0, at.1);
             }
             Event::Key(Key::Enter, _) if self.lit.is_some() => {
-                return self.lit.map_or(CategoryIntent::None, |(category, index)| {
-                    CategoryIntent::Take(category, index)
+                return self.lit.map_or(ShelfIntent::None, |(category, index)| {
+                    ShelfIntent::Take(category, index)
                 });
             }
             _ => {}
@@ -293,17 +293,17 @@ impl CategoryPanel {
             Intent::Edited => {
                 self.offset = 0;
                 self.lit = None;
-                return CategoryIntent::Searched;
+                return ShelfIntent::Searched;
             }
             // A press away from the search ends its editing and still plays on the lines.
             _ if event.is_pointer() => {}
-            _ => return CategoryIntent::None,
+            _ => return ShelfIntent::None,
         }
         if !event.is_pointer() {
-            return CategoryIntent::None;
+            return ShelfIntent::None;
         }
         let (Event::Down(point, _) | Event::Move(point, _) | Event::Up(point, _)) = event else {
-            return CategoryIntent::None;
+            return ShelfIntent::None;
         };
         let mut under = None;
         self.walk(look, (catalog, body, false), |place, rect| {
@@ -336,17 +336,17 @@ impl CategoryPanel {
         match event {
             Event::Move(..) => {
                 self.hover = under;
-                CategoryIntent::None
+                ShelfIntent::None
             }
             Event::Down(..) => match under {
-                Some(at) if self.lit == Some(at) => CategoryIntent::Take(at.0, at.1),
+                Some(at) if self.lit == Some(at) => ShelfIntent::Take(at.0, at.1),
                 Some(at) => {
                     self.lit = Some(at);
-                    CategoryIntent::Lit(at.0, at.1)
+                    ShelfIntent::Lit(at.0, at.1)
                 }
-                None => CategoryIntent::None,
+                None => ShelfIntent::None,
             },
-            _ => CategoryIntent::None,
+            _ => ShelfIntent::None,
         }
     }
 

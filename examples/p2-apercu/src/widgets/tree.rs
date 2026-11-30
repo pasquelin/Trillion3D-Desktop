@@ -7,7 +7,7 @@
 //! A press on the chevron folds or unfolds; on the eye, shows or hides; elsewhere, chooses the row
 //! (Shift extends, Command adds). The key that renames asks to rename it; Enter opens it.
 //!
-//! The tree ([`TreeView`]) holds those rows in a view that scrolls: the caller gives its rows one
+//! The tree ([`ScrolledTree`]) holds those rows in a view that scrolls: the caller gives its rows one
 //! by one (the branches open laid flat, [`Branches`]), and only the rows in view are read and
 //! drawn, so twenty thousand rows cost what twenty do. The arrows walk the rows (Right enters an
 //! open branch, Left goes back to the parent), Home and End reach the ends, the view follows the
@@ -286,7 +286,7 @@ pub(crate) enum TreeIntent {
 
 /// The state of a tree, kept by the caller with its rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct TreeView {
+pub(crate) struct ScrolledTree {
     /// The pixels it is scrolled down.
     offset: i64,
     /// Its bar of scrolling.
@@ -299,7 +299,7 @@ pub(crate) struct TreeView {
     lead: Option<usize>,
 }
 
-impl TreeView {
+impl ScrolledTree {
     /// The rows of `branches` in the view at `rect`, the room of the bar kept at their end.
     fn rows<B: Branches + ?Sized>(&self, look: &Look, rect: Rect, branches: &B) -> Rows {
         let rows = Rows {

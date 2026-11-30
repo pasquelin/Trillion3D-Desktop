@@ -138,7 +138,7 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = tree_rect(&look);
     let forest = Forest::new(20_000);
-    let mut tree = TreeView::default();
+    let mut tree = ScrolledTree::default();
     let mut canvas = canvas(300, 400);
     tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
     assert!(forest.reads.get() <= 11, "{} rows read", forest.reads.get());
@@ -181,8 +181,8 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);
     let forest = Forest::new(30);
-    let mut tree = TreeView::default();
-    let key = |tree: &mut TreeView, key, mods| match tree.event(
+    let mut tree = ScrolledTree::default();
+    let key = |tree: &mut ScrolledTree, key, mods| match tree.event(
         Event::Key(key, mods),
         &look,
         rect,
@@ -251,8 +251,8 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);
     let forest = Forest::new(30);
-    let mut tree = TreeView::default();
-    let play = |tree: &mut TreeView, event| tree.event(event, &look, rect, &forest);
+    let mut tree = ScrolledTree::default();
+    let play = |tree: &mut ScrolledTree, event| tree.event(event, &look, rect, &forest);
     let chevron = (
         (look.tab_padding + look.glyph_small / 2) as f32,
         on_row(&look, rect, 0).1,
@@ -297,7 +297,7 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     );
     // A short tree: under its rows, the menu of the tree.
     let short = Forest::new(2);
-    let mut tree = TreeView::default();
+    let mut tree = ScrolledTree::default();
     assert_eq!(
         tree.event(
             Event::Secondary(on_row(&look, rect, 5), NONE),
@@ -319,7 +319,7 @@ fn an_empty_or_flat_tree_takes_every_event_without_harm() {
         Rect::new(0, 0, 0, 0),
         Rect::new(5, 5, 3, 2),
     ] {
-        let mut tree = TreeView::default();
+        let mut tree = ScrolledTree::default();
         for event in [
             Event::Key(Key::Down, NONE),
             Event::Key(Key::End, NONE),
@@ -444,18 +444,18 @@ fn a_panel_of_categories_lights_takes_and_folds() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(0);
-    let mut panel = CategoryPanel::new(3, 64);
-    let play = |panel: &mut CategoryPanel, event| panel.event(event, (&text, &look), rect, &shelf);
+    let mut panel = Shelves::new(3, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     let line = |y: i64| (150.0, (body + y) as f32);
     let second = line(look.control + look.tile_row + look.tile_row / 2);
     assert_eq!(
         play(&mut panel, Event::Down(second, NONE)),
-        CategoryIntent::Lit(0, 1)
+        ShelfIntent::Lit(0, 1)
     );
     play(&mut panel, Event::Up(second, NONE));
     assert_eq!(
         play(&mut panel, Event::Down(second, NONE)),
-        CategoryIntent::Take(0, 1)
+        ShelfIntent::Take(0, 1)
     );
     play(&mut panel, Event::Up(second, NONE));
     // The head of the shapes folds: the lights come up under it.
@@ -465,7 +465,7 @@ fn a_panel_of_categories_lights_takes_and_folds() {
     let first_light = line(2 * look.control + look.tile_row / 2);
     assert_eq!(
         play(&mut panel, Event::Down(first_light, NONE)),
-        CategoryIntent::Lit(1, 0)
+        ShelfIntent::Lit(1, 0)
     );
     play(&mut panel, Event::Up(first_light, NONE));
     // Pressed on a head and let go elsewhere: no fold.
@@ -473,7 +473,7 @@ fn a_panel_of_categories_lights_takes_and_folds() {
     play(&mut panel, Event::Up(line(-look.gap), NONE));
     assert_eq!(
         play(&mut panel, Event::Down(first_light, NONE)),
-        CategoryIntent::Take(1, 0)
+        ShelfIntent::Take(1, 0)
     );
 }
 
@@ -482,8 +482,8 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(0);
-    let mut panel = CategoryPanel::new(3, 64);
-    let play = |panel: &mut CategoryPanel, event| panel.event(event, (&text, &look), rect, &shelf);
+    let mut panel = Shelves::new(3, 64);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     // Fold the shapes, then search.
     let [down, up] = click((150.0, (body + look.control / 2) as f32));
     play(&mut panel, down);
@@ -491,33 +491,30 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     let [down, up] = click((150.0, (look.gap + look.control / 2) as f32));
     play(&mut panel, down);
     play(&mut panel, up);
-    assert_eq!(
-        play(&mut panel, Event::Text("sp")),
-        CategoryIntent::Searched
-    );
+    assert_eq!(play(&mut panel, Event::Text("sp")), ShelfIntent::Searched);
     assert_eq!(panel.query(), "sp");
     assert_eq!(
         play(&mut panel, Event::Key(Key::Down, NONE)),
-        CategoryIntent::Lit(0, 1),
+        ShelfIntent::Lit(0, 1),
         "Sphère, its section open"
     );
     assert_eq!(
         play(&mut panel, Event::Key(Key::Down, NONE)),
-        CategoryIntent::Lit(1, 2),
+        ShelfIntent::Lit(1, 2),
         "Spot"
     );
     assert_eq!(
         play(&mut panel, Event::Key(Key::Down, NONE)),
-        CategoryIntent::Lit(1, 2),
+        ShelfIntent::Lit(1, 2),
         "the last stays"
     );
     assert_eq!(
         play(&mut panel, Event::Key(Key::Up, NONE)),
-        CategoryIntent::Lit(0, 1)
+        ShelfIntent::Lit(0, 1)
     );
     assert_eq!(
         play(&mut panel, Event::Key(Key::Enter, NONE)),
-        CategoryIntent::Take(0, 1)
+        ShelfIntent::Take(0, 1)
     );
     // The second line found lies under the head of the lights: the cameras are gone.
     let spot = (
@@ -526,7 +523,7 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     );
     assert_eq!(
         play(&mut panel, Event::Down(spot, NONE)),
-        CategoryIntent::Lit(1, 2)
+        ShelfIntent::Lit(1, 2)
     );
     // Back in the search, Escape clears it; the fold of the shapes comes back.
     play(&mut panel, Event::Up(spot, NONE));
@@ -534,22 +531,22 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
     play(&mut panel, up);
     assert_eq!(
         play(&mut panel, Event::Key(Key::Escape, NONE)),
-        CategoryIntent::Searched
+        ShelfIntent::Searched
     );
     let first_light = (150.0, (body + 2 * look.control + look.tile_row / 2) as f32);
     assert_eq!(
         play(&mut panel, Event::Down(first_light, NONE)),
-        CategoryIntent::Lit(1, 0)
+        ShelfIntent::Lit(1, 0)
     );
     // A category with nothing found is not shown: the spot is the first line.
-    let mut panel = CategoryPanel::new(3, 64);
+    let mut panel = Shelves::new(3, 64);
     play(&mut panel, down);
     play(&mut panel, up);
     play(&mut panel, Event::Text("spot"));
     let first = (150.0, (body + look.control + look.tile_row / 2) as f32);
     assert_eq!(
         play(&mut panel, Event::Down(first, NONE)),
-        CategoryIntent::Lit(1, 2)
+        ShelfIntent::Lit(1, 2)
     );
 }
 
@@ -558,7 +555,7 @@ fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(10_000);
-    let mut panel = CategoryPanel::new(1, 64);
+    let mut panel = Shelves::new(1, 64);
     let mut canvas = canvas(300, 600);
     panel.draw(
         &mut canvas,
@@ -572,12 +569,12 @@ fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
     // Up from nothing lights the last; the view follows it.
     assert_eq!(
         panel.event(Event::Key(Key::Up, NONE), (&text, &look), rect, &shelf),
-        CategoryIntent::Lit(0, 9_999)
+        ShelfIntent::Lit(0, 9_999)
     );
     let bottom = (150.0, (rect.bottom() - 2) as f32);
     assert_eq!(
         panel.event(Event::Down(bottom, NONE), (&text, &look), rect, &shelf),
-        CategoryIntent::Take(0, 9_999)
+        ShelfIntent::Take(0, 9_999)
     );
     shelf.reads.set(0);
     panel.draw(
@@ -613,7 +610,7 @@ fn an_empty_panel_or_a_tiny_one_takes_every_event_without_harm() {
         (Rect::new(0, 0, 0, 0), 3),
         (Rect::new(3, 3, 5, 9), 1),
     ] {
-        let mut panel = CategoryPanel::new(categories, 16);
+        let mut panel = Shelves::new(categories, 16);
         for event in [
             Event::Key(Key::Down, NONE),
             Event::Key(Key::Enter, NONE),
@@ -877,6 +874,58 @@ fn in_a_title_the_search_keeps_its_width_and_inline_it_takes_the_room_left() {
     );
 }
 
+#[test]
+fn a_group_that_waits_is_deaf_greyed_says_why_and_ends_a_gesture_held() {
+    let look = Look::chart(1.0);
+    let group = Rect::new(0, 0, 200, look.control);
+    let button = Rect::new(10, 0, 80, look.control);
+    let mut waiting = Waiting::default();
+    let mut state = ButtonState::default();
+    let play = |waiting: &mut Waiting, state: &mut ButtonState, event, wait| {
+        waiting
+            .pass(event, group, wait)
+            .map_or(Intent::None, |event| state.event(event, button))
+    };
+    let [down, up] = click(center(button));
+    play(&mut waiting, &mut state, down, true);
+    assert_eq!(
+        play(&mut waiting, &mut state, up, true),
+        Intent::None,
+        "deaf"
+    );
+    assert!(!waiting.says_why(true));
+    play(
+        &mut waiting,
+        &mut state,
+        Event::Move(center(button), NONE),
+        true,
+    );
+    assert!(waiting.says_why(true));
+    assert_eq!(waiting.cursor(true), Some(Cursor::NotAllowed));
+    assert!(!waiting.says_why(false));
+    play(&mut waiting, &mut state, down, false);
+    assert_eq!(play(&mut waiting, &mut state, up, false), Intent::Pressed);
+    // Pressed while it acts, released once it waits: nothing, and nothing after either.
+    play(&mut waiting, &mut state, down, false);
+    assert_eq!(play(&mut waiting, &mut state, up, true), Intent::None);
+    assert_eq!(play(&mut waiting, &mut state, up, false), Intent::None);
+    // Greyed as a control that cannot be played is.
+    let mut canvas = canvas(200, 40);
+    canvas.fill(0, 0, 200, 40, look.surface);
+    Waiting::draw(&mut canvas, &look, group, true);
+    let grey = look.faded(look.surface, true);
+    let drawn = canvas.pixel(5, 5).unwrap_or_default();
+    let near = drawn.iter().zip(grey).all(|(a, b)| a.abs_diff(b) <= 1);
+    assert!(near, "{drawn:?} against {grey:?}");
+    // Nothing is drawn outside the canvas, however large the group.
+    Waiting::draw(
+        &mut canvas,
+        &look,
+        Rect::new(-50, -50, 10_000, 10_000),
+        true,
+    );
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1400);
 
@@ -920,14 +969,29 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
             .draw_menu(canvas, (text, look), rect, (&view, &BAR_WORDS), bounds);
         y += unit + look.gap;
     }
+    // A group that waits: a button and a slider, greyed together.
+    let group = Rect::new(unit / 2, y, 12 * unit, unit);
+    let width = Button::width(text, look, "Importer");
+    let button = Rect::new(group.x, y, width, unit);
+    Button::draw(
+        canvas,
+        text,
+        look,
+        button,
+        ("Importer", ButtonKind::Primary),
+        &ButtonState::default(),
+    );
+    let rail = Rect::new(button.right() + unit, y, 6 * unit, unit);
+    state.slider.draw(canvas, look, rail, &PERCENT, 60.0);
+    Waiting::draw(canvas, look, group, true);
 }
 
 /// The state of the components drawn.
 struct ComposedState {
     slider: Slider,
-    tree: TreeView,
+    tree: ScrolledTree,
     forest: Forest,
-    panel: CategoryPanel,
+    panel: Shelves,
     shelf: Shelf,
     bar: BrowserBar,
 }
@@ -936,9 +1000,9 @@ impl ComposedState {
     fn new() -> Self {
         Self {
             slider: Slider::default(),
-            tree: TreeView::default(),
+            tree: ScrolledTree::default(),
             forest: Forest::new(40),
-            panel: CategoryPanel::new(3, 64),
+            panel: Shelves::new(3, 64),
             shelf: shelf(0),
             bar: BrowserBar::new(64),
         }

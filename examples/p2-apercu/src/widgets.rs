@@ -41,7 +41,7 @@
 //! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
-//! | `CategoryPanel` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `CategoryIntent` |
+//! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
@@ -51,13 +51,14 @@
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
-//! | `TreeView` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
+//! | `ScrolledTree` (with `Branches`) | a tree that scrolls, only its rows in view read | `event` → `TreeIntent` |
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` |
 //! | `Toolbar` | a bar of tools and its rules | `event` → the index pressed |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
 //! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
 //! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room |
+//! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
 //!
@@ -108,12 +109,13 @@ mod toolbar;
 mod tooltip;
 mod tree;
 mod vector;
+mod waiting;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
-pub(crate) use category::{Catalog, CategoryIntent, CategoryPanel};
+pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};
@@ -143,8 +145,9 @@ pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toast::{Toast, ToastIntent};
 pub(crate) use toolbar::{Lay, ToolItem, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
-pub(crate) use tree::{Branches, RowIntent, TreeIntent, TreeRow, TreeSpec, TreeView};
+pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub(crate) use vector::{VectorField, VectorIntent};
+pub(crate) use waiting::Waiting;
 pub(crate) use window::{FloatingWindow, WindowIntent};
 
 use crate::canvas::{Pixel, rgb};

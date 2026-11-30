@@ -128,6 +128,16 @@ pub(crate) fn floating(canvas: &mut Canvas, look: &super::Look, rect: Rect, radi
     );
 }
 
+/// Lays `color` over what is drawn in `rect`, at `coverage` out of 255: a veil.
+pub(crate) fn veil(canvas: &mut Canvas, rect: Rect, color: Pixel, coverage: u8) {
+    let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+    for y in rect.y.max(0)..rect.bottom().min(height) {
+        for x in rect.x.max(0)..rect.right().min(width) {
+            canvas.blend(x, y, color, coverage);
+        }
+    }
+}
+
 /// A disc of `color` centered at `x`, `y` (in pixels) of `radius`, smoothed.
 pub(crate) fn disc(canvas: &mut Canvas, (x, y): (f32, f32), radius: f32, color: Pixel) {
     let reach = radius + 1.0;

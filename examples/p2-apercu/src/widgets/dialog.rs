@@ -5,7 +5,7 @@
 use super::empty::lines_of;
 use super::{
     Button, ButtonKind, ButtonState, Event, FieldKind, FloatingWindow, Intent, Key, Look, Rect,
-    TextField, WindowIntent,
+    TextField, WindowIntent, paint,
 };
 use crate::canvas::Canvas;
 use crate::text::{Style, Text};
@@ -183,11 +183,7 @@ impl Dialog {
         bounds: Rect,
         words: &DialogWords<'_>,
     ) {
-        for y in bounds.y..bounds.bottom() {
-            for x in bounds.x..bounds.right() {
-                canvas.blend(x, y, look.veil, look.veil[3]);
-            }
-        }
+        paint::veil(canvas, bounds, look.veil, look.veil[3]);
         self.window.draw(canvas, text, look, words.title);
         let rect = self.window.rect();
         let inner = rect.w - 2 * look.dialog_padding;
