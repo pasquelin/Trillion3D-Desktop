@@ -129,7 +129,9 @@ impl GpuModule {
     }
 
     /// Opens the device of `values` on the first realization of `tried` that lists an adapter
-    /// it may open, with what an earlier preparation of this life kept.
+    /// it may open, with what an earlier preparation of this life kept. When none does, the
+    /// module is blocked by what every realization tried saw, those that listed nothing
+    /// counting none and said in the journal.
     fn open(
         &self,
         values: &Values,
@@ -143,7 +145,8 @@ impl GpuModule {
         // The registry refuses any text outside the pattern first; every text of it reads.
         let choice = AdapterChoice::parse(&values.adapter.choice).unwrap_or(AdapterChoice::Auto);
         let allow_software = values.adapter.allow_software;
-        let mut last = None;
+        // What the realizations tried saw, added up.
+        let (mut listed, mut below_floor, mut software_refused) = (0_u32, 0_u32, 0_u32);
         for realization in tried {
             let made = match kept.take(realization.backend) {
                 Some(mut system) => system.reread_adapters().map(|_| system),
@@ -153,7 +156,13 @@ impl GpuModule {
             let mut system = match made {
                 Ok(system) => system,
                 Err(error) => {
-                    last = Some(error);
+                    journal!(
+                        warn,
+                        GPU_CHANNEL,
+                        "the realization {} lists no adapter: {}",
+                        backend_name(realization.backend),
+                        error.to_string()
+                    );
                     continue;
                 }
             };
@@ -181,18 +190,27 @@ impl GpuModule {
                         },
                     });
                 }
-                Err(error) => {
-                    last = Some(error);
+                Err(GpuError::NoUsableAdapter {
+                    listed: listed_here,
+                    below_floor: below_here,
+                    software_refused: refused_here,
+                }) => {
+                    listed = listed.saturating_add(listed_here);
+                    below_floor = below_floor.saturating_add(below_here);
+                    software_refused = software_refused.saturating_add(refused_here);
                     kept.put(realization.backend, system);
                 }
+                Err(error) => return Err(failed(error)),
             }
         }
-        let reason = last.unwrap_or(GpuError::NoUsableAdapter {
-            listed: 0,
-            below_floor: 0,
-            software_refused: 0,
-        });
-        Err(Unopened::Blocked { reason, kept })
+        Err(Unopened::Blocked {
+            reason: GpuError::NoUsableAdapter {
+                listed,
+                below_floor,
+                software_refused,
+            },
+            kept,
+        })
     }
 }
 
@@ -291,6 +309,7 @@ struct Opened {
 
 /// The values of the settings of the module, as its preparation was given them: a set the host
 /// did not give reads its declared default.
+#[derive(Default)]
 struct Values {
     backend: GpuSettings,
     adapter: GpuAdapterSettings,

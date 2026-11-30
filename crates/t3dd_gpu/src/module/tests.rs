@@ -502,6 +502,83 @@ fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
     Ok(())
 }
 
+/// Fixed (format): what the realization without a driver could not make.
+const NO_DRIVER_OBJECT: &str = "the instance of the test";
+
+/// A realization whose driver is absent: it makes no backend.
+fn no_driver(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    Err(GpuError::NativeRefused {
+        object: NO_DRIVER_OBJECT,
+    })
+}
+
+/// Only an adapter on the processor, at the floor.
+fn processor_only(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(vec![adapter(
+        0x3c,
+        AdapterKind::Software,
+        FloorVerdict::Meets,
+    )])
+}
+
+static MIXED: GpuModule = GpuModule::new(
+    &[
+        realization(old_card_only),
+        Realization {
+            backend: BackendChoice::Metal,
+            make: no_driver,
+        },
+        Realization {
+            backend: BackendChoice::D3d12,
+            make: processor_only,
+        },
+    ],
+    None,
+);
+static NO_DRIVER: GpuModule = GpuModule::new(
+    &[Realization {
+        backend: BackendChoice::Metal,
+        make: no_driver,
+    }],
+    None,
+);
+
+#[test]
+fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
+    let values = Values {
+        adapter: GpuAdapterSettings {
+            choice: String::from("auto"),
+            allow_software: false,
+        },
+        ..Values::default()
+    };
+    let reason = |module: &GpuModule| match module.open(&values, None, Kept::default()) {
+        Err(Unopened::Blocked { reason, .. }) => Ok(reason),
+        Err(Unopened::Failed(error)) => Err(format!("blocked, not failed: {error}")),
+        Ok(_) => Err(String::from("blocked, not opened")),
+    };
+    // One realization lists a card under the floor, one has no driver, one lists an adapter on
+    // the processor that is refused: the reason adds up what each saw.
+    assert_eq!(
+        reason(&MIXED)?,
+        GpuError::NoUsableAdapter {
+            listed: 2,
+            below_floor: 1,
+            software_refused: 1,
+        }
+    );
+    // No realization that makes its backend: blocked all the same, having listed nothing.
+    assert_eq!(
+        reason(&NO_DRIVER)?,
+        GpuError::NoUsableAdapter {
+            listed: 0,
+            below_floor: 0,
+            software_refused: 0,
+        }
+    );
+    Ok(())
+}
+
 static EMPTY: GpuModule = GpuModule::new(&[], None);
 static P_EMPTY: PresentModule = present(&EMPTY);
 static REFERENCE_ONLY: GpuModule = GpuModule::new(&[], Some(REFERENCE_REALIZATION));
