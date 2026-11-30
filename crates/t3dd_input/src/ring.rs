@@ -352,7 +352,7 @@ impl InputShared {
     }
 
     /// The producers whose counts are kept: those of the engine, then those of the kit.
-    pub fn producer_count(&self) -> usize {
+    pub(crate) fn producer_count(&self) -> usize {
         self.producers.len()
     }
 
@@ -1212,7 +1212,7 @@ impl InputRings {
     ///
     /// `InputError::DeviceTableFull` when the table has no slot for an injected device, or
     /// `names` is empty.
-    pub fn open_injection(
+    pub(crate) fn open_injection(
         &mut self,
         names: &[NameId],
     ) -> Option<Result<InjectionPort, InputError>> {

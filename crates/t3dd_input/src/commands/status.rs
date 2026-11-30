@@ -24,7 +24,7 @@ pub(crate) const STATE_RESOURCE: &str = <InputState as Resource>::DECL.desc.stab
 /// only by the module, at node S3, when one of its settings changes.
 #[derive(Reflect, Resource)]
 #[reflect(name = "input.state")]
-pub struct InputState {
+pub(crate) struct InputState {
     #[reflect(skip)]
     pub(crate) shared: Arc<InputShared>,
     #[reflect(skip)]

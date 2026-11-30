@@ -662,8 +662,11 @@ mod tests {
             .map_err(|failure| format!("{failure:?}"))?;
         assert!(report.records > 0);
         // The number of a producer holds in a byte: past it, no producer.
-        assert_eq!(ProducerKind::platform(crate::PLATFORM_PRODUCERS_MOST), None);
-        let last = ProducerKind::platform(crate::PLATFORM_PRODUCERS_MOST - 1)
+        assert_eq!(
+            ProducerKind::platform(crate::producer::PLATFORM_PRODUCERS_MOST),
+            None
+        );
+        let last = ProducerKind::platform(crate::producer::PLATFORM_PRODUCERS_MOST - 1)
             .ok_or("the last producer of a kit")?;
         assert_eq!(ProducerKind::from_number(last.number()), Some(last));
         Ok(())

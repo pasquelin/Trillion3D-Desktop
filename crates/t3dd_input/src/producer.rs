@@ -35,7 +35,7 @@ pub(crate) const ENGINE_PRODUCERS: usize = INJECTION_NUMBER as usize + 1;
 
 /// Fixed (format): the most producers a kit gives: the number of a producer, `5 + n`, holds
 /// in the byte of the producer of the description of a device.
-pub const PLATFORM_PRODUCERS_MOST: usize = u8::MAX as usize + 1 - ENGINE_PRODUCERS;
+pub(crate) const PLATFORM_PRODUCERS_MOST: usize = u8::MAX as usize + 1 - ENGINE_PRODUCERS;
 
 /// Fixed (format): a producer of input, and the order of its ring among equal times at the
 /// boundary; its number is written in the description of each device: `Window` (0) <
@@ -70,7 +70,7 @@ impl ProducerKind {
     }
 
     /// The producer of its number.
-    pub const fn from_number(number: u8) -> Option<Self> {
+    pub(crate) const fn from_number(number: u8) -> Option<Self> {
         match number {
             WINDOW_NUMBER => Some(Self::Window),
             GAME_CONTROLLER_NUMBER => Some(Self::GameController),
@@ -82,7 +82,7 @@ impl ProducerKind {
     }
 
     /// Its number: `0` to `4`, then `5 + n`.
-    pub const fn number(self) -> u8 {
+    pub(crate) const fn number(self) -> u8 {
         match self {
             Self::Window => WINDOW_NUMBER,
             Self::GameController => GAME_CONTROLLER_NUMBER,
@@ -94,7 +94,7 @@ impl ProducerKind {
     }
 
     /// Its place in the tables of the producers: its number.
-    pub const fn index(self) -> usize {
+    pub(crate) const fn index(self) -> usize {
         self.number() as usize
     }
 }

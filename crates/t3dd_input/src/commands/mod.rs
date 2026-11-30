@@ -11,10 +11,12 @@ pub(crate) mod status;
 use t3dd_command::CommandError;
 
 pub use inject::{SimulateArgs, SimulateResult, SimulatedEvent};
-pub use set::{DeviceGetArgs, DeviceListArgs, SET, StateGetArgs};
+pub(crate) use set::SET;
+pub use set::{DeviceGetArgs, DeviceListArgs, StateGetArgs};
+pub(crate) use status::InputState;
 pub use status::{
-    DeviceDetail, DeviceEntry, DeviceList, DeviceStateEntry, INPUT_RESOURCES, InputState,
-    InputStatus, ProducerEntry, StateList,
+    DeviceDetail, DeviceEntry, DeviceList, DeviceStateEntry, INPUT_RESOURCES, InputStatus,
+    ProducerEntry, StateList,
 };
 
 /// Fixed (format): the longest identifier of a device given in an argument, the text of its

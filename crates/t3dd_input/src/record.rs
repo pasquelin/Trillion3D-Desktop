@@ -76,7 +76,7 @@ pub enum InputKind {
 
 impl InputKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: &[Self] = &[
+    pub(crate) const ALL: &[Self] = &[
         Self::Key,
         Self::Button,
         Self::Axis,

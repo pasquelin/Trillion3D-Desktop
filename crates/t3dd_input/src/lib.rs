@@ -31,14 +31,14 @@ pub mod settings;
 mod test_support;
 
 pub use board::{AxisRead, AxisSnapshot, BoardShape, InputStateBoard, MOTION_SUM_SCALE, MotionSum};
-pub use commands::{INPUT_RESOURCES, InputState};
+pub use commands::INPUT_RESOURCES;
 pub use devices::{
     DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, DeviceView,
     InputDeviceId, InputPath,
 };
 pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
 pub use module::{InputModule, MODULE, WINDOW_RING};
-pub use producer::{InputProducer, InputProducerMaker, PLATFORM_PRODUCERS_MOST, ProducerKind};
+pub use producer::{InputProducer, InputProducerMaker, ProducerKind};
 pub use record::{
     AXIS_CODES, BUTTON_CODES, InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES,
     TouchPhase,
