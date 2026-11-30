@@ -962,11 +962,6 @@ impl Config {
         }
     }
 
-    /// What the pointer is over that has a tooltip, by its identity, if any.
-    pub(crate) fn tip_target(&self) -> Option<u64> {
-        self.tip.map(|(id, _)| id)
-    }
-
     /// The tooltip of what the pointer is over: where it is, and what it says.
     pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
         let (id, rect) = self.tip?;

@@ -1,4 +1,4 @@
-//! The one host of what a control opens over the content (a list, a picker, a tooltip): a window
+//! The one host of what a control opens over the content (a list, a picker): a window
 //! of the system without a frame, over the windows, never drawn in the window that opens it. Every
 //! control is hosted the same way: the host asks the control its [`widgets::Surface`], places it
 //! by [`widgets::Surface::place`] within the screen the opening window is on (it may pass the
@@ -25,8 +25,12 @@ pub(crate) enum Owner {
     Settings,
     /// The picker of the field of a colour of the main window, by its place in the controls.
     Colour(u8),
-    /// The tooltip of what is under the pointer, in the main window or the window of settings.
-    Tip,
+    /// A list of a panel of the main window, by its place in the controls.
+    List(u8),
+    /// The list of the models of the panel of generation.
+    Model,
+    /// The list of the files of a field of a file of a panel, by its place in the controls.
+    Asset(u8),
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of

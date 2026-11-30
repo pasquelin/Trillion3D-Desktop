@@ -131,6 +131,12 @@ pub(crate) enum Hit {
     LibraryKinds,
     /// The tiles of the templates of the library.
     LibraryTiles,
+    /// A list of a panel, by its place in [`Inputs::lists`].
+    List(u8),
+    /// The choice of the model of the panel of generation.
+    Model,
+    /// A field of a file of a panel, by its place in [`Inputs::assets`].
+    Asset(u8),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -287,10 +293,17 @@ pub(crate) struct Inputs {
     pub(crate) vectors: [widgets::VectorField; 4],
     /// The panel of things to place.
     pub(crate) shelves: widgets::Shelves,
-    /// The field of the file of the sky of the scene.
-    pub(crate) asset: widgets::AssetField,
-    /// The choice of the model of the panel of generation.
+    /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
+    /// their places, and the file of example each chose, if one.
+    pub(crate) assets: [widgets::AssetField; crate::sample_data::ASSET_FIELDS],
+    pub(crate) asset_chosen: [Option<usize>; crate::sample_data::ASSET_FIELDS],
+    /// The lists of the panels, by their places, and the choice of those the engine does not
+    /// keep.
+    pub(crate) lists: [widgets::Select; crate::panels::LISTS],
+    pub(crate) list_chosen: [usize; crate::panels::LISTS],
+    /// The choice of the model of the panel of generation, and the model chosen.
     pub(crate) model: widgets::ModelChoice,
+    pub(crate) model_chosen: usize,
     /// The forms of the panels, by their places (`crate::panels::FORM_GENERATION`…).
     pub(crate) forms: [widgets::Form; FORMS],
     /// How far each form was scrolled up within its block when last drawn, in pixels.
@@ -323,8 +336,12 @@ impl Inputs {
             }),
             vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
-            asset: widgets::AssetField::new(),
+            assets: std::array::from_fn(|_| widgets::AssetField::new()),
+            asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
+            lists: std::array::from_fn(|_| widgets::Select::default()),
+            list_chosen: [0; crate::panels::LISTS],
             model: widgets::ModelChoice::new(SEARCH_BYTES),
+            model_chosen: 0,
             forms: std::array::from_fn(|place| {
                 let place = u8::try_from(place).unwrap_or(u8::MAX);
                 let (fields, count) = crate::panels::form_fields(place, Language::English);
@@ -662,6 +679,21 @@ impl Paint<'_> {
         };
         field.set(colour);
         field.draw(self.canvas, self.text, &self.inputs.look, rect.control());
+    }
+
+    /// The list of place `place` of [`Inputs::lists`] at `rect`, showing `words`: it opens in a
+    /// surface of its own.
+    pub(crate) fn list(&mut self, rect: Rect, place: u8, words: &str) {
+        self.note(rect, Hit::List(place));
+        if let Some(select) = self.inputs.lists.get(usize::from(place)) {
+            select.draw(
+                self.canvas,
+                self.text,
+                &self.inputs.look,
+                rect.control(),
+                words,
+            );
+        }
     }
 
     /// A list to choose from at `rect`, closed (§4.2): the component of a list; a list the

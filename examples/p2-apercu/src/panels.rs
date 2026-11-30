@@ -381,37 +381,30 @@ pub(crate) fn empty_panel(
 }
 
 /// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »): the preset and the
-/// level of each group, as the settings of example hold them; their lists are the settings'
-/// own (read only here: they float, and wait for the list to give what floats).
+/// level of each group, as the settings of example hold them; each list opens in a surface of
+/// its own, and a choice is written by the command of the settings.
 pub(crate) fn quality(paint: &mut Paint<'_>, rect: Rect, samples: &crate::sample_data::Samples) {
-    use crate::sample_data::{Choice, Kind, PageId, ROWS, Value};
+    use crate::sample_data::ROWS;
     let body = paint.panel(rect, (PanelId::Quality, Label::PanelQuality), false, None);
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let gap = paint.p(theme::GAP);
     let mut y = body.y + inset;
-    for (rank, row) in ROWS.iter().enumerate() {
-        if row.page != PageId::Quality {
-            continue;
-        }
-        let Kind::Choice(options) = row.kind else {
+    for place in LIST_QUALITY_FIRST..u8::try_from(LISTS).unwrap_or(u8::MAX) {
+        let Some((rank, _)) = list_setting(place) else {
             continue;
         };
         if y + control > body.bottom() {
             return;
         }
+        let Some(title) = ROWS.get(rank).map(|row| row.title) else {
+            continue;
+        };
         let line = Rect::new(body.x + inset, y, body.width - 2 * inset, control);
-        let room = paint.property(line, row.title);
-        let chosen = match samples.value(rank) {
-            Some(Value::Choice(chosen)) => usize::from(*chosen),
-            _ => 0,
-        };
-        let words = match options.get(chosen) {
-            Some(Choice::Word(label)) => paint.word(*label),
-            Some(Choice::Name(name)) => name,
-            None => "",
-        };
-        paint.select(room, words, true);
+        let room = paint.property(line, title);
+        let (words, count, chosen) = list_choices(place, paint.language, (samples, 0));
+        let shown = words[..count].get(chosen).copied().unwrap_or("");
+        paint.list(room, place, shown);
         y += control + gap;
     }
 }
@@ -477,6 +470,120 @@ impl Models for SampleModels {
 
     fn refusal(&self, _: usize) -> Option<&str> {
         None
+    }
+}
+
+/// The place of the list of the background of the scene in [`crate::ui::Inputs::lists`]; those
+/// of the quality of the rendering follow it, a line of the settings of the quality each.
+pub(crate) const LIST_BACKGROUND: u8 = 0;
+const LIST_QUALITY_FIRST: u8 = 1;
+
+/// The count of the lists of the panels: the background, the preset and the eight groups of the
+/// quality.
+pub(crate) const LISTS: usize = 10;
+
+/// The most choices a list of a panel offers.
+pub(crate) const LIST_CHOICES_MOST: usize = 8;
+
+/// The backgrounds of example of a scene.
+const BACKGROUNDS: [Label; 2] = [Label::PhysicalSky, Label::FieldBackgroundColour];
+
+/// The line of the settings of example the list of place `place` sets, if it sets one (a list of
+/// the quality of the rendering), and its rank among the lines.
+pub(crate) fn list_setting(place: u8) -> Option<(usize, &'static str)> {
+    use crate::sample_data::{PageId, ROWS};
+    let rank = usize::from(place.checked_sub(LIST_QUALITY_FIRST)?);
+    ROWS.iter()
+        .enumerate()
+        .filter(|(_, row)| row.page == PageId::Quality)
+        .nth(rank)
+        .map(|(index, row)| (index, row.name))
+}
+
+/// The choices of the list of place `place` in `language`, their count, and the one chosen:
+/// read from the settings of example `samples` for a line of the quality, else kept by the list
+/// in `chosen`. No list is built for them.
+pub(crate) fn list_choices(
+    place: u8,
+    language: Language,
+    (samples, chosen): (&crate::sample_data::Samples, usize),
+) -> ([&'static str; LIST_CHOICES_MOST], usize, usize) {
+    use crate::sample_data::{Choice, Kind, ROWS, Value};
+    let mut words = [""; LIST_CHOICES_MOST];
+    let Some((rank, _)) = list_setting(place) else {
+        for (slot, label) in words.iter_mut().zip(BACKGROUNDS) {
+            *slot = label.text(language);
+        }
+        return (words, BACKGROUNDS.len(), chosen);
+    };
+    let options = match ROWS.get(rank).map(|row| row.kind) {
+        Some(Kind::Choice(options)) => options,
+        _ => &[],
+    };
+    for (slot, option) in words.iter_mut().zip(options) {
+        *slot = match option {
+            Choice::Word(label) => label.text(language),
+            Choice::Name(name) => name,
+        };
+    }
+    let chosen = match samples.value(rank) {
+        Some(Value::Choice(chosen)) => usize::from(*chosen),
+        _ => 0,
+    };
+    (words, options.len().min(LIST_CHOICES_MOST), chosen)
+}
+
+/// The glyph and tint of the kind of the file of each field of a file, the word it shows when
+/// empty, and the file of example it holds at the opening.
+const ASSET_KINDS: [((Icon, Pixel), Label, Option<usize>); crate::sample_data::ASSET_FIELDS] = [
+    ((Icon::Cloud, theme::TINT_DATA), Label::NoneChosen, None),
+    ((Icon::Scene, theme::TINT_SCENE), Label::NoneChosen, Some(0)),
+    (
+        (Icon::Person, theme::TINT_PLAYER),
+        Label::GmAvatarNone,
+        None,
+    ),
+    (
+        (Icon::Square, theme::TINT_CONTROLS),
+        Label::NoneChosen,
+        None,
+    ),
+    (
+        (Icon::Controls, theme::TINT_CONTROLS),
+        Label::GmBuiltInKeys,
+        None,
+    ),
+];
+
+/// The place of the field of the sky of the scene, then those of the game mode.
+const ASSET_SKY: u8 = 0;
+const ASSET_GAME_FIRST: u8 = 1;
+
+/// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
+/// was given (none: the one of the opening).
+pub(crate) fn asset_spec(
+    place: u8,
+    language: Language,
+    chosen: Option<usize>,
+) -> crate::widgets::AssetSpec<'static> {
+    let (kind, empty, opening) = ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
+        (Icon::File, theme::TINT_GROUP),
+        Label::NoneChosen,
+        None,
+    ));
+    let files = crate::sample_data::ASSET_FILES
+        .get(usize::from(place))
+        .copied()
+        .unwrap_or(&[]);
+    crate::widgets::AssetSpec {
+        kind,
+        name: chosen
+            .or(opening)
+            .and_then(|index| files.get(index).copied()),
+        missing: false,
+        empty: empty.text(language),
+        missing_word: "",
+        playable: [false; 3],
     }
 }
 
@@ -607,14 +714,15 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             let operation = paint.word(Label::GenTextToImage);
             lines.choice(paint, Label::GenOperation, operation);
             if let Some(row) = lines.next(paint, Label::GenModel) {
-                // Its list would float over the panel: closed, it waits for a window of its own.
-                paint.note_inert(row);
+                // Its list, with its search, opens in a surface of its own.
+                paint.note(row, Hit::Model);
                 let none = paint.word(Label::GenChooseModel);
+                let chosen = paint.inputs.model_chosen;
                 paint.inputs.model.draw(
                     paint.canvas,
                     (paint.text, &look),
                     row.control(),
-                    (&SampleModels, Some(0)),
+                    (&SampleModels, Some(chosen)),
                     none,
                 );
             }
@@ -701,35 +809,12 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         return;
     }
     if folds.open(panel, 0) {
-        lines.asset(
-            paint,
-            (Label::GmStartScene, (Icon::Scene, theme::TINT_SCENE)),
-            Some(SCENE_NAME),
-            "",
-        );
-        let none = paint.word(Label::GmAvatarNone);
-        lines.asset(
-            paint,
-            (Label::GmAvatar, (Icon::Person, theme::TINT_PLAYER)),
-            None,
-            none,
-        );
+        lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
+        lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
         let view = paint.word(Label::GmFirstPerson);
         lines.choice(paint, Label::GmView, view);
-        let none = paint.word(Label::NoneChosen);
-        lines.asset(
-            paint,
-            (Label::GmInterface, (Icon::Square, theme::TINT_CONTROLS)),
-            None,
-            none,
-        );
-        let keys = paint.word(Label::GmBuiltInKeys);
-        lines.asset(
-            paint,
-            (Label::GmControls, (Icon::Controls, theme::TINT_CONTROLS)),
-            None,
-            keys,
-        );
+        lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
+        lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
         if let Some(row) = lines.next(paint, Label::GmSave) {
             // No game has saved anything yet: nothing to clear.
             let words = paint.word(Label::GmClearSave);
@@ -1321,15 +1406,17 @@ pub(crate) fn details(
                     lines.text(paint, Label::FieldLights, &texts.values[1], false);
                 }
                 1 => {
-                    let sky = paint.word(Label::PhysicalSky);
-                    lines.select(paint, Label::FieldBackground, sky);
-                    let none = paint.word(Label::NoneChosen);
-                    lines.asset(
-                        paint,
-                        (Label::FieldSky, (Icon::Cloud, theme::TINT_DATA)),
-                        None,
-                        none,
-                    );
+                    let chosen = paint
+                        .inputs
+                        .list_chosen
+                        .get(usize::from(LIST_BACKGROUND))
+                        .copied()
+                        .unwrap_or(0);
+                    let background = BACKGROUNDS
+                        .get(chosen)
+                        .map_or("", |label| paint.word(*label));
+                    lines.list(paint, Label::FieldBackground, LIST_BACKGROUND, background);
+                    lines.asset(paint, Label::FieldSky, ASSET_SKY);
                     lines.colour(paint, Label::FieldBackgroundColour, theme::VIEWPORT, 1);
                 }
                 _ => {}
@@ -1545,34 +1632,41 @@ impl Lines<'_> {
     }
 
     /// A line whose value is a file of the project: its field, its three buttons; inert while
-    /// the engine sets no file there (its list would float: it waits for the field to give it).
-    /// The file is of `kind` (its glyph and tint), named `file` when one is set, else `empty`.
-    fn asset(
-        &mut self,
-        paint: &mut Paint<'_>,
-        (name, kind): (Label, (Icon, Pixel)),
-        file: Option<&str>,
-        empty: &str,
-    ) {
+    /// the field of place `place` of [`crate::ui::Inputs::assets`]: its list of the files of
+    /// example opens in a surface of its own; its three buttons wait for the browser.
+    fn asset(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
         let Some(row) = self.next(paint, name) else {
             return;
         };
-        paint.note_inert(row);
-        let spec = crate::widgets::AssetSpec {
-            kind,
-            name: file,
-            missing: false,
-            empty,
-            missing_word: "",
-            playable: [false; 3],
-        };
-        paint.inputs.asset.draw(
-            paint.canvas,
-            paint.text,
-            &paint.inputs.look,
-            row.control(),
-            &spec,
-        );
+        paint.note(row, Hit::Asset(place));
+        let chosen = paint
+            .inputs
+            .asset_chosen
+            .get(usize::from(place))
+            .copied()
+            .flatten();
+        let spec = asset_spec(place, paint.language, chosen);
+        if let Some(field) = paint.inputs.assets.get_mut(usize::from(place)) {
+            field.draw(
+                paint.canvas,
+                paint.text,
+                &paint.inputs.look,
+                row.control(),
+                &spec,
+            );
+        }
+    }
+
+    /// A line whose value is the list of place `place` of [`crate::ui::Inputs::lists`].
+    fn list(&mut self, paint: &mut Paint<'_>, name: Label, place: u8, value: &str) {
+        if let Some(row) = self.next(paint, name) {
+            let width = (row.width * 2 / 3).max(paint.p(theme::CATEGORY_WIDTH));
+            paint.list(
+                Rect::new(row.x, row.y, width.min(row.width), row.height),
+                place,
+                value,
+            );
+        }
     }
 
     /// A line whose value is a text; dim when not in the engine yet.
@@ -1601,18 +1695,6 @@ impl Lines<'_> {
             row.width,
             cut,
         );
-    }
-
-    /// A line whose value is a closed list, not in the engine yet.
-    fn select(&mut self, paint: &mut Paint<'_>, name: Label, value: &str) {
-        if let Some(row) = self.next(paint, name) {
-            let width = (row.width * 2 / 3).max(paint.p(theme::CATEGORY_WIDTH));
-            paint.select(
-                Rect::new(row.x, row.y, width.min(row.width), row.height),
-                value,
-                true,
-            );
-        }
     }
 
     /// A line whose value is a closed list as wide as its room, not in the engine yet.

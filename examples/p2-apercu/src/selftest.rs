@@ -37,6 +37,7 @@ use crate::labels::Language;
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::surfaces::Owner;
+use crate::ui::Hit;
 use crate::ui::Look;
 
 /// The rounds of sizes.
@@ -154,6 +155,8 @@ pub(crate) enum Gesture {
     ChooseInSurface(usize),
     /// Clicks the swatch of the field of the colour of the actor chosen: its picker opens.
     Swatch,
+    /// Clicks the middle of this piece of the main window, as the mouse would.
+    ClickPiece(Hit),
 }
 
 /// A place the mouse is moved to.
@@ -215,7 +218,7 @@ pub(crate) struct Seen {
     /// The kind chosen in the library, and its template chosen, if any.
     pub(crate) library: (usize, Option<usize>),
     /// Whose control has a surface open, if one has; whether it passes an edge of the window
-    /// that opened it; whether a tooltip is shown in its surface.
+    /// that opened it; whether what is under the pointer has the words of a tooltip.
     pub(crate) opened: Option<Owner>,
     pub(crate) opened_passes: bool,
     pub(crate) tip: bool,
@@ -274,7 +277,7 @@ enum Expect {
     Surface(Option<Owner>),
     /// Images where a surface is open that passes an edge of the window that opened it.
     SurfacePasses,
-    /// Images where a tooltip is shown in its surface, or none.
+    /// Images where what is under the pointer has the words of a tooltip for the system, or not.
     Tip(bool),
     /// The preview asked to quit.
     Quit,
@@ -376,7 +379,8 @@ impl SelfTest {
             step(key(KeyCode::KeyP), Expect::Paused(false)),
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
-            // Its tooltip comes after its delay, in a window of its own the pointer goes through.
+            // What its tooltip says is ready for the system (the tooltips are the system's here:
+            // the preview draws none).
             step(pointed, Expect::Tip(true)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
@@ -598,6 +602,28 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Quality, true)),
                 Expect::Panel(PanelId::Quality, true),
             ),
+            // A list of a panel opens in a window of its own; a line chosen in it is written by
+            // the command of the settings; the files of the sky of the scene, the same.
+            step(
+                Gesture::ClickPiece(Hit::List(1)),
+                Expect::Surface(Some(Owner::List(1))),
+            ),
+            step(
+                Gesture::ChooseInSurface(2),
+                Expect::Played("preview.setting.set"),
+            ),
+            // The list gives the keys back at Escape; then nothing chosen: the details of the
+            // scene show its sky.
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                key(KeyCode::Escape),
+                Expect::Played("preview.selection.clear"),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Asset(0)),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::GameMode, true)),
                 Expect::Panel(PanelId::GameMode, true),
@@ -615,6 +641,12 @@ impl SelfTest {
                 Gesture::Form(crate::panels::FORM_GENERATION, "rocher"),
                 Expect::Typed(crate::panels::FORM_GENERATION, "rocher"),
             ),
+            // The list of the models opens, with its search, in a window of its own.
+            step(
+                Gesture::ClickPiece(Hit::Model),
+                Expect::Surface(Some(Owner::Model)),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 Gesture::Click(Action::Panel(PanelId::Palette, true)),
                 Expect::Panel(PanelId::Palette, true),

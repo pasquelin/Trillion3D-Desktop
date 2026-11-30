@@ -303,9 +303,6 @@ struct Running {
     readout_changed: bool,
     /// Whether the window was last asked to fill the screen by the command.
     fullscreen_asked: bool,
-    /// The tooltip of the window (§4.14), the instant the clock of its delay counts from, and
-    /// when the piece under the mouse started to be.
-    tooltip: widgets::Tooltip,
     /// The window of settings, while it is open, and the page it opens on.
     config: Option<Config>,
     /// The window of the system the settings are drawn in, while they are open (DEC-275).
@@ -313,11 +310,9 @@ struct Running {
     config_page: Option<PageId>,
     /// The line of the window of settings whose control is pressed at its opening (`--open`).
     config_press: Option<String>,
-    origin: Instant,
-    /// What a control opens over the content (a list, a picker), and the tooltip: each in a
-    /// window of the system of its own (DEC-275).
+    /// What a control opens over the content (a list, a picker), in a window of the system of
+    /// its own (DEC-275). The tooltips are the system's on this system: none is drawn here.
     surface: SurfaceHost,
-    tip_surface: SurfaceHost,
     folds: Folds,
     tree_rows: TreeRows,
     details: DetailTexts,
@@ -329,8 +324,6 @@ struct Running {
     language: Language,
     /// The language the editor opened in: the one « System » gives back.
     opening_language: Language,
-    /// What the tooltip of the window of settings is over, if anything.
-    tooltip_target: Option<u64>,
     zoom: f64,
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
@@ -457,13 +450,6 @@ impl Running {
     /// shows in it the values the commands just wrote.
     fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
         let open = self.session.editor.settings_open;
-        if open != self.config.is_some() {
-            // The tooltip of what was under the mouse does not outlive the window opening or
-            // closing over it.
-            self.tooltip_target = None;
-            let now = self.millis(Instant::now());
-            self.tooltip.hover(None, now);
-        }
         match (&mut self.config, open) {
             (None, true) => match self.open_settings_pane(event_loop) {
                 Ok(pane) => {
@@ -581,45 +567,103 @@ impl Running {
         {
             return Some((Owner::Settings, surface, true));
         }
-        (0..)
+        let setup = (&self.text, &self.inputs.look);
+        let colour = (0..)
             .zip(self.inputs.colours.iter())
             .find_map(|(place, field)| {
                 let rect = self.ui.rect_of(Hit::Colour(place))?;
                 let surface = field.surface(&self.inputs.look, rect.control())?;
-                Some((Owner::Colour(place), surface, false))
-            })
+                Some((Owner::Colour(place), surface))
+            });
+        let list = || {
+            (0..)
+                .zip(self.inputs.lists.iter())
+                .find_map(|(place, select)| {
+                    if !select.is_open() {
+                        return None;
+                    }
+                    let (words, count, chosen) = self.list_choices(place);
+                    let surface = select.surface(setup, (&words[..count], chosen))?;
+                    Some((Owner::List(place), surface))
+                })
+        };
+        let model = || {
+            let rect = self.ui.rect_of(Hit::Model)?;
+            let surface = self.inputs.model.surface(
+                &self.inputs.look,
+                rect.control(),
+                &panels::SampleModels,
+            )?;
+            Some((Owner::Model, surface))
+        };
+        let asset = || {
+            (0..)
+                .zip(self.inputs.assets.iter())
+                .find_map(|(place, field)| {
+                    let rect = self.ui.rect_of(Hit::Asset(place))?;
+                    let files = crate::sample_data::ASSET_FILES.get(usize::from(place))?;
+                    let surface = field.surface(setup, rect.control(), files)?;
+                    Some((Owner::Asset(place), surface))
+                })
+        };
+        colour
+            .or_else(list)
+            .or_else(model)
+            .or_else(asset)
+            .map(|(owner, surface)| (owner, surface, false))
     }
 
-    /// Opens, moves or hides the surfaces as the controls ask now: the tooltip counts its time
-    /// first. Each turn of the loop, so that a change of a control is followed at once.
+    /// The choices of the list of place `place`, their count, and the one chosen.
+    fn list_choices(&self, place: u8) -> ([&'static str; panels::LIST_CHOICES_MOST], usize, usize) {
+        let chosen = self
+            .inputs
+            .list_chosen
+            .get(usize::from(place))
+            .copied()
+            .unwrap_or(0);
+        panels::list_choices(place, self.language, (&self.session.samples, chosen))
+    }
+
+    /// The choice `now` of the list of place `place`: written by the command of the settings
+    /// when it sets one, else kept by the list.
+    fn choose_in_list(&mut self, place: u8, now: usize) {
+        match panels::list_setting(place) {
+            Some((_, name)) => self.call_setting(name.to_owned(), Some(now.to_string())),
+            None => {
+                if let Some(chosen) = self.inputs.list_chosen.get_mut(usize::from(place)) {
+                    *chosen = now;
+                }
+            }
+        }
+        self.layer_stale = true;
+    }
+
+    /// What the field of a file of place `place` meant: a file of example chosen is kept.
+    fn take_asset(&mut self, place: u8, intent: widgets::AssetIntent) {
+        if let widgets::AssetIntent::Chosen(index) = intent
+            && let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place))
+        {
+            *chosen = Some(index);
+        }
+    }
+
+    /// Opens, moves or hides the surface as the controls ask now. Each turn of the loop, so that
+    /// a change of a control is followed at once.
     fn follow_surfaces(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let now = self.millis(Instant::now());
-        self.tooltip
-            .event(widgets::Event::Tick(now), &self.inputs.look);
         let main = main_marker()?;
-        let asked = self.surface_asked();
-        let tip = tip_asked(self.tip_sources()).and_then(|(anchor, placement, tip, settings)| {
-            let surface =
-                self.tooltip
-                    .surface((&self.text, &self.inputs.look), (anchor, placement), &tip)?;
-            Some((surface, settings))
-        });
-        let settings_window = self.settings_pane.as_ref().map(|pane| &pane.window);
-        let opener = |settings: bool| settings_window.filter(|_| settings).unwrap_or(&self.window);
-        let (surface_opener, asked) = match asked {
-            Some((owner, surface, settings)) => (opener(settings), Some((owner, surface))),
+        let (opener, asked) = match self.surface_asked() {
+            Some((owner, surface, true)) => (
+                self.settings_pane
+                    .as_ref()
+                    .map_or(&self.window, |pane| &pane.window),
+                Some((owner, surface)),
+            ),
+            Some((owner, surface, false)) => (&self.window, Some((owner, surface))),
             None => (&self.window, None),
         };
         self.surface
-            .follow((event_loop, &mut self.gpu, main), surface_opener, asked)?;
-        let (tip_opener, tip) = match tip {
-            Some((surface, settings)) => (opener(settings), Some((Owner::Tip, surface))),
-            None => (&self.window, None),
-        };
-        self.tip_surface
-            .follow((event_loop, &mut self.gpu, main), tip_opener, tip)?;
+            .follow((event_loop, &mut self.gpu, main), opener, asked)?;
         self.surface.request();
-        self.tip_surface.request();
         Ok(())
     }
 
@@ -648,12 +692,60 @@ impl Running {
                         let [blue, green, red, _] = colour;
                         self.call(Action::Colour([red, green, blue]), Source::Mouse);
                     }
-                    widgets::ColorIntent::Closed => self.focus = None,
                     _ => {}
+                }
+                // Closed (a choice, Escape, a value given up): the field gives the focus back.
+                if !self
+                    .inputs
+                    .colours
+                    .get(usize::from(place))
+                    .is_some_and(widgets::ColorField::is_open)
+                {
+                    self.focus = None;
                 }
                 self.layer_stale = true;
             }
-            Some(Owner::Tip) | None => {}
+            Some(Owner::List(place)) => {
+                let (words, count, chosen) = self.list_choices(place);
+                let look = self.inputs.look;
+                let intent = match self.inputs.lists.get_mut(usize::from(place)) {
+                    Some(select) => {
+                        select.event_surface(event, &look, (&words[..count], chosen), size)
+                    }
+                    None => Intent::None,
+                };
+                if let Intent::Chosen(now) = intent {
+                    self.choose_in_list(place, now);
+                }
+                self.layer_stale = true;
+            }
+            Some(Owner::Model) => {
+                let look = self.inputs.look;
+                let intent = self.inputs.model.event_surface(
+                    event,
+                    (&self.text, &look),
+                    &panels::SampleModels,
+                    size,
+                );
+                if let widgets::ModelIntent::Chosen(index) = intent {
+                    self.inputs.model_chosen = index;
+                }
+                self.layer_stale = true;
+            }
+            Some(Owner::Asset(place)) => {
+                let look = self.inputs.look;
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                let intent = match self.inputs.assets.get_mut(usize::from(place)) {
+                    Some(field) => field.event_surface(event, (&self.text, &look), files, size),
+                    None => widgets::AssetIntent::None,
+                };
+                self.take_asset(place, intent);
+                self.layer_stale = true;
+            }
+            None => {}
         }
         self.surface.touch();
         self.woken = true;
@@ -680,11 +772,40 @@ impl Running {
                     field.draw_surface(canvas, setup, size);
                 })
             }
-            Some(Owner::Tip) | None => Ok(()),
+            Some(Owner::List(place)) => {
+                let (words, count, chosen) = self.list_choices(place);
+                let Some(select) = self.inputs.lists.get(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    select.draw_surface(canvas, setup, (&words[..count], chosen), size);
+                })
+            }
+            Some(Owner::Model) => {
+                let placeholder = Label::Search.text(self.language);
+                let model = &mut self.inputs.model;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    model.draw_surface(canvas, setup, &panels::SampleModels, placeholder, size);
+                })
+            }
+            Some(Owner::Asset(place)) => {
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                let Some(field) = self.inputs.assets.get_mut(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    field.draw_surface(canvas, setup, files, size);
+                })
+            }
+            None => Ok(()),
         }
     }
 
-    /// What the tooltip of the pointer is read from.
+    /// What the tooltip of the pointer is read from: the text the system will show (the
+    /// tooltips are the system's here; none is drawn by the preview).
     fn tip_sources(&self) -> TipSources<'_> {
         TipSources {
             config: self.config.as_ref(),
@@ -696,30 +817,6 @@ impl Running {
             zones: &self.zones,
             language: self.language,
         }
-    }
-
-    /// Draws the tooltip shown, if one is, into its surface; then presents it.
-    fn draw_tip(&mut self) -> Result<(), String> {
-        let main = main_marker()?;
-        let sources = TipSources {
-            config: self.config.as_ref(),
-            over_settings: self
-                .settings_pane
-                .as_ref()
-                .is_some_and(|pane| pane.cursor.is_some()),
-            ui: &self.ui,
-            zones: &self.zones,
-            language: self.language,
-        };
-        let Some((_, _, tip, _)) = tip_asked(sources) else {
-            return Ok(());
-        };
-        let setup = (&self.text, &self.inputs.look);
-        let tooltip = &self.tooltip;
-        self.tip_surface
-            .draw((&mut self.gpu, main), |canvas, size| {
-                tooltip.draw_surface(canvas, setup, &tip, size);
-            })
     }
 
     /// Opens the windows of the editor the commands asked, closes those they closed, brings to
@@ -856,15 +953,8 @@ impl Running {
             return false;
         };
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
-        let target = config.tip_target();
         self.woken = true;
         self.surface.touch();
-        if matches!(event, widgets::Event::Move(..)) && self.tooltip_target != target {
-            self.tooltip_target = target;
-            let now = self.millis(Instant::now());
-            self.tooltip.hover(target, now);
-        }
-        self.tooltip.event(event, &self.inputs.look);
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -1163,17 +1253,6 @@ impl Running {
         nearest.map(|(_, point, entity)| (point, entity))
     }
 
-    /// The milliseconds from the opening to `now`: the clock of the tooltip.
-    fn millis(&self, now: Instant) -> u64 {
-        u64::try_from((now - self.origin).as_millis()).unwrap_or(u64::MAX)
-    }
-
-    /// When the tooltip of the piece under the mouse opens, if it is not open yet.
-    fn tooltip_due(&self) -> Option<Instant> {
-        let due = self.tooltip.due(&self.inputs.look)?;
-        Some(self.origin + Duration::from_millis(due))
-    }
-
     /// Gives `event` to the panel of things to place; a thing taken is placed, if the engine
     /// places it.
     fn give_shelves(&mut self, event: widgets::Event<'_>) {
@@ -1252,7 +1331,6 @@ impl Running {
                 // The forms of the panels hold values of example: what is typed or dragged
                 // stays in the form, which the layer shows again.
                 let (fields, count) = panels::form_fields(place, self.language);
-                let bounds = self.bounds();
                 let offset = self
                     .inputs
                     .form_offsets
@@ -1260,14 +1338,68 @@ impl Running {
                     .copied()
                     .unwrap_or_default();
                 if let Some(form) = self.inputs.forms.get_mut(usize::from(place)) {
-                    let _ = form.event(
+                    let _ = form.event_form(
                         event,
                         (&self.text, &self.inputs.look),
                         (rect, offset),
                         &fields[..count],
-                        bounds,
                     );
                 }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::List(place) => {
+                let (words, count, chosen) = self.list_choices(place);
+                let Some(select) = self.inputs.lists.get_mut(usize::from(place)) else {
+                    return false;
+                };
+                if let Intent::Chosen(now) =
+                    select.event_field(event, rect, (&words[..count], chosen))
+                {
+                    self.choose_in_list(place, now);
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::Model => {
+                let size = if self.surface.owner() == Some(Owner::Model) {
+                    self.surface.size()
+                } else {
+                    (0, 0)
+                };
+                let intent = self.inputs.model.event_field(
+                    event,
+                    (&self.text, &self.inputs.look),
+                    (rect, &panels::SampleModels),
+                    size,
+                );
+                if let widgets::ModelIntent::Chosen(index) = intent {
+                    self.inputs.model_chosen = index;
+                }
+                self.layer_stale = true;
+                self.woken = true;
+                return true;
+            }
+            Hit::Asset(place) => {
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .copied()
+                    .unwrap_or(&[]);
+                let chosen = self
+                    .inputs
+                    .asset_chosen
+                    .get(usize::from(place))
+                    .copied()
+                    .flatten();
+                let spec = panels::asset_spec(place, self.language, chosen);
+                let Some(field) = self.inputs.assets.get_mut(usize::from(place)) else {
+                    return false;
+                };
+                let intent =
+                    field.event_field(event, (&self.text, &self.inputs.look), (rect, &spec), files);
+                self.take_asset(place, intent);
                 self.layer_stale = true;
                 self.woken = true;
                 return true;
@@ -1388,12 +1520,6 @@ impl Running {
             self.ui.hovered = under;
             self.layer_stale = true;
             self.woken = true;
-            let now = Instant::now();
-            let target = under.and_then(|hit| self.ui.rect_of(hit)).map(|rect| {
-                u64::try_from(rect.x).unwrap_or_default() << 32
-                    | u64::try_from(rect.y).unwrap_or_default()
-            });
-            self.tooltip.hover(target, self.millis(now));
         }
     }
 
@@ -1775,10 +1901,7 @@ impl App {
             parts: [Duration::ZERO; 4],
             parts_count: 0,
             readout_changed: true,
-            tooltip: widgets::Tooltip::default(),
-            origin: Instant::now(),
             surface: SurfaceHost::default(),
-            tip_surface: SurfaceHost::default(),
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
@@ -1794,7 +1917,6 @@ impl App {
             log: Log::new(),
             language,
             opening_language: language,
-            tooltip_target: None,
             zoom: self.options.zoom,
             system_menu,
             woken: true,
@@ -1995,7 +2117,7 @@ impl App {
                         ),
                         opened: running.surface.owner(),
                         opened_passes: running.surface.passes(),
-                        tip: running.tip_surface.owner().is_some(),
+                        tip: tip_asked(running.tip_sources()).is_some(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2197,12 +2319,6 @@ impl App {
             return;
         };
         running.woken = true;
-        // A press closes the tooltip.
-        if state == ElementState::Pressed {
-            running
-                .tooltip
-                .event(widgets::Event::FocusLost, &running.inputs.look);
-        }
         if running.picker_open() {
             if let Some(at) = running.cursor {
                 let point = (at.0 as f32, at.1 as f32);
@@ -2238,7 +2354,10 @@ impl App {
                     | Hit::Shelves
                     | Hit::Form(_)
                     | Hit::LibraryKinds
-                    | Hit::LibraryTiles),
+                    | Hit::LibraryTiles
+                    | Hit::List(_)
+                    | Hit::Model
+                    | Hit::Asset(_)),
                 ) = under
                 {
                     running.focus = Some(hit);
@@ -2402,9 +2521,9 @@ impl App {
         }
     }
 
-    /// An event of the window of a surface (`tip`: of the tooltip, which only draws): the
-    /// pointer, the wheel and the keys go to the control that opened it, in its pixels.
-    fn surface_event(&mut self, event_loop: &ActiveEventLoop, tip: bool, event: WindowEvent) {
+    /// An event of the window of the surface open: the pointer, the wheel and the keys go to the
+    /// control that opened it, in its pixels.
+    fn surface_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         let by_hand = matches!(
             event,
             WindowEvent::KeyboardInput { .. }
@@ -2419,16 +2538,10 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let drawn = match (tip, &event) {
-            (true, WindowEvent::RedrawRequested) => running.draw_tip(),
-            (false, WindowEvent::RedrawRequested) => running.draw_surface(),
-            _ => Ok(()),
-        };
-        if let Err(message) = drawn {
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Err(message) = running.draw_surface()
+        {
             self.fail(event_loop, message);
-            return;
-        }
-        if tip {
             return;
         }
         let mods = mods_of(running.modifiers);
@@ -2966,6 +3079,18 @@ impl App {
                 }
                 Ok(())
             }
+            Gesture::ClickPiece(hit) => {
+                let point = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(hit))
+                    .map(|rect| rect.middle())
+                    .ok_or_else(|| format!("no piece {hit:?} drawn"))?;
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
             Gesture::Swatch => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let rect = running
@@ -3296,13 +3421,11 @@ impl App {
                 let name = editor_windows::snapshot_name(window.kind);
                 (&window.pane.canvas, beside(path, name))
             });
-            // What a control opened over the content, in its own window: « -surface », « -tip ».
-            let surfaces = [
-                (running.surface.canvas(), "surface"),
-                (running.tip_surface.canvas(), "tip"),
-            ]
-            .into_iter()
-            .filter_map(|(canvas, what)| canvas.map(|canvas| (canvas, beside(path, what))));
+            // What a control opened over the content, in its own window: « -surface ».
+            let surfaces = running
+                .surface
+                .canvas()
+                .map(|canvas| (canvas, beside(path, "surface")));
             let shots = std::iter::once((&running.frame, path.clone()))
                 .chain(settings)
                 .chain(windows)
@@ -3347,10 +3470,8 @@ impl App {
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
         let mut running = running;
-        for host in [&mut running.surface, &mut running.tip_surface] {
-            if let Err(message) = host.close(&mut running.gpu) {
-                eprintln!("p2-apercu: {message}");
-            }
+        if let Err(message) = running.surface.close(&mut running.gpu) {
+            eprintln!("p2-apercu: {message}");
         }
         drop(running);
     }
@@ -3425,6 +3546,9 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Form(_)
         | Hit::LibraryKinds
         | Hit::LibraryTiles
+        | Hit::List(_)
+        | Hit::Model
+        | Hit::Asset(_)
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
@@ -3508,15 +3632,12 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let surface = self.running.as_ref().and_then(|running| {
-            if running.surface.id() == Some(id) {
-                Some(false)
-            } else {
-                (running.tip_surface.id() == Some(id)).then_some(true)
-            }
-        });
-        if let Some(tip) = surface {
-            self.surface_event(event_loop, tip, event);
+        let surface = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.surface.id() == Some(id));
+        if surface {
+            self.surface_event(event_loop, event);
             return;
         }
         let settings = self
@@ -3694,14 +3815,6 @@ impl ApplicationHandler<Wake> for App {
             }
         } else {
             self.stats.pause();
-            // The tooltip of the piece under the mouse opens after its delay: wake for it.
-            let wake = match (wake, running.tooltip_due()) {
-                (Some(wake), Some(due)) => Some(wake.min(due)),
-                (wake, due) => wake.or(due),
-            };
-            if running.tooltip_due().is_some_and(|due| due <= now) {
-                running.window.request_redraw();
-            }
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),
