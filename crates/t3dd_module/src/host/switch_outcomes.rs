@@ -423,9 +423,12 @@ fn read_bits(
 }
 
 /// The table of the reasons of the blocks: each distinct reason once, for the life of the
-/// process, read by its rank without a lock.
+/// process, read by its rank without a lock; and each capability missed, once, its name found by
+/// the head of its hash, so that an outcome names it after the module is unblocked.
 pub(crate) struct ReasonTable {
     reasons: boxcar::Vec<ErrorMessage>,
+    /// The capabilities missed: the head of the hash of the name, and the name.
+    capabilities: boxcar::Vec<(u64, &'static str)>,
     /// The most reasons kept (`module.blocked_reasons_kept`).
     most: usize,
     /// The reasons that could not be kept, the table full.
@@ -447,9 +450,27 @@ impl ReasonTable {
     pub(crate) fn new(most: usize) -> Self {
         Self {
             reasons: boxcar::Vec::new(),
+            capabilities: boxcar::Vec::new(),
             most,
             not_kept: AtomicU64::new(0),
         }
+    }
+
+    /// Keeps the name `name` of a capability missed, found by `head`, the head of its hash:
+    /// once, at most `most` names. Written by the host alone, when a module says it blocked.
+    pub(crate) fn keep_capability(&self, head: u64, name: &'static str) {
+        if self.capability(head).is_some() || self.capabilities.count() >= self.most {
+            return;
+        }
+        self.capabilities.push((head, name));
+    }
+
+    /// The name of the capability missed the head of whose hash is `head`, when it was kept.
+    pub(crate) fn capability(&self, head: u64) -> Option<&'static str> {
+        self.capabilities
+            .iter()
+            .find(|(_, (kept, _))| *kept == head)
+            .map(|(_, (_, name))| *name)
     }
 
     /// The rank of `reason`, plus one: found equal, or added. `None` once the table holds its

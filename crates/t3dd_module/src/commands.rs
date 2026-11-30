@@ -385,16 +385,10 @@ fn outcome_entry(
     entry
 }
 
-/// The name of the capability the head of whose name is `head`, among those the modules
-/// blocked miss now; empty when none.
+/// The name of the capability the head of whose name is `head`, as the host kept it when a
+/// module said it blocked; empty when it could not be kept.
 fn capability_named(board: &ModuleBoard, head: u64) -> &'static str {
-    board
-        .entries
-        .iter()
-        .filter_map(|entry| entry.blocked_by())
-        .find(|by| by.head == head)
-        .and_then(|by| by.capability)
-        .unwrap_or_default()
+    board.reasons.capability(head).unwrap_or_default()
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.

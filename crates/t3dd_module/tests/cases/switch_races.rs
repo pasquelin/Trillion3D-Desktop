@@ -850,9 +850,21 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
         ("failed", codes::BLOCKED.as_str(), "device.gpu", true)
     );
     assert!(blocked.reason.contains("no device"), "{blocked:?}");
+    // Unblocked since, the module still has its refusal name what it missed.
+    NAMED_BLOCKED.store(false, Ordering::Release);
+    NAMED_OPENER.take()?.request_service();
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "named_blocked",
+        ModuleState::On
+    ));
+    let read_again = outcome(&commands, 135)?;
+    assert_eq!(
+        (read_again.capability.as_str(), read_again.reason_kept),
+        ("device.gpu", true)
+    );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    // The opener the blocked module kept holds the board: given back before the end.
-    drop(NAMED_OPENER.take());
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");

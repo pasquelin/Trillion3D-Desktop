@@ -1316,6 +1316,9 @@ impl ModuleHost {
                     entry.set_blocked(blocked.name, blocked.head);
                 }
                 let kept = self.board.reasons.keep(&blocked.reason);
+                self.board
+                    .reasons
+                    .keep_capability(blocked.head, blocked.capability);
                 let by = BlockedBy {
                     capability: blocked.head,
                     reason: kept.unwrap_or(0),
