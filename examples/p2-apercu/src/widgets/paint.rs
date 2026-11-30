@@ -128,6 +128,12 @@ pub(crate) fn floating(canvas: &mut Canvas, look: &super::Look, rect: Rect, radi
     );
 }
 
+/// Limits what is drawn to `rect` (within the clip already set); gives the clip before, for
+/// `Canvas::restore`: a list that scrolls draws its lines cut at its edges.
+pub(crate) fn clip(canvas: &mut Canvas, rect: Rect) -> crate::canvas::Clip {
+    canvas.clip_to((rect.x, rect.y, rect.w, rect.h))
+}
+
 /// Lays `color` over what is drawn in `rect`, at `coverage` out of 255: a veil.
 pub(crate) fn veil(canvas: &mut Canvas, rect: Rect, color: Pixel, coverage: u8) {
     let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));

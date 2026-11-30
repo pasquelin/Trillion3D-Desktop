@@ -317,6 +317,7 @@ impl ModelChoice {
         let rows = self.rows(look, view, models);
         let seen = rows.seen();
         let found = (0..models.count()).filter(|index| self.found(models, *index));
+        let before = paint::clip(canvas, view);
         for (place, index) in found.enumerate().skip(seen.start).take(seen.len()) {
             let line = rows.place(place);
             let refusal = models.refusal(index);
@@ -339,6 +340,7 @@ impl ModelChoice {
                 paint::grey(canvas, look, line, look.surface);
             }
         }
+        canvas.restore(before);
         self.scroll.draw(canvas, look, view, rows.content());
     }
 }

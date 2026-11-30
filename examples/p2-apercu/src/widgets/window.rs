@@ -41,6 +41,9 @@ pub(crate) struct FloatingWindow {
     close: ButtonState,
     /// The pointer over its corner.
     corner: Pointer,
+    /// The width its bar keeps, before the button that closes it, for the controls of the caller
+    /// (a choice of scope); none by default.
+    pub(crate) tools: i64,
 }
 
 impl FloatingWindow {
@@ -51,6 +54,7 @@ impl FloatingWindow {
             drag: None,
             close: ButtonState::default(),
             corner: Pointer::AT_REST,
+            tools: 0,
         }
     }
 
@@ -83,6 +87,17 @@ impl FloatingWindow {
             side,
             side,
         )
+    }
+
+    /// Where the controls of the caller go in its bar: the width it keeps, before the button that
+    /// closes it, the height of a control; the title gives way to them, a press on them does not
+    /// move the window.
+    pub(crate) fn tools_rect(&self, look: &Look) -> Rect {
+        let close = self.close_rect(look);
+        let width = self
+            .tools
+            .clamp(0, (close.x - look.gap - self.rect.x).max(0));
+        Rect::new(close.x - look.gap / 2 - width, close.y, width, close.h)
     }
 
     /// The corner that resizes it.
@@ -121,7 +136,11 @@ impl FloatingWindow {
                 ));
                 WindowIntent::None
             }
-            Event::Down(point, _) if self.bar(look).contains(point) && !close.contains(point) => {
+            Event::Down(point, _)
+                if self.bar(look).contains(point)
+                    && !close.contains(point)
+                    && !self.tools_rect(look).contains(point) =>
+            {
                 self.drag = Some(Drag::Bar(
                     point.0 - self.rect.x as f32,
                     point.1 - self.rect.y as f32,
@@ -167,6 +186,7 @@ impl FloatingWindow {
             Some((look.elevated, look.edge)),
         );
         let bar = self.bar(look);
+        let end = self.tools_rect(look);
         let close = self.close_rect(look);
         let left = bar.x + look.field_padding * 2;
         let top = text.centred(Style::Title, bar.y, bar.h);
@@ -176,7 +196,7 @@ impl FloatingWindow {
             Style::Title,
             look.text,
             title,
-            (close.x - look.gap - left).max(0),
+            (end.x - look.gap - left).max(0),
             Cut::End,
         );
         ToolButton::draw(

@@ -18,6 +18,11 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
+    /// The answer the main button went down on, while it is down.
+    pub(crate) fn pressed(&self) -> Option<usize> {
+        self.down
+    }
+
     /// The answer under the pointer.
     pub(crate) fn hover(&self) -> Option<usize> {
         self.hover

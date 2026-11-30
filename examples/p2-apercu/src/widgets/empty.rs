@@ -9,7 +9,7 @@
 
 use super::progress::{draw_progress, percent};
 use super::{Look, Rect, Small};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::{self, Icon};
 use crate::text::{Style, Text};
 
@@ -28,29 +28,26 @@ impl EmptyState {
     ) -> i64 {
         let (side, opacity) = look.empty_glyph;
         let style = Style::Row;
-        let line = text.line_height(style);
-        let lines = lines_of(text, style, sentence, look.empty_width).count();
-        let lines = i64::try_from(lines).unwrap_or(0);
+        let lines = lines_height(text, style, sentence, look.empty_width);
         let progress = done.map_or(0, |_| {
             look.gap + look.progress.0 + look.gap + text.line_height(Style::Figures)
         });
-        let height = side + look.gap + lines * line + progress;
+        let height = side + look.gap + lines + progress;
         let mut y = rect.y + (rect.h - height) / 2;
         let glyph = crate::canvas::mix(look.panel, look.muted, opacity);
         icons::draw(canvas, icon, rect.x + (rect.w - side) / 2, y, side, glyph);
         y += side + look.gap;
-        for (start, end) in lines_of(text, style, sentence, look.empty_width) {
-            let part = &sentence[start..end];
-            let width = text.width(style, part);
-            text.draw(
-                canvas,
-                (rect.x + (rect.w - width) / 2, y),
-                style,
-                look.muted,
-                part,
-            );
-            y += line;
-        }
+        let room = (
+            (rect.x + (rect.w - look.empty_width) / 2, y),
+            look.empty_width,
+        );
+        y = draw_lines(
+            canvas,
+            text,
+            room,
+            (style, look.muted, Align::Middle),
+            sentence,
+        );
         if let Some(done) = done {
             y += look.gap;
             let bar = Rect::new(
@@ -76,6 +73,44 @@ impl EmptyState {
         }
         y + look.gap
     }
+}
+
+/// How a wrapped text lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Align {
+    /// From the start of its room.
+    Start,
+    /// In the middle of its room.
+    Middle,
+}
+
+/// Draws `words` from `at` within `width`, wrapped at the words, each line in `style` and `ink`,
+/// laid as `align`; gives the top under its last line. The one drawing of a text on several lines.
+pub(crate) fn draw_lines(
+    canvas: &mut Canvas,
+    text: &Text,
+    ((x, y), width): ((i64, i64), i64),
+    (style, ink, align): (Style, Pixel, Align),
+    words: &str,
+) -> i64 {
+    let line = text.line_height(style);
+    let mut top = y;
+    for (start, end) in lines_of(text, style, words, width) {
+        let part = &words[start..end];
+        let left = match align {
+            Align::Start => x,
+            Align::Middle => x + (width - text.width(style, part)) / 2,
+        };
+        text.draw(canvas, (left, top), style, ink, part);
+        top += line;
+    }
+    top
+}
+
+/// The height of `words` wrapped within `width` in `style`.
+pub(crate) fn lines_height(text: &Text, style: Style, words: &str, width: i64) -> i64 {
+    let lines = i64::try_from(lines_of(text, style, words, width).count()).unwrap_or(0);
+    lines * text.line_height(style)
 }
 
 /// The lines of `words` wrapped at `width` pixels in `style`: each its start and end in bytes. A

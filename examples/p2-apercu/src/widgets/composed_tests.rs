@@ -1425,6 +1425,340 @@ fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_al
     choice.draw_list(&mut canvas, (&text, &look), (tiny, tiny), &none, "");
 }
 
+/// Twelve pages of a window of settings, the second holding two pages under it.
+fn pages(open: bool) -> [NavPage<'static>; 12] {
+    let page = |label, depth, fold| NavPage {
+        answer: (None, label),
+        depth,
+        fold,
+    };
+    [
+        page("Général", 0, None),
+        page("Rendu", 0, Some(open)),
+        page("Ombres", 1, None),
+        page("Lumière", 1, None),
+        page("Clavier", 0, None),
+        page("Modules", 0, None),
+        page("Son", 0, None),
+        page("Réseau", 0, None),
+        page("Entrées", 0, None),
+        page("Langue", 0, None),
+        page("Sauvegarde", 0, None),
+        page("Licences", 0, None),
+    ]
+}
+
+#[test]
+fn a_list_of_pages_folds_by_its_chevron_and_its_keys_scrolls_and_keeps_the_page_walked_to_in_view()
+{
+    let look = Look::chart(1.0);
+    let pitch = look.control + look.menu_gap;
+    let inset = look.nav.1;
+    // Five lines of room.
+    let rect = Rect::new(0, 0, 220, 2 * inset + 5 * pitch);
+    let open = pages(true);
+    let mut nav = NavList::default();
+    let row = |line: i64| (60.0, (inset + line * pitch + look.control / 2) as f32);
+    let chevron = (
+        (inset + look.field_padding + look.glyph_small / 2) as f32,
+        row(1).1,
+    );
+    let [down, up] = click(chevron);
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Fold(1, false)
+    );
+    let [down, up] = click(row(3));
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Chosen(3)
+    );
+    // The keys fold and show the pages under the chosen one.
+    let right = Event::Key(Key::Right, NONE);
+    let left = Event::Key(Key::Left, NONE);
+    assert_eq!(
+        nav.event_pages(left, &look, rect, (&open, 1)),
+        NavIntent::Fold(1, false)
+    );
+    let folded = pages(false);
+    assert_eq!(
+        nav.event_pages(right, &look, rect, (&folded, 1)),
+        NavIntent::Fold(1, true)
+    );
+    // Walked down to the last, the view follows: the last line of the view is the last page.
+    let key = Event::Key(Key::Down, NONE);
+    assert_eq!(
+        nav.event_pages(key, &look, rect, (&open, 10)),
+        NavIntent::Chosen(11)
+    );
+    let [down, up] = click(row(4));
+    nav.event_pages(down, &look, rect, (&open, 11));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 11)),
+        NavIntent::None,
+        "the last, chosen"
+    );
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Chosen(11)
+    );
+    // The wheel back to the top; a press under the view takes nothing.
+    nav.event_pages(Event::Wheel(row(0), -10_000.0), &look, rect, (&open, 0));
+    let [down, up] = click(row(1));
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Chosen(1)
+    );
+    let [down, up] = click((60.0, (rect.bottom() + 5) as f32));
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::None
+    );
+    let mut canvas = canvas(240, 400);
+    let text = text(1.0);
+    nav.draw_pages(&mut canvas, &text, &look, rect, (&open, 2));
+    let counted =
+        allocation_counter::measure(|| nav.draw_pages(&mut canvas, &text, &look, rect, (&open, 2)));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let words = "Ces réglages valent pour tout le projet : chaque scène les lit à son ouverture, \
+                 et une scène peut en reprendre certains pour elle seule.";
+    let line = text.line_height(crate::text::Style::Row);
+    let mut canvas = canvas(800, 200);
+    let bottom = draw_legend(&mut canvas, &text, &look, ((10, 20), 300), words);
+    let height = legend_height(&text, &look, 300, words);
+    assert_eq!(bottom, 20 + height);
+    assert!(height >= 3 * line, "{height} for lines of {line}");
+    // Wide room: no wider than the look allows.
+    assert_eq!(
+        legend_height(&text, &look, 5_000, words),
+        legend_height(&text, &look, look.legend_width, words)
+    );
+    let mut wide = super::test_kit::canvas(2_000, 200);
+    assert_eq!(
+        draw_legend(&mut wide, &text, &look, ((0, 0), 5_000), words),
+        legend_height(&text, &look, look.legend_width, words),
+        "drawn no wider than the look allows"
+    );
+    let ink = |x: i64| (0..200).any(|y| canvas.pixel(x, y).is_some_and(|pixel| pixel[3] > 0));
+    assert!(!ink(311 + look.gap), "nothing past its width");
+    let counted = allocation_counter::measure(|| {
+        draw_legend(&mut canvas, &text, &look, ((10, 20), 300), words);
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+#[test]
+fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let bounds = Rect::new(0, 0, 1200, 800);
+    let scopes: [Answer<'_>; 2] = [(None, "Tout le projet"), (None, "Cette scène seulement")];
+    let mut window = FloatingWindow::new(Rect::new(100, 100, 600, 400));
+    window.tools = Segmented::total(&text, &look, &scopes);
+    let tools = window.tools_rect(&look);
+    assert_eq!(tools.w, window.tools);
+    let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
+    assert!(
+        tools.right() <= 700 - side,
+        "before the button that closes it"
+    );
+    assert!(
+        tools.y >= 100 && tools.bottom() <= 100 + look.title_bar,
+        "in the bar"
+    );
+    // A press and a drag on them does not move the window; the switch in them chooses.
+    let mut switch = Segmented::default();
+    let second = (tools.right() as f32 - 10.0, center(tools).1);
+    for event in drag(second, (second.0 - 200.0, second.1 + 100.0), NONE) {
+        assert_eq!(window.event(event, &look, bounds), WindowIntent::None);
+    }
+    assert_eq!(window.rect(), Rect::new(100, 100, 600, 400));
+    let [down, up] = click(second);
+    switch.event(down, (&text, &look), tools, (&scopes, 0));
+    assert_eq!(
+        switch.event(up, (&text, &look), tools, (&scopes, 0)),
+        Intent::Chosen(1)
+    );
+    // Elsewhere on the bar, it moves.
+    let bar = (130.0, 120.0);
+    for event in drag(bar, (230.0, 120.0), NONE) {
+        window.event(event, &look, bounds);
+    }
+    assert_eq!(window.rect().x, 200);
+    // Wider than its bar: kept within it.
+    window.tools = 10_000;
+    assert!(window.tools_rect(&look).x >= window.rect().x);
+}
+
+const KEY_WORDS: KeyWords<'static> = KeyWords {
+    mods: ["⇧", "⌘", "⌥"],
+    keys: &[(Key::Enter, "↩"), (Key::Delete, "⌦"), (Key::Up, "↑")],
+};
+
+#[test]
+fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 200, look.control);
+    let mut capture = KeyCapture::default();
+    assert_eq!(
+        capture.event(Event::Key(Key::Letter('k'), COMMAND), rect),
+        CaptureIntent::None,
+        "not before it waits"
+    );
+    let [down, up] = click(center(rect));
+    capture.event(down, rect);
+    assert_eq!(capture.event(up, rect), CaptureIntent::Waiting);
+    assert!(capture.is_waiting());
+    assert_eq!(
+        capture.event(Event::Key(Key::Letter('k'), COMMAND), rect),
+        CaptureIntent::Captured(Key::Letter('k'), COMMAND)
+    );
+    assert!(!capture.is_waiting());
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event(Event::Key(Key::Escape, NONE), rect),
+        CaptureIntent::Cancelled
+    );
+    capture.event(down, rect);
+    capture.event(up, rect);
+    assert_eq!(
+        capture.event(Event::Down((500.0, 500.0), NONE), rect),
+        CaptureIntent::Cancelled
+    );
+    // Drawn as every shortcut is: the keys held, then the key, its letter in capitals.
+    let mut canvas = canvas(400, 60);
+    let row = Rect::new(0, 0, 400, 40);
+    let shift_k = Mods {
+        shift: true,
+        ..COMMAND
+    };
+    let end = draw_combination(
+        &mut canvas,
+        (&text, &look),
+        (0, row),
+        (Key::Letter('k'), shift_k),
+        &KEY_WORDS,
+    );
+    let mut other = super::test_kit::canvas(400, 60);
+    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⇧", "⌘", "K"]);
+    assert_eq!(end, same);
+    assert!(
+        canvas.bytes() == other.bytes(),
+        "drawn as the keys of a shortcut"
+    );
+    capture.draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        (
+            Some((Key::Up, shift_k)),
+            &KEY_WORDS,
+            "Appuyez sur une combinaison",
+        ),
+    );
+    let counted = allocation_counter::measure(|| {
+        capture.draw(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            (
+                Some((Key::Up, shift_k)),
+                &KEY_WORDS,
+                "Appuyez sur une combinaison",
+            ),
+        );
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
+/// Forty files in a table.
+struct ManyFiles;
+
+impl Cells for ManyFiles {
+    fn rows(&self) -> usize {
+        40
+    }
+
+    fn cell(&self, _row: usize, column: usize) -> &str {
+        ["sol.png", "2,4 Mo", "hier"][column % 3]
+    }
+}
+
+/// Whether anything was drawn on `canvas` (filled with `ground`) under `rect`, in the band of
+/// `band` pixels below it.
+fn spills(canvas: &Canvas, rect: Rect, band: i64, ground: crate::canvas::Pixel) -> bool {
+    (rect.bottom()..rect.bottom() + band)
+        .any(|y| (rect.x..rect.right()).any(|x| canvas.pixel(x, y) != Some(ground)))
+}
+
+#[test]
+fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let ground = [1, 2, 3, 255];
+    // Heights that end in the middle of a line.
+    let rect = Rect::new(0, 0, 300, 3 * look.control + look.control / 2);
+    let band = 2 * look.tile_row;
+    let fresh = || {
+        let mut canvas = super::test_kit::canvas(400, 600);
+        canvas.fill(0, 0, 400, 600, ground);
+        canvas
+    };
+    let mut canvas = fresh();
+    ScrolledTree::default().draw(&mut canvas, (&text, &look), rect, &Forest::new(40), None);
+    assert!(!spills(&canvas, rect, band, ground), "the tree");
+    let mut canvas = fresh();
+    Table::default().draw(&mut canvas, &text, &look, (rect, 0), (&HEADS, &ManyFiles));
+    assert!(!spills(&canvas, rect, band, ground), "the table");
+    let mut canvas = fresh();
+    let tall = Rect::new(0, 0, 300, 3 * look.tile_row + look.tile_row / 2);
+    Tiles::default().draw(
+        &mut canvas,
+        (&text, &look),
+        (tall, 0),
+        (TileLay::Lines, &[SHAPES[0]; 8]),
+        None,
+    );
+    assert!(!spills(&canvas, tall, band, ground), "the tiles");
+    let mut canvas = fresh();
+    Shelves::new(3, 16).draw(&mut canvas, (&text, &look), tall, &shelf(0), "");
+    assert!(!spills(&canvas, tall, band, ground), "the shelves");
+    let mut canvas = fresh();
+    let pages = pages(true);
+    NavList::default().draw_pages(&mut canvas, &text, &look, rect, (&pages, 2));
+    // Inside its padding: nothing under the view of its lines but its rule.
+    let inner = Rect::new(rect.x, rect.y, rect.w - 2 * look.edge, rect.h - look.nav.1);
+    assert!(!spills(&canvas, inner, look.nav.1, ground), "the pages");
+    // A text drawn in a clip is cut at it.
+    let mut canvas = fresh();
+    let before = canvas.clip_to((0, 0, 40, 600));
+    text.draw(
+        &mut canvas,
+        (0, 10),
+        crate::text::Style::Row,
+        look.text,
+        "Lumière du soleil",
+    );
+    canvas.restore(before);
+    assert!(
+        (40..400).all(|x| (0..40).all(|y| canvas.pixel(x, y) == Some(ground))),
+        "the text"
+    );
+    assert!(
+        (0..40).any(|x| (0..40).any(|y| canvas.pixel(x, y) != Some(ground))),
+        "the text drawn"
+    );
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 

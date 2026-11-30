@@ -449,6 +449,7 @@ impl ScrolledTree {
         let rows = self.rows(look, rect, branches);
         let mut renamed = renamed;
         let rest = TreeRow::default();
+        let before = paint::clip(canvas, rect);
         for index in rows.seen() {
             let state = match &self.under {
                 Some((at, row)) if *at == index => row,
@@ -461,6 +462,7 @@ impl ScrolledTree {
             let spec = branches.row(index);
             state.draw(canvas, (text, look), rows.place(index), &spec, field);
         }
+        canvas.restore(before);
         self.scroll.draw(canvas, look, rect, rows.content());
     }
 }

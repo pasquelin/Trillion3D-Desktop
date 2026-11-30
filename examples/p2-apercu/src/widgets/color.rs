@@ -453,17 +453,13 @@ impl ColorField {
             *made_size = (rect.w, rect.h);
         }
         let width = rect.w.max(1) as usize;
-        let canvas_width = i64::from(canvas.width());
-        // The columns of the picture inside the canvas.
-        let first = (-rect.x).clamp(0, rect.w) as usize;
-        let last = (canvas_width - rect.x).clamp(0, rect.w) as usize;
-        if first >= last {
-            return;
-        }
         for (row, pixels) in (0..).zip(picture.chunks_exact(width)) {
-            if let Some(line) = canvas.row_mut(rect.y + row) {
-                let start = (rect.x + first as i64) as usize;
-                line[start..start + (last - first)].copy_from_slice(&pixels[first..last]);
+            // The part of the row of the picture inside the clip of the canvas.
+            if let Some((left, line)) = canvas.span_mut(rect.y + row, rect.x, rect.w) {
+                let first = usize::try_from(left - rect.x).unwrap_or(0);
+                if let Some(source) = pixels.get(first..first + line.len()) {
+                    line.copy_from_slice(source);
+                }
             }
         }
     }

@@ -44,12 +44,13 @@
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, sections, lines | `event` → `ShelfIntent` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
+//! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event` → `FormIntent`; `value`; `draw_floating` last |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
-//! | `TabStrip`, `NavList` | tabs; the categories of a window | `event` → `TabIntent`; `Chosen` |
+//! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
@@ -59,13 +60,14 @@
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` | the bubble of help | `hover`, `Tick`; `draw` last |
 //! | `Toast` | a notification | `Toast::place`; `event` → `ToastIntent` |
-//! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room |
+//! | `FloatingWindow` | a window over the editor | `event` → `WindowIntent`; `content` is its room; `tools_rect` holds controls in its bar |
 //! | `DropZone` | where a thing dragged is dropped: its outline, a row's landing | `event` → `DropIntent`; `landing` |
 //! | `Waiting` | a group greyed while it waits on something else, saying why | `pass` filters its events; `draw` after its controls |
 //! | `Monitor` | the frame of a monitor: its surface, its bar, which it is | `event` → the tool pressed; `draw` gives the surface |
 //! | `draw_document_name`, `draw_unsaved_mark` | a document's name and the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_progress`, `draw_task`, `draw_spinner` | waiting and empty | drawn only |
 //! | `draw_readout`, `draw_help`, `draw_alert`, `draw_block` | words of a line | drawn only |
+//! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //!
 //! Written once and shared by them: the editing of a line of text (`edit`, inside the one field
 //! of text, which the number, the value of a color and a renamed name use bare); the pointer over
@@ -81,6 +83,7 @@
 mod asset;
 mod browser_bar;
 mod button;
+mod capture;
 mod category;
 mod chip;
 mod choice;
@@ -125,6 +128,7 @@ mod window;
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
+pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, draw_combination};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
@@ -145,7 +149,8 @@ pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
 pub(crate) use progress::{draw_progress, draw_spinner, draw_task};
 pub(crate) use property::{
-    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_readout,
+    PropertyLine, ResetButton, draw_alert, draw_block, draw_help, draw_legend, draw_readout,
+    legend_height,
 };
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::ScrollBar;
@@ -154,7 +159,7 @@ pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
-pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
+pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toast::{Toast, ToastIntent};
@@ -522,6 +527,8 @@ pub(crate) struct Look {
     pub(crate) danger_hover: Pixel,
     /// The veil over the editor under a dialog.
     pub(crate) veil: Pixel,
+    /// The widest the legend of a page runs before it wraps.
+    pub(crate) legend_width: i64,
     /// The width of a dialog, and the space inside it.
     pub(crate) dialog_width: i64,
     /// The space inside a dialog.
@@ -651,6 +658,7 @@ impl Look {
             toast: (px(360.0), 6000),
             danger_hover: DANGER_HOVER,
             veil: VEIL,
+            legend_width: px(512.0),
             dialog_width: px(420.0),
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),
