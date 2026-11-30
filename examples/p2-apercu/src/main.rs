@@ -49,6 +49,9 @@ mod panels;
 // The windows of the system the editor opens over its main window.
 #[cfg(target_os = "macos")]
 mod panes;
+// The picker of a colour, in a window of the editor of its own.
+#[cfg(target_os = "macos")]
+mod picker;
 #[cfg(target_os = "macos")]
 mod presenter;
 #[cfg(target_os = "macos")]

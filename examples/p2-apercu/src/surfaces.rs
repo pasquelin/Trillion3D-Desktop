@@ -1,4 +1,4 @@
-//! The one host of what a control opens over the content (a list, a picker): a window
+//! The one host of what a control opens over the content (a list, a menu): a window
 //! of the system without a frame, over the windows, never drawn in the window that opens it. Every
 //! control is hosted the same way: the host asks the control its [`widgets::Surface`], places it
 //! by [`widgets::Surface::place`] within the screen the opening window is on (it may pass the
@@ -21,10 +21,8 @@ use crate::widgets::{self, SurfaceKeys};
 /// Whose control a surface is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
-    /// The open list or picker of a line of the window of settings.
+    /// The open list of a line of the window of settings.
     Settings,
-    /// The picker of the field of a colour of the main window, by its place in the controls.
-    Colour(u8),
     /// A list of a panel of the main window, by its place in the controls.
     List(u8),
     /// The list of the models of the panel of generation.
@@ -41,6 +39,8 @@ pub(crate) enum Owner {
     Project,
     /// The menu of the tabs of the documents that do not fit in their band.
     Tabs,
+    /// The flyout of a face of the status bar, by its place.
+    Status(u8),
 }
 
 /// A surface shown: whose it is, the window it opened from, and where it lies, in the pixels of
@@ -62,7 +62,7 @@ struct Shown {
 pub(crate) struct SurfaceHost {
     pane: Option<(Pane, PaneKind)>,
     shown: Option<Shown>,
-    /// Whether the surface shown took the focus (a picker whose values are typed).
+    /// Whether the surface shown took the focus (one that takes the keys).
     pub(crate) focused: bool,
     /// The size the surface was last drawn at, in pixels: its window's, which the system may
     /// round to its points; its events are read at that size.
@@ -260,7 +260,7 @@ impl SurfaceHost {
 
 /// The screen `window` is on, in the pixels of its content (whose top left is `origin` on the
 /// screens): where a surface it opens may lie. Its whole window when the system names no screen.
-fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widgets::Rect {
+pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widgets::Rect {
     match window.current_monitor() {
         Some(monitor) => {
             let at = monitor.position();

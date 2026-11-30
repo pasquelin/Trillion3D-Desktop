@@ -274,7 +274,7 @@ impl EditorWindow {
         let (size, least) = sizes(kind);
         let pane_kind = PaneKind::Window {
             title: title(kind).text(language),
-            least,
+            least: Some(least),
         };
         let pane = Pane::open(
             (event_loop, gpu),

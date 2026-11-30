@@ -29,7 +29,7 @@ use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::WindowHead;
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
+    self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
     DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods, NavIntent,
     NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead,
     SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
@@ -169,7 +169,8 @@ struct Conflict {
     combination: (Key, Mods),
     /// The words of the warning (the name of the command that holds it).
     words: String,
-    replace: ButtonState,
+    /// The line of the warning and its button that replaces.
+    replace: AlertLine,
 }
 
 /// What a capture of a shortcut shows, for the self-test.
@@ -329,6 +330,12 @@ pub(crate) struct Config {
     tip: Option<(u64, Rect)>,
     /// A combination captured that another command holds, while its warning shows.
     conflict: Option<Conflict>,
+    /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
+    /// window comes to the front.
+    colour_clicked: bool,
+    /// The line whose colour its picker changes, and what that line waited for Apply before:
+    /// what giving the picker up puts back.
+    colour_before: Option<(usize, Option<Value>)>,
 }
 
 /// The identity of the tooltip of a choice of where the values are written; of a line, from it.
@@ -495,6 +502,8 @@ impl Config {
             fixed: Label::SetFixedByProject.text(language),
             tip: None,
             conflict: None,
+            colour_clicked: false,
+            colour_before: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -1150,11 +1159,11 @@ impl Config {
             .map(|(_, rect)| SettingLine::at(text, look, *rect).control)
     }
 
-    /// The row whose list or picker is open, if one is.
+    /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
+    /// window of its own, which leaves this one free).
     fn open_popup(&self) -> Option<usize> {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
-            Control::Color(field) => field.is_open(),
             Control::Capture(shortcut) => shortcut.capture.is_waiting(),
             _ => false,
         })
@@ -1175,18 +1184,20 @@ impl Config {
         }
     }
 
-    /// The words and the button of the warning of a combination held, if the view shows it.
-    fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+    /// The line of the warning of a combination held, if the view shows it.
+    fn conflict_row(&self, text: &Text, look: &Look) -> Option<Rect> {
         let (_, rect) = self
             .visible
             .iter()
             .find(|(item, _)| *item == Item::Conflict)?;
-        Some(conflict_parts(
-            text,
-            look,
-            *rect,
-            Label::ShortcutReplace.text(self.language),
-        ))
+        Some(SettingLine::alert_row(text, look, *rect))
+    }
+
+    /// The words and the button of the warning of a combination held, if the view shows it.
+    fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+        let row = self.conflict_row(text, look)?;
+        let replace = Label::ShortcutReplace.text(self.language);
+        Some(AlertLine::parts(text, look, row, replace))
     }
 
     /// The combination of the warning replaces the shortcut of its line: the command that held
@@ -1247,7 +1258,7 @@ impl Config {
                 holder,
                 combination: (key, mods),
                 words,
-                replace: ButtonState::default(),
+                replace: AlertLine::default(),
             });
             self.show(text, look);
         }
@@ -1300,8 +1311,9 @@ impl Config {
         self.sync(session);
     }
 
-    /// Takes `event` of its window; what the editor is to do. An open list or picker is in a
-    /// surface of its own: this window gives it its keys, and a press here closes it.
+    /// Takes `event` of its window; what the editor is to do. An open list is in a surface of its
+    /// own: this window gives it its keys, and a press here closes it. The picker of a colour is a
+    /// window of its own, which stays open while this one is used.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
@@ -1312,7 +1324,7 @@ impl Config {
         if self.asking {
             return ConfigIntent::None;
         }
-        // An open list, picker or capture takes everything next.
+        // An open list or a capture takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
         // The warning of a combination held closes, keeping nothing; a press away still acts
@@ -1440,11 +1452,12 @@ impl Config {
                     self.row_event(index, event, line.control, (text, look));
                 }
                 Item::Conflict => {
-                    let Some((_, button)) = self.conflict_parts(text, look) else {
+                    let Some(row) = self.conflict_row(text, look) else {
                         continue;
                     };
+                    let replace = Label::ShortcutReplace.text(self.language);
                     let pressed = self.conflict.as_mut().is_some_and(|conflict| {
-                        conflict.replace.event(event, button) == Intent::Pressed
+                        conflict.replace.event(event, (text, look), row, replace) == Intent::Pressed
                     });
                     if pressed {
                         self.replace_shortcut(text, look);
@@ -1662,6 +1675,10 @@ impl Config {
             },
             Control::Color(field) => match field.event_field(event, rect, look, text) {
                 ColorIntent::Committed(color) => Some(Value::Color(color)),
+                ColorIntent::Opened => {
+                    self.colour_clicked = true;
+                    None
+                }
                 _ => None,
             },
             Control::Action(state, _) => {
@@ -1675,7 +1692,7 @@ impl Config {
         }
     }
 
-    /// Draws the window, its open list or picker left to its surface.
+    /// Draws the window, its open list left to its surface, the picker of a colour to its window.
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
@@ -1761,23 +1778,12 @@ impl Config {
                 Item::Conflict => {
                     let replace = Label::ShortcutReplace.text(self.language);
                     if let Some(conflict) = &self.conflict {
-                        let (words, button) = conflict_parts(text, look, rect, replace);
-                        let top = text.centred(look.menu_style, words.y, words.h);
-                        widgets::draw_alert(
+                        let row = SettingLine::alert_row(text, look, rect);
+                        conflict.replace.draw(
                             canvas,
-                            text,
-                            look,
-                            (words.x, top),
-                            words.w,
-                            &conflict.words,
-                        );
-                        Button::draw(
-                            canvas,
-                            text,
-                            look,
-                            button,
-                            (replace, ButtonKind::Neutral),
-                            &conflict.replace,
+                            (text, look),
+                            row,
+                            (&conflict.words, replace),
                         );
                     }
                 }
@@ -1821,64 +1827,44 @@ impl Config {
         }
     }
 
-    /// The line whose list or picker is open over the content, if one is.
+    /// The line whose list is open over the content, if one is.
     fn open_surface(&self) -> Option<usize> {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
-            Control::Color(field) => field.is_open(),
             _ => false,
         })
     }
 
-    /// What the open list or picker of a line opens over the content, in the pixels of the
-    /// window, if one is open: the host opens it in a surface of its own.
+    /// What the open list of a line opens over the content, in the pixels of the window, if one
+    /// is open: the host opens it in a surface of its own.
     pub(crate) fn surface(&self, (text, look): (&Text, &Look)) -> Option<widgets::Surface> {
         let index = self.open_surface()?;
         match &self.rows.get(index)?.control {
             Control::Choice(select, options, chosen) => {
                 select.surface((text, look), (options, *chosen))
             }
-            Control::Color(field) => field.surface(look, self.control_of(index, text, look)?),
             _ => None,
         }
     }
 
-    /// Takes `event` in the pixels of the surface of the open list or picker (`size` large): a
-    /// value chosen waits for Apply.
-    pub(crate) fn event_surface(
-        &mut self,
-        event: Event<'_>,
-        (text, look): (&Text, &Look),
-        size: (i64, i64),
-    ) {
+    /// Takes `event` in the pixels of the surface of the open list (`size` large): a value chosen
+    /// waits for Apply.
+    pub(crate) fn event_surface(&mut self, event: Event<'_>, look: &Look, size: (i64, i64)) {
         let Some(index) = self.open_surface() else {
             return;
         };
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        let staged = match &mut row.control {
-            Control::Choice(select, options, chosen) => {
-                match select.event_surface(event, look, (options, *chosen), size) {
-                    Intent::Chosen(now) => {
-                        *chosen = now;
-                        u16::try_from(now).ok().map(Value::Choice)
-                    }
-                    _ => None,
-                }
-            }
-            Control::Color(field) => match field.event_surface(event, (text, look), size) {
-                ColorIntent::Committed(color) => Some(Value::Color(color)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if staged.is_some() {
-            row.staged = staged;
+        if let Control::Choice(select, options, chosen) = &mut row.control
+            && let Intent::Chosen(now) = select.event_surface(event, look, (options, *chosen), size)
+        {
+            *chosen = now;
+            row.staged = u16::try_from(now).ok().map(Value::Choice);
         }
     }
 
-    /// Draws the open list or picker at (0, 0) of the canvas of its surface, `size` large.
+    /// Draws the open list at (0, 0) of the canvas of its surface, `size` large.
     pub(crate) fn draw_surface(
         &mut self,
         canvas: &mut Canvas,
@@ -1888,15 +1874,74 @@ impl Config {
         let Some(index) = self.open_surface() else {
             return;
         };
+        if let Some(Control::Choice(select, options, chosen)) =
+            self.rows.get(index).map(|row| &row.control)
+        {
+            select.draw_surface(canvas, (text, look), (options, *chosen), size);
+        }
+    }
+
+    /// The lines whose picker of a colour is open.
+    pub(crate) fn colours_open(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(&row.control, Control::Color(field) if field.is_open()))
+            .map(|(index, _)| index)
+    }
+
+    /// Whether the swatch of a colour was clicked since the last call: its picker opened, or is
+    /// asked to the front.
+    pub(crate) fn take_colour_clicked(&mut self) -> bool {
+        std::mem::take(&mut self.colour_clicked)
+    }
+
+    /// The field of the colour of the line `index`, and the title of the line: what its picker
+    /// sets and the title of its window.
+    pub(crate) fn colour_field(&mut self, index: usize) -> Option<(&mut ColorField, &str)> {
+        let row = self.rows.get_mut(index)?;
+        match &mut row.control {
+            Control::Color(field) => Some((&mut **field, &*row.title)),
+            _ => None,
+        }
+    }
+
+    /// Where the control of the line `index` lies in the window, if the view shows the line whole
+    /// (after the last layout): what the window of its picker opens beside.
+    pub(crate) fn control_rect(&self, index: usize, (text, look): (&Text, &Look)) -> Option<Rect> {
+        self.control_of(index, text, look)
+    }
+
+    /// What the picker of the colour of the line `index` meant: the colour waits for Apply as it
+    /// changes, and when it is kept; given up, the line waits again for what it waited for before.
+    pub(crate) fn picked(&mut self, index: usize, intent: ColorIntent) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        match &mut row.control {
-            Control::Choice(select, options, chosen) => {
-                select.draw_surface(canvas, (text, look), (options, *chosen), size);
+        match intent {
+            ColorIntent::Changed(color) => {
+                if self
+                    .colour_before
+                    .as_ref()
+                    .is_none_or(|(line, _)| *line != index)
+                {
+                    self.colour_before = Some((index, row.staged.clone()));
+                }
+                row.staged = Some(Value::Color(color));
             }
-            Control::Color(field) => field.draw_surface(canvas, (text, look), size),
-            _ => {}
+            ColorIntent::Committed(color) => {
+                self.colour_before = None;
+                row.staged = Some(Value::Color(color));
+            }
+            ColorIntent::Cancelled(_) => {
+                if let Some((line, before)) = self.colour_before.take()
+                    && line == index
+                {
+                    row.staged = before;
+                }
+            }
+            ColorIntent::Closed => self.colour_before = None,
+            ColorIntent::None | ColorIntent::Opened => {}
         }
     }
 
@@ -2095,39 +2140,14 @@ impl Config {
             && row.settable
             && !matches!(row.control, Control::Action(..))
         {
-            row.reset.draw(
+            row.reset.draw_kept(
                 canvas,
-                look,
+                (text, look),
                 line.reset,
                 row.differs || row.staged.is_some(),
             );
         }
     }
-}
-
-/// The words and the button `replace` of the warning of a combination held, at `rect`: the words
-/// from the start of the line, the button under the end of the control.
-fn conflict_parts(text: &Text, look: &Look, rect: Rect, replace: &str) -> (Rect, Rect) {
-    let line = SettingLine::at(
-        text,
-        look,
-        Rect::new(
-            rect.x,
-            rect.y - look.setting_padding,
-            rect.w,
-            rect.h + look.setting_padding,
-        ),
-    );
-    let control = line.control;
-    let width = Button::width(text, look, replace).min(control.w);
-    let button = Rect::new(control.right() - width, control.y, width, control.h);
-    let words = Rect::new(
-        line.label.x,
-        control.y,
-        (button.x - look.gap - line.label.x).max(0),
-        control.h,
-    );
-    (words, button)
 }
 
 /// The line among `rows` whose shortcut holds `combination`, other than the line `editing`, whose

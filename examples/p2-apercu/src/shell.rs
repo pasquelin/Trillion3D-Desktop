@@ -306,22 +306,32 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
         crate::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + paint.p(4.0);
     }
-    right = labelled(
-        paint,
-        (right, row),
-        Icon::Scene,
-        state.scene,
-        theme::TEXT,
-        false,
-    );
+    right = labelled(paint, (right, row), Icon::Scene, state.scene, theme::TEXT);
     right -= gap * 2;
-    let ink = theme::MUTED;
-    let end = right;
-    right = labelled(paint, (right, row), Icon::Folder, state.project, ink, true);
-    // The chooser of the project: its menu opens in a window of the system.
-    paint.note(
-        Rect::new(right, row.y, end - right, row.height),
-        Hit::Project,
+    // The chooser of the project, a flat button of the title bar whose menu opens in a window of
+    // the system; the glyph of a folder before it.
+    let look = paint.inputs.look;
+    let width = crate::widgets::MenuButton::width(paint.text, &look, state.project);
+    let chooser = Rect::new(
+        right - width,
+        row.y + (row.height - button) / 2,
+        width,
+        button,
+    );
+    paint.note(chooser, Hit::Project);
+    paint.inputs.project_menu.draw_flat(
+        paint.canvas,
+        (paint.text, &look),
+        chooser.control(),
+        state.project,
+    );
+    let small = paint.p(theme::ICON_SMALL);
+    right = chooser.x - small;
+    paint.icon(
+        Icon::Folder,
+        (right, row.y + (row.height - small) / 2),
+        theme::ICON_SMALL,
+        theme::MUTED,
     );
     right -= gap * 2;
     paint.write_right(
@@ -332,31 +342,18 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &Frame
     );
 }
 
-/// Writes `words` with `icon` before it (and a chevron after it when `chooser`), ending at
-/// `right` in the middle of `row`; where it starts.
+/// Writes `words` with `icon` before it, ending at `right` in the middle of `row`; where it
+/// starts.
 fn labelled(
     paint: &mut Paint<'_>,
     (right, row): (i64, Rect),
     icon: Icon,
     words: &str,
     ink: Pixel,
-    chooser: bool,
 ) -> i64 {
     let small = paint.p(theme::ICON_SMALL);
-    let tiny = paint.p(theme::ICON_TINY);
     let gap = paint.p(4.0);
-    let mut end = right;
-    if chooser {
-        end -= tiny;
-        paint.icon(
-            Icon::ChevronDown,
-            (end, row.y + (row.height - tiny) / 2),
-            theme::ICON_TINY,
-            ink,
-        );
-        end -= gap;
-    }
-    let start = paint.write_right((end, row.y, row.height), Style::Label, ink, words);
+    let start = paint.write_right((right, row.y, row.height), Style::Label, ink, words);
     let icon_x = start - gap - small;
     paint.icon(
         icon,
@@ -524,13 +521,13 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         rect.width / 4,
     );
     // From the end, as the editor of the style lays them: the activity, the tasks, the
-    // generations, the bridge, the counts. The list each opens over the content waits for its
-    // component; they do nothing yet.
+    // generations, the bridge, the counts. The activity and the generations open their flyout
+    // over the bar; the list of the tasks waits for the engine's.
     let icon_y = rect.y + (rect.height - small) / 2;
     let mut right = rect.right() - pad;
     // The activity: the journal, never silent.
     let history = Rect::new(right - small, icon_y, small, small);
-    paint.note_inert(history);
+    paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
     paint.icon(
         Icon::History,
         (history.x, history.y),
@@ -572,20 +569,21 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
             theme::ICON_SMALL,
             theme::MUTED,
         );
-        let width = paint.width(Style::Row, words)
-            + look.gap
-            + look.progress.1
-            + look.gap
-            + paint.width(Style::Figures, JOB_SHARE_WIDEST);
+        // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
+        // its bar, its share.
+        let width = crate::widgets::status_task_width(paint.text, &look, words);
         let face =
             crate::widgets::Rect::new(chevron.x - paint.p(4.0) - width, rect.y, width, rect.height);
-        crate::widgets::draw_task(
+        crate::widgets::draw_status_task(
             paint.canvas,
             (paint.text, &look),
             face,
             (words, crate::sample_data::GENERATION_DONE),
         );
-        paint.note_inert(Rect::new(face.x, rect.y, right - face.x, rect.height));
+        paint.note(
+            Rect::new(face.x, rect.y, right - face.x, rect.height),
+            Hit::Status(crate::ui::STATUS_JOBS),
+        );
         right = face.x - pad * 2;
     }
     let bridge = paint.word(Label::BridgeOff);
@@ -612,10 +610,6 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         state.counts,
     );
 }
-
-/// The widest share of a generation the status bar writes: its room, so the bar does not move as
-/// the figures grow.
-const JOB_SHARE_WIDEST: &str = "100 %";
 
 #[cfg(test)]
 mod tests {

@@ -130,11 +130,12 @@ pub struct SwitchArgs {
     pub on: bool,
 }
 
-/// A colour: its red, green and blue, 0 to 255.
+/// An entity and a colour: its red, green and blue, 0 to 255.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.colour_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColourArgs {
+    pub entity: EntityArgs,
     #[reflect(range(0..=255))]
     pub red: u32,
     #[reflect(range(0..=255))]
@@ -283,17 +284,14 @@ pub mod preview {
         Ok(())
     }
 
-    /// The entity chosen, its colour now and the colour `args` gives it: refused while a world is
-    /// made, with nothing chosen, or for an entity without a shape.
+    /// The entity `args` names, its colour now and the colour `args` gives it: refused while a
+    /// world is made, for an entity gone, or for one without a shape.
     fn recolouring(
         session: &mut Session,
         args: &ColourArgs,
     ) -> Result<(EntityHandle, crate::swarm::Tint, crate::swarm::Tint), CommandError> {
         not_making(session)?;
-        let entity = session
-            .editor
-            .chosen
-            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let entity = handle(&args.entity)?;
         let values = session
             .swarm
             .read(entity)
@@ -524,9 +522,9 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Give the entity chosen a colour.
+    /// Give an entity a colour: one step of undo.
     #[command(name = "preview.colour.set", effect = control, errors = codes::ALL,
-              example(args = r#"{"red": 230, "green": 90, "blue": 60}"#))]
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let (entity, from, to) = recolouring(session, args)?;
@@ -545,11 +543,11 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Show the entity chosen in a colour during a gesture.
+    /// Show an entity in a colour during a gesture, or while the picker of its colour is open.
     ///
     /// No step of undo: the end of the gesture gives its colour by `preview.colour.set`.
     #[command(name = "preview.colour_shown.set", effect = control, errors = codes::ALL,
-              example(args = r#"{"red": 230, "green": 90, "blue": 60}"#))]
+              example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     fn colour_show(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let (entity, from, to) = recolouring(session, args)?;
@@ -979,10 +977,10 @@ pub(crate) enum Action {
     CreateBox,
     /// The entity chosen removed.
     Remove,
-    /// The entity chosen given a colour: its red, green and blue.
-    Colour([u8; 3]),
-    /// The entity chosen shown in a colour during a gesture, no step of undo.
-    ColourShown([u8; 3]),
+    /// An entity given a colour: its red, green and blue.
+    Colour(EntityHandle, [u8; 3]),
+    /// An entity shown in a colour during a gesture, no step of undo.
+    ColourShown(EntityHandle, [u8; 3]),
     /// The tool that chooses, or the tool that moves.
     ToolSelect,
     ToolMove,
@@ -1013,9 +1011,10 @@ pub(crate) enum Action {
     Module(u32, bool),
 }
 
-/// The arguments of the colour of red, green and blue `colour`.
-fn colour_args([red, green, blue]: [u8; 3]) -> Box<dyn Reflect> {
+/// The arguments of `entity` and of the colour of red, green and blue `colour`.
+fn colour_args(entity: EntityHandle, [red, green, blue]: [u8; 3]) -> Box<dyn Reflect> {
     Box::new(ColourArgs {
+        entity: entity_args(entity),
         red: u32::from(red),
         green: u32::from(green),
         blue: u32::from(blue),
@@ -1052,8 +1051,10 @@ impl Action {
             Self::Redo => ("preview.edit.redo", none()),
             Self::CreateBox => ("preview.entity.create", none()),
             Self::Remove => ("preview.entity.remove", none()),
-            Self::Colour(colour) => ("preview.colour.set", colour_args(colour)),
-            Self::ColourShown(colour) => ("preview.colour_shown.set", colour_args(colour)),
+            Self::Colour(entity, colour) => ("preview.colour.set", colour_args(entity, colour)),
+            Self::ColourShown(entity, colour) => {
+                ("preview.colour_shown.set", colour_args(entity, colour))
+            }
             Self::ToolSelect => ("preview.tool.set", switch(false)),
             Self::ToolMove => ("preview.tool.set", switch(true)),
             Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
@@ -1128,7 +1129,7 @@ impl Action {
             Self::Redo => Label::Redo,
             Self::CreateBox => Label::NewCube,
             Self::Remove => Label::Delete,
-            Self::Colour(_) | Self::ColourShown(_) => Label::FieldColour,
+            Self::Colour(..) | Self::ColourShown(..) => Label::FieldColour,
             Self::ToolSelect => Label::ToolSelect,
             Self::ToolMove => Label::ToolMove,
             Self::Choose(_) => Label::ChooseEntity,
@@ -1321,20 +1322,12 @@ impl KeyMatch {
             ),
             Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
             Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
-            Self::CommandPlace(code) => (
-                Pressed::Letter(place(code)?),
-                Mods {
-                    command: true,
-                    ..Mods::default()
-                },
-            ),
+            Self::CommandPlace(code) => {
+                (Pressed::Letter(place(code)?), Mods::NONE.with_command(true))
+            }
             Self::CommandShiftPlace(code) => (
                 Pressed::Letter(place(code)?),
-                Mods {
-                    command: true,
-                    shift: true,
-                    ..Mods::default()
-                },
+                Mods::NONE.with_command(true).with_shift(true),
             ),
         };
         Some((key, mods))
@@ -1604,8 +1597,8 @@ mod tests {
             Action::Redo,
             Action::CreateBox,
             Action::Remove,
-            Action::Colour([1, 2, 3]),
-            Action::ColourShown([1, 2, 3]),
+            Action::Colour(entity, [1, 2, 3]),
+            Action::ColourShown(entity, [1, 2, 3]),
             Action::ToolSelect,
             Action::ToolMove,
             Action::Choose(entity),
@@ -1639,23 +1632,14 @@ mod capture_tests {
 
     #[test]
     fn a_shortcut_is_read_as_the_capture_shows_it() {
-        let command = Mods {
-            command: true,
-            ..Mods::default()
-        };
+        let command = Mods::NONE.with_command(true);
         assert_eq!(
             combination_of(Action::Quit),
             Some((Key::Letter('q'), command))
         );
         assert_eq!(
             combination_of(Action::Redo),
-            Some((
-                Key::Letter('z'),
-                Mods {
-                    shift: true,
-                    ..command
-                }
-            ))
+            Some((Key::Letter('z'), command.with_shift(true)))
         );
         assert_eq!(
             combination_of(Action::ChooseNone),

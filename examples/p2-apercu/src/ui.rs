@@ -151,10 +151,18 @@ pub(crate) enum Hit {
     Tabs,
     /// The welcome, when no document is open: its recent documents, its button of a new one.
     Home,
+    /// A face of the status bar that opens its flyout, by its place ([`STATUS_JOBS`],
+    /// [`STATUS_ACTIVITY`]).
+    Status(u8),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
 }
+
+/// The places of the faces of the status bar that open a flyout: the generations under way, the
+/// activity.
+pub(crate) const STATUS_JOBS: u8 = 0;
+pub(crate) const STATUS_ACTIVITY: u8 = 1;
 
 /// The panels that have a search, in the order of their fields.
 pub(crate) const SEARCHES: [PanelId; crate::session::SEARCH_COUNT] = [
@@ -356,6 +364,8 @@ pub(crate) struct Inputs {
     pub(crate) recent_projects: Vec<String>,
     /// The documents of the centre: their tabs, the one shown, the welcome.
     pub(crate) documents: crate::documents::Documents,
+    /// The flyouts of the faces of the status bar, by their places.
+    pub(crate) status: [widgets::StatusFlyout; 2],
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -389,6 +399,7 @@ impl Inputs {
             collections: Vec::new(),
             recent_projects: Vec::new(),
             documents: crate::documents::Documents::new(),
+            status: [widgets::StatusFlyout::default(); 2],
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),
@@ -773,7 +784,7 @@ impl Paint<'_> {
         let parts = widgets::PropertyLine::at(&look, line.control());
         let at = parts.action(&look, look.line_actions - 1);
         self.note_inert(Rect::new(at.x, at.y, at.w, at.h));
-        widgets::ResetButton::default().draw(self.canvas, &look, at, differs);
+        widgets::ResetButton::default().draw_kept(self.canvas, (self.text, &look), at, differs);
     }
 
     /// A line of property (§3.3) at `rect`: the component of a line, its name drawn; the room

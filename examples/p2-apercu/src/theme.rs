@@ -58,6 +58,13 @@ pub(crate) const INSET: f64 = 8.0;
 pub(crate) const HEADER_START: f64 = 12.0;
 /// The space between two controls.
 pub(crate) const GAP: f64 = 8.0;
+/// The band along the edges of a window with no frame of the system that resizes it, in points
+/// (`docs/specs/editeur.md` §17.1 gives no figure, « une marge réglable »: the space between two
+/// controls until one is chosen).
+pub(crate) const WINDOW_GRIP: f64 = GAP;
+/// How much of the raised surface a flat button of the title bar takes under the pointer, out of
+/// 255: 60 % (§4.1).
+pub(crate) const GHOST_HOVER: u8 = 153;
 /// The space between the edge of a button and its text.
 pub(crate) const BUTTON_PADDING: f64 = 12.0;
 

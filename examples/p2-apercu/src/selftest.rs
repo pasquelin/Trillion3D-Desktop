@@ -39,6 +39,7 @@ use crate::panels::{
     LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
+use crate::picker::PickerSeen;
 use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
@@ -85,22 +86,8 @@ const EDGE_DRAG: f64 = 40.0;
 const TREE_ROW: usize = 1;
 
 /// The shortcut of the undo, and the one of the pause of the world, as their captures show them.
-const UNDO_KEYS: Option<(Key, Mods)> = Some((
-    Key::Letter('z'),
-    Mods {
-        shift: false,
-        command: true,
-        alt: false,
-    },
-));
-const PAUSE_KEYS: (Key, Mods) = (
-    Key::Letter('p'),
-    Mods {
-        shift: false,
-        command: false,
-        alt: false,
-    },
-);
+const UNDO_KEYS: Option<(Key, Mods)> = Some((Key::Letter('z'), Mods::NONE.with_command(true)));
+const PAUSE_KEYS: (Key, Mods) = (Key::Letter('p'), Mods::NONE);
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
@@ -211,8 +198,15 @@ pub(crate) enum Gesture {
     Shortcut(Action, Option<(Key, Mods)>),
     /// Presses the button that replaces of the warning of a combination held.
     ReplaceShortcut,
-    /// Drags across the square of the picker of a colour open in its surface.
+    /// Drags across the square of the picker of a colour open in its window.
     DragPicker,
+    /// Walks down the list open of the field of a file of this place to its foot with the arrow,
+    /// and takes it with Enter: « Parcourir… ».
+    BrowseAsset(u8),
+    /// Presses this key in the window of the picker of a colour open.
+    PickerKey(Key),
+    /// The button of the system that closes the window of the picker of a colour.
+    ClosePickerBySystem,
     /// Drags the handle of this edge between the zones by this many pixels across and down.
     DragEdge(Edge, f64, f64),
 }
@@ -299,6 +293,10 @@ pub(crate) struct Seen {
     pub(crate) zone_sizes: [f64; 4],
     /// The page the window of settings shows, while it is open.
     pub(crate) page: Option<PageId>,
+    /// Whose picker of a colour is open in its window, if one is.
+    pub(crate) picker: Option<PickerSeen>,
+    /// The steps that can be undone.
+    pub(crate) undo_steps: usize,
 }
 
 /// What a step waits for once its order is given.
@@ -377,6 +375,11 @@ enum Expect {
     EdgeMoved(Edge),
     /// Images where the window of settings shows this page.
     Page(PageId),
+    /// Images where this picker of a colour is open in its window (none: no picker open).
+    Picker(Option<PickerSeen>),
+    /// Images where no picker of a colour is open, and the steps that can be undone are this many
+    /// more than before the order.
+    PickerClosed(usize),
     /// The preview asked to quit.
     Quit,
 }
@@ -403,7 +406,9 @@ pub(crate) struct SelfTest {
     step: usize,
     applied: bool,
     since: Instant,
+    /// The images of the step under way that showed its fact, and all its images.
     held: u32,
+    images: u32,
     misses_in_a_row: u32,
     idle_turns: u32,
     woken: bool,
@@ -567,15 +572,77 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
-            // Its picker opens in a window of its own; the box follows the colour as it is
-            // dragged; Escape gives it up (the colour before); the focus lost keeps it, in one
-            // step of undo.
-            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            // Its picker opens in a window of the editor of its own, which a click elsewhere in
+            // the editor leaves open; the box follows the colour as it is dragged; validated, the
+            // colour is one step of undo, which Undo of the menu Edit takes back.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
             step(Gesture::DragPicker, Expect::ViewChanged),
-            step(key(KeyCode::Escape), Expect::ViewBack),
-            step(Gesture::Swatch, Expect::Surface(Some(Owner::Colour(0)))),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Log, true)),
+                Expect::Panel(PanelId::Log, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Log, false)),
+                Expect::Panel(PanelId::Log, false),
+            ),
+            step(
+                Gesture::Point(Target::Away),
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::PickerKey(Key::Enter), Expect::PickerClosed(1)),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Undo)),
+                Expect::ViewBack,
+            ),
+            // Opened again, Escape gives it up: the colour before, no step.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
             step(Gesture::DragPicker, Expect::ViewChanged),
-            step(Gesture::Leave, Expect::Surface(None)),
+            step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
+            step(Gesture::Point(Target::Away), Expect::ViewBack),
+            // The button of the system of its window keeps the colour, as validating does.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(Gesture::ClosePickerBySystem, Expect::PickerClosed(1)),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // What it sets goes away (nothing chosen): it closes, the colour kept in one step.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
+                Expect::PickerClosed(1),
+            ),
+            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // One picker at a time: the one of the accent of the settings opened closes the one
+            // of the box, its colour kept; given up, the settings close with nothing waiting.
+            step(
+                Gesture::Swatch,
+                Expect::Picker(Some(PickerSeen::Details(0))),
+            ),
+            step(Gesture::DragPicker, Expect::ViewChanged),
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::OpenList("appearance.accent"),
+                Expect::Picker(Some(PickerSeen::Settings)),
+            ),
+            step(
+                Gesture::DragPicker,
+                Expect::Picker(Some(PickerSeen::Settings)),
+            ),
+            step(Gesture::PickerKey(Key::Escape), Expect::PickerClosed(0)),
+            step(key(KeyCode::Escape), Expect::Settings(false)),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
@@ -793,6 +860,14 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Asset(0))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // « Parcourir… » at the foot of its list asks the system's box of files; the file
+            // chosen, the engine does not take yet: the log says so.
+            step(
+                Gesture::ClickPiece(Hit::Asset(0)),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(Gesture::BrowseAsset(0), Expect::Picking(true)),
+            step(Gesture::FileBox(Some("Skies/dawn.hdr")), Expect::Refused),
             step(
                 Gesture::Click(Action::Panel(PanelId::GameMode, true)),
                 Expect::Panel(PanelId::GameMode, true),
@@ -991,6 +1066,22 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Files, true)),
                 Expect::Panel(PanelId::Files, true),
             ),
+            // The faces of the status bar: the generations and the activity open their flyout
+            // over the bar, in a window of its own; Escape closes it; a press on the face again
+            // too.
+            step(
+                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)),
+                Expect::Surface(Some(Owner::Status(crate::ui::STATUS_JOBS))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)),
+                Expect::Surface(Some(Owner::Status(crate::ui::STATUS_ACTIVITY))),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)),
+                Expect::Surface(None),
+            ),
             // The handles between the zones: the right column and the low band dragged wider.
             step(
                 Gesture::DragEdge(Edge::Right, -EDGE_DRAG, 0.0),
@@ -1023,6 +1114,7 @@ impl SelfTest {
             applied: false,
             since: now,
             held: 0,
+            images: 0,
             misses_in_a_row: 0,
             idle_turns: 0,
             woken: false,
@@ -1108,6 +1200,7 @@ impl SelfTest {
             self.applied = true;
             self.since = now;
             self.held = 0;
+            self.images = 0;
             self.held_steps = None;
             self.idle_turns = 0;
             self.before = self.latest.clone();
@@ -1144,16 +1237,28 @@ impl SelfTest {
                 }
                 Next::WaitUntil(self.since + HIDDEN_HOLD)
             }
-            Expect::Quit if elapsed >= SETTLE_TIMEOUT => {
-                Next::Failed("Cmd+Q did not close the preview".to_owned())
+            // The end, or the images back once shown, waited for the same way: the time past and
+            // as many turns of the loop without them as a step holds for images.
+            Expect::Quit | Expect::Shown if !self.turned(showing, elapsed) => {
+                Next::WaitUntil(self.since + SETTLE_TIMEOUT)
             }
-            Expect::Shown if elapsed >= SETTLE_TIMEOUT && self.held == 0 => {
+            Expect::Quit => Next::Failed("Cmd+Q did not close the preview".to_owned()),
+            Expect::Shown if self.held == 0 => {
                 Next::Failed("the images did not come back once the window showed".to_owned())
             }
-            expect if elapsed >= timeout && self.held < HOLD_IMAGES && expect != Expect::Shown => {
+            // A step waits for its fact, never for a time: it fails only once the time is past and
+            // as many images as it holds for were composed without the fact (or none can be, the
+            // window minimized or hidden). A machine slow to compose (an image of seconds) slows
+            // the test, it does not fail it.
+            expect
+                if elapsed >= timeout
+                    && (self.images - self.held >= HOLD_IMAGES || !showing)
+                    && expect != Expect::Shown =>
+            {
                 Next::Failed(format!(
-                    "the window did not show {expect:?} in time ({} images){}",
+                    "the window did not show {expect:?} in time ({} of {} images showed it){}",
                     self.held,
+                    self.images,
                     if showing {
                         ""
                     } else {
@@ -1194,6 +1299,7 @@ impl SelfTest {
         let Some(step) = self.current() else {
             return;
         };
+        self.images += 1;
         let refused_last = seen.last.as_ref().is_some_and(|(_, refused)| *refused);
         let held = match step.expect {
             Expect::Size(size) => size == surface,
@@ -1247,6 +1353,14 @@ impl SelfTest {
             Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Capture(_, shows) => seen.capture == Some(shows),
             Expect::Page(page) => seen.settings && seen.page == Some(page),
+            Expect::Picker(picker) => seen.picker == picker,
+            Expect::PickerClosed(steps) => {
+                seen.picker.is_none()
+                    && self
+                        .before
+                        .as_ref()
+                        .is_some_and(|before| seen.undo_steps == before.undo_steps + steps)
+            }
             Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
                 before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
             }),
@@ -1317,6 +1431,15 @@ impl SelfTest {
         }
     }
 
+    /// Counts a turn of the loop with the window open; whether the time to settle is past and the
+    /// loop turned as many times as a step holds for images.
+    fn turned(&mut self, showing: bool, elapsed: Duration) -> bool {
+        if showing {
+            self.idle_turns += 1;
+        }
+        elapsed >= SETTLE_TIMEOUT && self.idle_turns >= HOLD_IMAGES
+    }
+
     fn advance(&mut self) {
         self.step += 1;
         self.applied = false;
@@ -1377,6 +1500,8 @@ mod tests {
             capture: None,
             zone_sizes: [0.0; 4],
             page: None,
+            picker: None,
+            undo_steps: 0,
         }
     }
 
@@ -1443,9 +1568,39 @@ mod tests {
         let now = Instant::now();
         let mut test = SelfTest::new(START, 2.0, 5, now);
         assert!(matches!(test.next(now, true), Next::Apply(_)));
-        test.composed(&seen_at(START));
         let later = now + SETTLE_TIMEOUT;
+        // Fewer images than it holds for: it waits, however long they took.
+        test.composed(&seen_at(START));
+        assert!(matches!(test.next(later, true), Next::WaitUntil(_)));
+        for _ in 1..HOLD_IMAGES {
+            test.composed(&seen_at(START));
+        }
         assert!(matches!(test.next(later, true), Next::Failed(_)));
+    }
+
+    #[test]
+    fn a_fact_shown_by_images_slow_to_come_is_waited_for_past_the_time() {
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 2.0, 5, now);
+        let Next::Apply(Order::Window(WindowOrder::Resize(_))) = test.next(now, true) else {
+            panic!("the first step resizes");
+        };
+        let Expect::Size(asked) = test.steps[0].expect else {
+            panic!("the first step waits for a size");
+        };
+        // An image of seconds each: the size is shown, the time passes, the step waits for its
+        // images, then goes on.
+        let mut at = now;
+        for _ in 0..HOLD_IMAGES {
+            at += SETTLE_TIMEOUT;
+            assert!(!matches!(test.next(at, true), Next::Failed(_)));
+            test.composed(&Seen {
+                composed: asked,
+                surface: asked,
+                ..seen_at(asked)
+            });
+        }
+        assert_eq!(test.step, 1);
     }
 
     #[test]

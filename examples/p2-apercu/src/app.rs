@@ -39,6 +39,7 @@ use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
+use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Gpu, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -79,8 +80,8 @@ const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 /// of the view across and down.
 const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 
-/// Where the self-test drags in the picker of a colour, from and to, as shares of its surface
-/// across and down: within its square, at its top.
+/// Where the self-test drags in the picker of a colour, from and to, as shares of the content of
+/// its window across and down: within its square, at its top.
 const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
 /// The room of a text of the frame, in bytes.
@@ -103,7 +104,7 @@ pub(crate) enum Wake {
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
 pub(crate) fn run() -> ExitCode {
     let options = match args::parse(std::env::args_os().skip(1)) {
-        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Run(options)) => *options,
         Ok(Parsed::Help) => {
             println!("{}", args::usage());
             return ExitCode::SUCCESS;
@@ -234,6 +235,8 @@ enum FileAsk {
     Import,
     /// Where to save the scene.
     SaveAs,
+    /// The file of a field of a file (its « Parcourir… »).
+    Asset,
 }
 
 /// A box of files of the system, open, and what it was asked for.
@@ -402,8 +405,13 @@ struct Running {
     /// The box of files of the system asked, and the box open.
     file_asked: Option<FileAsk>,
     picking: Option<Picking>,
-    /// The colour of the entity chosen before the picker of its colour changed it, while it does.
-    colour_before: Option<[u8; 3]>,
+    /// The entity whose colour a field of the details changes as it goes, and its colour before,
+    /// while it does.
+    colour_before: Option<(EntityHandle, [u8; 3])>,
+    /// The window of the picker of a colour, while one is open (one at a time); and whether its
+    /// field was clicked again, which brings it to the front.
+    picker: Option<PickerWindow>,
+    picker_front: bool,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
     /// The one device every window presents through: last, so that it ends after every
@@ -454,8 +462,11 @@ impl Running {
     /// The look of the controls at the density of the window, numbers written with the decimal
     /// sign of the regional formats of the system.
     fn chart(&self) -> widgets::Look {
-        let mut look = widgets::Look::chart(self.scale());
+        let scale = self.scale();
+        let mut look = widgets::Look::chart(scale);
         look.decimal = labels::decimal_sign();
+        look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
+        look.ghost_hover = theme::GHOST_HOVER;
         look
     }
 
@@ -583,38 +594,274 @@ impl Running {
         self.place(self.frame.width(), self.frame.height());
     }
 
-    /// Plays what the field of the colour of the entity chosen asks. While its picker changes it,
-    /// the entity shows the colour, no step of undo; the colour final is one step, from the colour
-    /// before the gesture; given up, the colour before comes back, no step.
-    fn follow_colour(&mut self, intent: widgets::ColorIntent) {
+    /// Plays what a field of a colour of the details meant for `entity`, the entity it colours.
+    /// While the colour changes (its picker, or its value typed), the entity shows it, no step of
+    /// undo; the colour final is one step, from `opened_with` (the colour its picker opened with)
+    /// or else from the colour before the typing; given up, the colour before comes back, no step.
+    fn follow_colour(
+        &mut self,
+        entity: Option<EntityHandle>,
+        intent: widgets::ColorIntent,
+        opened_with: Option<crate::canvas::Pixel>,
+    ) {
         use widgets::ColorIntent;
+        let Some(entity) = entity else {
+            return;
+        };
+        let rgb = |[blue, green, red, _]: crate::canvas::Pixel| [red, green, blue];
         match intent {
-            ColorIntent::Changed([blue, green, red, _]) => {
+            ColorIntent::Changed(colour) => {
                 if self.colour_before.is_none() {
-                    self.colour_before = self
-                        .session
-                        .editor
-                        .chosen
-                        .and_then(|entity| self.session.swarm.read(entity))
-                        .map(|values| [values.tint.red, values.tint.green, values.tint.blue]);
+                    self.colour_before = self.session.swarm.read(entity).map(|values| {
+                        (
+                            entity,
+                            [values.tint.red, values.tint.green, values.tint.blue],
+                        )
+                    });
                 }
-                self.call(Action::ColourShown([red, green, blue]), Source::Mouse);
+                self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
             }
-            ColorIntent::Committed([blue, green, red, _]) => {
+            ColorIntent::Committed(colour) => {
                 // The colour before shown again first: the step goes from it.
-                if let Some(before) = self.colour_before.take() {
-                    self.call(Action::ColourShown(before), Source::Mouse);
+                let typed = self.colour_before.take().map(|(_, before)| before);
+                if let Some(before) = opened_with.map(rgb).or(typed) {
+                    self.call(Action::ColourShown(entity, before), Source::Mouse);
                 }
-                self.call(Action::Colour([red, green, blue]), Source::Mouse);
+                self.call(Action::Colour(entity, rgb(colour)), Source::Mouse);
             }
-            ColorIntent::Cancelled([blue, green, red, _]) => {
-                if self.colour_before.take().is_some() {
-                    self.call(Action::ColourShown([red, green, blue]), Source::Mouse);
-                }
+            ColorIntent::Cancelled(colour) => {
+                self.colour_before = None;
+                self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
             }
             ColorIntent::Closed => self.colour_before = None,
             ColorIntent::None | ColorIntent::Opened => {}
         }
+    }
+
+    /// The words of the two buttons of a picker: the one that keeps, the one that puts back (the
+    /// editor of the style's « OK » and « Annuler »).
+    fn picker_words(&self) -> (&'static str, &'static str) {
+        (
+            Label::SetOk.text(self.language),
+            Label::SetCancel.text(self.language),
+        )
+    }
+
+    /// Plays what the picker of `owner` meant: the entity or the line it sets follows.
+    fn follow_picked(&mut self, owner: PickerOwner, intent: widgets::ColorIntent) {
+        match owner {
+            PickerOwner::Details(place, entity) => {
+                let opened_with = self
+                    .inputs
+                    .colours
+                    .get(usize::from(place))
+                    .map(widgets::ColorField::before);
+                self.follow_colour(entity, intent, opened_with);
+                self.layer_stale = true;
+            }
+            PickerOwner::Settings(index) => {
+                if let Some(config) = self.config.as_mut() {
+                    config.picked(index, intent);
+                }
+                if let Some(pane) = self.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+            }
+        }
+        self.woken = true;
+    }
+
+    /// Whether what the picker of `owner` sets is still there: the same entity chosen, shown in
+    /// the details of the scene; the line in the window of settings open.
+    fn picker_holds(&self, owner: PickerOwner) -> bool {
+        match owner {
+            PickerOwner::Details(_, entity) => {
+                self.session.editor.chosen == entity
+                    && self.session.editor.open(PanelId::Properties)
+                    && self.inputs.documents.scene_shown()
+            }
+            PickerOwner::Settings(index) => self
+                .config
+                .as_ref()
+                .is_some_and(|config| config.colours_open().any(|open| open == index)),
+        }
+    }
+
+    /// A field whose picker opened that is not the one of the window open, if one is.
+    fn picker_asked(&self) -> Option<PickerOwner> {
+        let open = self.picker.as_ref().map(|window| window.owner);
+        let details = (0..)
+            .zip(self.inputs.colours.iter())
+            .find(|(place, field)| {
+                field.is_open()
+                    && !matches!(open, Some(PickerOwner::Details(at, _)) if at == *place)
+            })
+            .map(|(place, _)| PickerOwner::Details(place, self.session.editor.chosen));
+        details.or_else(|| {
+            self.config
+                .as_ref()?
+                .colours_open()
+                .find(|index| open != Some(PickerOwner::Settings(*index)))
+                .map(PickerOwner::Settings)
+        })
+    }
+
+    /// Closes the window of the picker open, its colour kept (as its button that keeps does): its
+    /// button of the system, another picker opened, or what it sets gone.
+    fn close_picker(&mut self) {
+        let Some(window) = self.picker.take() else {
+            return;
+        };
+        let field = colour_field(
+            (&mut self.inputs, self.config.as_mut()),
+            window.owner,
+            self.language,
+        );
+        let intent = field.map_or(widgets::ColorIntent::None, |(field, _)| {
+            field.close_window()
+        });
+        self.follow_picked(window.owner, intent);
+        if let Err(message) = window.pane.close(&mut self.gpu) {
+            eprintln!("p2-apercu: {message}");
+        }
+    }
+
+    /// Opens the window of the picker of `owner` beside its field. Off the images.
+    fn open_picker(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        owner: PickerOwner,
+    ) -> Result<(), String> {
+        let look = self.inputs.look;
+        let (anchor, opener) = match owner {
+            PickerOwner::Details(place, _) => (
+                self.ui.rect_of(Hit::Colour(place)).map(Rect::control),
+                &self.window,
+            ),
+            PickerOwner::Settings(index) => (
+                self.config
+                    .as_ref()
+                    .and_then(|config| config.control_rect(index, (&self.text, &look))),
+                self.settings_pane
+                    .as_ref()
+                    .map_or(&self.window, |pane| &pane.window),
+            ),
+        };
+        // Its field out of view: beside the pointer.
+        let anchor = anchor.unwrap_or_else(|| {
+            let (x, y) = self.cursor.unwrap_or_default();
+            widgets::Rect::new(x as i64, y as i64, 0, 0)
+        });
+        let title = colour_field(
+            (&mut self.inputs, self.config.as_mut()),
+            owner,
+            self.language,
+        )
+        .map_or_else(String::new, |(_, title)| title.to_owned());
+        let window = PickerWindow::open(
+            (event_loop, &mut self.gpu),
+            (opener, main_marker()?),
+            (owner, &title),
+            (anchor, &look),
+        )?;
+        self.picker = Some(window);
+        Ok(())
+    }
+
+    /// Opens, closes or brings to the front the window of the picker of a colour as the fields
+    /// ask now. It closes, its colour kept, when what it sets goes away (another entity chosen,
+    /// the details or the settings closed) or when another field opens its picker (one at a time);
+    /// it closes with its field (its buttons, Enter, Escape); a click on its field again brings it
+    /// to the front. Each turn of the loop, so that a change of a field is followed at once.
+    fn follow_picker(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        if let Some(owner) = self.picker.as_ref().map(|window| window.owner)
+            && !self.picker_holds(owner)
+        {
+            self.close_picker();
+        }
+        if let Some(owner) = self.picker_asked() {
+            self.close_picker();
+            self.open_picker(event_loop, owner)?;
+        }
+        let closed = self
+            .picker
+            .as_ref()
+            .map(|window| window.owner)
+            .is_some_and(|owner| {
+                !colour_field(
+                    (&mut self.inputs, self.config.as_mut()),
+                    owner,
+                    self.language,
+                )
+                .is_some_and(|(field, _)| field.is_open())
+            });
+        if closed && let Some(window) = self.picker.take() {
+            window.pane.close(&mut self.gpu)?;
+        }
+        let clicked = self
+            .config
+            .as_mut()
+            .is_some_and(Config::take_colour_clicked);
+        let front = std::mem::take(&mut self.picker_front) || clicked;
+        let active = self.focused.is_some();
+        if let Some(window) = self.picker.as_mut() {
+            if front {
+                window.pane.window.focus_window();
+            }
+            window.lie_over(active);
+            if window.pane.stale {
+                window.pane.window.request_redraw();
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives `event`, in the pixels of the window of the picker, to its field, and plays what it
+    /// means; a button of its head that closes it keeps its colour.
+    fn give_picker(&mut self, event: widgets::Event<'_>) {
+        let look = self.inputs.look;
+        let Some(window) = self.picker.as_mut() else {
+            return;
+        };
+        let owner = window.owner;
+        let size = window.content_size(&look);
+        let Some(event) = window.event(event, &look) else {
+            self.close_picker();
+            return;
+        };
+        let words = self.picker_words();
+        let field = colour_field(
+            (&mut self.inputs, self.config.as_mut()),
+            owner,
+            self.language,
+        );
+        let intent = field.map_or(widgets::ColorIntent::None, |(field, _)| {
+            field.event_window(event, (&self.text, &look), (size, words))
+        });
+        self.follow_picked(owner, intent);
+    }
+
+    /// Draws the window of the picker, if one is open; then presents it.
+    fn draw_picker(&mut self) -> Result<(), String> {
+        let words = self.picker_words();
+        let look = self.inputs.look;
+        let Some(window) = self.picker.as_mut() else {
+            return Ok(());
+        };
+        let field = colour_field(
+            (&mut self.inputs, self.config.as_mut()),
+            window.owner,
+            self.language,
+        );
+        let Some((field, _)) = field else {
+            return Ok(());
+        };
+        window.draw(
+            &mut self.gpu,
+            (&self.text, &look),
+            (field, words),
+            main_marker()?,
+        )
     }
 
     /// The boundary of the image: the calls waiting are applied on the session; their answers
@@ -714,7 +961,7 @@ impl Running {
     fn open_settings_pane(&mut self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
         let kind = PaneKind::Window {
             title: Label::SetTitle.text(self.language),
-            least: crate::theme::SETTINGS_WINDOW_LEAST,
+            least: Some(crate::theme::SETTINGS_WINDOW_LEAST),
         };
         let size = crate::theme::SETTINGS_WINDOW;
         let zoom = self.zoom;
@@ -786,6 +1033,13 @@ impl Running {
         if let Some(surface) = self.inputs.documents.surface(setup) {
             return Some((Owner::Tabs, surface, false));
         }
+        for place in [crate::ui::STATUS_JOBS, crate::ui::STATUS_ACTIVITY] {
+            let (lines, count) = self.status_lines(place);
+            let flyout = self.inputs.status.get(usize::from(place))?;
+            if let Some(surface) = flyout.surface(&self.inputs.look, &lines[..count]) {
+                return Some((Owner::Status(place), surface, false));
+            }
+        }
         let (lines, count) = shell::project_lines(
             self.language,
             (&self.project.name, &self.inputs.recent_projects),
@@ -807,13 +1061,6 @@ impl Running {
                 return Some((Owner::Browser, surface, false));
             }
         }
-        let colour = (0..)
-            .zip(self.inputs.colours.iter())
-            .find_map(|(place, field)| {
-                let rect = self.ui.rect_of(Hit::Colour(place))?;
-                let surface = field.surface(&self.inputs.look, rect.control())?;
-                Some((Owner::Colour(place), surface))
-            });
         let list = || {
             (0..)
                 .zip(self.inputs.lists.iter())
@@ -845,11 +1092,43 @@ impl Running {
                     Some((Owner::Asset(place), surface))
                 })
         };
-        colour
-            .or_else(list)
+        list()
             .or_else(model)
             .or_else(asset)
             .map(|(owner, surface)| (owner, surface, false))
+    }
+
+    /// The lines of the flyout of the face `place` of the status bar, and their count.
+    fn status_lines(&self, place: u8) -> ([widgets::StatusLine<'_>; command::LOG_LINES], usize) {
+        status_lines(
+            place,
+            (&self.log, self.language),
+            (&self.session.samples, &self.inputs.list_chosen),
+        )
+    }
+
+    /// Gives `event` to the face `place` of the status bar at `rect`: a press opens its flyout
+    /// over the bar, or closes it; the keys go to the flyout open (Escape closes it).
+    fn give_status(&mut self, place: u8, event: widgets::Event<'_>, rect: widgets::Rect) {
+        let look = self.inputs.look;
+        let size = self.surface.size();
+        let (lines, count) = status_lines(
+            place,
+            (&self.log, self.language),
+            (&self.session.samples, &self.inputs.list_chosen),
+        );
+        let Some(flyout) = self.inputs.status.get_mut(usize::from(place)) else {
+            return;
+        };
+        if event.is_pointer() {
+            flyout.event_face(event, rect);
+        } else {
+            flyout.event_surface(event, &look, &lines[..count], size);
+        }
+        if matches!(event, widgets::Event::Up(..)) && !flyout.is_open() {
+            self.focus = None;
+        }
+        self.woken = true;
     }
 
     /// What the documents asked: drawn again when what they show changed, the window of a new
@@ -900,10 +1179,15 @@ impl Running {
 
     /// What the field of a file of place `place` meant: a file of example chosen is kept.
     fn take_asset(&mut self, place: u8, intent: widgets::AssetIntent) {
-        if let widgets::AssetIntent::Chosen(index) = intent
-            && let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place))
-        {
-            *chosen = Some(index);
+        match intent {
+            widgets::AssetIntent::Chosen(index) => {
+                if let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place)) {
+                    *chosen = Some(index);
+                }
+            }
+            // « Parcourir… »: the system's box of files.
+            widgets::AssetIntent::Browse => self.file_asked = Some(FileAsk::Asset),
+            _ => {}
         }
     }
 
@@ -935,28 +1219,11 @@ impl Running {
         match self.surface.owner() {
             Some(Owner::Settings) => {
                 if let Some(config) = self.config.as_mut() {
-                    config.event_surface(event, setup, size);
+                    config.event_surface(event, setup.1, size);
                 }
                 if let Some(pane) = self.settings_pane.as_mut() {
                     pane.stale = true;
                 }
-            }
-            Some(Owner::Colour(place)) => {
-                let intent = match self.inputs.colours.get_mut(usize::from(place)) {
-                    Some(field) => field.event_surface(event, setup, size),
-                    None => widgets::ColorIntent::None,
-                };
-                self.follow_colour(intent);
-                // Closed (a choice, Escape, a value given up): the field gives the focus back.
-                if !self
-                    .inputs
-                    .colours
-                    .get(usize::from(place))
-                    .is_some_and(widgets::ColorField::is_open)
-                {
-                    self.focus = None;
-                }
-                self.layer_stale = true;
             }
             Some(Owner::List(place)) => {
                 let (words, count, chosen) = self.list_choices(place);
@@ -1049,6 +1316,29 @@ impl Running {
                 let ask = self.inputs.documents.event_surface(event, &look, size);
                 self.take_documents(ask);
             }
+            Some(Owner::Status(place)) => {
+                let look = self.inputs.look;
+                let (lines, count) = status_lines(
+                    place,
+                    (&self.log, self.language),
+                    (&self.session.samples, &self.inputs.list_chosen),
+                );
+                if let Some(flyout) = self.inputs.status.get_mut(usize::from(place))
+                    && let Intent::Chosen(_) =
+                        flyout.event_surface(event, &look, &lines[..count], size)
+                {
+                    // A line taken: the engine has nothing to show of it yet; the flyout closes.
+                    flyout.close();
+                }
+                if self
+                    .inputs
+                    .status
+                    .get(usize::from(place))
+                    .is_some_and(|flyout| !flyout.is_open())
+                {
+                    self.focus = None;
+                }
+            }
             None => {}
         }
         self.surface.touch();
@@ -1066,14 +1356,6 @@ impl Running {
                 };
                 self.surface.draw((&mut self.gpu, main), |canvas, size| {
                     config.draw_surface(canvas, setup, size);
-                })
-            }
-            Some(Owner::Colour(place)) => {
-                let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
-                    return Ok(());
-                };
-                self.surface.draw((&mut self.gpu, main), |canvas, size| {
-                    field.draw_surface(canvas, setup, size);
                 })
             }
             Some(Owner::List(place)) => {
@@ -1153,66 +1435,76 @@ impl Running {
                     documents.draw_surface(canvas, setup, size);
                 })
             }
+            Some(Owner::Status(place)) => {
+                let (lines, count) = status_lines(
+                    place,
+                    (&self.log, self.language),
+                    (&self.session.samples, &self.inputs.list_chosen),
+                );
+                let Some(flyout) = self.inputs.status.get(usize::from(place)) else {
+                    return Ok(());
+                };
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    flyout.draw_surface(canvas, setup, &lines[..count], size);
+                })
+            }
             None => Ok(()),
         }
     }
 
-    /// Presses the line of the collections from its end, step by step, until a press makes a
-    /// collection (its « + », at its end): the self-test, which knows not where the line lays it.
+    /// Presses the « + » at the end of the line of the collections, where the line lays it: a
+    /// collection is made (the self-test).
     fn press_new_collection(&mut self) -> Result<(), String> {
         let rect = self
             .ui
             .rect_of(Hit::Collections)
             .ok_or("no line of the collections")?;
-        let made = self.inputs.collections.len();
-        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
-        let y = (rect.y + rect.height / 2) as f32;
+        let spec = panels::collections_spec(self.language, !self.inputs.collections.is_empty());
+        let plus = widgets::TreeRow::parts(
+            &self.inputs.look,
+            rect.control(),
+            (&spec, Some(crate::icons::Icon::Plus)),
+        )
+        .action
+        .ok_or("the line of the collections has no « + »")?;
+        let point = ((plus.x + plus.w / 2) as f32, (plus.y + plus.h / 2) as f32);
         let mods = widgets::Mods::default();
-        for x in (rect.x..rect.right()).rev().step_by(step) {
-            let point = (x as f32, y);
-            self.focus = Some(Hit::Collections);
-            for event in [
-                widgets::Event::Move(point, mods),
-                widgets::Event::Down(point, mods),
-                widgets::Event::Up(point, mods),
-            ] {
-                self.give_focused(event);
-            }
-            if self.inputs.collections.len() > made {
-                return Ok(());
-            }
+        self.focus = Some(Hit::Collections);
+        for event in [
+            widgets::Event::Move(point, mods),
+            widgets::Event::Down(point, mods),
+            widgets::Event::Up(point, mods),
+        ] {
+            self.give_focused(event);
         }
-        Err("no press on the line of the collections made one".to_owned())
+        Ok(())
     }
 
-    /// Presses the bar of the content browser from its start, step by step, until a press opens
-    /// a menu of it (its order, the first after its search): the self-test, which knows not
-    /// where the bar lays its parts. A press that changed the view fails it.
+    /// Presses the button of the order of the bar of the content browser, where the bar lays it:
+    /// its menu opens (the self-test).
     fn open_browser_menu(&mut self) -> Result<(), String> {
         let rect = self
             .ui
             .rect_of(Hit::Browser)
             .ok_or("no bar of the browser drawn")?;
-        let grid = self.inputs.files_grid;
-        let step = usize::try_from((self.inputs.look.gap / 2).max(1)).unwrap_or(1);
-        let y = (rect.y + rect.height / 2) as f32;
+        let orders = panels::browser_orders(self.language);
+        let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
+        let order = widgets::BrowserBar::part_rect(
+            (&self.text, &self.inputs.look),
+            (rect.control(), widgets::BarLay::Header),
+            &view,
+            widgets::BarPart::Order,
+        )
+        .ok_or("the bar of the browser shows no order")?;
+        let point = (
+            (order.x + order.w / 2) as f32,
+            (order.y + order.h / 2) as f32,
+        );
         let mods = widgets::Mods::default();
         self.focus = Some(Hit::Browser);
-        for x in (rect.x..rect.right()).step_by(step) {
-            let point = (x as f32, y);
-            self.give_browser(widgets::Event::Down(point, mods));
-            self.give_browser(widgets::Event::Up(point, mods));
-            if self.inputs.files_grid != grid {
-                return Err("a press on the bar of the browser changed its view".to_owned());
-            }
-            if self
-                .surface_asked()
-                .is_some_and(|(owner, ..)| owner == Owner::Browser)
-            {
-                return Ok(());
-            }
-        }
-        Err("no press on the bar of the browser opened a menu".to_owned())
+        self.give_browser(widgets::Event::Down(point, mods));
+        self.give_browser(widgets::Event::Up(point, mods));
+        Ok(())
     }
 
     /// Gives `event` to the chooser of the project at `rect`: its menu opens in a window of its
@@ -1259,6 +1551,7 @@ impl Running {
             FileAsk::Project => (asks::FileBox::Folder, Label::OpenProject),
             FileAsk::Import => (asks::FileBox::Files, Label::ImportFiles),
             FileAsk::SaveAs => (asks::FileBox::Save, Label::SaveSceneAs),
+            FileAsk::Asset => (asks::FileBox::Files, Label::BrowseFile),
         };
         let words = (title.text(self.language), panels::SCENE_NAME);
         self.picking = Some(if testing {
@@ -1308,6 +1601,7 @@ impl Running {
             }
             FileAsk::Import => Label::ImportFiles,
             FileAsk::SaveAs => Label::SaveSceneAs,
+            FileAsk::Asset => Label::BrowseFile,
         };
         let count = chosen.len().to_string();
         self.log.noted(
@@ -1329,15 +1623,19 @@ impl Running {
         let orders = panels::browser_orders(self.language);
         let view = panels::browser_view(&self.inputs, self.session.editor.descending, &orders);
         let look = self.inputs.look;
-        let intent = self.inputs.browser.event_bar(
+        let (intent, changed) = self.inputs.browser.event_seen(
             event,
             (&self.text, &look),
             (rect.control(), widgets::BarLay::Header),
             (&view, &words),
         );
         self.take_browser(intent);
-        self.layer_stale = true;
-        self.woken = true;
+        // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
+        // nothing.
+        if changed {
+            self.layer_stale = true;
+            self.woken = true;
+        }
     }
 
     /// What the bar of the content browser means: the search kept by its command, the order
@@ -1385,38 +1683,23 @@ impl Running {
         was_open || open || event.is_pointer()
     }
 
-    /// The middle of the item `index` of the bar `bar`, as the bar itself names the item under a
-    /// point (the self-test): the pointer is walked along the bar until the bar names it.
+    /// The middle of the item `index` of the bar `bar`, where the bar lays it (the self-test).
     fn tool_point(&mut self, bar: view_tools::Bar, index: usize) -> Option<(f64, f64)> {
-        let frame = self.tools.frame(bar)?;
+        self.tools.frame(bar)?;
         let state = (self.session.editor.moving, self.language);
-        let step = (self.inputs.look.gap / 2).max(1);
-        let (along, across) = match bar {
-            view_tools::Bar::Column => (frame.h, frame.w),
-            view_tools::Bar::Row => (frame.w, frame.h),
-        };
-        for at in (0..along).step_by(usize::try_from(step).unwrap_or(1)) {
-            let point = match bar {
-                view_tools::Bar::Column => (frame.x + across / 2, frame.y + at),
-                view_tools::Bar::Row => (frame.x + at, frame.y + across / 2),
-            };
-            let mods = widgets::Mods::default();
-            let moved = widgets::Event::Move((point.0 as f32, point.1 as f32), mods);
-            let setup = (&self.text, &self.inputs.look);
-            let _ = self.tools.event(bar, moved, setup, state);
-            if let Some((found, rect)) = self.tools.tip(bar, setup, state)
-                && found == index
-            {
-                return Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64));
-            }
-        }
-        None
+        let setup = (&self.text, &self.inputs.look);
+        let rect = self.tools.item_rect(bar, setup, state, index)?;
+        Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
     }
 
     /// Whether a window of the editor has the focus: the application is the active one.
     fn active(&self) -> bool {
         self.window.has_focus()
             || self.surface.has_focus()
+            || self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.pane.window.has_focus())
             || self
                 .settings_pane
                 .as_ref()
@@ -1539,6 +1822,9 @@ impl Running {
         if asked == self.language {
             return;
         }
+        // The panels and the settings are made again in the language: the picker of a colour
+        // closes, its colour kept.
+        self.close_picker();
         self.language = asked;
         self.layer_stale = true;
         self.woken = true;
@@ -1597,11 +1883,6 @@ impl Running {
         }
     }
 
-    /// Whether the picker of a field of colour is open: it takes the mouse wherever it is.
-    fn picker_open(&self) -> bool {
-        self.inputs.colours.iter().any(widgets::ColorField::is_open)
-    }
-
     /// Whether `at` lies on the view while it shows the scene (the document chosen): only then
     /// does the pointer turn the camera or choose.
     fn in_scene(&self, at: (f64, f64)) -> bool {
@@ -1620,6 +1901,15 @@ impl Running {
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
         self.woken = true;
         self.surface.touch();
+        // A value of a line typed while the picker of its colour is open: the picker shows it.
+        let typed = matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_));
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| typed && matches!(picker.owner, PickerOwner::Settings(_)))
+        {
+            picker.pane.stale = true;
+        }
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -1974,26 +2264,27 @@ impl Running {
                 field.event(event, rect, &self.inputs.look, &self.text)
             }
             Hit::Colour(place) => {
-                // Its picker opens in a surface of its own: here, a press closes it.
+                // Its swatch opens its picker in a window of its own, or brings it to the front;
+                // its value typed here changes the entity as it goes.
                 let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
                     return false;
                 };
-                let was_open = field.is_open();
-                // Its picker open, the keys the main window has go to it (Escape puts back).
-                let intent = if was_open && !event.is_pointer() {
-                    let size = self.surface.size();
-                    field.event_surface(event, (&self.text, &self.inputs.look), size)
-                } else {
-                    field.event_field(event, rect, &self.inputs.look, &self.text)
-                };
-                // Its value typed in the field keeps the focus; its picker closed gives it back.
-                let closed = was_open && !field.is_open();
+                let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
                 self.layer_stale = true;
                 self.woken = true;
-                self.follow_colour(intent);
-                if closed || intent == widgets::ColorIntent::Closed {
+                // Its value typed while its picker is open: the picker shows it.
+                if let Some(picker) = self.picker.as_mut()
+                    && intent != widgets::ColorIntent::None
+                    && picker.owner == PickerOwner::Details(place, self.session.editor.chosen)
+                {
+                    picker.pane.stale = true;
+                }
+                if intent == widgets::ColorIntent::Opened {
+                    // The window of the picker takes the keys: the swatch gives the focus back.
+                    self.picker_front = true;
                     self.focus = None;
                 }
+                self.follow_colour(self.session.editor.chosen, intent, None);
                 return true;
             }
             Hit::Shelves => {
@@ -2016,6 +2307,10 @@ impl Running {
                 let setup = (&self.text, &self.inputs.look);
                 let ask = self.inputs.documents.event_home(event, setup);
                 self.take_documents(ask);
+                return true;
+            }
+            Hit::Status(place) => {
+                self.give_status(place, event, rect);
                 return true;
             }
             Hit::Collections => {
@@ -2564,7 +2859,7 @@ impl App {
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
             frame: Canvas::with_capacity(largest_pixels),
-            text: Text::load(&self.options.font),
+            text: Text::load(&self.options.font).with_icon_bounds(self.options.icon_bounds),
             host,
             session,
             space: Space::new(largest_pixels),
@@ -2630,6 +2925,8 @@ impl App {
             file_asked: None,
             picking: None,
             colour_before: None,
+            picker: None,
+            picker_front: false,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             gpu,
         })
@@ -2832,6 +3129,8 @@ impl App {
                             running.sizes.split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
+                        picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
+                        undo_steps: running.session.editor.history.depths().0,
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2909,13 +3208,6 @@ impl App {
             return;
         };
         running.cursor = cursor;
-        if running.picker_open() {
-            if let Some(at) = cursor {
-                let mods = mods_of(running.modifiers);
-                running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
-            }
-            return;
-        }
         match (running.drag, cursor) {
             (Some(Drag::Camera(from)), Some(at)) => {
                 let (across, up) = space::drag_turn(from, at, running.scale());
@@ -2953,8 +3245,8 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
-                // The bar of the content browser, the same (it does not say whether what it
-                // shows changed: it is drawn again while the pointer is over it).
+                // The bar of the content browser, the same (drawn again only when what it shows
+                // changed).
                 let over = running.ui.at(at) == Some(Hit::Browser);
                 if over || running.over_browser {
                     running.over_browser = over;
@@ -3079,22 +3371,6 @@ impl App {
         let away = |at: (f64, f64)| {
             anchor.is_some_and(|anchor| !anchor.contains((at.0 as f32, at.1 as f32)))
         };
-        if running.picker_open() {
-            let Some(at) = running.cursor else {
-                return;
-            };
-            let point = (at.0 as f32, at.1 as f32);
-            let mods = mods_of(running.modifiers);
-            running.button_down = state == ElementState::Pressed;
-            running.give_focused(match state {
-                ElementState::Pressed => widgets::Event::Down(point, mods),
-                ElementState::Released => widgets::Event::Up(point, mods),
-            });
-            if state == ElementState::Released || running.picker_open() || !away(at) {
-                return;
-            }
-            running.focus = None;
-        }
         match state {
             ElementState::Pressed => {
                 let Some(at) = running.cursor else {
@@ -3128,7 +3404,8 @@ impl App {
                     | Hit::Collections
                     | Hit::Tools(_)
                     | Hit::Tabs
-                    | Hit::Home),
+                    | Hit::Home
+                    | Hit::Status(_)),
                 ) = under
                 {
                     let same = running.focus == Some(hit);
@@ -3503,6 +3780,93 @@ impl App {
         }
     }
 
+    /// An event of the window of the picker of a colour: the pointer and the keys go to its
+    /// field; its button of the system closes it keeping the colour; it lets a drag go when it
+    /// loses the focus, and stays open.
+    fn picker_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            WindowEvent::CloseRequested => running.close_picker(),
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => match control_key(&logical_key, mods) {
+                Some(key) => running.give_picker(widgets::Event::Key(key, mods)),
+                None => {
+                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                        running.give_picker(widgets::Event::Text(text));
+                    }
+                }
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(picker) = running.picker.as_mut() {
+                    picker.pane.cursor = Some(point);
+                }
+                running.give_picker(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(picker) = running.picker.as_mut() {
+                    picker.pane.cursor = None;
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_picker(match state {
+                        ElementState::Pressed => widgets::Event::Down(point, mods),
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    });
+                }
+            }
+            WindowEvent::Focused(false) => running.give_picker(widgets::Event::FocusLost),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(picker) = running.picker.as_mut() {
+                    picker.pane.stale = true;
+                }
+                self.draw_picker_or_fail(event_loop);
+            }
+            WindowEvent::RedrawRequested => self.draw_picker_or_fail(event_loop),
+            _ => {}
+        }
+    }
+
+    /// Draws the window of the picker of a colour; a failure ends the preview.
+    fn draw_picker_or_fail(&mut self, event_loop: &ActiveEventLoop) {
+        let result = self.running.as_mut().map_or(Ok(()), Running::draw_picker);
+        if let Err(message) = result {
+            self.fail(event_loop, message);
+        }
+    }
+
     /// Draws the window of the editor at `index`; a failure ends the preview.
     fn draw_window_or_fail(&mut self, event_loop: &ActiveEventLoop, index: usize) {
         let Some(running) = self.running.as_mut() else {
@@ -3592,12 +3956,28 @@ impl App {
         let Some(name) = self.options.open.take_if(|_| drawn) else {
             return;
         };
+        // The picker of the colour of the box nearest the eye: the box chosen first, its swatch
+        // pressed once the details show it.
+        if name == "colour" {
+            if let Err(message) = self.play_as_a_person(Gesture::ChooseNearest) {
+                eprintln!("p2-apercu: {message}");
+            }
+            self.options.open = Some("swatch".to_owned());
+            return;
+        }
         let gesture = match name.split_once('.') {
             Some(("view", item)) => view_tools::ViewTools::item_named(item)
                 .map(|(bar, index)| Gesture::ClickTool(bar, index)),
             Some(("palette", "category")) => Some(Gesture::Categories),
             Some(("browser", "order")) => Some(Gesture::BrowserMenu),
+            Some(("status", "jobs")) => {
+                Some(Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_JOBS)))
+            }
+            Some(("status", "activity")) => {
+                Some(Gesture::ClickPiece(Hit::Status(crate::ui::STATUS_ACTIVITY)))
+            }
             _ if name == "project" => Some(Gesture::ClickPiece(Hit::Project)),
+            _ if name == "swatch" => Some(Gesture::Swatch),
             // The welcome: the tab of the scene closed.
             _ if name == "welcome" => Some(Gesture::CloseTab),
             _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
@@ -3723,12 +4103,19 @@ impl App {
                     .ui
                     .rect_of(Hit::Shelves)
                     .ok_or("no panel of things to place drawn")?;
-                // Its list, at the end of its bar.
-                let look = &running.inputs.look;
-                let point = (
-                    (rect.right() - look.gap - look.control / 2) as f64,
-                    (rect.y + look.gap + look.control / 2) as f64,
-                );
+                // Its list, at the end of its bar, where the panel lays it.
+                let catalog = panels::Palette(running.language);
+                let list = running
+                    .inputs
+                    .shelves
+                    .part_rect(
+                        &running.inputs.look,
+                        (rect.control(), true),
+                        &catalog,
+                        widgets::ShelfPart::Categories,
+                    )
+                    .ok_or("the panel of things to place shows no list of categories")?;
+                let point = ((list.x + list.w / 2) as f64, (list.y + list.h / 2) as f64);
                 self.cursor_moved(Some(point));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
@@ -3844,11 +4231,13 @@ impl App {
             }
             Gesture::DragPicker => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                if running.surface.owner().is_none() {
-                    return Err("no surface open".to_owned());
-                }
-                let (width, height) = running.surface.size();
-                let at = |share: (f32, f32)| (width as f32 * share.0, height as f32 * share.1);
+                let look = running.inputs.look;
+                let picker = running.picker.as_ref().ok_or("no picker open")?;
+                let (width, height) = picker.content_size(&look);
+                // In the pixels of its window: its content lies under its head.
+                let head = widgets::WindowHead::height(&look) as f32;
+                let at =
+                    |share: (f32, f32)| (width as f32 * share.0, head + height as f32 * share.1);
                 let mods = widgets::Mods::default();
                 for event in [
                     widgets::Event::Move(at(PICKER_DRAG.0), mods),
@@ -3856,8 +4245,39 @@ impl App {
                     widgets::Event::Move(at(PICKER_DRAG.1), mods),
                     widgets::Event::Up(at(PICKER_DRAG.1), mods),
                 ] {
-                    running.give_surface(event);
+                    running.give_picker(event);
                 }
+                Ok(())
+            }
+            Gesture::BrowseAsset(place) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.focus != Some(Hit::Asset(place)) {
+                    return Err("the field of a file has not the focus".to_owned());
+                }
+                let files = crate::sample_data::ASSET_FILES
+                    .get(usize::from(place))
+                    .map_or(0, |files| files.len());
+                let mods = widgets::Mods::NONE;
+                for _ in 0..=files {
+                    running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
+                }
+                running.give_focused(widgets::Event::Key(widgets::Key::Enter, mods));
+                Ok(())
+            }
+            Gesture::PickerKey(key) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.picker.is_none() {
+                    return Err("no picker open".to_owned());
+                }
+                running.give_picker(widgets::Event::Key(key, widgets::Mods::default()));
+                Ok(())
+            }
+            Gesture::ClosePickerBySystem => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.picker.is_none() {
+                    return Err("no picker open".to_owned());
+                }
+                running.close_picker();
                 Ok(())
             }
             Gesture::ReplaceShortcut => {
@@ -4101,31 +4521,24 @@ impl App {
         self.play_as_a_person(Gesture::OpenRecent(document))
     }
 
-    /// Presses along the band of the tabs, from its start, a step at a time, until a press closes
-    /// a tab: the self-test, which knows not where the band lays the button of a tab.
+    /// Clicks the button that closes the tab shown, where the band of the tabs lays it.
     fn close_tab(&mut self) -> Result<(), String> {
-        let (band, step, count) = self
+        let close = self
             .running
             .as_ref()
             .and_then(|running| {
-                let band = running.ui.rect_of(Hit::Tabs)?;
-                let step = (running.inputs.look.gap / 2).max(1);
-                Some((band, step, running.inputs.documents.count()))
+                let band = running.ui.rect_of(Hit::Tabs)?.control();
+                let setup = (&running.text, &running.inputs.look);
+                running.inputs.documents.close_place(setup, band)
             })
-            .ok_or("no band of tabs drawn")?;
-        let y = (band.y + band.height / 2) as f64;
-        let mut x = band.x;
-        while x < band.right() {
-            self.cursor_moved(Some((x as f64, y)));
-            self.left_button(ElementState::Pressed);
-            self.left_button(ElementState::Released);
-            let running = self.running.as_ref().ok_or("no window")?;
-            if running.inputs.documents.count() < count {
-                return Ok(());
-            }
-            x += step;
-        }
-        Err("no press along the band closed a tab".to_owned())
+            .ok_or("no button that closes the tab shown")?;
+        self.cursor_moved(Some((
+            (close.x + close.w / 2) as f64,
+            (close.y + close.h / 2) as f64,
+        )));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        Ok(())
     }
 
     /// Clicks the first kind of the library, walks down to the kind of place `kind` with the
@@ -4195,10 +4608,7 @@ impl App {
         if running.focus != Some(hit) {
             return Err(format!("{hit:?} did not take the focus"));
         }
-        let command = widgets::Mods {
-            command: true,
-            ..widgets::Mods::default()
-        };
+        let command = widgets::Mods::NONE.with_command(true);
         if replace {
             running.give_focused(widgets::Event::Key(widgets::Key::Letter('a'), command));
             running.give_focused(widgets::Event::Key(
@@ -4331,10 +4741,16 @@ impl App {
                 .surface
                 .canvas()
                 .map(|canvas| (canvas, beside(path, "surface")));
+            // The picker of a colour, in its window: « -picker ».
+            let picker = running
+                .picker
+                .as_ref()
+                .map(|picker| (picker.canvas(), beside(path, "picker")));
             let shots = std::iter::once((&running.frame, path.clone()))
                 .chain(settings)
                 .chain(windows)
-                .chain(surfaces);
+                .chain(surfaces)
+                .chain(picker);
             for (canvas, path) in shots {
                 match snapshot::write(canvas, &path) {
                     Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
@@ -4376,6 +4792,11 @@ impl App {
         );
         let mut running = running;
         if let Err(message) = running.surface.close(&mut running.gpu) {
+            eprintln!("p2-apercu: {message}");
+        }
+        if let Some(picker) = running.picker.take()
+            && let Err(message) = picker.pane.close(&mut running.gpu)
+        {
             eprintln!("p2-apercu: {message}");
         }
         drop(running);
@@ -4471,6 +4892,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Collections
         | Hit::Tabs
         | Hit::Home
+        | Hit::Status(_)
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
@@ -4597,6 +5019,15 @@ impl ApplicationHandler<Wake> for App {
             self.settings_event(event_loop, event);
             return;
         }
+        let picker = self
+            .running
+            .as_ref()
+            .and_then(|running| running.picker.as_ref())
+            .is_some_and(|picker| picker.pane.id() == id);
+        if picker {
+            self.picker_event(event_loop, event);
+            return;
+        }
         let window = self.running.as_ref().and_then(|running| {
             running
                 .windows
@@ -4717,9 +5148,12 @@ impl ApplicationHandler<Wake> for App {
             running.follow_files(testing);
             running.read_files();
         }
-        // What the controls open over the content follows them, in windows of its own.
+        // What the controls open over the content follows them, in windows of its own; the
+        // picker of a colour too, in a window of the editor.
         if let Some(running) = self.running.as_mut()
-            && let Err(message) = running.follow_surfaces(event_loop)
+            && let Err(message) = running
+                .follow_picker(event_loop)
+                .and_then(|()| running.follow_surfaces(event_loop))
         {
             eprintln!("p2-apercu: {message}");
         }
@@ -4765,6 +5199,49 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// The lines of the flyout of the face `place` of the status bar, and their count: the generation
+/// of example under way (the operation chosen in the panel of generation, its share); or the
+/// activity, the lines of `log`, the newest first. No allocation.
+fn status_lines<'a>(
+    place: u8,
+    (log, language): (&'a Log, Language),
+    (samples, chosen): (&crate::sample_data::Samples, &[usize; panels::LISTS]),
+) -> ([widgets::StatusLine<'a>; command::LOG_LINES], usize) {
+    let mut lines: [widgets::StatusLine<'a>; command::LOG_LINES] = [("", None); command::LOG_LINES];
+    if place == crate::ui::STATUS_JOBS {
+        let (words, count, at) =
+            panels::list_choices(panels::LIST_GEN_OPERATION, language, (samples, chosen));
+        let operation = words[..count].get(at).copied().unwrap_or_default();
+        lines[0] = (operation, Some(crate::sample_data::GENERATION_DONE));
+        return (lines, 1);
+    }
+    let mut count = 0;
+    for (slot, line) in lines.iter_mut().zip(log.lines()) {
+        *slot = (line.text.as_str(), None);
+        count += 1;
+    }
+    lines[..count].reverse();
+    (lines, count)
+}
+
+/// The field of a colour `owner` names, among the controls of the main window and the lines of
+/// the window of settings, and the title of its picker: the name of its line, in `language`.
+fn colour_field<'a>(
+    (inputs, config): (&'a mut Inputs, Option<&'a mut Config>),
+    owner: PickerOwner,
+    language: Language,
+) -> Option<(&'a mut widgets::ColorField, &'a str)> {
+    match owner {
+        PickerOwner::Details(place, _) => {
+            let title = panels::COLOUR_LABELS
+                .get(usize::from(place))?
+                .text(language);
+            Some((inputs.colours.get_mut(usize::from(place))?, title))
+        }
+        PickerOwner::Settings(index) => config?.colour_field(index),
+    }
+}
+
 /// Puts `value` on the axis `axis` of `point`.
 fn set_axis(point: &mut Vec3, axis: u8, value: f64) {
     let value = value as f32;
@@ -4777,11 +5254,10 @@ fn set_axis(point: &mut Vec3, axis: u8, value: f64) {
 
 /// The modifiers as the controls read them.
 fn mods_of(modifiers: ModifiersState) -> widgets::Mods {
-    widgets::Mods {
-        shift: modifiers.shift_key(),
-        command: modifiers.super_key(),
-        alt: modifiers.alt_key(),
-    }
+    widgets::Mods::NONE
+        .with_shift(modifiers.shift_key())
+        .with_command(modifiers.super_key())
+        .with_alt(modifiers.alt_key())
 }
 
 /// The key `logical` as a control reads it, if it is one it reads.

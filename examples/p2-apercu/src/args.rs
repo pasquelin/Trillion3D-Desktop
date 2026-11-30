@@ -51,6 +51,9 @@ Options:
   --project <path>   the folder of the project the files show (default: the sample beside the
                      preview)
   --history <n>      the edits undo keeps (default 64)
+  --icons <n>        the icons each of the two generations of the cache of icons holds (an icon
+                     at each of its sides apart; default 512)
+  --icon-bytes <n>   the bytes of coverage each of those generations holds (default 1048576)
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
   --settings <page>  open the window of settings at the opening, on the page: general,
@@ -63,8 +66,11 @@ Options:
                      view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
                      view.scale, palette.category, browser.order, project, details.background, quality.<rank>, outliner.order,
                      generation.family, generation.operation, game.view, scene.view,
-                     scene.interface; welcome (the tab of the scene closed) or document.<place>
-                     (that recent document opened from the welcome: 1 a material, 2 a script…)
+                     scene.interface; status.jobs, status.activity (the flyout of that face of
+                     the status bar); colour (the box nearest the eye chosen, the picker of its
+                     colour opened: when the details show it whole); welcome (the tab of the
+                     scene closed) or document.<place> (that recent document opened from the
+                     welcome: 1 a material, 2 a script…)
   --window <name>    open a window of the editor at the opening: modules, new-document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, outliner,
@@ -113,6 +119,8 @@ pub(crate) struct Options {
     pub(crate) project: PathBuf,
     /// The edits undo keeps.
     pub(crate) history: usize,
+    /// The icons and the bytes each of the two generations of the cache of icons holds.
+    pub(crate) icon_bounds: (usize, usize),
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
@@ -129,8 +137,8 @@ pub(crate) struct Options {
 /// What the command line asks.
 #[derive(Debug)]
 pub(crate) enum Parsed {
-    /// Run with these options.
-    Run(Options),
+    /// Run with these options (read once, at the opening).
+    Run(Box<Options>),
     /// Print the help and stop.
     Help,
 }
@@ -154,6 +162,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         zoom: DEFAULT_ZOOM,
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
+        icon_bounds: (crate::icons::CACHE_ICONS, crate::icons::CACHE_ICON_BYTES),
         spin: None,
         settings: None,
         open: None,
@@ -175,13 +184,9 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 }
                 options.swarm = value as u64;
             }
-            "--history" => {
-                let value = positive(&name, arguments.next())?;
-                if value.fract() != 0.0 {
-                    return Err(format!("{name} needs a whole number"));
-                }
-                options.history = value as usize;
-            }
+            "--history" => options.history = whole(&name, arguments.next())?,
+            "--icons" => options.icon_bounds.0 = whole(&name, arguments.next())?,
+            "--icon-bytes" => options.icon_bounds.1 = whole(&name, arguments.next())?,
             "--zoom" => options.zoom = positive(&name, arguments.next())?,
             "--settings" => {
                 let page = arguments
@@ -257,7 +262,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             _ => return Err(format!("unknown argument: {name} (see --help)")),
         }
     }
-    Ok(Parsed::Run(options))
+    Ok(Parsed::Run(Box::new(options)))
 }
 
 /// The value of `name`: a finite number above zero.
@@ -270,9 +275,31 @@ fn positive(name: &str, value: Option<OsString>) -> Result<f64, String> {
     }
 }
 
+/// The value of `name`: a whole number above zero.
+fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
+    let value = value.ok_or_else(|| format!("{name} needs a number"))?;
+    let text = value.to_string_lossy();
+    match text.parse::<usize>() {
+        Ok(number) if number > 0 => Ok(number),
+        _ => Err(format!(
+            "{name} needs a whole number above zero, not {text}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bounds_of_the_cache_of_icons_are_read() {
+        let Ok(Parsed::Run(options)) = parse(words("--icons 64 --icon-bytes 4096")) else {
+            panic!("the bounds are read");
+        };
+        assert_eq!(options.icon_bounds, (64, 4096));
+        assert!(parse(words("--icons 0")).is_err());
+        assert!(parse(words("--history 1.5")).is_err());
+    }
 
     fn words(line: &str) -> Vec<OsString> {
         line.split_whitespace().map(OsString::from).collect()
