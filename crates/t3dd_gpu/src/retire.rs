@@ -6,8 +6,8 @@
 //! **The handles.** Each kind of object has a table of slots reserved at the opening
 //! (`gpu.objects.*`): per slot, one word of state (its generation and whether it is live or
 //! retiring), the native slot of the realization, and a count of the objects that name it.
-//! A free slot is taken from a queue without a lock; the frame reads the word only, one
-//! acquire load, and never takes a lock.
+//! A free slot is taken from a queue without a lock; the frame reads a handle by one acquire
+//! load of its word (and two relaxed loads of its native slot), and never takes a lock.
 //!
 //! **The order.** `destroy` marks the handle retiring (a second destruction is refused), puts
 //! the request in the queue of retirements, without a lock, then tells the realization, which
@@ -178,8 +178,8 @@ fn narrow(count: u64) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// An index of the arrays.
-fn widen(index: u32) -> usize {
+/// A count or an index of 32 bits as an index of the arrays.
+pub(crate) fn widen(index: u32) -> usize {
     usize::try_from(index).unwrap_or(usize::MAX)
 }
 
@@ -293,7 +293,8 @@ impl<I: Copy> ObjectSlots<I> {
         }
     }
 
-    /// The live object of `handle`, its index and its native slot: one acquire load.
+    /// The live object of `handle`, its index and its native slot: one acquire load of its
+    /// word, then two relaxed loads of its native slot.
     /// `gpu.use_after_destroy` while it retires, `gpu.stale_handle` once it is gone.
     #[inline]
     pub(crate) fn live(
@@ -645,7 +646,7 @@ impl GpuDevice {
     /// Destroys `object`, from any thread: its handle is refused from now on, and the object is
     /// given back at a service point once every queue passed it. Its views are not destroyed:
     /// a resource still named waits on them, at no cost per service point. No lock, no
-    /// allocation: one atomic add for its place, one exchange on the word of its handle, one
+    /// allocation: one compare-exchange for its place, one on the word of its handle, one
     /// push into the queue of retirements, one indirect call.
     ///
     /// # Errors
@@ -653,8 +654,7 @@ impl GpuDevice {
     /// `gpu.stale_handle` for an object gone, `gpu.already_retiring` for one destroyed already
     /// (nothing marked); `gpu.retire_full` when the queue of retirements is full (nothing
     /// marked: destroy it again after the next service point, or raise `gpu.retire.capacity`);
-    /// what the realization refused,
-    /// the object retiring anyway.
+    /// what the realization refused, the object retiring anyway.
     pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
         let objects = &self.objects;
         let (kind, handle) = match object {

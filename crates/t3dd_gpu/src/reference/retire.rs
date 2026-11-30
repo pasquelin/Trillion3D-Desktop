@@ -21,6 +21,7 @@ use crate::binding::ViewResource;
 use crate::memory::kinds::{BufferUsage, MemoryKind, TextureUsage};
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, SamplerIndex};
+use crate::retire::widen;
 use crate::settings::memory::ObjectSizes;
 
 /// Fixed (structure): where the state of a slot starts in its word, after the generation.
@@ -66,6 +67,11 @@ enum NativeKind {
 impl NativeKind {
     const fn has_case(self) -> bool {
         matches!(self, Self::BufferView | Self::TextureView | Self::Sampler)
+    }
+
+    /// Whether an object of this kind holds memory: a heap, a buffer or a texture.
+    const fn holds_memory(self) -> bool {
+        matches!(self, Self::Heap | Self::Buffer | Self::Texture)
     }
 }
 
@@ -172,11 +178,6 @@ fn atomics32(count: usize) -> Box<[AtomicU32]> {
     (0..count).map(|_| AtomicU32::new(0)).collect()
 }
 
-/// A count of slots as an index.
-fn widen(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
-}
-
 impl ReferenceObjects {
     /// The table of device `device`, of `queues` native queues, sized by `sizes`, its budget
     /// `budget`: every slot and every case reserved now.
@@ -275,12 +276,7 @@ impl ReferenceObjects {
         });
         self.names[index].store(named, Ordering::Relaxed);
         self.cases[index].store(case, Ordering::Relaxed);
-        if names.is_none()
-            && matches!(
-                kind,
-                NativeKind::Heap | NativeKind::Buffer | NativeKind::Texture
-            )
-        {
+        if names.is_none() && kind.holds_memory() {
             self.used.fetch_add(bytes, Ordering::Relaxed);
         }
         let word = Word {
@@ -380,17 +376,17 @@ impl ReferenceObjects {
                 case,
             } => {
                 let (named, word) = self.live(resource, "resource")?;
-                let (kind, writes) = match desc.resource {
-                    ViewResource::Buffer(_) => {
-                        (NativeKind::BufferView, BufferUsage::SHADER_WRITE.bits())
-                    }
-                    ViewResource::Texture(_) => {
-                        (NativeKind::TextureView, TextureUsage::SHADER_WRITE.bits())
-                    }
-                };
-                let of_kind = match kind {
-                    NativeKind::BufferView => NativeKind::Buffer,
-                    _ => NativeKind::Texture,
+                let (kind, of_kind, writes) = match desc.resource {
+                    ViewResource::Buffer(_) => (
+                        NativeKind::BufferView,
+                        NativeKind::Buffer,
+                        BufferUsage::SHADER_WRITE.bits(),
+                    ),
+                    ViewResource::Texture(_) => (
+                        NativeKind::TextureView,
+                        NativeKind::Texture,
+                        TextureUsage::SHADER_WRITE.bits(),
+                    ),
                 };
                 if word.kind != of_kind {
                     return Err(GpuError::InvalidDescription {
@@ -548,10 +544,7 @@ impl ReferenceObjects {
         let named = self.names[rank].load(Ordering::SeqCst);
         if let Some(named) = named.checked_sub(1) {
             self.dependants[widen(named)].fetch_sub(1, Ordering::SeqCst);
-        } else if matches!(
-            word.kind,
-            NativeKind::Heap | NativeKind::Buffer | NativeKind::Texture
-        ) {
+        } else if word.kind.holds_memory() {
             self.used
                 .fetch_sub(self.bytes[rank].load(Ordering::Relaxed), Ordering::Relaxed);
         }
