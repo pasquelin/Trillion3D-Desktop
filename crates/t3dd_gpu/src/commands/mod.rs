@@ -8,11 +8,12 @@ pub(crate) mod status;
 
 use std::sync::Arc;
 
-use t3dd_base::{ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
+use t3dd_base::{EncodeArg, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
 use t3dd_command::{CommandError, Registry};
 use t3dd_module::{ModuleBoard, ModuleState};
 
 use crate::commands::status::{GpuState, GpuStatus, STATE_BLOCKED};
+use crate::module::GPU_CHANNEL;
 
 #[cfg(test)]
 pub(crate) use set::RereadResult;
@@ -45,8 +46,8 @@ pub(crate) const READ_THE_JOURNAL: &str = "journal.read";
 /// What a command that reads the adapters answers while the module is blocked: where the
 /// verdict of each adapter is, and how to read them again.
 static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
-    "the module gpu is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel gpu; to read the adapters again, turn the module off and on",
-    &[],
+    "the module {module} is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel {channel}; to read the adapters again, turn the module off and on",
+    &["module", "channel"],
     None,
     Some(READ_THE_JOURNAL),
 );
@@ -62,32 +63,40 @@ fn refusal_without_state(registry: &Registry, missing: CommandError) -> CommandE
 /// that says where a switch-on that failed is; `missing` otherwise.
 fn refusal_for(state: Option<ModuleState>, missing: CommandError) -> CommandError {
     match state {
-        Some(ModuleState::Blocked { .. }) => {
-            plain_refusal(t3dd_command::codes::UNAVAILABLE, &BLOCKED_ANSWER)
-        }
-        Some(ModuleState::Off) => plain_refusal(t3dd_command::codes::MODULE_OFF, &OFF_ANSWER),
+        Some(ModuleState::Blocked { .. }) => refusal_with(
+            t3dd_command::codes::UNAVAILABLE,
+            &BLOCKED_ANSWER,
+            &[&MODULE_NAME, &GPU_CHANNEL],
+        ),
+        Some(ModuleState::Off) => refusal_with(
+            t3dd_command::codes::MODULE_OFF,
+            &OFF_ANSWER,
+            &[&MODULE_NAME],
+        ),
         _ => missing,
     }
 }
 
 /// What a command that reads the state of the module answers while it is off: a switch-on
-/// that failed is in the journal with its code, and `error.list` says what to do with it.
+/// that failed is in the journal with its code, and `error.list` says what to do with it. The
+/// channel is the host's, which writes that failure.
 static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
-    "the module gpu is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
-    &[],
+    "the module {module} is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
+    &["module"],
     None,
     Some(READ_THE_JOURNAL),
 );
 
-/// A refusal of `code` whose text is `template`, which takes no value.
-fn plain_refusal(code: ErrorCode, template: &'static MessageTemplate) -> CommandError {
-    CommandError::new(
-        code,
-        ErrorMessage::Encoded {
-            template,
-            args: MessageArgs::EMPTY,
-        },
-    )
+/// A refusal of `code` whose text is `template`, with `values`: encoded in place, never
+/// allocated.
+fn refusal_with(
+    code: ErrorCode,
+    template: &'static MessageTemplate,
+    values: &[&dyn EncodeArg],
+) -> CommandError {
+    let mut args = MessageArgs::EMPTY;
+    args.writer().write_all(values);
+    CommandError::new(code, ErrorMessage::Encoded { template, args })
 }
 
 /// The state of the module, as the board of the modules says it.
