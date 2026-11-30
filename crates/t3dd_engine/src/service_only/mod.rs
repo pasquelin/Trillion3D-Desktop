@@ -1,9 +1,10 @@
 //! The service loop of a host without a track: on the thread of the facade, it runs a lot when the
 //! registry wakes it (a call deposited, the end of a job, room made for an answer, a boundary that
-//! left calls or reads to serve), when the journal receives its first record, when a task of the
-//! service gives back what it read, or at its next due (the settings, the reading of the pressure),
-//! and sleeps otherwise: no wait that spins, no wake that serves nothing, no timer to see a call
-//! (D16).
+//! left calls or reads to serve), when a task of the service gives back what it read, or at its
+//! next due (the settings, the reading of the pressure), and sleeps otherwise: no wait that spins,
+//! no wake that serves nothing, no timer to see a call (D16). The first record of the journal
+//! into an empty ring wakes it asleep too, but runs no lot: the loop posts the drain and sleeps
+//! again.
 //!
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `MAIN_TRACK`, no simulation) and the reads of
@@ -12,8 +13,8 @@
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
 //! gives back. Nothing else runs in a lot: the
 //! drain of the journal and the rereading of the topology and of the energy are tasks of the
-//! band `Service`, which a lot posts; the journal wakes the loop asleep when a record comes
-//! (its armed wake). No file is written on the path of a lot. The main track has a state of
+//! band `Service`, which a lot posts at its end, and the loop where it decides to sleep; the
+//! journal wakes the loop asleep when a record comes (its armed wake). No file is written on the path of a lot. The main track has a state of
 //! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
 //! simulation pays for no storage. A lot where nothing changes allocates nothing.
 
@@ -323,9 +324,6 @@ pub struct ServiceOnlyLoop {
     pub(crate) topology_read: Option<CpuTopology>,
     /// Where the topology read again stands on its way to the scheduler.
     pub(crate) topology_waits: TopologyWait,
-    /// Whether the scheduler refused a drain of the journal since the last wake: the loop posts
-    /// none on its way to sleep until the next one; a lot still posts one at its end.
-    pub(crate) drain_refused: bool,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -584,10 +582,9 @@ impl ServiceOnlyLoop {
             .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
             .is_err()
         {
-            // Said by nobody: a record of the journal would wait for the same drain. The next
-            // wake tries again.
+            // Said by nobody: a record of the journal would wait for the same drain. The loop
+            // tries again where it next decides to sleep, and at the end of its next lot.
             DRAIN_POSTED.store(false, Ordering::Release);
-            self.drain_refused = true;
             return;
         }
         // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
@@ -717,29 +714,29 @@ impl ServiceOnlyLoop {
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
     /// due past, facts to push, a rereading ended. Records of the journal are no lot's work:
-    /// when a ring waits, the drain is posted here, and the loop goes on to sleep.
-    fn has_work(&mut self) -> bool {
-        if self.waker.take() {
-            self.drain_refused = false;
-            return true;
-        }
-        if self.commands.global_work()
+    /// their drain is posted where the loop decides to sleep (`post_drain_at_rest`).
+    fn has_work(&self) -> bool {
+        self.waker.take()
+            || self.commands.global_work()
             || self.pending_facts.is_some()
             || self.topology_waits == TopologyWait::Pass
             || self.reread_ended()
             || self.next_due().is_some_and(|due| due <= self.clock.now())
-        {
-            return true;
-        }
-        if !self.drain_refused && t3dd_journal::any_ring_pending() {
-            // Between the arming (or the return of the park a record caused) and the exchange
-            // of the flag of the drain: either the exchange reads the flag lowered by the drain
-            // on its way, or a later write, or that drain's last look sees the record
-            // (core.md amendment 25 point 261). Only when a ring waits.
+    }
+
+    /// The journal's part of the decision to sleep, after the arming: when a ring waits, its
+    /// drain is posted, and no lot is run for it. Once per decision, and so once per return of
+    /// the park too, which decides again. A drain the scheduler refuses is tried again at the
+    /// next decision, one try per wake at the most: no loop turns on a refusal.
+    fn post_drain_at_rest(&mut self) {
+        if t3dd_journal::any_ring_pending() {
+            // Between the arming (whose barrier comes after the return of the park a record
+            // caused) and the exchange of the flag of the drain: either the exchange reads the
+            // flag lowered by the drain on its way, or a later write, or that drain's last look
+            // sees the record (core.md amendment 25 point 261). Only when a ring waits.
             fence(Ordering::SeqCst);
             self.post_journal_drain();
         }
-        false
     }
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
@@ -758,9 +755,11 @@ impl ServiceOnlyLoop {
                 if done(self) {
                     return;
                 }
-                // Asleep, the loop is woken by the journal's first record; asked once more
-                // after the arming, a record written meanwhile is never missed.
+                // Asleep, the loop is woken by the journal's first record; the rings looked at
+                // once more after the arming, a record written meanwhile is never missed: it
+                // wakes the loop, or its drain is posted here.
                 t3dd_journal::arm_idle_wake();
+                self.post_drain_at_rest();
                 if self.has_work() {
                     break;
                 }

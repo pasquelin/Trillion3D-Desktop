@@ -13,7 +13,7 @@ pub struct HostStatus {
     pub changed_lots: u64,
     /// The times the loop slept, nothing to do, each counted once it woke to work.
     pub sleeps: u64,
-    /// The times the journal woke the loop asleep: none of them runs a lot.
+    /// The wakes given by the journal: none of them runs a lot.
     pub journal_wakes: u64,
     /// The drains of the journal the loop posted.
     pub drains_posted: u64,
@@ -85,8 +85,9 @@ mod set {
             lots: state.lots.load(Ordering::Acquire),
             changed_lots: state.changed_lots.load(Ordering::Acquire),
             sleeps: state.sleeps.load(Ordering::Acquire),
+            // Relaxed, both: counts, ordering nothing.
             journal_wakes: state.journal_wakes.load(Ordering::Relaxed),
-            drains_posted: state.drains_posted.load(Ordering::Acquire),
+            drains_posted: state.drains_posted.load(Ordering::Relaxed),
             wakes: state.wakes.load(Ordering::Acquire),
             serving: state.serving.load(Ordering::Acquire),
             unclaimed_envelopes,

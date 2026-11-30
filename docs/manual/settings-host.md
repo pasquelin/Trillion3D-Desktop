@@ -166,10 +166,11 @@ sleep, the loop posts the drain on its way back to sleep.
 
 - **At rest**, the program sleeps: no timer runs to see a call. Its service loop runs when a
   call arrives (the registry wakes it the moment the call is queued), when a job ends or room is
-  made for an answer, when the journal receives a record, when a task of the service gives back
-  what it read, or at its next due: a delayed save of the player's file, and the reading of the
-  memory pressure, whose interval grows while nothing happens (none with
-  `memory.pressure.poll_interval_ms = 0`).
+  made for an answer, when a task of the service gives back what it read, or at its next due: a
+  delayed save of the player's file, and the reading of the memory pressure, whose interval
+  grows while nothing happens (none with `memory.pressure.poll_interval_ms = 0`). The first
+  record of the journal written at rest wakes the loop too, which posts the drain of the journal
+  and sleeps again, without running a lot.
 - **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
   at the lot the call wakes, within a lot of the loop.
 - **The workers of the service** of this host take the class `economy` where the machine has
