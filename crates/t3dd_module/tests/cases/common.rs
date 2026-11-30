@@ -1067,12 +1067,15 @@ impl Heard {
     }
 
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
-    /// its words.
+    /// its words. More than `EVENTS_READ_AT_MOST` fails the test, never cut in silence.
     pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
         commands.sort_events(&mut self.sorter);
-        commands
-            .read_events(&self.topics, 0, EVENTS_READ_AT_MOST)
-            .events
+        let read = commands.read_events(&self.topics, 0, EVENTS_READ_AT_MOST + 1);
+        assert!(
+            read.events.len() <= EVENTS_READ_AT_MOST,
+            "a test heard more than {EVENTS_READ_AT_MOST} events: they would be cut"
+        );
+        read.events
             .iter()
             .filter_map(|event| {
                 let rank = self
