@@ -250,8 +250,9 @@ impl<A: Atomics> CaseWords<A> {
     /// Publishes the case taken, its content written: no longest play yet. A play of the
     /// enlistment the case held before is never noted over this zero: it notes under a read
     /// borrow of the content, which the writing of the content waited out, or it borrows after
-    /// that writing and sees the case taken again (`note_under_borrow`). The borrow orders, so
-    /// the longest play itself needs no order.
+    /// that writing and sees the case taken again (`note_under_borrow`). A reading of the list
+    /// reads the longest play under the same borrow, the word read again (`each_reading`). The
+    /// borrow orders both, so the longest play itself needs no order.
     pub(crate) fn publish(&self, number: u64) {
         self.longest.store(0, Ordering::Relaxed);
         self.word.store(word(number, LIVE), Ordering::Release);
@@ -900,7 +901,12 @@ fn each_reading(shared: &Shared, untold_only: bool, mut each: impl FnMut(&Primin
         if untold_only && case.words.is_told(number, phase_of(now)) {
             continue;
         }
-        let Some(content) = copy_cell(&case.content) else {
+        // The content and the longest play read under one borrow: the case cannot be taken
+        // again meanwhile, and the word read again says it still holds this enlistment.
+        let Some((content, longest)) = read_cell(&case.content, |held| {
+            let content = (*held)?;
+            (generation_of(case.words.seen()) == number).then(|| (content, case.words.longest()))
+        }) else {
             continue;
         };
         let (state, played, awaited) = state_counted(shared, at, number);
@@ -915,7 +921,7 @@ fn each_reading(shared: &Shared, untold_only: bool, mut each: impl FnMut(&Primin
                 state,
                 played,
                 awaited,
-                longest: case.words.longest(),
+                longest,
             },
         );
     }
