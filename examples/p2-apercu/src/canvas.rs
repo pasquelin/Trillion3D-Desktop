@@ -1,5 +1,11 @@
 //! An image composed on the processor, in the byte order of the layer it is presented to: blue,
 //! green, red, alpha, 8 bits each, rows packed top to bottom.
+//!
+//! Every drawing is limited to its clip: the whole image, or a rectangle set by
+//! [`Canvas::clip_to`] (within the clip before, nested by intersection) until
+//! [`Canvas::restore`] gives the one before back. A list that scrolls clips to its frame; its
+//! lines drawn past it are cut. The clip is the bounds every drawing checks already: none set,
+//! it costs nothing more.
 
 /// One pixel: blue, green, red, alpha.
 pub(crate) type Pixel = [u8; 4];
@@ -19,6 +25,18 @@ pub(crate) struct Canvas {
     width: u32,
     height: u32,
     pixels: Vec<Pixel>,
+    /// Where drawing lands: left, top, right, bottom (past the end), in pixels.
+    clip: Clip,
+}
+
+/// A clip, kept by whoever set one to give the one before back ([`Canvas::restore`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[must_use = "the clip before is given back by `Canvas::restore`"]
+pub(crate) struct Clip {
+    left: i64,
+    top: i64,
+    right: i64,
+    bottom: i64,
 }
 
 impl Canvas {
@@ -28,6 +46,7 @@ impl Canvas {
             width: 0,
             height: 0,
             pixels: Vec::with_capacity(pixels),
+            clip: Clip::default(),
         }
     }
 
@@ -48,11 +67,43 @@ impl Canvas {
 
     /// Sets its size; the pixels are left as they were, to be drawn over. Off the image: it
     /// allocates only past the storage reserved.
+    /// The clip is the whole image again.
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
         self.pixels
             .resize(pixel_count(width, height), Pixel::default());
+        self.clip = self.whole();
+    }
+
+    /// The whole image, as a clip.
+    fn whole(&self) -> Clip {
+        Clip {
+            left: 0,
+            top: 0,
+            right: i64::from(self.width),
+            bottom: i64::from(self.height),
+        }
+    }
+
+    /// Limits every drawing to the rectangle of corner `x`, `y` and of size `width` by `height`,
+    /// within the clip now; gives the clip now, for [`Self::restore`]. No allocation.
+    pub(crate) fn clip_to(&mut self, (x, y, width, height): (i64, i64, i64, i64)) -> Clip {
+        let before = self.clip;
+        let left = x.max(before.left);
+        let top = y.max(before.top);
+        self.clip = Clip {
+            left,
+            top,
+            right: x.saturating_add(width).min(before.right).max(left),
+            bottom: y.saturating_add(height).min(before.bottom).max(top),
+        };
+        before
+    }
+
+    /// Gives back `previous`, the clip [`Self::clip_to`] gave.
+    pub(crate) fn restore(&mut self, previous: Clip) {
+        self.clip = previous;
     }
 
     /// Takes the size and the pixels of `other`. No allocation within the storage reserved.
@@ -61,34 +112,56 @@ impl Canvas {
         self.pixels.copy_from_slice(&other.pixels);
     }
 
-    /// The place in the storage of the pixel at `x`, `y`, if inside.
+    /// The place in the storage of the pixel at `x`, `y`, if inside the clip.
     #[inline]
     fn index(&self, x: i64, y: i64) -> Option<usize> {
-        let inside =
-            (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
+        let clip = self.clip;
+        let inside = (clip.left..clip.right).contains(&x) && (clip.top..clip.bottom).contains(&y);
         inside.then(|| y as usize * self.width as usize + x as usize)
     }
 
-    /// The pixel at `x`, `y`, if inside.
+    /// The pixel at `x`, `y`, if inside the image (whatever the clip).
     pub(crate) fn pixel(&self, x: i64, y: i64) -> Option<Pixel> {
-        self.index(x, y).map(|index| self.pixels[index])
+        let inside =
+            (0..i64::from(self.width)).contains(&x) && (0..i64::from(self.height)).contains(&y);
+        inside.then(|| self.pixels[y as usize * self.width as usize + x as usize])
     }
 
-    /// The pixels of the row `y`, if inside.
+    /// The pixels of the row `y`, if it is inside the clip; the whole row: a drawing that can
+    /// reach past the sides of the clip takes [`Self::span_mut`].
     #[inline]
     pub(crate) fn row_mut(&mut self, y: i64) -> Option<&mut [Pixel]> {
         let width = self.width as usize;
-        (0..i64::from(self.height))
+        (self.clip.top..self.clip.bottom)
             .contains(&y)
             .then(|| &mut self.pixels[y as usize * width..(y as usize + 1) * width])
     }
 
-    /// Fills the rectangle of corner `x`, `y` and of size `width` by `height`, its part inside.
+    /// The pixels of the row `y` from `x` for `width` pixels, cut to the clip: where the part
+    /// kept starts, and its pixels; none when nothing of it is inside.
+    #[inline]
+    pub(crate) fn span_mut(&mut self, y: i64, x: i64, width: i64) -> Option<(i64, &mut [Pixel])> {
+        let clip = self.clip;
+        let left = x.max(clip.left);
+        let right = x.saturating_add(width).min(clip.right);
+        if !(clip.top..clip.bottom).contains(&y) || left >= right {
+            return None;
+        }
+        let start = y as usize * self.width as usize;
+        Some((
+            left,
+            &mut self.pixels[start + left as usize..start + right as usize],
+        ))
+    }
+
+    /// Fills the rectangle of corner `x`, `y` and of size `width` by `height`, its part inside
+    /// the clip.
     pub(crate) fn fill(&mut self, x: i64, y: i64, width: i64, height: i64, color: Pixel) {
-        let left = x.clamp(0, i64::from(self.width));
-        let right = x.saturating_add(width).clamp(0, i64::from(self.width));
-        let top = y.clamp(0, i64::from(self.height));
-        let bottom = y.saturating_add(height).clamp(0, i64::from(self.height));
+        let clip = self.clip;
+        let left = x.clamp(clip.left, clip.right);
+        let right = x.saturating_add(width).clamp(clip.left, clip.right);
+        let top = y.clamp(clip.top, clip.bottom);
+        let bottom = y.saturating_add(height).clamp(clip.top, clip.bottom);
         if left >= right {
             return;
         }
@@ -100,7 +173,7 @@ impl Canvas {
         }
     }
 
-    /// Lays `color` over the pixel at `x`, `y`, if inside, as much as `coverage` says (255: all).
+    /// Lays `color` over the pixel at `x`, `y`, if inside the clip, as much as `coverage` says (255: all).
     #[inline]
     pub(crate) fn blend(&mut self, x: i64, y: i64, color: Pixel, coverage: u8) {
         if let Some(index) = self.index(x, y) {
@@ -193,6 +266,60 @@ mod tests {
             .map(|(index, _)| index)
             .collect();
         assert_eq!(red, vec![0, 1, 4, 5, 15]);
+    }
+
+    /// The places of the red pixels of `canvas`.
+    fn red_places(canvas: &Canvas) -> Vec<usize> {
+        canvas
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| **pixel == RED)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    #[test]
+    fn a_clip_cuts_every_drawing_and_nests_by_intersection() {
+        let mut canvas = Canvas::with_capacity(16);
+        canvas.resize(4, 4);
+        let whole = canvas.clip_to((1, 1, 2, 3));
+        // A clip within it: what both hold, the second row and column.
+        let outer = canvas.clip_to((0, 0, 2, 2));
+        canvas.fill(0, 0, 4, 4, RED);
+        assert_eq!(red_places(&canvas), vec![5]);
+        canvas.restore(outer);
+        canvas.blend(0, 0, RED, u8::MAX);
+        canvas.blend(2, 3, RED, u8::MAX);
+        assert_eq!(red_places(&canvas), vec![5, 14]);
+        assert!(canvas.row_mut(0).is_none() && canvas.row_mut(1).is_some());
+        let Some((start, span)) = canvas.span_mut(2, -3, 10) else {
+            panic!("the row 2 is inside");
+        };
+        assert_eq!((start, span.len()), (1, 2));
+        span.fill(RED);
+        assert_eq!(red_places(&canvas), vec![5, 9, 10, 14]);
+        assert!(canvas.span_mut(2, 3, 1).is_none(), "past the clip");
+        // Given back: the whole image again; a clip out of it holds nothing.
+        canvas.restore(whole);
+        canvas.fill(0, 0, 1, 1, RED);
+        assert_eq!(red_places(&canvas)[0], 0);
+        let none = canvas.clip_to((10, 10, 2, 2));
+        canvas.fill(0, 0, 4, 4, Pixel::default());
+        assert_eq!(red_places(&canvas)[0], 0);
+        canvas.restore(none);
+    }
+
+    #[test]
+    fn a_new_size_clips_to_the_whole_image() {
+        let mut canvas = Canvas::with_capacity(16);
+        canvas.resize(2, 2);
+        let _ = canvas.clip_to((0, 0, 1, 1));
+        canvas.resize(4, 4);
+        canvas.fill(0, 0, 4, 4, RED);
+        assert_eq!(red_places(&canvas).len(), 16);
     }
 
     #[test]

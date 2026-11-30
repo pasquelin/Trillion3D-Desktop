@@ -461,16 +461,18 @@ impl<'a> Target<'a> {
     fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
         let viewport = self.viewport;
         let (left, top) = (x - size / 2, y - size / 2);
+        let first = left.max(viewport.left);
+        let width = (left + size).min(viewport.right()) - first;
         for row in top.max(viewport.top)..(top + size).min(viewport.bottom()) {
-            let Some(pixels) = self.canvas.row_mut(row) else {
+            let Some((start, pixels)) = self.canvas.span_mut(row, first, width) else {
                 continue;
             };
             let depth_row = ((row - viewport.top) * viewport.width) as usize;
-            for column in left.max(viewport.left)..(left + size).min(viewport.right()) {
+            for (column, pixel) in (start..).zip(pixels.iter_mut()) {
                 let at = depth_row + (column - viewport.left) as usize;
                 if depth >= self.depth[at] {
                     self.depth[at] = depth;
-                    pixels[column as usize] = color;
+                    *pixel = color;
                 }
             }
         }

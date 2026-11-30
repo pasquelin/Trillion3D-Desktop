@@ -207,6 +207,8 @@ pub(crate) struct Config {
     /// The items the view shows whole, with their rectangles: filled again at each event and
     /// image, in its own storage.
     visible: Vec<(Item, Rect)>,
+    /// The view of the lines, as last placed.
+    view: Rect,
     scroll: ScrollBar,
     offset: f64,
     focus: Option<Focus>,
@@ -338,6 +340,7 @@ impl Config {
             sections: Vec::new(),
             items: Vec::new(),
             visible: Vec::new(),
+            view: Rect::default(),
             scroll: ScrollBar::default(),
             offset: 0.0,
             focus: None,
@@ -776,16 +779,18 @@ impl Config {
         }
     }
 
-    /// Places the items the view shows whole in [`Self::visible`], from the top of the view
+    /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of the view
     /// scrolled. No allocation once its storage is large enough.
     fn place(&mut self, layout: &Layout, text: &Text, look: &Look) {
         self.visible.clear();
+        self.view = layout.view;
         let mut y = layout.view.y - self.offset.round() as i64;
         for rank in 0..self.items.len() {
             let item = self.items[rank];
             let height = self.height(item, text, look);
             let rect = Rect::new(layout.view.x, y, self.row_width(layout, look), height);
-            if rect.y >= layout.view.y && rect.bottom() <= layout.view.bottom() {
+            // Lines cut by the edges of the view are drawn too, the canvas clipped to it.
+            if rect.bottom() > layout.view.y && rect.y < layout.view.bottom() {
                 self.visible.push((item, rect));
             }
             y += height;
@@ -798,12 +803,15 @@ impl Config {
         (layout.view.w - look.scroll_thumb.0 - 2 * look.scroll_inset).max(0)
     }
 
-    /// The rectangle of the control of the line `index`, if the view shows it (after
-    /// [`Self::place`]).
+    /// The rectangle of the control of the line `index`, if the view shows the line whole
+    /// (after [`Self::place`]).
     fn control_of(&self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
+        let view = self.view;
         self.visible
             .iter()
-            .find(|(item, _)| *item == Item::Row(index))
+            .find(|(item, rect)| {
+                *item == Item::Row(index) && rect.y >= view.y && rect.bottom() <= view.bottom()
+            })
             .map(|(_, rect)| SettingLine::at(text, look, *rect).control)
     }
 
@@ -939,8 +947,14 @@ impl Config {
             self.offset = (self.offset + f64::from(down)).clamp(0.0, (content - room).max(0.0));
             return ConfigIntent::None;
         }
-        // The lines and the heads of the sections.
+        // The lines and the heads of the sections; a press out of the view is not theirs (a line
+        // cut by its edge goes on under the foot).
+        let outside = matches!(event, Event::Down(point, _) | Event::Secondary(point, _)
+            if !layout.view.contains(point));
         for rank in 0..self.visible.len() {
+            if outside {
+                break;
+            }
             let (item, rect) = self.visible[rank];
             match item {
                 Item::Section(index) => {
@@ -1214,6 +1228,7 @@ impl Config {
             layout.about.w,
             about,
         );
+        let whole = canvas.clip_to((layout.view.x, layout.view.y, layout.view.w, layout.view.h));
         for rank in 0..self.visible.len() {
             let (item, rect) = self.visible[rank];
             match item {
@@ -1239,6 +1254,7 @@ impl Config {
                 }
             }
         }
+        canvas.restore(whole);
         let content = self.content(text, look);
         self.scroll
             .draw(canvas, look, layout.view, (content, self.offset));
