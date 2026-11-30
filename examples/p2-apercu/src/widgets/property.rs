@@ -24,21 +24,43 @@ pub(crate) struct PropertyLine {
 }
 
 impl PropertyLine {
-    /// The parts of the line at `row`.
+    /// The parts of the line at `row`. The column of the actions reaches past the end of the row
+    /// into its margin by the space around a glyph in a control, so that its glyphs end where
+    /// every field of the panel ends; on a line too narrow for it, it shrinks rather than lie over
+    /// the column of the name.
     pub(crate) fn at(look: &Look, row: Rect) -> Self {
         let (share, most) = look.label_share;
         let label = (row.w * share / 1000).min(most);
-        let actions = look.line_actions * look.control;
+        let bleed = (look.control - look.glyph_row) / 2;
+        let end = row.right() + bleed;
+        let actions_x = (end - look.line_actions * look.control).max(row.x + label + look.gap);
+        let control_x = row.x + label + look.gap;
         Self {
             label: Rect::new(row.x, row.y, label, row.h),
             control: Rect::new(
-                row.x + label + look.gap,
+                control_x,
                 row.y,
-                (row.w - label - actions - 2 * look.gap).max(0),
+                (actions_x - look.gap - control_x).max(0),
                 row.h,
             ),
-            actions: Rect::new(row.right() - actions, row.y, actions, row.h),
+            actions: Rect::new(actions_x, row.y, (end - actions_x).max(0), row.h),
         }
+    }
+
+    /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
+    /// whole name is then for a tooltip.
+    pub(crate) fn label_cut(&self, text: &Text, look: &Look, name: &str, icon: bool) -> bool {
+        text.width(look.menu_style, name) > self.label_room(look, icon)
+    }
+
+    /// The room of the name in the column of the name, with a glyph before it if `icon`.
+    fn label_room(&self, look: &Look, icon: bool) -> i64 {
+        let glyph = if icon {
+            look.glyph_row + look.gap / 2
+        } else {
+            0
+        };
+        (self.label.w - look.edge - look.field_padding - glyph).max(0)
     }
 
     /// The rectangle of the button at `slot` of the column of actions (0 the first).
@@ -78,7 +100,7 @@ impl PropertyLine {
             );
             x += side + look.gap / 2;
         }
-        let room = (rule_x - look.field_padding - x).max(0);
+        let room = self.label_room(look, icon.is_some());
         let top = text.centred(style, self.label.y, self.label.h);
         text.draw_within(canvas, (x, top), style, look.muted, name, room, Cut::End);
     }

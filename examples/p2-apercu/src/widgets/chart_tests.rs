@@ -150,9 +150,23 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
     assert_eq!(line.label.w, 90, "30 % of the line");
     let wide = PropertyLine::at(&look, Rect::new(0, 0, 1000, look.control));
     assert_eq!(wide.label.w, 200, "200 points at most");
-    assert_eq!(line.actions.right(), 300);
+    // The actions reach into the margin of the end: their glyphs end where the fields end.
+    let bleed = (look.control - look.glyph_row) / 2;
+    assert_eq!(line.actions.right(), 300 + bleed);
+    let glyph_end = line.action(&look, 1).right() - (look.control_inline - look.glyph_row) / 2;
+    assert_eq!(
+        glyph_end, 300,
+        "the glyph of the last action ends with the row"
+    );
     assert_eq!(line.actions.w, 2 * look.control);
     assert!(line.control.right() < line.actions.x && line.control.x > line.label.right());
+    // Too narrow for its actions: they shrink, never over the column of the name.
+    let narrow = PropertyLine::at(&look, Rect::new(0, 0, 60, look.control));
+    assert!(narrow.actions.x > narrow.label.right());
+    // A name cut in its column is for a tooltip.
+    let text = text(1.0);
+    assert!(line.label_cut(&text, &look, "Un nom de propriété bien trop long", false));
+    assert!(!wide.label_cut(&text, &look, "Nom", true));
     let mut reset = ResetButton::default();
     let button = line.action(&look, 1);
     let mut intents = Vec::new();
