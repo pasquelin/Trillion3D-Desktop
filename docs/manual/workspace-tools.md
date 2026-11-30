@@ -1514,6 +1514,7 @@ Without an argument, the script runs these steps in this order:
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |
+| `bridge-alloc` | the boundary crates allocate nothing on the path of an image, without debug assertions | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -- --ignored` |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling and of the machine side of the benches, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
@@ -1567,11 +1568,12 @@ runs on a push to `main` and on a pull request.
 
 | Steps | Where |
 |-------|-------|
-| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
+| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
 | `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `hardcoded`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
 | `build-settings` | macOS, Linux and Windows, in a job of its own |
 
+`bridge-alloc` says "skipped" and passes on the machines of the CI, which have no graphics card; the proof is held by the full check before a merge, on a machine that has one.
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
 not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the
