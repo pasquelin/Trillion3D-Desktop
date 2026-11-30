@@ -475,7 +475,8 @@ mod set {
         /// Only the changes of this module; every module when absent.
         #[reflect(length(1..=64))]
         pub name: Option<String>,
-        /// The number of the last change already read; from the oldest kept when 0.
+        /// The number of the last change already read; from the oldest kept when 0. A number
+        /// of 64 bits, written as text.
         pub after: u64,
     }
 
@@ -526,7 +527,7 @@ mod set {
         scope = global,
         idempotent,
         errors(ABSENT, UNKNOWN),
-        example(args = "{\"after\":0}"),
+        example(args = "{\"after\":\"0\"}"),
     )]
     fn module_list_changes(
         args: &ChangesArgs,

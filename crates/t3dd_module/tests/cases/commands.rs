@@ -214,3 +214,30 @@ fn switching_an_admin_module_is_refused_for_now() -> Outcome {
     assert_eq!(host.board().wanted_generation(), asked, "nothing asked");
     Ok(())
 }
+
+/// Each example the commands `module.*` give is accepted by the gate as it is written: called
+/// through it, none is refused for its arguments.
+#[test]
+fn every_example_of_the_module_commands_passes_the_gate() -> Outcome {
+    let (registry, _host) = registry()?;
+    let decls: Vec<_> = registry
+        .decls()
+        .filter(|decl| decl.name.starts_with("module."))
+        .collect();
+    assert!(!decls.is_empty());
+    let mut gate = Gate::open(registry)?;
+    for decl in decls {
+        for example in decl.examples {
+            let envelope = gate.answer(CallRequest::json(decl.name, example.args))?;
+            assert_ne!(
+                envelope.error_code(),
+                Some(t3dd_command::codes::INVALID_ARGUMENTS),
+                "{} {}: {:?}",
+                decl.name,
+                example.args,
+                envelope.error
+            );
+        }
+    }
+    Ok(())
+}
