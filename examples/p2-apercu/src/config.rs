@@ -28,10 +28,10 @@ use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Val
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, Chip, ColorField, ColorIntent, DialogWords, EmptyState,
-    Event, FieldKind, Intent, Key, Look, NavIntent, NavList, NavPage, NumberField, NumberSpec,
-    Rect, ResetButton, ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider,
-    SliderSpec, TextField, Toggle,
+    self, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
+    DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods, NavIntent,
+    NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead,
+    SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
 use crate::window_head;
 
@@ -104,6 +104,9 @@ enum Control {
     Readout(String),
     /// The keys of a shortcut, written.
     Keys(Vec<String>),
+    /// The capture of a shortcut and the combination it shows: a new one pressed is shown, not
+    /// yet kept (the engine has no table of shortcuts that changes).
+    Capture(KeyCapture, Option<(Key, Mods)>),
     /// Nothing at the end of the line.
     None,
 }
@@ -617,7 +620,10 @@ impl Config {
                 PageId::Shortcuts,
                 Cow::Borrowed(action.label().text(language)),
                 scope.text(language),
-                Control::Keys(keys),
+                match command::combination_of(action) {
+                    Some(combination) => Control::Capture(KeyCapture::default(), Some(combination)),
+                    None => Control::Keys(keys),
+                },
             );
         }
     }
@@ -1051,6 +1057,7 @@ impl Config {
         self.rows.iter().position(|row| match &row.control {
             Control::Choice(select, ..) => select.is_open(),
             Control::Color(field) => field.is_open(),
+            Control::Capture(capture, _) => capture.is_waiting(),
             _ => false,
         })
     }
@@ -1430,6 +1437,12 @@ impl Config {
                 let _ = state.event(event, rect);
                 None
             }
+            Control::Capture(capture, shown) => {
+                if let CaptureIntent::Captured(key, mods) = capture.event(event, rect) {
+                    *shown = Some((key, mods));
+                }
+                None
+            }
             Control::Readout(_) | Control::Keys(_) | Control::None => None,
         };
         if staged.is_some() {
@@ -1621,6 +1634,15 @@ impl Config {
                     words,
                     control.w,
                     Cut::End,
+                );
+            }
+            Control::Capture(capture, shown) => {
+                let prompt = Label::CapturePrompt.text(self.language);
+                capture.draw(
+                    canvas,
+                    (text, look),
+                    control,
+                    (*shown, &command::KEY_WORDS, prompt),
                 );
             }
             Control::Keys(keys) => {

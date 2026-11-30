@@ -1250,6 +1250,88 @@ impl KeyMatch {
     }
 }
 
+impl KeyMatch {
+    /// The combination of this key as a control reads it (a letter or a sign, a named key, the
+    /// keys held), if it has one: what the capture of a shortcut shows.
+    fn combination(self) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
+        use crate::widgets::{Key as Pressed, Mods};
+        let letter = |code: KeyCode| {
+            let name = format!("{code:?}");
+            let rest = name
+                .strip_prefix("Key")
+                .or_else(|| name.strip_prefix("Digit"))?;
+            let mut chars = rest.chars();
+            let first = chars.next()?.to_ascii_lowercase();
+            chars.next().is_none().then_some(first)
+        };
+        let place = |code: KeyCode| match code {
+            KeyCode::Comma => Some(','),
+            other => letter(other),
+        };
+        let (key, mods) = match self {
+            Self::Named(name) => (
+                match name {
+                    NamedKey::Escape => Pressed::Escape,
+                    NamedKey::Delete => Pressed::Delete,
+                    NamedKey::Backspace => Pressed::Backspace,
+                    NamedKey::Home => Pressed::Home,
+                    NamedKey::End => Pressed::End,
+                    NamedKey::Enter => Pressed::Enter,
+                    _ => return None,
+                },
+                Mods::default(),
+            ),
+            Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
+            Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
+            Self::CommandPlace(code) => (
+                Pressed::Letter(place(code)?),
+                Mods {
+                    command: true,
+                    ..Mods::default()
+                },
+            ),
+            Self::CommandShiftPlace(code) => (
+                Pressed::Letter(place(code)?),
+                Mods {
+                    command: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+            ),
+        };
+        Some((key, mods))
+    }
+}
+
+/// The names of the keys held (Shift, Command, Option) and of the keys that are not a letter, as
+/// the capture of a shortcut writes them (the signs of the keyboards of the style).
+pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::KeyWords {
+    mods: ["⇧", "⌘", "⌥"],
+    keys: &[
+        (crate::widgets::Key::Escape, "Esc"),
+        (crate::widgets::Key::Delete, "⌦"),
+        (crate::widgets::Key::Backspace, "⌫"),
+        (crate::widgets::Key::Home, "↖"),
+        (crate::widgets::Key::End, "↘"),
+        (crate::widgets::Key::Enter, "↩"),
+        (crate::widgets::Key::Tab, "⇥"),
+        (crate::widgets::Key::Left, "←"),
+        (crate::widgets::Key::Right, "→"),
+        (crate::widgets::Key::Up, "↑"),
+        (crate::widgets::Key::Down, "↓"),
+        (crate::widgets::Key::Space, "␣"),
+    ],
+};
+
+/// The combination of the first key of `action`, if it has one a control reads.
+pub(crate) fn combination_of(
+    action: Action,
+) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
+    KEYS.iter()
+        .find(|(_, known)| *known == action)
+        .and_then(|(key, _)| key.combination())
+}
+
 /// Every action a key plays, once each, with the first of its keys (`⌘`, `Z`), in the order of
 /// the list of keys: what the page of the shortcuts of the window of settings shows. Read once,
 /// when the window opens.
@@ -1491,5 +1573,37 @@ mod tests {
             }
         }
         assert_eq!(REFUSALS.len(), codes::ALL.len());
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::{Action, combination_of};
+    use crate::widgets::{Key, Mods};
+
+    #[test]
+    fn a_shortcut_is_read_as_the_capture_shows_it() {
+        let command = Mods {
+            command: true,
+            ..Mods::default()
+        };
+        assert_eq!(
+            combination_of(Action::Quit),
+            Some((Key::Letter('q'), command))
+        );
+        assert_eq!(
+            combination_of(Action::Redo),
+            Some((
+                Key::Letter('z'),
+                Mods {
+                    shift: true,
+                    ..command
+                }
+            ))
+        );
+        assert_eq!(
+            combination_of(Action::ChooseNone),
+            Some((Key::Escape, Mods::default()))
+        );
     }
 }
