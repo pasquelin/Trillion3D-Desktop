@@ -269,20 +269,12 @@ impl BoardEntry {
 
     /// Takes the switch-on asked: its invocation, 0 for a switch-on of the launch.
     pub(crate) fn take_start(&self) -> u64 {
-        if self.start_asked.swap(false, Ordering::AcqRel) {
-            self.start_by.load(Ordering::Acquire)
-        } else {
-            0
-        }
+        take_switch(&self.start_asked, &self.start_by)
     }
 
     /// Takes the switch-off asked: its invocation, 0 for none.
     pub(crate) fn take_stop(&self) -> u64 {
-        if self.stop_asked.swap(false, Ordering::AcqRel) {
-            self.stop_by.load(Ordering::Acquire)
-        } else {
-            0
-        }
+        take_switch(&self.stop_asked, &self.stop_by)
     }
 
     /// The generation its last switch was marked with.
@@ -301,6 +293,15 @@ impl BoardEntry {
             self.byte(),
             StateByte::On | StateByte::Stopping | StateByte::Blocked
         )
+    }
+}
+
+/// Takes the switch `asked` says waits: the invocation `by` holds, 0 for none.
+fn take_switch(asked: &AtomicBool, by: &AtomicU64) -> u64 {
+    if asked.swap(false, Ordering::AcqRel) {
+        by.load(Ordering::Acquire)
+    } else {
+        0
     }
 }
 
@@ -522,8 +523,8 @@ impl ModuleBoard {
     }
 
     /// Asks the service of the life `instance` of the module at `place`: nothing for a life
-    /// that ended. One atomic load (the life), one atomic or (the flag of the module), one more
-    /// (the flag of work), and a wake of the conductor only when the flag of work was down.
+    /// that ended. One atomic load (the life), one atomic store (the flag of the module), one
+    /// atomic or (the flag of work), and a wake of the conductor only when the word was empty.
     pub(crate) fn request_service(&self, place: usize, instance: u32) {
         let Some(entry) = self.entries.get(place) else {
             return;
@@ -531,7 +532,9 @@ impl ModuleBoard {
         if !entry.lives(instance) {
             return;
         }
-        entry.service.fetch_or(true, Ordering::AcqRel);
+        // Released by the or of the word of demand that follows, which node S3 acquires
+        // before it takes the flag.
+        entry.service.store(true, Ordering::Release);
         self.wake();
     }
 

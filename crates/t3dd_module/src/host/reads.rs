@@ -22,7 +22,6 @@ enum Seen {
 /// One fact or family a module reads.
 #[derive(Debug)]
 struct Read {
-    place: usize,
     name: &'static str,
     seen: Seen,
 }
@@ -30,7 +29,11 @@ struct Read {
 /// The facts every module reads, and the buffer of the names changed.
 #[derive(Debug)]
 pub(crate) struct FactReads {
+    /// The reads of every module, those of one module side by side, in the order of the start.
     reads: Vec<Read>,
+    /// Where the reads of each module begin in `reads`, and where the last ends: the reads of
+    /// one module are found without walking those of the others.
+    starts: Vec<usize>,
     changed: Vec<&'static str>,
     /// The generation of the facts of the registry the host last compared to.
     generation: u64,
@@ -39,21 +42,31 @@ pub(crate) struct FactReads {
 impl FactReads {
     /// The reads of the modules, in the order of the start, each giving what it reads.
     pub(crate) fn of<'a>(read: impl Iterator<Item = &'a [&'static str]>) -> Self {
+        let none = FactSet::new();
         let mut reads = Vec::new();
+        let mut starts = vec![0];
         let mut most = 0;
-        for (place, names) in read.enumerate() {
+        for names in read {
             most = most.max(names.len());
             reads.extend(names.iter().map(|&name| Read {
-                place,
                 name,
-                seen: seen_in(&FactSet::new(), name),
+                seen: seen_in(&none, name),
             }));
+            starts.push(reads.len());
         }
         Self {
             reads,
+            starts,
             changed: Vec::with_capacity(most),
             generation: 0,
         }
+    }
+
+    /// The reads of the module at `place`: none for a place no module holds.
+    fn of_place<'r>(reads: &'r mut [Read], starts: &[usize], place: usize) -> &'r mut [Read] {
+        let start = starts.get(place).copied().unwrap_or(0);
+        let end = starts.get(place.saturating_add(1)).copied().unwrap_or(start);
+        reads.get_mut(start..end).unwrap_or_default()
     }
 
     /// Whether the facts of the registry moved since the last comparison: one comparison of
@@ -67,7 +80,7 @@ impl FactReads {
     /// Takes what the module at `place` reads as seen in `facts`: what its preparation
     /// receives, posted now.
     pub(crate) fn note(&mut self, place: usize, facts: &FactSet) {
-        for read in self.reads.iter_mut().filter(|read| read.place == place) {
+        for read in Self::of_place(&mut self.reads, &self.starts, place) {
             read.seen = seen_in(facts, read.name);
         }
     }
@@ -76,14 +89,20 @@ impl FactReads {
     /// seen, now seen: in the buffer, without allocation.
     pub(crate) fn changed(&mut self, place: usize, facts: &FactSet) -> &[&'static str] {
         self.changed.clear();
-        for read in self.reads.iter_mut().filter(|read| read.place == place) {
-            let same = match &read.seen {
+        for read in Self::of_place(&mut self.reads, &self.starts, place) {
+            let now = match &read.seen {
                 // A fact is compared in place, and copied only when it changed.
-                Seen::Fact(value) => facts.get(read.name) == value,
-                Seen::Family(hash) => family_hash(facts, read.name) == *hash,
+                Seen::Fact(value) => {
+                    let now = facts.get(read.name);
+                    (now != value).then(|| Seen::Fact(now.clone()))
+                }
+                Seen::Family(hash) => {
+                    let now = family_hash(facts, read.name);
+                    (now != *hash).then_some(Seen::Family(now))
+                }
             };
-            if !same {
-                read.seen = seen_in(facts, read.name);
+            if let Some(now) = now {
+                read.seen = now;
                 self.changed.push(read.name);
             }
         }

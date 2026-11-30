@@ -645,11 +645,10 @@ fn check_stop_wait(
 /// Refuses a fact `module` declares it gives that the engine does not know, or whose provider
 /// is another.
 fn check_fact(fact: &str, module: ModuleName) -> Result<(), EngineError> {
-    let over_exact_lines = fact.ends_with(".*") && t3dd_settings::known_fact(fact).is_none();
-    let provider = if over_exact_lines {
-        family_provider(fact)
-    } else {
-        t3dd_settings::known_fact(fact).map(|known| known.provider)
+    let provider = match t3dd_settings::known_fact(fact) {
+        Some(known) => Some(known.provider),
+        None if fact.ends_with(".*") => family_provider(fact),
+        None => None,
     };
     let Some(provider) = provider else {
         return Err(EngineError::new(
@@ -691,5 +690,5 @@ fn family_provider(family: &str) -> Option<&'static str> {
     }
 }
 
-/// Fixed (text): what a refusal names as the provider of a family whose lines name several.
+/// What a refusal names as the provider of a family whose lines name several.
 const SEVERAL_PROVIDERS: &str = "several modules";
