@@ -13,14 +13,16 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::args::{self, Options, Parsed};
 use crate::canvas::{Canvas, pixel_count};
 use crate::card::{self, Pattern};
+use crate::input::{self, Action};
 use crate::overlay::Overlay;
 use crate::presenter::{self, Presenter, Shown};
+use crate::selftest::{Next, Order, SelfTest};
 use crate::snapshot;
 use crate::swarm::Swarm;
 
@@ -82,7 +84,12 @@ struct Stats {
     /// When the first image was presented.
     first: Option<Instant>,
     /// When the last image was presented.
+    latest: Option<Instant>,
+    /// When the last image was presented, unless the window was hidden since: the start of the
+    /// next time between two images.
     last: Option<Instant>,
+    /// The times between two images presented, counted.
+    intervals: u64,
     /// The sum of the times between two images presented.
     total: Duration,
     /// The longest time between two images presented.
@@ -91,17 +98,19 @@ struct Stats {
 
 impl Stats {
     /// Counts what became of one image, at `now`; gives the time since the image presented
-    /// before, for an image presented after another.
+    /// before, for an image presented after another, the window shown in between.
     fn count(&mut self, shown: Shown, now: Instant) -> Option<Duration> {
         match shown {
             Shown::Presented => {
                 self.presented += 1;
                 let interval = self.last.map(|last| now - last);
                 if let Some(interval) = interval {
+                    self.intervals += 1;
                     self.total += interval;
                     self.worst = self.worst.max(interval);
                 }
                 self.first.get_or_insert(now);
+                self.latest = Some(now);
                 self.last = Some(now);
                 interval
             }
@@ -116,18 +125,34 @@ impl Stats {
         }
     }
 
+    /// Nothing is shown for a while: the next image presented starts the times again, the time
+    /// hidden is not the time of an image.
+    fn pause(&mut self) {
+        self.last = None;
+    }
+
     /// The mean time between two images presented.
     fn mean(&self) -> Duration {
-        match u32::try_from(self.presented.saturating_sub(1)) {
+        match u32::try_from(self.intervals) {
             Ok(intervals) if intervals > 0 => self.total / intervals,
             _ => Duration::ZERO,
         }
     }
 
+    /// The images presented per second, the window shown.
+    fn per_second(&self) -> f64 {
+        let seconds = self.total.as_secs_f64();
+        if seconds > 0.0 {
+            self.intervals as f64 / seconds
+        } else {
+            0.0
+        }
+    }
+
     /// The time from the first image presented to the last.
     fn span(&self) -> Duration {
-        match (self.first, self.last) {
-            (Some(first), Some(last)) => last - first,
+        match (self.first, self.latest) {
+            (Some(first), Some(latest)) => latest - first,
             _ => Duration::ZERO,
         }
     }
@@ -165,9 +190,27 @@ struct Running {
     period_ms: f32,
     title: Title,
     modifiers: ModifiersState,
+    /// Whether the system says the window cannot be seen (minimized, hidden, covered).
+    occluded: bool,
 }
 
 impl Running {
+    /// Whether the window shows anything: seen, not minimized, not of size zero. When it does
+    /// not, nothing is composed nor presented, and the loop sleeps.
+    fn showing(&self) -> bool {
+        let size = self.window.inner_size();
+        !self.occluded
+            && size.width > 0
+            && size.height > 0
+            && self.window.is_minimized() != Some(true)
+            && self.window.is_visible() != Some(false)
+    }
+
+    /// The size of the image composed last, in pixels.
+    fn composed_size(&self) -> PhysicalSize<u32> {
+        PhysicalSize::new(self.frame.width(), self.frame.height())
+    }
+
     /// Writes the figures in the title, and reads the period of the screen again (the window may
     /// have moved to another screen), once every [`TITLE_PERIOD`]. Off the image: the title is
     /// written in its reserved room, the system copies it.
@@ -211,6 +254,10 @@ struct App {
     failure: Option<String>,
     /// Whether the end was written already.
     finished: bool,
+    /// The self-test, when asked.
+    self_test: Option<SelfTest>,
+    /// Whether the self-test passed.
+    self_test_passed: bool,
 }
 
 impl App {
@@ -222,6 +269,8 @@ impl App {
             deadline: None,
             failure: None,
             finished: false,
+            self_test: None,
+            self_test_passed: false,
         }
     }
 
@@ -295,6 +344,7 @@ impl App {
                 text: String::with_capacity(TITLE_BYTES),
             },
             modifiers: ModifiersState::empty(),
+            occluded: false,
         })
     }
 
@@ -307,8 +357,12 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
-        // A window shrunk to nothing (minimized) shows nothing.
-        let Some(extent) = extent_of(running.window.inner_size()) else {
+        // A window hidden, minimized or shrunk to nothing shows nothing: nothing is composed.
+        if !running.showing() {
+            return Ok(());
+        }
+        let window_size = running.window.inner_size();
+        let Some(extent) = extent_of(window_size) else {
             return Ok(());
         };
         if extent != running.presenter.extent() {
@@ -328,6 +382,19 @@ impl App {
             .overlay
             .draw(&mut running.frame, scale, running.period_ms);
         let shown = running.presenter.present(running.frame.bytes())?;
+        if let Some(test) = self.self_test.as_mut() {
+            let surface = running.presenter.extent();
+            match shown {
+                Shown::Presented => test.presented(
+                    running.composed_size(),
+                    PhysicalSize::new(surface.width, surface.height),
+                    window_size,
+                    running.showing(),
+                ),
+                Shown::NoImage => test.missed(),
+                Shown::InFlight => {}
+            }
+        }
         let now = Instant::now();
         if let Some(interval) = self.stats.count(shown, now) {
             running
@@ -343,14 +410,62 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let command = running.modifiers.super_key();
-        if *logical == Key::Named(NamedKey::Escape)
-            || (command && physical == PhysicalKey::Code(KeyCode::KeyQ))
-        {
-            event_loop.exit();
-        } else if *logical == Key::Named(NamedKey::Space) {
-            running.pattern = running.pattern.next();
-            running.card_drawn = false;
+        match input::key_action(logical, physical, running.modifiers) {
+            Action::Quit => event_loop.exit(),
+            Action::NextPattern => {
+                running.pattern = running.pattern.next();
+                running.card_drawn = false;
+            }
+            Action::Nothing => {}
+        }
+    }
+
+    /// Draws at once, and ends the preview on a failure.
+    fn draw_or_fail(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(message) = self.draw() {
+            self.fail(event_loop, message);
+        }
+    }
+
+    /// A turn of the self-test, if one runs: its order given to the window, its end, or its
+    /// failure. Gives the instant it waits for, if any.
+    fn self_test_turn(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        let (Some(test), Some(running)) = (self.self_test.as_mut(), self.running.as_ref()) else {
+            return None;
+        };
+        match test.next(now, running.showing()) {
+            Next::Apply(order) => {
+                apply(&running.window, order);
+                None
+            }
+            Next::WaitUntil(until) => Some(until),
+            Next::Passed => {
+                match test.check_end(running.composed_size()) {
+                    Ok(()) => {
+                        let (steps, _) = test.progress();
+                        println!(
+                            "p2-apercu: self-test passed: {steps} steps, {} sizes shown and \
+                             checked image by image, minimized and restored, hidden and shown, \
+                             back to {}x{} pixels",
+                            test.sizes_reached(),
+                            test.start_size().width,
+                            test.start_size().height,
+                        );
+                        self.self_test_passed = true;
+                        event_loop.exit();
+                    }
+                    Err(reason) => self.fail(event_loop, format!("self-test: {reason}")),
+                }
+                None
+            }
+            Next::Failed(reason) => {
+                let (step, steps) = test.progress();
+                self.fail(
+                    event_loop,
+                    format!("self-test failed at step {} of {steps}: {reason}", step + 1),
+                );
+                None
+            }
         }
     }
 
@@ -364,6 +479,11 @@ impl App {
         let Some(running) = self.running.take() else {
             return;
         };
+        if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
+            let message = "self-test: ended before its last step".to_owned();
+            eprintln!("p2-apercu: {message}");
+            self.failure = Some(message);
+        }
         if let Some(path) = &self.options.snapshot {
             match snapshot::write(&running.frame, path) {
                 Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
@@ -375,11 +495,7 @@ impl App {
         }
         let extent = running.presenter.extent();
         let span = self.stats.span().as_secs_f64();
-        let per_second = if span > 0.0 {
-            self.stats.presented.saturating_sub(1) as f64 / span
-        } else {
-            0.0
-        };
+        let per_second = self.stats.per_second();
         println!(
             "p2-apercu: {} images presented in {span:.2} s ({per_second:.1} per second); \
              frame time mean {:.2} ms, worst {:.2} ms; screen period {:.2} ms; \
@@ -407,10 +523,16 @@ impl ApplicationHandler for App {
         }
         match self.start(event_loop) {
             Ok(running) => {
+                let now = Instant::now();
                 self.deadline = self
                     .options
                     .seconds
-                    .map(|seconds| Instant::now() + Duration::from_secs_f64(seconds));
+                    .map(|seconds| now + Duration::from_secs_f64(seconds));
+                if self.options.self_test {
+                    let size = running.window.inner_size();
+                    let scale = running.window.scale_factor();
+                    self.self_test = Some(SelfTest::new(size, scale, now));
+                }
                 self.running = Some(running);
             }
             Err(message) => self.fail(event_loop, message),
@@ -438,7 +560,9 @@ impl ApplicationHandler for App {
             // The position is in pixels of the window, which are the pixels of the image.
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(running) = self.running.as_mut() {
-                    running.overlay.set_cursor(Some((position.x, position.y)));
+                    running
+                        .overlay
+                        .set_cursor(Some(input::cursor_in_image(position)));
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -455,25 +579,47 @@ impl ApplicationHandler for App {
                     running.overlay.mark();
                 }
             }
-            WindowEvent::RedrawRequested => {
-                if let Err(message) = self.draw() {
-                    self.fail(event_loop, message);
+            WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
+            // Drawn at once at the new size: while the system resizes the window by hand, it
+            // shows the image of the right size, never the one before stretched.
+            WindowEvent::Resized(_) => self.draw_or_fail(event_loop),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(running) = self.running.as_mut() {
+                    running.card_drawn = false;
+                }
+            }
+            WindowEvent::Occluded(occluded) => {
+                if let Some(running) = self.running.as_mut() {
+                    running.occluded = occluded;
                 }
             }
             _ => {}
         }
     }
 
+    /// Shown, the loop turns without waiting, an image per turn (the surface paces it). Hidden,
+    /// minimized or of size zero, it sleeps until an event, the end asked by `--seconds`, or the
+    /// next instant of the self-test: it never spins with nothing to show.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
+        let now = Instant::now();
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
             event_loop.exit();
             return;
         }
-        if let Some(running) = &self.running {
+        let wake = self.self_test_turn(event_loop, now);
+        let Some(running) = &self.running else {
+            return;
+        };
+        if running.showing() {
+            event_loop.set_control_flow(ControlFlow::Poll);
             running.window.request_redraw();
+        } else {
+            self.stats.pause();
+            let until = match (wake, self.deadline) {
+                (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
+                (wake, deadline) => wake.or(deadline),
+            };
+            event_loop.set_control_flow(until.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         }
     }
 
@@ -481,6 +627,18 @@ impl ApplicationHandler for App {
     /// process: the end is written here.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.finish();
+    }
+}
+
+/// Gives `order` to `window`, through the window library, as a person would by hand.
+fn apply(window: &Window, order: Order) {
+    match order {
+        // The size given back, when the system gives one at once, comes again as an event.
+        Order::Resize(size) => {
+            let _ = window.request_inner_size(size);
+        }
+        Order::Minimize(minimized) => window.set_minimized(minimized),
+        Order::Show(visible) => window.set_visible(visible),
     }
 }
 

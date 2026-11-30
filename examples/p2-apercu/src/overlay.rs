@@ -63,7 +63,7 @@ const CROSS_POINTS: f64 = 14.0;
 const CROSS_THICKNESS_POINTS: f64 = 1.0;
 
 /// The cross of the mouse.
-const CROSS: Pixel = rgb(0, 255, 255);
+pub(crate) const CROSS: Pixel = rgb(0, 255, 255);
 
 /// The marks the clicks leave, the oldest replaced past this count.
 const MAX_MARKS: usize = 64;
@@ -72,7 +72,7 @@ const MAX_MARKS: usize = 64;
 const MARK_POINTS: f64 = 10.0;
 
 /// A mark.
-const MARK: Pixel = rgb(255, 0, 200);
+pub(crate) const MARK: Pixel = rgb(255, 0, 200);
 
 /// The outline of a mark.
 const MARK_OUTLINE: Pixel = rgb(0, 0, 0);

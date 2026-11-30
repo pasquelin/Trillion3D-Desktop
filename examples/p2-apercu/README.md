@@ -23,6 +23,16 @@ the screen (cyan) and of two periods; a cross that follows the mouse, and the ma
 The title of the window gives the graphics adapter, the size of the image, the images per second
 and the mean time of an image, written twice a second.
 
+`--self-test` tries by itself what a person would do by hand, without any permission of the
+system: through the window library, it resizes its own window (smaller, larger, odd in points, very
+small, back to the start, three rounds), minimizes and restores it, hides and shows it, then comes
+back to its starting size. Every image presented is checked: the image composed, the images of
+the surface and the window have one size; a size asked is reached in time and held for 30
+images; the surface does not refuse more than three images in a row; nothing is presented while
+the window is hidden, and the loop sleeps meanwhile; the images come back once it shows. Any
+failure, or any refusal of the bridge, ends it with an exit code other than 0. A window hidden,
+minimized or of size zero composes and presents nothing, and its loop sleeps until an event.
+
 At the end it writes one line: the images presented, the mean and the worst time between two of
 them, the period of the screen, the size of the image, the graphics adapter and the generation of
 Metal.

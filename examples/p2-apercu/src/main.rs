@@ -14,9 +14,13 @@ mod canvas;
 #[cfg(target_os = "macos")]
 mod card;
 #[cfg(target_os = "macos")]
+mod input;
+#[cfg(target_os = "macos")]
 mod overlay;
 #[cfg(target_os = "macos")]
 mod presenter;
+#[cfg(target_os = "macos")]
+mod selftest;
 #[cfg(target_os = "macos")]
 mod snapshot;
 #[cfg(target_os = "macos")]

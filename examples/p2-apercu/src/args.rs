@@ -24,6 +24,8 @@ Options:
   --width <points>   width of the window at its opening, in points (default 1280)
   --height <points>  height of the window at its opening, in points (default 800)
   --pattern <name>   the pattern at the opening: card (default) or field
+  --self-test        resize, minimize, hide the window by itself, check every image, then close
+                     (exit code 0 if every check passed)
   --help             print this help
 
 In the window: Escape or Cmd+Q closes it, Space changes the pattern, a click leaves a mark.";
@@ -41,6 +43,8 @@ pub(crate) struct Options {
     pub(crate) height_points: f64,
     /// The pattern shown at the opening.
     pub(crate) pattern: Pattern,
+    /// Whether to run the self-test.
+    pub(crate) self_test: bool,
 }
 
 /// What the command line asks.
@@ -65,12 +69,14 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
         pattern: Pattern::Card,
+        self_test: false,
     };
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
         let name = argument.to_string_lossy().into_owned();
         match name.as_str() {
             "--help" | "-h" => return Ok(Parsed::Help),
+            "--self-test" => options.self_test = true,
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
             "--width" => options.width_points = positive(&name, arguments.next())?,
             "--height" => options.height_points = positive(&name, arguments.next())?,
@@ -131,6 +137,10 @@ mod tests {
         };
         assert_eq!(options.pattern, Pattern::Field);
         assert!(parse(words("--pattern stripes")).is_err());
+        let Ok(Parsed::Run(options)) = parse(words("--self-test")) else {
+            panic!("the self-test is read");
+        };
+        assert!(options.self_test);
     }
 
     #[test]
