@@ -1,6 +1,8 @@
-//! The lines laid out: each text in each style, shaped and laid out once by Parley and kept, the
-//! least recently used given up when the cache is full. A text already laid out is found by a
-//! digest of its style and its bytes, then compared whole, with no allocation.
+//! The lines laid out: each text in each style, shaped and laid out once by Parley and kept; when
+//! the cache is full, a line not used since the hand last passed it gives way (a hand turns over
+//! the places, sparing once each line used since: a second chance), with no walk over every
+//! line. A text already laid out is found by a digest of its style and its bytes, then compared
+//! whole, with no allocation.
 
 use std::collections::HashMap;
 
@@ -16,8 +18,6 @@ pub(super) struct Shaped {
     text: String,
     /// The line.
     pub(super) layout: Layout<()>,
-    /// When it was last used.
-    used: u64,
 }
 
 /// The lines laid out: see the head of the module.
@@ -28,8 +28,14 @@ pub(super) struct Layouts {
     index: HashMap<u64, usize>,
     /// The lines.
     slots: Vec<Shaped>,
-    /// The clock of uses.
-    clock: u64,
+    /// Whether each place was used since the hand last passed it, side by side apart from the
+    /// lines: the hand reads these, never the lines.
+    used: Vec<bool>,
+    /// The place the hand looks at next.
+    hand: usize,
+    /// The places the hand looked at so far.
+    #[cfg(test)]
+    looked: usize,
 }
 
 impl Layouts {
@@ -40,7 +46,10 @@ impl Layouts {
             limit,
             index: HashMap::with_capacity(limit),
             slots: Vec::with_capacity(limit),
-            clock: 0,
+            used: Vec::with_capacity(limit),
+            hand: 0,
+            #[cfg(test)]
+            looked: 0,
         }
     }
 
@@ -48,18 +57,19 @@ impl Layouts {
     pub(super) fn clear(&mut self) {
         self.index.clear();
         self.slots.clear();
+        self.used.clear();
+        self.hand = 0;
     }
 
     /// The place of the line of `text` in the style at `style`, if laid out already.
     pub(super) fn find(&mut self, style: usize, text: &str) -> Option<usize> {
         let digest = digest(style, text);
         let place = *self.index.get(&digest)?;
-        let slot = &mut self.slots[place];
+        let slot = &self.slots[place];
         if slot.style != style || slot.text != text {
             return None;
         }
-        self.clock += 1;
-        slot.used = self.clock;
+        self.used[place] = true;
         Some(place)
     }
 
@@ -68,40 +78,43 @@ impl Layouts {
         &self.slots[place].layout
     }
 
-    /// A place for the line of `text` in the style at `style`: a new one, or the least recently
-    /// used given up; its layout is to be built into by the caller. Off the images: called on a
-    /// text not laid out yet.
+    /// A place for the line of `text` in the style at `style`: a new one, or the first the hand
+    /// finds not used since it last passed it, given up; its layout is to be built into by the
+    /// caller. Off the images: called on a text not laid out yet.
     pub(super) fn make_room(&mut self, style: usize, text: &str) -> (usize, &mut Layout<()>) {
         let digest = digest(style, text);
-        self.clock += 1;
         let place = if self.slots.len() < self.limit {
             self.slots.push(Shaped {
                 digest,
                 style,
                 text: String::new(),
                 layout: Layout::new(),
-                used: 0,
             });
+            self.used.push(false);
             self.slots.len() - 1
         } else {
-            let oldest = self
-                .slots
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, slot)| slot.used)
-                .map_or(0, |(place, _)| place);
-            let given_up = self.slots[oldest].digest;
-            if self.index.get(&given_up) == Some(&oldest) {
-                self.index.remove(&given_up);
+            // Each line used since the hand last passed is spared once: the hand stops within a
+            // turn.
+            loop {
+                let at = self.hand;
+                self.hand = (at + 1) % self.slots.len();
+                #[cfg(test)]
+                {
+                    self.looked += 1;
+                }
+                if !std::mem::replace(&mut self.used[at], false) {
+                    break at;
+                }
             }
-            oldest
         };
         let slot = &mut self.slots[place];
+        if self.index.get(&slot.digest) == Some(&place) {
+            self.index.remove(&slot.digest);
+        }
         slot.digest = digest;
         slot.style = style;
         slot.text.clear();
         slot.text.push_str(text);
-        slot.used = self.clock;
         self.index.insert(digest, place);
         (place, &mut slot.layout)
     }
@@ -110,6 +123,12 @@ impl Layouts {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.slots.len()
+    }
+
+    /// The places the hand looked at so far.
+    #[cfg(test)]
+    pub(super) fn looked(&self) -> usize {
+        self.looked
     }
 }
 
@@ -139,5 +158,35 @@ mod tests {
         assert_eq!(layouts.find(1, "Scène"), None);
         assert_eq!(layouts.find(0, "Scène"), Some(first));
         assert_eq!(layouts.len(), 2);
+    }
+
+    #[test]
+    fn a_full_cache_finds_a_place_without_looking_at_every_line() {
+        let mut layouts = Layouts::new(256);
+        let mut name = String::new();
+        let mut named = |at: usize| {
+            name.clear();
+            name.push_str("ligne ");
+            name.push_str(&at.to_string());
+            name.clone()
+        };
+        for at in 0..256 {
+            layouts.make_room(0, &named(at));
+        }
+        // Every line used again, then a thousand new ones, each found again once.
+        for at in 0..256 {
+            assert!(layouts.find(0, &named(at)).is_some());
+        }
+        for at in 256..1256 {
+            let line = named(at);
+            let (place, _) = layouts.make_room(0, &line);
+            assert_eq!(layouts.find(0, &line), Some(place));
+        }
+        assert!(
+            layouts.looked() <= 256 + 3 * 1000,
+            "{} places looked at",
+            layouts.looked()
+        );
+        assert_eq!(layouts.len(), 256);
     }
 }

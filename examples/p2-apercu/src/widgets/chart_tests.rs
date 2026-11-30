@@ -62,6 +62,59 @@ fn a_menu_chooses_by_keys_skips_what_cannot_play_and_opens_its_submenu() {
 }
 
 #[test]
+fn a_long_list_moves_by_a_page_and_to_its_ends() {
+    let look = Look::chart(1.0);
+    let options: Vec<String> = (0..100).map(|at| format!("Option {at}")).collect();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let lines = menu::Choices {
+        options: &options,
+        chosen: 0,
+    };
+    let mut menu = Menu::default();
+    let chosen_after = |menu: &mut Menu, keys: &[Key]| {
+        menu.open_under(OPENER, None);
+        for key in keys {
+            menu.event_opener(Event::Key(*key, NONE), &lines);
+        }
+        menu.event_opener(Event::Key(Key::Enter, NONE), &lines)
+    };
+    // Before its surface took an event, a page is the whole list.
+    assert_eq!(
+        chosen_after(&mut menu, &[Key::PageDown]),
+        Intent::Chosen(99)
+    );
+    // Its surface shows some lines: a page is as many.
+    let size = (200, look.flyout_height);
+    let page = (size.1 - 2 * look.menu_padding + look.menu_gap) / (look.control + look.menu_gap);
+    let page = usize::try_from(page).unwrap_or(0);
+    let seen = |menu: &mut Menu, keys: &[Key]| {
+        menu.open_under(OPENER, None);
+        menu.event_surface(
+            (Level::List, Event::Move((-1.0, -1.0), NONE)),
+            &look,
+            &lines,
+            size,
+        );
+        for key in keys {
+            menu.event_opener(Event::Key(*key, NONE), &lines);
+        }
+        menu.event_opener(Event::Key(Key::Enter, NONE), &lines)
+    };
+    assert!(page > 1);
+    assert_eq!(seen(&mut menu, &[Key::PageDown]), Intent::Chosen(page));
+    assert_eq!(
+        seen(&mut menu, &[Key::PageDown, Key::PageDown]),
+        Intent::Chosen(2 * page)
+    );
+    assert_eq!(
+        seen(&mut menu, &[Key::PageDown, Key::PageUp]),
+        Intent::Chosen(0)
+    );
+    assert_eq!(seen(&mut menu, &[Key::End]), Intent::Chosen(99));
+    assert_eq!(seen(&mut menu, &[Key::End, Key::Home]), Intent::Chosen(0));
+}
+
+#[test]
 fn a_menu_chooses_by_a_click_and_a_line_that_cannot_play_does_nothing() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut menu = Menu::default();
@@ -261,13 +314,11 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
             .filter(|intent| *intent != ColorIntent::None)
             .collect()
     };
+    let window = (ColorField::window_size(&look), PICKER_WORDS);
     let in_picker = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
-        let Some(size) = field.surface(&look, rect).map(|surface| surface.size) else {
-            return Vec::new();
-        };
         events
             .iter()
-            .map(|event| field.event_surface(*event, (&text, &look), size))
+            .map(|event| field.event_window(*event, (&text, &look), window))
             .filter(|intent| *intent != ColorIntent::None)
             .collect()
     };
@@ -306,7 +357,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let swatch = (20.0, 20.0);
     assert_eq!(play(&mut field, &click(swatch)), vec![ColorIntent::Opened]);
     assert!(field.is_open());
-    // In the pixels of its surface: its square starts an inset from its corner.
+    // In the pixels of its window: its square starts an inset from its corner.
     let middle = ((look.gap + 100) as f32, (look.gap + 70) as f32);
     let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
     let intents = in_picker(&mut field, &drag(middle, corner, NONE));
@@ -323,8 +374,9 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
         vec![ColorIntent::Cancelled(default)]
     );
     assert_eq!(field.color(), default);
-    // Opened again, two drags, then a press in the window that opened it: one step of undo for
-    // the whole, with the color reached.
+    // Opened again, two drags; a press elsewhere in the window that opened it, or the loss of
+    // the focus of its own, leave it open; its button that keeps closes it: one step of undo for
+    // the whole, from the color it opened with to the color reached.
     play(&mut field, &click(swatch));
     in_picker(&mut field, &drag(middle, corner, NONE));
     let intents = in_picker(&mut field, &drag(corner, middle, NONE));
@@ -337,16 +389,53 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let reached = field.color();
     assert_eq!(
         play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
+        vec![]
+    );
+    assert_eq!(in_picker(&mut field, &[Event::FocusLost]), vec![]);
+    assert!(field.is_open(), "a press elsewhere leaves it open");
+    assert_eq!(field.before(), default);
+    let (picker, words) = window;
+    let keep = (
+        (picker.0 - look.gap - 10) as f32,
+        (picker.1 - look.gap - look.control / 2) as f32,
+    );
+    assert_eq!(
+        in_picker(&mut field, &click(keep)),
         vec![ColorIntent::Committed(reached)]
     );
     assert!(!field.is_open());
-    // Opened and closed with nothing changed: no step.
+    // Its window closed by the system, or what it sets gone, keeps the color too; nothing
+    // changed: no step.
     play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(middle, corner, NONE));
+    let reached = field.color();
+    assert_eq!(field.close_window(), ColorIntent::Committed(reached));
+    play(&mut field, &click(swatch));
+    assert_eq!(field.close_window(), ColorIntent::Closed);
+    assert_eq!(field.close_window(), ColorIntent::None);
+    // Enter away from its fields keeps; the button that puts back puts back, no step.
+    play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(corner, middle, NONE));
+    let reached = field.color();
     assert_eq!(
-        play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
-        vec![ColorIntent::Closed]
+        in_picker(&mut field, &[Event::Key(Key::Enter, NONE)]),
+        vec![ColorIntent::Committed(reached)]
     );
+    play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(middle, corner, NONE));
+    let keep_width = Button::width(&text, &look, words.0);
+    let back_width = Button::width(&text, &look, words.1);
+    let back_x = picker.0 - look.gap - keep_width - look.gap - back_width / 2;
+    let back = (back_x as f32, keep.1);
+    assert_eq!(
+        in_picker(&mut field, &click(back)),
+        vec![ColorIntent::Cancelled(reached)]
+    );
+    assert_eq!(field.color(), reached);
 }
+
+/// The words of the buttons of the window of a picker in these tests.
+const PICKER_WORDS: (&str, &str) = ("Valider", "Annuler");
 
 #[test]
 fn a_channel_typed_in_the_picker_changes_the_color() {
@@ -574,31 +663,18 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let band = Rect::new(0, 0, 600, look.title_bar);
     let mut strip = TabStrip::default();
     let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 0));
-    // The second tab: past the gutter and the first tab; its button at its end.
-    let second = (look.gutter as f32 + 140.0, 20.0);
+    let tab = |index| TabStrip::tab_rect((&text, &look), band, (&TABS, 0), index);
+    let (Some((first, Some(cross))), Some((second, _))) = (tab(0), tab(1)) else {
+        panic!("the first two tabs are shown, the first with its button");
+    };
+    assert!(cross.x >= first.x && cross.right() <= first.right());
+    let second = center(second);
     assert_eq!(
         play(&mut strip, Event::Down(second, NONE)),
         TabIntent::Choose(1)
     );
     assert_eq!(play(&mut strip, Event::Up(second, NONE)), TabIntent::None);
-    let mut close = None;
-    for x in 0..600 {
-        let point = (x as f32, 20.0);
-        play(&mut strip, Event::Move(point, NONE));
-        if strip == TabStrip::default() {
-            continue;
-        }
-        if play(&mut strip, Event::Down(point, NONE)) == TabIntent::None
-            && play(&mut strip, Event::Up(point, NONE)) != TabIntent::None
-        {
-            close = Some(x);
-            break;
-        }
-    }
-    let Some(x) = close else {
-        panic!("no button closes a tab");
-    };
-    let point = (x as f32, 20.0);
+    let point = center(cross);
     play(&mut strip, Event::Down(point, NONE));
     assert_eq!(
         play(&mut strip, Event::Up(point, NONE)),
@@ -925,7 +1001,11 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
         row.event_with(Event::Up(eye, NONE), &look, rect, (&ROW, plus)),
         RowIntent::Show(false)
     );
-    let name = TreeRow::name_rect_with(&look, rect, (&ROW, plus));
+    // Its parts say where the button, the eye and the name lie.
+    let parts = TreeRow::parts(&look, rect, (&ROW, plus));
+    assert_eq!(parts.action, Some(button));
+    assert!(parts.eye.is_some_and(|at| at.contains(eye)));
+    let name = parts.name;
     assert!(name.right() < TreeRow::name_rect(&look, rect, &ROW).right());
     assert!(name.right() <= eye.0 as i64 - side / 2);
     // Drawn at rest, its glyph shows.
@@ -1389,6 +1469,12 @@ fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
             2 * inset + 4 * side + rule + 4 * look.menu_gap
         )
     );
+    // Where each item lies: the one pressed above, past the rule.
+    assert_eq!(
+        bar.item_rect((&text, &look), at, (&TOOLS, 4)).map(center),
+        Some(item_center(&look, at, 3, Some(2)))
+    );
+    assert_eq!(bar.item_rect((&text, &look), at, (&TOOLS, 9)), None);
 }
 
 #[test]

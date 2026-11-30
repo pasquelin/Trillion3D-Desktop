@@ -129,10 +129,10 @@ mod waiting;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
-pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
+pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, draw_combination};
-pub(crate) use category::{Catalog, ShelfIntent, Shelves};
+pub(crate) use category::{Catalog, ShelfIntent, ShelfPart, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};
@@ -457,8 +457,9 @@ pub(crate) struct Look {
     pub(crate) drag_threshold: f32,
     /// How much Shift multiplies a step.
     pub(crate) shift_factor: f64,
-    /// The decimal sign of the language (a comma in French), shown and read by a field of a number;
-    /// set by the host from the language after [`Look::chart`].
+    /// The decimal sign of the regional format of the computer (a comma in France), shown and read
+    /// by a field of a number; given by the host after [`Look::chart`], never taken from the
+    /// language of the interface.
     pub(crate) decimal: char,
     /// The delay before a tooltip opens, in milliseconds.
     pub(crate) tooltip_delay: u64,
@@ -553,6 +554,11 @@ pub(crate) struct Look {
     pub(crate) tile: (i64, i64, i64),
     /// How much of the color of its kind the ground of a tile takes, out of 255.
     pub(crate) tile_tint: u8,
+    /// How much of the raised surface a flat button of the title bar takes under the pointer, out
+    /// of 255.
+    pub(crate) ghost_hover: u8,
+    /// The band along the edges of a window with no frame of the system that resizes it.
+    pub(crate) window_grip: i64,
     /// The pixels a press on smaller or larger changes the side of a tile by.
     pub(crate) tile_step: i64,
     /// The width of the search in the title of a panel, and the least it shrinks to.
@@ -574,6 +580,8 @@ const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 const ACCENT_HOVER: Pixel = rgb(0x2a, 0x58, 0xc2);
 /// Default (setting): the opacity of what cannot be played, 40 %.
 const DISABLED_OPACITY: u8 = 102;
+/// Default (setting): the raised surface under a flat button of the title bar, 60 %.
+const GHOST_HOVER: u8 = 153;
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -669,6 +677,9 @@ impl Look {
             tile_row: px(44.0),
             tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: theme::TILE_SHARE,
+            ghost_hover: GHOST_HOVER,
+            // The chart does not say it: the gap, until the theme names it.
+            window_grip: px(theme::GAP),
             tile_step: px(24.0),
             header_search: (px(280.0), px(140.0)),
             drop_edge: (theme::EDGE_PIXELS.max(px(1.0)), px(2.0)),
@@ -768,7 +779,7 @@ pub(crate) fn write_number(
 
 /// Reads `text` typed in a field of a number, its decimal sign `sign`: the one reading of a number
 /// typed, whatever field holds it. A point is always a decimal sign, the decimal sign of the
-/// language too; a comma that is not it makes no number (it never parts thousands). A simple
+/// regional format too; a comma that is not it makes no number (it never parts thousands). A simple
 /// expression is worked out (`2*3`, `10/4`, `1+2-3`, brackets, a sign before a term), and
 /// `+=`, `-=`, `*=`, `/=` before one act on `current`. `None` for what is no number, a division by
 /// zero, or a value out of range. No allocation.

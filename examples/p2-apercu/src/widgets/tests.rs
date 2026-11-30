@@ -149,8 +149,9 @@ fn a_number_is_read_with_the_decimal_sign_of_the_language() {
     };
     let mut english = Look::chart(1.0);
     english.decimal = '.';
-    // In English a comma is no number: the value of before comes back, never 1 nor 1000.
-    assert_eq!(typed(&english, "1,000"), [Intent::Cancelled(3.0)]);
+    // In English a comma is no number: refused as typed, the value of before stays, never 1 nor
+    // 1000.
+    assert_eq!(typed(&english, "1,000"), [Intent::Committed(3.0)]);
     assert_eq!(
         typed(&english, "1.5"),
         [Intent::Changed(1.5), Intent::Committed(1.5)]
@@ -207,7 +208,9 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
             "{typed} from 3"
         );
     }
-    for typed in ["1/0", "/=0", "2*", "abc", "3)", "(3"] {
+    // Letters are refused as typed: the value of before stays.
+    assert_eq!(committed("abc"), Some(Intent::Committed(3.0)));
+    for typed in ["1/0", "/=0", "2*", "3)", "(3"] {
         assert_eq!(
             committed(typed),
             Some(Intent::Cancelled(3.0)),
@@ -509,6 +512,158 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
 }
 
 #[test]
+fn a_text_never_seen_is_clicked_and_selected_by_the_pointer_without_allocating() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let rect = Rect::new(10, 10, 400, look.control);
+    let mut canvas = canvas(420, 80);
+    let mut field = TextField::new(FieldKind::Text, "Une forêt de pins sous la neige", 64);
+    field.draw(&mut canvas, &text, &look, rect, "");
+    let y = (rect.y + rect.h / 2) as f32;
+    let counted = allocation_counter::measure(|| {
+        field.event(Event::Down((30.0, y), NONE), rect, &look, &text);
+        for step in 0..40 {
+            let x = 30.0 + step as f32 * 8.0;
+            field.event(Event::Move((x, y), NONE), rect, &look, &text);
+        }
+        field.event(Event::Up((350.0, y), NONE), rect, &look, &text);
+    });
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    field.event(Event::Key(Key::Letter('c'), COMMAND), rect, &look, &text);
+    assert!(field.clip().len() > 10, "{:?}", field.clip());
+}
+
+#[test]
+fn a_sentence_is_wrapped_by_measuring_each_word_once_never_each_start_of_its_lines() {
+    let text = text(2.0);
+    if !text.smooth() {
+        return;
+    }
+    let sentence = "Choisissez un dossier du projet pour voir ici les fichiers qu'il contient, \
+                    ou faites-y glisser des fichiers depuis le système pour les importer.";
+    let before = text.shaped();
+    assert_eq!(
+        empty::lines_of(&text, Style::Row, sentence, 10_000).count(),
+        1
+    );
+    assert!(
+        text.shaped() - before <= sentence.len(),
+        "{} bytes laid out for a sentence of {}",
+        text.shaped() - before,
+        sentence.len()
+    );
+    let width = 300;
+    let mut lines = 0;
+    for (start, end) in empty::lines_of(&text, Style::Row, sentence, width) {
+        let line = &sentence[start..end];
+        assert!(text.width(Style::Row, line) <= width, "{line:?}");
+        lines += 1;
+    }
+    assert!(lines > 2, "{lines} lines");
+}
+
+#[test]
+fn the_host_bounds_the_cache_of_icons_of_the_text() {
+    use crate::icons::Icon;
+    let text = text(1.0).with_icon_bounds((2, 1 << 16));
+    let mut canvas = canvas(64, 64);
+    for (count, icon) in [Icon::Cube, Icon::Settings, Icon::Close]
+        .into_iter()
+        .enumerate()
+    {
+        text.icon(&mut canvas, icon, 0, 0, 16, [255; 4]);
+        assert!(text.icons_kept() <= 2, "{} kept", text.icons_kept());
+        assert!(text.icons_kept() >= 1, "after {count}");
+    }
+}
+
+#[test]
+fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 4, 160, look.control);
+    let mut button = MenuButton::default();
+    let mut canvas = canvas(200, 40);
+    let corner = (rect.x + look.radius_middle, rect.y + 2);
+    let drawn = |button: &MenuButton, canvas: &mut Canvas| {
+        canvas.fill(0, 0, 200, 40, look.chassis);
+        button.draw_flat(canvas, (&text, &look), rect, "Mon projet");
+        canvas.pixel(corner.0, corner.1)
+    };
+    assert_eq!(
+        drawn(&button, &mut canvas),
+        Some(look.chassis),
+        "clear at rest"
+    );
+    let lines = [MenuEntry::Item(MenuItem::new("Ouvrir"))];
+    button.event_button(Event::Move(center(rect), NONE), rect, &lines);
+    let raised = crate::canvas::mix(look.chassis, look.elevated, look.ghost_hover);
+    assert_eq!(
+        drawn(&button, &mut canvas),
+        Some(raised),
+        "raised under the pointer"
+    );
+}
+
+#[test]
+fn a_sentence_of_ideographs_or_kana_wraps_between_its_characters_but_never_before_a_stop() {
+    let text = text(2.0);
+    let width = 240;
+    for sentence in [
+        "这个文件夹是空的。把文件拖到这里，或者在项目中选择另一个文件夹来查看它的内容。",
+        "このフォルダーは空です。ファイルをここにドラッグするか、別のフォルダーを選んでください。",
+    ] {
+        let mut lines = 0;
+        for (start, end) in empty::lines_of(&text, Style::Row, sentence, width) {
+            let line = &sentence[start..end];
+            assert!(text.width(Style::Row, line) <= width, "{line:?}");
+            let first = line.chars().next().unwrap_or(' ');
+            assert!(!"、。，．ー".contains(first), "{line:?} starts with a stop");
+            lines += 1;
+        }
+        assert!(lines > 2, "{lines} lines for {sentence:?}");
+    }
+    // A Latin word is never cut.
+    let lines: Vec<_> = empty::lines_of(&text, Style::Row, "ab cd", 1).collect();
+    assert_eq!(lines, vec![(0, 2), (3, 5)]);
+}
+
+#[test]
+fn a_long_list_found_by_a_search_reads_only_its_lines_in_view_and_searches_once() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let names: Vec<String> = (0..5000).map(|at| format!("fichier {at}.png")).collect();
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    let rect = Rect::new(10, 10, 300, look.control);
+    let mut combo = Combo::new(FieldKind::Text, "", 64);
+    combo.event_field(Event::Down(center(rect), NONE), (&text, &look), rect, &all);
+    combo.event_field(Event::Text("1"), (&text, &look), rect, &all);
+    let Some(surface) = combo.surface((&text, &look), &all) else {
+        panic!("the list opens as the text changes");
+    };
+    let size = surface.size;
+    let mut canvas = canvas(size.0 as u32, size.1 as u32);
+    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
+    let read = || combo::READ.with(std::cell::Cell::get);
+    let before = read();
+    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
+    for step in 0..8 {
+        let point = (20.0, 10.0 + step as f32 * 6.0);
+        combo.event_surface(Event::Move(point, NONE), (&text, &look), (rect, &all), size);
+        combo.event_surface(
+            Event::Wheel(point, 400.0),
+            (&text, &look),
+            (rect, &all),
+            size,
+        );
+    }
+    combo.draw_surface(&mut canvas, (&text, &look), &all, size);
+    let lines = usize::try_from(size.1 / look.control).unwrap_or(0) + 2;
+    assert!(
+        read() - before <= 18 * lines,
+        "{} lines read",
+        read() - before
+    );
+}
+
+#[test]
 fn a_search_clears_by_escape_and_by_its_button() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Search, "", 64);
@@ -593,6 +748,41 @@ fn copy_with_nothing_selected_keeps_the_clipboard() {
         "the second copy copies nothing"
     );
     assert_eq!(field.clip(), "Main");
+}
+
+#[test]
+fn a_field_of_a_number_refuses_as_typed_what_no_number_holds() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 2);
+    let mut field = NumberField::new(3.0);
+    let point = (40.0, 20.0);
+    play_number(
+        &mut field,
+        &[Event::Down(point, NONE), Event::Up(point, NONE)],
+        &spec,
+        &look,
+        &text,
+    );
+    assert!(field.is_editing());
+    let refused = play_number(
+        &mut field,
+        &[
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text("1"),
+            Event::Text("a"),
+            Event::Text(" "),
+            Event::Text("x2"),
+            Event::Text("2"),
+            Event::Text(&look.decimal.to_string()),
+            Event::Text("5"),
+            Event::Key(Key::Enter, NONE),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    assert!(refused.contains(&Intent::Committed(12.5)), "{refused:?}");
+    assert_eq!(field.value(), 12.5);
 }
 
 #[test]
@@ -819,34 +1009,58 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
 }
 
 #[test]
-fn a_button_of_a_glyph_kept_draws_as_drawn_and_again_with_no_allocation() {
+fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocation() {
+    use crate::icons::Icon;
     let (look, text) = (Look::chart(2.0), text(2.0));
+    let mut canvas = canvas(200, 200);
     let state = ButtonState::default();
-    let at = (4, 4);
-    let mut drawn = canvas(80, 80);
-    ToolButton::draw(
-        &mut drawn,
-        &look,
-        (ToolHost::Bar, crate::icons::Icon::Settings),
-        at,
-        &state,
-        (true, false, None),
-    );
-    let mut kept = canvas(80, 80);
-    let draw = |canvas: &mut Canvas| {
-        ToolButton::draw_kept(
-            canvas,
-            (&text, &look),
-            (ToolHost::Bar, crate::icons::Icon::Settings),
-            at,
-            &state,
-            (true, false, None),
-        );
+    let more = MenuButton::default();
+    let reset = ResetButton::default();
+    let checkbox = Checkbox::default();
+    let tile = TileSpec {
+        kind: (Icon::Cloud, look.accent),
+        title: "Nuage",
+        sentence: "",
     };
-    draw(&mut kept);
-    assert!(kept.bytes() == drawn.bytes());
-    let counted = allocation_counter::measure(|| draw(&mut kept));
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    let draws: [&dyn Fn(&mut Canvas); 5] = [
+        &|canvas| {
+            ToolButton::draw_kept(
+                canvas,
+                (&text, &look),
+                (ToolHost::Bar, Icon::Settings),
+                (4, 4),
+                &state,
+                (true, false, None),
+            );
+        },
+        &|canvas| reset.draw_kept(canvas, (&text, &look), Rect::new(4, 4, 40, 40), true),
+        &|canvas| {
+            more.draw_glyph(
+                canvas,
+                (&text, &look),
+                (ToolHost::Header, Icon::More),
+                (4, 4),
+            )
+        },
+        &|canvas| checkbox.draw(canvas, (&text, &look), (4, 4), Tick::Mixed),
+        &|canvas| {
+            tile::draw_tile_line(
+                canvas,
+                (&text, &look),
+                Rect::new(0, 0, 200, 60),
+                &tile,
+                (false, false),
+            );
+        },
+    ];
+    for draw in draws {
+        let before = text.icons_kept();
+        draw(&mut canvas);
+        assert_eq!(text.icons_kept(), before + 1);
+        let counted = allocation_counter::measure(|| draw(&mut canvas));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(text.icons_kept(), before + 1);
+    }
 }
 
 #[test]
@@ -1048,13 +1262,13 @@ fn sheet(
         let column = i64::try_from(index).unwrap_or_default();
         checkbox.draw(
             canvas,
-            look,
+            (text, look),
             (left + at(120.0) + column * at(28.0), tick_y),
             tick,
         );
     }
     checkbox.disabled = true;
-    checkbox.draw(canvas, look, (left + at(204.0), tick_y), Tick::On);
+    checkbox.draw(canvas, (text, look), (left + at(204.0), tick_y), Tick::On);
     // A list, its menu open (in a window of its own, not drawn here); a slider; buttons; tools; a
     // view that scrolls.
     let options: [&str; 3] = ["Ciel physique", "Couleur", "Image"];
@@ -1190,9 +1404,9 @@ fn sheet(
                 rect,
             );
         }
-        ToolButton::draw(
+        ToolButton::draw_kept(
             canvas,
-            look,
+            (text, look),
             (host, icon),
             (tool_x, top),
             &button,
@@ -1293,7 +1507,7 @@ fn text_icons_and_controls_already_drawn_draw_again_without_allocating() {
     let draw_all = |canvas: &mut Canvas, state: &mut SheetState| {
         sheet(canvas, &text, &look, (10, 10), state);
         text.draw(canvas, (20, 20), Style::Body, look.text, "Détails · 7,17");
-        crate::icons::draw(canvas, crate::icons::Icon::Cloud, 40, 40, 32, look.muted);
+        text.icon(canvas, crate::icons::Icon::Cloud, 40, 40, 32, look.muted);
     };
     draw_all(&mut canvas, &mut state);
     let counted = allocation_counter::measure(|| draw_all(&mut canvas, &mut state));

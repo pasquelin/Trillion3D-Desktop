@@ -227,6 +227,18 @@ impl Toolbar {
         (right + inset, bottom + inset)
     }
 
+    /// Where the item `index` of `items` of the bar whose frame starts at `at` lies, if any.
+    pub(crate) fn item_rect(
+        &self,
+        (text, look): (&Text, &Look),
+        at: (i64, i64),
+        (items, index): (&[ToolItem<'_>], usize),
+    ) -> Option<Rect> {
+        Self::places((text, look), (self.host, self.lay), at, items)
+            .nth(index)
+            .map(|(_, rect)| rect)
+    }
+
     /// The index of the item whose list is open.
     fn open(&self) -> Option<usize> {
         self.items.iter().position(MenuButton::is_open)

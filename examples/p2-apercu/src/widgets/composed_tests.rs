@@ -456,10 +456,12 @@ fn an_empty_or_flat_tree_takes_every_event_without_harm() {
     }
 }
 
-/// The things to place, by category; or one category of `many` cubes. It counts the things read.
+/// The things to place, by category; or one category of `many` cubes. It counts the things read,
+/// and the things asked whether they can be added.
 struct Shelf {
     many: usize,
     reads: Cell<usize>,
+    asked: Cell<usize>,
     /// The thing that cannot be added yet, if any.
     greyed: Option<(usize, usize)>,
 }
@@ -530,6 +532,7 @@ impl Catalog for Shelf {
     }
 
     fn playable(&self, category: usize, index: usize) -> bool {
+        self.asked.set(self.asked.get() + 1);
         self.greyed != Some((category, index))
     }
 }
@@ -544,6 +547,7 @@ fn shelf(many: usize) -> Shelf {
     Shelf {
         many,
         reads: Cell::new(0),
+        asked: Cell::new(0),
         greyed: None,
     }
 }
@@ -727,6 +731,36 @@ fn panel_rect(look: &Look) -> (Rect, i64) {
 }
 
 #[test]
+fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, _) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let part = |panel: &Shelves, part| panel.part_rect(&look, (rect, false), &shelf, part);
+    let Some(sphere) = part(&panel, ShelfPart::Thing(0, 1)) else {
+        panic!("the sphere is in view");
+    };
+    assert_eq!(
+        panel.event(
+            Event::Down(center(sphere), NONE),
+            (&text, &look),
+            rect,
+            &shelf
+        ),
+        ShelfIntent::Lit(0, 1)
+    );
+    let Some(head) = part(&panel, ShelfPart::Head(0)) else {
+        panic!("the head of the shapes is in view");
+    };
+    for event in click(center(head)) {
+        panel.event(event, (&text, &look), rect, &shelf);
+    }
+    assert_eq!(part(&panel, ShelfPart::Thing(0, 1)), None, "folded away");
+    assert_eq!(part(&panel, ShelfPart::Categories), None, "no list asked");
+    assert!(part(&panel, ShelfPart::Search).is_some());
+}
+
+#[test]
 fn a_panel_of_categories_lights_takes_and_folds() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
@@ -885,6 +919,49 @@ fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
 }
 
 #[test]
+fn a_search_in_ten_thousand_things_searches_once_and_an_arrow_reads_only_its_neighbour() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, body) = panel_rect(&look);
+    let shelf = shelf(10_000);
+    let mut panel = Shelves::new(1, 64);
+    let mut canvas = canvas(300, 600);
+    let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
+    // Without a search: an arrow asks only the thing next to the one lit.
+    play(&mut panel, Event::Key(Key::Down, NONE));
+    shelf.asked.set(0);
+    assert_eq!(
+        play(&mut panel, Event::Key(Key::Down, NONE)),
+        ShelfIntent::Lit(0, 1)
+    );
+    assert!(shelf.asked.get() <= 2, "{} asked", shelf.asked.get());
+    // A search reads every thing once, then only those in view.
+    play(&mut panel, Event::Down((40.0, 20.0), NONE));
+    play(&mut panel, Event::Up((40.0, 20.0), NONE));
+    play(&mut panel, Event::Text("cu"));
+    assert_eq!(panel.query(), "cu");
+    panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+    shelf.reads.set(0);
+    shelf.asked.set(0);
+    for step in 0..5 {
+        let point = (150.0, (body + 40 + step * 10) as f32);
+        play(&mut panel, Event::Move(point, NONE));
+    }
+    play(&mut panel, Event::Key(Key::Down, NONE));
+    panel.draw(&mut canvas, (&text, &look), rect, &shelf, "");
+    let in_view = usize::try_from((rect.h - body) / look.tile_row + 2).unwrap_or(0);
+    assert!(
+        shelf.reads.get() <= 2 * in_view,
+        "{} read",
+        shelf.reads.get()
+    );
+    assert!(
+        shelf.asked.get() <= in_view + 2,
+        "{} asked",
+        shelf.asked.get()
+    );
+}
+
+#[test]
 fn an_empty_panel_or_a_tiny_one_takes_every_event_without_harm() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut canvas = canvas(300, 600);
@@ -993,6 +1070,41 @@ fn play_bar(
         .filter(|intent| *intent != BarIntent::None)
         .last()
         .unwrap_or(BarIntent::None)
+}
+
+#[test]
+fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let both = (&text, &look);
+    let view = bar_view(true, 96);
+    let mut bar = BrowserBar::new(64);
+    let part = |part| BrowserBar::part_rect(both, lay, &view, part);
+    let (Some(larger), Some(smaller)) = (part(BarPart::Larger), part(BarPart::Smaller)) else {
+        panic!("a wide bar shows its sizes");
+    };
+    assert_eq!(part(BarPart::More), None, "nothing folded");
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(center(larger))),
+        BarIntent::Tile(120)
+    );
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(center(smaller))),
+        BarIntent::Tile(72)
+    );
+    let seen = |bar: &mut BrowserBar, event| bar.event_seen(event, both, lay, (&view, &BAR_WORDS));
+    let over = center(larger);
+    assert!(seen(&mut bar, Event::Move(over, NONE)).1, "lit");
+    assert_eq!(
+        seen(&mut bar, Event::Move(over, NONE)),
+        (BarIntent::None, false)
+    );
+    let search = center(part(BarPart::Search).unwrap_or_default());
+    assert!(seen(&mut bar, Event::Move(search, NONE)).1, "unlit");
+    assert_eq!(
+        seen(&mut bar, Event::Move(search, NONE)),
+        (BarIntent::None, false)
+    );
 }
 
 #[test]

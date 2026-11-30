@@ -484,7 +484,7 @@ impl Form {
             line.draw_label(canvas, text, look, starred, None);
             let differs = self.value(index) != Some(field.default);
             if let Some(reset) = self.resets.get(index) {
-                reset.draw(canvas, look, line.action(look, 1), differs);
+                reset.draw_kept(canvas, (text, look), line.action(look, 1), differs);
             }
             let rect = line.control;
             match (&mut self.controls[index], field.kind) {

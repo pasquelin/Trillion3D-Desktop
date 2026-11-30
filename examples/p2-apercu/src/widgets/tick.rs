@@ -4,7 +4,8 @@
 use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
+use crate::text::Text;
 
 /// What a box to check holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,8 +129,15 @@ impl Checkbox {
         }
     }
 
-    /// Draws the box of side `look.tick` at the top left `x`, `y`.
-    pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, (x, y): (i64, i64), tick: Tick) {
+    /// Draws the box of side `look.tick` at the top left `x`, `y`, its mark from the cache of
+    /// icons of `text`.
+    pub(crate) fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (x, y): (i64, i64),
+        tick: Tick,
+    ) {
         let disabled = self.disabled;
         let rect = Rect::new(x, y, look.tick, look.tick);
         let (fill, edge) = match tick {
@@ -149,7 +157,7 @@ impl Checkbox {
             Tick::Mixed => Icon::Minus,
         };
         let side = look.glyph_small;
-        icons::draw(
+        text.icon(
             canvas,
             mark,
             x + (look.tick - side) / 2,

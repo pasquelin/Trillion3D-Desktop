@@ -146,7 +146,7 @@ impl WindowHead {
     ) -> WindowPart {
         let (x, y) = (point.0 as i64, point.1 as i64);
         if resizable && !SYSTEM_BUTTONS {
-            let grab = look.gap;
+            let grab = look.window_grip;
             let (west, east) = (x < grab, x >= size.0 - grab);
             let (north, south) = (y < grab, y >= size.1 - grab);
             let grip = match (north, south, west, east) {

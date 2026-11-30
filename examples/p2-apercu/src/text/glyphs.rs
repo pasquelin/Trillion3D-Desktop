@@ -3,9 +3,14 @@
 //!
 //! The outline comes from Skrifa, hinted for smooth rendering with a light touch: the vertical
 //! extents of stems and the heights of letters land on the grid of pixels, while the spacing laid
-//! out stays as it was. The storage is reserved once,
-//! at its bounds; when a new glyph does not fit, the cache empties whole and fills again (its
-//! storage kept). A glyph already seen is found with no allocation.
+//! out stays as it was.
+//!
+//! Two generations, each within the bounds, their storage reserved once: new glyphs go into the
+//! current one; when it is full, it becomes the previous one and the one before is forgotten. A
+//! glyph found in the previous one is copied into the current one, never rasterized again: what a
+//! screen shows stays kept, however many images it is drawn, as long as it fits one generation;
+//! past that, its glyphs are copied from one generation to the other, still not rasterized. A
+//! glyph already seen is found with no allocation.
 
 use std::collections::HashMap;
 
@@ -114,59 +119,189 @@ impl Hinters {
     }
 }
 
-/// The glyphs drawn: see the head of the module.
-pub(super) struct Glyphs {
-    /// The glyphs it holds at most.
-    limit: usize,
+/// A generation of glyphs: their bitmaps and their coverage.
+struct Generation {
     /// The bitmaps, by glyph.
     index: HashMap<GlyphKey, Bitmap>,
     /// The coverage of every bitmap, one byte a pixel.
     coverage: Vec<u8>,
+}
+
+impl Generation {
+    /// An empty generation, its room for `limit` glyphs and `coverage_bytes` bytes reserved.
+    fn new(limit: usize, coverage_bytes: usize) -> Self {
+        Self {
+            index: HashMap::with_capacity(limit),
+            coverage: Vec::with_capacity(coverage_bytes),
+        }
+    }
+
+    /// Empties it; its storage stays.
+    fn clear(&mut self) {
+        self.index.clear();
+        self.coverage.clear();
+    }
+
+    /// Whether a glyph of `bytes` more fits it, within `bound` (glyphs, bytes).
+    fn fits(&self, bound: (usize, usize), bytes: usize) -> bool {
+        self.index.len() < bound.0 && self.coverage.len() + bytes <= bound.1
+    }
+}
+
+/// Fixed (behaviour): a generation where more than one glyph in this many was forgotten just
+/// before it began does not hold what is drawn: the cache grows. Scrolling through new text
+/// forgets nothing it draws again; drawing more than a generation holds, again and again,
+/// forgets what it draws next.
+const REGRETS_SHARE: usize = 8;
+
+/// The two generations of glyphs, and their bounds.
+struct Generations {
+    /// The generation new glyphs go into.
+    current: Generation,
+    /// The generation before it, whose glyphs are copied into the current one when drawn.
+    previous: Generation,
+    /// The glyphs of the generation forgotten last, by key alone: a glyph rasterized again soon
+    /// after it was forgotten is a regret.
+    forgotten: HashMap<GlyphKey, Bitmap>,
+    /// The glyphs and the bytes of coverage a generation holds at most now.
+    bound: (usize, usize),
+    /// The largest the bound grows to.
+    most: (usize, usize),
+    /// The glyphs rasterized again since the current generation began, that the generation
+    /// forgotten last held.
+    regrets: usize,
+}
+
+impl Generations {
+    /// Notes that the glyph of `key`, not in the two generations, is rasterized: a regret if the
+    /// generation forgotten last held it.
+    fn note_missed(&mut self, key: &GlyphKey) {
+        if self.forgotten.contains_key(key) {
+            self.regrets += 1;
+        }
+    }
+
+    /// Makes room in the current generation for a glyph of `bytes`: when it is full, it becomes
+    /// the previous one and the one before is forgotten. A generation filled for more than a
+    /// share by glyphs forgotten just before means that what is drawn does not fit: the bound then
+    /// doubles, up to its most, said on the output of errors at each step (the storage grows
+    /// then, once).
+    fn make_room(&mut self, bytes: usize) {
+        if self.current.fits(self.bound, bytes) {
+            return;
+        }
+        if REGRETS_SHARE * self.regrets > self.bound.0 && self.bound != self.most {
+            self.bound = (
+                (2 * self.bound.0).min(self.most.0),
+                (2 * self.bound.1).min(self.most.1),
+            );
+            eprintln!(
+                "p2-apercu: the glyphs drawn do not fit the cache: it grows to {} glyphs",
+                self.bound.0
+            );
+        }
+        // The previous generation is forgotten (its keys kept to know a regret), the current one
+        // becomes the previous one, and the storage of the forgotten one starts anew.
+        std::mem::swap(&mut self.forgotten, &mut self.previous.index);
+        std::mem::swap(&mut self.current, &mut self.previous);
+        self.current.clear();
+        self.regrets = 0;
+        let (glyphs, bytes) = self.bound;
+        self.current.index.reserve(glyphs);
+        self.current.coverage.reserve_exact(bytes);
+    }
+}
+
+/// The glyphs drawn: see the head of the module.
+pub(super) struct Glyphs {
+    /// The two generations.
+    generations: Generations,
     /// The hinting instances.
     hinters: Hinters,
     /// The rasterizer, reused.
     raster: Rasterizer,
+    /// The glyphs rasterized so far.
+    #[cfg(test)]
+    rasterized: usize,
 }
 
 impl Glyphs {
-    /// An empty cache of up to `limit` glyphs, `coverage_bytes` bytes of coverage and
-    /// `hinters` hinting instances. Off the images: it allocates its bounds.
-    pub(super) fn new(limit: usize, coverage_bytes: usize, hinters: usize) -> Self {
-        let (limit, hinters) = (limit.max(1), hinters.max(1));
+    /// An empty cache of two generations of up to `bound` glyphs and bytes of coverage each,
+    /// growing to `most` when what is drawn does not fit, and of `hinters` hinting instances. Off
+    /// the images: it allocates its bounds.
+    pub(super) fn new(bound: (usize, usize), most: (usize, usize), hinters: usize) -> Self {
+        let (bound, hinters) = ((bound.0.max(1), bound.1), hinters.max(1));
         Self {
-            limit,
-            index: HashMap::with_capacity(limit),
-            coverage: Vec::with_capacity(coverage_bytes),
+            generations: Generations {
+                current: Generation::new(bound.0, bound.1),
+                previous: Generation::new(bound.0, bound.1),
+                forgotten: HashMap::with_capacity(bound.0),
+                bound,
+                most: (most.0.max(bound.0), most.1.max(bound.1)),
+                regrets: 0,
+            },
             hinters: Hinters {
                 kept: Vec::with_capacity(hinters),
                 limit: hinters,
                 next: 0,
             },
             raster: Rasterizer::new(0, 0),
+            #[cfg(test)]
+            rasterized: 0,
         }
     }
 
     /// Empties the cache; its storage stays.
     pub(super) fn clear(&mut self) {
-        self.index.clear();
-        self.coverage.clear();
+        self.generations.current.clear();
+        self.generations.previous.clear();
+        self.generations.forgotten.clear();
+        self.generations.regrets = 0;
     }
 
     /// The bitmap of `key` and its coverage, rasterized from `font` (the data of the font, its
-    /// index) at the coordinates of variation `coords` (their bits) on first use; `None` for a
-    /// glyph that cannot be drawn.
+    /// index) at the coordinates of variation `coords` (their bits) on first use, copied from the
+    /// previous generation when found there; `None` for a glyph that cannot be drawn.
     pub(super) fn get(
         &mut self,
         key: GlyphKey,
         font: (&Blob<u8>, u32),
         coords: impl Iterator<Item = i16>,
     ) -> Option<(Bitmap, &[u8])> {
-        let bitmap = match self.index.get(&key) {
+        let bitmap = match self.generations.current.index.get(&key) {
             Some(bitmap) => *bitmap,
-            None => self.rasterize(key, font, coords)?,
+            None => match self.copied(key) {
+                Some(bitmap) => bitmap,
+                None => self.rasterize(key, font, coords)?,
+            },
         };
         let bytes = bitmap.width as usize * bitmap.height as usize;
-        Some((bitmap, &self.coverage[bitmap.start..bitmap.start + bytes]))
+        let coverage = &self.generations.current.coverage;
+        Some((bitmap, &coverage[bitmap.start..bitmap.start + bytes]))
+    }
+
+    /// The glyph of `key` copied from the previous generation into the current one, if it is
+    /// there and fits.
+    fn copied(&mut self, key: GlyphKey) -> Option<Bitmap> {
+        let generations = &mut self.generations;
+        let found = *generations.previous.index.get(&key)?;
+        let bytes = found.width as usize * found.height as usize;
+        if !generations.current.fits(generations.bound, bytes) {
+            return None;
+        }
+        let current = &mut generations.current;
+        let start = current.coverage.len();
+        let from = &generations.previous.coverage[found.start..found.start + bytes];
+        current.coverage.extend_from_slice(from);
+        let bitmap = Bitmap { start, ..found };
+        current.index.insert(key, bitmap);
+        Some(bitmap)
+    }
+
+    /// The glyphs rasterized so far.
+    #[cfg(test)]
+    pub(super) fn rasterized(&self) -> usize {
+        self.rasterized
     }
 
     /// Rasterizes the glyph of `key` and keeps it. Off the images: once per glyph.
@@ -187,12 +322,16 @@ impl Glyphs {
         }
         let location = LocationRef::new(&location[..count]);
         let size = Size::new(f32::from_bits(key.size));
+        #[cfg(test)]
+        {
+            self.rasterized += 1;
+        }
+        self.generations.note_missed(&key);
         let Self {
-            limit,
-            index: kept,
-            coverage,
+            generations,
             hinters,
             raster,
+            ..
         } = self;
         let hinter = hinters.get(
             (key.font, key.index, key.size, key.coords),
@@ -210,7 +349,8 @@ impl Glyphs {
         outline.draw(settings(), &mut bounds).ok()?;
         if bounds.empty() {
             let bitmap = Bitmap::default();
-            kept.insert(key, bitmap);
+            generations.make_room(0);
+            generations.current.index.insert(key, bitmap);
             return Some(bitmap);
         }
         let left = (bounds.x_min + shift).floor();
@@ -220,14 +360,13 @@ impl Glyphs {
         let width = (right - left).max(0.0) as usize;
         let height = (bottom - top).max(0.0) as usize;
         let bytes = width * height;
-        if kept.len() >= *limit || coverage.capacity() - coverage.len() < bytes {
-            // Full: the cache empties whole, its storage kept.
-            kept.clear();
-            coverage.clear();
-            if coverage.capacity() < bytes {
-                return None;
-            }
+        if bytes > generations.bound.1 {
+            // Larger than a whole generation: never kept, and nothing forgotten for it.
+            return None;
         }
+        generations.make_room(bytes);
+        let current = &mut generations.current;
+        let (kept, coverage) = (&mut current.index, &mut current.coverage);
         raster.reset(width, height);
         let mut pen = RasterPen {
             raster,
@@ -255,14 +394,15 @@ impl Glyphs {
         Some(bitmap)
     }
 
-    /// Where its storage is and how much it holds: the same as long as nothing is added.
+    /// Where its current storage is and how much it holds: the same as long as nothing is added.
     #[cfg(test)]
     pub(super) fn storage(&self) -> [usize; 4] {
+        let current = &self.generations.current;
         [
-            self.index.len(),
-            self.coverage.as_ptr() as usize,
-            self.coverage.len(),
-            self.index.capacity(),
+            current.index.len(),
+            current.coverage.as_ptr().addr(),
+            current.coverage.len(),
+            current.index.capacity(),
         ]
     }
 }

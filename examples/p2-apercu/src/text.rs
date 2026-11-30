@@ -222,11 +222,18 @@ pub(crate) const TEXT_SCALE_MAX: f32 = 1.4;
 /// Step (setting): the scale of the text moves by this step.
 pub(crate) const TEXT_SCALE_STEP: f32 = 0.05;
 
-/// Default (setting): the glyphs the cache holds (each font, size and quarter of a pixel apart).
+/// Default (setting): the glyphs each of the two generations of the cache holds (each font, size
+/// and quarter of a pixel apart).
 pub(crate) const CACHE_GLYPHS: usize = 4096;
 
-/// Default (setting): the bytes of coverage the cache holds (4 MiB).
+/// Default (setting): the bytes of coverage each of the two generations of the cache holds (4 MiB,
+/// 8 for the two).
 pub(crate) const CACHE_COVERAGE_BYTES: usize = 4 << 20;
+
+/// Default (setting): how many times its first bounds a generation of glyphs grows to at most,
+/// when what a screen draws does not fit one (an interface in ideographs at a large scale of the
+/// text on a dense screen).
+pub(crate) const CACHE_GLYPHS_GROWTH: usize = 4;
 
 /// Default (setting): the gamma that thickens a text lighter than what is under it. Mixed by its
 /// coverage alone, a light text on a dark ground reads thinner than the same text dark on light;
@@ -373,6 +380,9 @@ struct Smooth {
     capitals: String,
     /// The coverage of a text lighter than what is under it, by its coverage as rasterized.
     light: [u8; COVERAGE_LEVELS],
+    /// The bytes of the texts laid out so far.
+    #[cfg(test)]
+    shaped: usize,
 }
 
 /// The text: its fonts, the density and the scale it draws at, and its glyphs.
@@ -430,10 +440,19 @@ impl Text {
                 mono,
                 variable,
                 layouts: Layouts::new(CACHE_LAYOUTS),
-                glyphs: Glyphs::new(CACHE_GLYPHS, CACHE_COVERAGE_BYTES, CACHE_HINTERS),
+                glyphs: Glyphs::new(
+                    (CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
+                    (
+                        CACHE_GLYPHS * CACHE_GLYPHS_GROWTH,
+                        CACHE_COVERAGE_BYTES * CACHE_GLYPHS_GROWTH,
+                    ),
+                    CACHE_HINTERS,
+                ),
                 chars: Chars::new(CACHE_DIRECT),
                 capitals: String::new(),
                 light: coverage_curve(LIGHT_TEXT_GAMMA),
+                #[cfg(test)]
+                shaped: 0,
             })),
             ..Self::dots()
         })
@@ -450,6 +469,13 @@ impl Text {
         }
     }
 
+    /// The text, its cache of icons holding at most `icons` icons and `bytes` bytes of coverage
+    /// (the settings of the host; [`CACHE_ICONS`] and [`CACHE_ICON_BYTES`] by default).
+    pub(crate) fn with_icon_bounds(mut self, (icons, bytes): (usize, usize)) -> Self {
+        self.icons = RefCell::new(IconCache::new(icons, bytes));
+        self
+    }
+
     /// Draws `icon` in `color`, its square of `size` pixels at `x`, `y`: rasterized the first
     /// time at that side, then only mixed. No allocation.
     pub(crate) fn icon(
@@ -464,6 +490,20 @@ impl Text {
         self.icons
             .borrow_mut()
             .draw(canvas, icon, (x, y), size, color);
+    }
+
+    /// The icons its cache holds (each icon and side apart).
+    #[cfg(test)]
+    pub(crate) fn icons_kept(&self) -> usize {
+        self.icons.borrow().len()
+    }
+
+    /// The bytes of the texts laid out so far (none with the font of dots).
+    #[cfg(test)]
+    pub(crate) fn shaped(&self) -> usize {
+        self.smooth
+            .as_ref()
+            .map_or(0, |smooth| smooth.borrow().shaped)
     }
 
     /// Whether the font was read (else the font of dots draws).
@@ -650,6 +690,32 @@ impl Text {
         }
         let (kept, _) = self.keep(style, text, room as f32, Cut::End);
         &text[..kept]
+    }
+
+    /// The byte of `text` in `style` between two clusters of characters nearest the point `x`
+    /// pixels from its start: the line laid out once (as it is drawn), its clusters walked in the
+    /// order of the text until `x`. No allocation once the text was drawn.
+    pub(crate) fn nearest(&self, style: Style, text: &str, x: f32) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let Some(smooth) = &self.smooth else {
+            let advance = (font::ADVANCE * self.dot(style)) as f32;
+            let signs = (x / advance).round().max(0.0) as usize;
+            return text
+                .char_indices()
+                .nth(signs)
+                .map_or(text.len(), |(at, _)| at);
+        };
+        let look = STYLES[place(style)];
+        let sizes = self.sizes(&look);
+        let mut smooth = smooth.borrow_mut();
+        if look.direct && text.chars().all(is_direct) {
+            return smooth.nearest_direct(&look, sizes, text, x);
+        }
+        let place = smooth.place(&look, sizes, text);
+        let shown = nearest_cluster(smooth.layouts.get(place), x);
+        source_index(text, shown, (look.case, Cut::End))
     }
 
     /// `text` in `style`, cut between clusters of characters at `cut` with an ellipsis if it is
@@ -1051,12 +1117,36 @@ impl Smooth {
         (kept, used)
     }
 
+    /// See [`Text::nearest`], for a text of `look` whose characters are all direct: character by
+    /// character from the table.
+    fn nearest_direct(&mut self, look: &Look, sizes: Sizes, text: &str, x: f32) -> usize {
+        let style = place(look.style);
+        let mut reach = 0.0;
+        for (at, character) in text.char_indices() {
+            self.hold(look, sizes, character);
+            let advance = self
+                .chars
+                .get(style, character)
+                .map_or(0.0, |held| held.advance);
+            // Past the middle of the character, the boundary after it is the nearer.
+            if reach + advance / 2.0 > x {
+                return at;
+            }
+            reach += advance;
+        }
+        text.len()
+    }
+
     /// The place of the line of `text` in `look` at `sizes`, laid out on first use. Off the
     /// images when new: the shaping and the layout allocate.
     fn place(&mut self, look: &Look, sizes: Sizes, text: &str) -> usize {
         let style = place(look.style);
         if let Some(place) = self.layouts.find(style, text) {
             return place;
+        }
+        #[cfg(test)]
+        {
+            self.shaped += text.len();
         }
         let Self {
             fonts,
@@ -1280,6 +1370,23 @@ fn keep_clusters(layout: &Layout<()>, room: f32, cut: Cut) -> (usize, f32) {
             (kept, used)
         }
     }
+}
+
+/// The byte of the text of `layout` between two clusters nearest the point `x` pixels from its
+/// start, the clusters walked in the order of the text.
+fn nearest_cluster(layout: &Layout<()>, x: f32) -> usize {
+    let mut reach = 0.0;
+    let mut cluster = Cluster::from_byte_index(layout, 0);
+    while let Some(current) = cluster {
+        let advance = current.advance();
+        // Past the middle of the cluster, the boundary after it is the nearer.
+        if reach + advance / 2.0 > x {
+            return current.text_range().start;
+        }
+        reach += advance;
+        cluster = current.next_logical();
+    }
+    layout.text_len()
 }
 
 /// The byte of `text` whose line, laid out in `case` without the characters it leaves out, starts

@@ -439,17 +439,17 @@ fn a_color_opens_its_picker_in_a_surface_that_takes_the_keys_and_draws_nothing_i
     let most = picked[0].max(picked[1]).max(picked[2]);
     let least = picked[0].min(picked[1]).min(picked[2]);
     assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
-    // Escape in its window puts back the color it opened with; then, nothing changed, a press
-    // away closes it with no step.
+    // Escape in its surface puts back the color it opened with; then, nothing changed, a press
+    // away from it closes it with no step (the old form: the window of its own leaves it open).
     let before = crate::canvas::rgb(40, 80, 160);
     for (closing, meant) in [
         (
             Event::Key(Key::Escape, NONE),
             ColorIntent::Cancelled(before),
         ),
-        (Event::Down((300.0, 300.0), NONE), ColorIntent::Closed),
+        (Event::Down((-1.0, -1.0), NONE), ColorIntent::Closed),
     ] {
-        assert_eq!(field.event_field(closing, rect, &look, &text), meant);
+        assert_eq!(field.event_surface(closing, (&text, &look), size), meant);
         assert!(field.surface(&look, rect).is_none());
         for event in click(center(swatch)) {
             field.event_field(event, rect, &look, &text);
@@ -744,6 +744,19 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     }
     let not_resized = head.part_at(&look, (size, false), side);
     assert_eq!(not_resized, WindowPart::Content);
+    // The band that resizes is the look's.
+    let wide = Look {
+        window_grip: 3 * look.gap,
+        ..look
+    };
+    let inside = ((2 * look.gap) as f32, 300.0);
+    let at = head.part_at(&wide, (size, true), inside);
+    if SYSTEM_BUTTONS {
+        assert_eq!(at, WindowPart::Content, "the system resizes it");
+    } else {
+        assert_eq!(at, WindowPart::Edge(Grip::West));
+        assert_eq!(part(inside), WindowPart::Content);
+    }
 }
 
 const FILE: AssetSpec<'static> = AssetSpec {
@@ -941,8 +954,8 @@ fn a_form_opens_the_list_or_the_picker_of_a_field_in_a_surface_of_its_own() {
         &FORM,
     );
     assert!(
-        form.surface((&text, &look), place, &FORM).is_none(),
-        "a press away closes it"
+        form.surface((&text, &look), place, &FORM).is_some(),
+        "a press elsewhere leaves the picker of a color open"
     );
 }
 

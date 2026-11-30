@@ -690,3 +690,56 @@ fn ideographs_take_a_regular_face_and_a_bold_one_from_the_families_set_first() {
     };
     assert!(heavy > light, "{bold} at {heavy}");
 }
+
+#[test]
+fn a_screen_of_more_glyphs_than_the_cache_holds_is_soon_drawn_with_none_rasterized_again() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    let Some(smooth) = text.smooth.as_ref() else {
+        return;
+    };
+    // A cache of 32 glyphs a generation, that may grow to 256.
+    smooth.borrow_mut().glyphs = Glyphs::new((32, 1 << 20), (256, 8 << 20), CACHE_HINTERS);
+    let rasterized = || smooth.borrow().glyphs.rasterized();
+    let lines = [
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "abcdefghijklmnopqrstuvwxyz",
+        "0123456789 àéèêëîïôöùûüç",
+    ];
+    let mut canvas = canvas(900, 200, BLACK);
+    let draw = |canvas: &mut Canvas| {
+        for (row, line) in (0..).zip(lines) {
+            text.draw(canvas, (4, 4 + row * 40), Style::Body, WHITE, line);
+        }
+    };
+    for _ in 0..12 {
+        draw(&mut canvas);
+    }
+    let before = rasterized();
+    draw(&mut canvas);
+    assert_eq!(rasterized(), before, "rasterized again at each image");
+}
+
+#[test]
+fn the_boundary_nearest_a_point_is_found_in_the_line_as_drawn() {
+    let Some(text) = system_text(2.0) else {
+        return;
+    };
+    for (style, line) in [
+        (Style::Row, "Forêt sous la neige"),
+        (Style::Figures, "12.50"),
+    ] {
+        assert_eq!(text.nearest(style, line, -5.0), 0);
+        assert_eq!(text.nearest(style, line, 10_000.0), line.len());
+        for (at, _) in line.char_indices().skip(1) {
+            let reach = text.width(style, &line[..at]) as f32;
+            assert_eq!(
+                text.nearest(style, line, reach - 0.5),
+                at,
+                "{line:?} at {at}"
+            );
+        }
+    }
+    assert_eq!(text.nearest(Style::Row, "", 30.0), 0);
+}

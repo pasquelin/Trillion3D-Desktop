@@ -88,6 +88,11 @@ pub(crate) trait Lines {
     fn count(&self) -> usize;
     /// The line at `index`.
     fn entry(&self, index: usize) -> MenuEntry<'_>;
+    /// Whether every line is a plain item, with neither tick, glyph nor submenu: each then lies
+    /// the height of a control, and the list reads only the lines in view.
+    fn plain(&self) -> bool {
+        false
+    }
 }
 
 impl Lines for [MenuEntry<'_>] {
@@ -169,6 +174,9 @@ pub(crate) struct Menu {
     /// Whether the pointer went down or moved on the list since it opened: only then does a
     /// release choose.
     armed: bool,
+    /// The lines its surface showed at once when it last took an event there: what Page Up and
+    /// Page Down move by (0 before: they go to the first or the last line).
+    page: usize,
 }
 
 /// A list where it lies, and how far it is scrolled, at most `most`.
@@ -195,13 +203,16 @@ struct Columns {
     arrows: bool,
 }
 
-/// The columns the lines of `lines` use.
+/// The columns the lines of `lines` use: none in a plain list, which is not read for them.
 fn columns<L: Lines + ?Sized>(lines: &L) -> Columns {
     let mut columns = Columns {
         ticks: false,
         glyphs: false,
         arrows: false,
     };
+    if lines.plain() {
+        return columns;
+    }
     for index in 0..lines.count() {
         let entry = lines.entry(index);
         if let MenuEntry::Item(item) | MenuEntry::Submenu(item, _) = entry {
@@ -269,16 +280,58 @@ fn rows<'l, L: Lines + ?Sized>(
     lines: &'l L,
     (menu, offset): (Rect, i64),
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
+    rows_from(look, lines, (menu, offset), 0)
+}
+
+/// The entries of a list of `lines` at `menu` scrolled by `offset` from the entry `first`, each
+/// with its index and its rectangle; the entries before `first` are plain lines, not read.
+fn rows_from<'l, L: Lines + ?Sized>(
+    look: &Look,
+    lines: &'l L,
+    (menu, offset): (Rect, i64),
+    first: usize,
+) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
     let (x, w) = (menu.x + look.menu_padding, menu.w - 2 * look.menu_padding);
     let gap = look.menu_gap;
-    let mut y = menu.y + look.menu_padding - offset;
-    (0..lines.count()).map(move |index| {
+    let mut y = menu.y + plain_top(look, first) - offset;
+    (first..lines.count()).map(move |index| {
         let entry = lines.entry(index);
         let height = entry_height(look, &entry);
         let row = Rect::new(x, y, w, height);
         y += height + gap;
         (index, entry, row)
     })
+}
+
+/// The top of the line `index` of a plain list from the top of the list, its margin counted.
+fn plain_top(look: &Look, index: usize) -> i64 {
+    look.menu_padding + i64::try_from(index).unwrap_or(i64::MAX) * (look.control + look.menu_gap)
+}
+
+/// The lines of the height of a control a list at `frame` shows at once, one at least.
+fn lines_in(look: &Look, frame: Rect) -> usize {
+    let step = (look.control + look.menu_gap).max(1);
+    let room = frame.h - 2 * look.menu_padding + look.menu_gap;
+    usize::try_from(room / step).unwrap_or(0).max(1)
+}
+
+/// The entries of a list of `lines` seen at `view`, each with its index and its rectangle: in a
+/// plain list, only those in view are read.
+fn seen<'l, L: Lines + ?Sized>(
+    look: &Look,
+    lines: &'l L,
+    view: View,
+) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
+    let first = if lines.plain() {
+        let above =
+            (view.offset - look.menu_padding).max(0) / (look.control + look.menu_gap).max(1);
+        usize::try_from(above).unwrap_or(0).min(lines.count())
+    } else {
+        0
+    };
+    rows_from(look, lines, (view.rect, view.offset), first)
+        .take_while(move |(.., row)| row.y < view.rect.bottom())
+        .filter(move |(.., row)| row.bottom() > view.rect.y)
 }
 
 /// The entry of a list of `lines` seen at `view` under `point`, and its index.
@@ -291,8 +344,7 @@ fn entry_at<'l, L: Lines + ?Sized>(
     if !view.rect.contains(point) {
         return None;
     }
-    rows(look, lines, (view.rect, view.offset))
-        .take_while(|(.., row)| row.y < view.rect.bottom())
+    seen(look, lines, view)
         .find(|(.., row)| row.contains(point))
         .map(|(index, entry, _)| (index, entry))
 }
@@ -322,6 +374,7 @@ impl Menu {
             anchor: Some(Anchor::Under(field)),
             lit,
             follow: lit.is_some(),
+            page: self.page,
             ..Self::default()
         };
     }
@@ -330,6 +383,7 @@ impl Menu {
     pub(crate) fn open_beside(&mut self, control: Rect) {
         *self = Self {
             anchor: Some(Anchor::Beside(control)),
+            page: self.page,
             ..Self::default()
         };
     }
@@ -404,13 +458,26 @@ impl Menu {
     /// The list of `lines` at `rect`: how far it is scrolled, kept within its lines, and following
     /// the line lit when the keys moved it.
     fn view<L: Lines + ?Sized>(&self, look: &Look, lines: &L, rect: Rect) -> View {
-        let mut content = 2 * look.menu_padding;
+        let pad = look.menu_padding;
+        let mut content = 2 * pad;
         let mut lit_span = None;
-        for (index, _, row) in rows(look, lines, (Rect::new(0, 0, 0, 0), 0)) {
-            if self.follow && self.lit == Some(index) {
-                lit_span = Some((row.y - look.menu_padding, row.bottom() + look.menu_padding));
+        if lines.plain() {
+            // Each line the height of a control: no line is read.
+            if let Some(last) = lines.count().checked_sub(1) {
+                content = plain_top(look, last) + look.control + pad;
             }
-            content = row.bottom() + look.menu_padding;
+            lit_span = self
+                .lit
+                .filter(|_| self.follow)
+                .map(|lit| plain_top(look, lit))
+                .map(|top| (top - pad, top + look.control + pad));
+        } else {
+            for (index, _, row) in rows(look, lines, (Rect::new(0, 0, 0, 0), 0)) {
+                if self.follow && self.lit == Some(index) {
+                    lit_span = Some((row.y - pad, row.bottom() + pad));
+                }
+                content = row.bottom() + pad;
+            }
         }
         let most = (content - rect.h).max(0);
         let mut offset = self.offset.clamp(0, most);
@@ -559,6 +626,9 @@ impl Menu {
         size: (i64, i64),
     ) -> Intent {
         let frame = Rect::new(0, 0, size.0, size.1);
+        if level == Level::List {
+            self.page = lines_in(look, frame);
+        }
         match event {
             Event::Key(key, _) => self.key(key, lines),
             Event::FocusLost => self.close(),
@@ -585,6 +655,7 @@ impl Menu {
         lines: &L,
         frame: Rect,
     ) -> Intent {
+        self.page = lines_in(look, frame);
         let list = self.view(look, lines, frame);
         self.pointer(event, look, lines, (Some(list), None))
     }
@@ -634,6 +705,27 @@ impl Menu {
                 self.sub = None;
                 Intent::None
             }
+            Key::Home | Key::End | Key::PageUp | Key::PageDown => {
+                let last = lines.count().saturating_sub(1);
+                let page = if self.page == 0 { last } else { self.page };
+                let target = match key {
+                    Key::Home => 0,
+                    Key::End => last,
+                    Key::PageUp => self.lit.map_or(0, |lit| lit.saturating_sub(page)),
+                    _ => self.lit.map_or(page, |lit| lit + page).min(last),
+                };
+                // The playable line at the target, else the nearest one toward where it moved.
+                let down = matches!(key, Key::Home | Key::PageDown);
+                let from = if down {
+                    target.checked_sub(1)
+                } else {
+                    Some(target + 1).filter(|after| *after <= last)
+                };
+                self.lit = step(lines, from, down).or(self.lit);
+                self.follow = true;
+                self.sub = None;
+                Intent::None
+            }
             Key::Right | Key::Enter | Key::Space => {
                 let Some(line) = self.lit.filter(|line| *line < lines.count()) else {
                     return Intent::None;
@@ -659,7 +751,10 @@ impl Menu {
     /// Closes the list, giving [`Intent::Closed`] if it was open.
     pub(crate) fn close(&mut self) -> Intent {
         let was = self.anchor.is_some();
-        *self = Self::default();
+        *self = Self {
+            page: self.page,
+            ..Self::default()
+        };
         if was { Intent::Closed } else { Intent::None }
     }
 
@@ -705,10 +800,7 @@ fn draw_list<L: Lines + ?Sized>(
 ) {
     let columns = columns(lines);
     let before = paint::clip(canvas, view.rect);
-    let seen = rows(look, lines, (view.rect, view.offset))
-        .take_while(|(.., row)| row.y < view.rect.bottom())
-        .filter(|(.., row)| row.bottom() > view.rect.y);
-    for (index, entry, row) in seen {
+    for (index, entry, row) in seen(look, lines, view) {
         match entry {
             MenuEntry::Separator => {
                 let width = row.w * 4 / 5;
