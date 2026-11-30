@@ -10,21 +10,19 @@
 //!   outside the field validate it; Escape puts back the value of before.
 //! - The arrows up and down step it while it is edited.
 //! - Bounds apply to what is dragged, stepped and typed; what is typed lands on the step too (but
-//!   where the spec asks to keep it exactly). The decimal separator of the look is shown; both are
-//!   read.
+//!   where the spec asks to keep it exactly). The decimal sign of the look (that of the language)
+//!   is shown; it and a point are read as the decimal sign, a comma that is not it parts thousands.
 
 use std::fmt::Write;
 
-use super::{Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint};
+use super::{
+    Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint, write_number,
+};
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Cut, Text};
 
 /// Fixed (format): the bytes a typed number holds.
 const NUMBER_BYTES: usize = 48;
-
-/// Fixed (format): the most decimals of a number written with its exponent (one too long to be
-/// written whole), so that it fits in a [`Small`].
-const SCIENTIFIC_DIGITS: usize = 16;
 
 /// What a number is and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -309,14 +307,14 @@ impl NumberField {
         }
         let room = value_room(rect, spec, look, text);
         match self.field.event_in(event, (rect, room), look, text) {
-            Intent::Edited => match self.typed(spec) {
+            Intent::Edited => match self.typed(spec, look) {
                 Some(value) => {
                     self.value = value;
                     Intent::Changed(value)
                 }
                 None => Intent::None,
             },
-            Intent::Submitted => match self.typed(spec) {
+            Intent::Submitted => match self.typed(spec, look) {
                 Some(value) => {
                     self.value = value;
                     Intent::Committed(value)
@@ -337,13 +335,16 @@ impl NumberField {
         }
     }
 
-    /// The value typed, read with either separator, if it reads as a number.
-    fn typed(&self, spec: &NumberSpec) -> Option<f64> {
+    /// The value typed, if it reads as a number: the decimal sign of the look or a point part the
+    /// decimals; a comma that is not the decimal sign parts thousands.
+    fn typed(&self, spec: &NumberSpec, look: &Look) -> Option<f64> {
         let mut plain = Small::new();
         for character in self.field.text().chars() {
             let character = match character {
-                ',' => '.',
+                // A comma that is not the decimal sign of the language parts thousands.
+                ',' if look.decimal != ',' => continue,
                 '\u{2212}' => '-',
+                sign if sign == look.decimal => '.',
                 other => other,
             };
             if !character.is_whitespace() && plain.write_char(character).is_err() {
@@ -482,22 +483,8 @@ pub(crate) fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, color
 /// `value` written with the decimals of `spec` and the separator of `look`.
 pub(crate) fn format(value: f64, spec: &NumberSpec, look: &Look) -> Small {
     let mut written = Small::new();
-    // No negative zero: `-0,00` reads as a value below zero.
-    let value = if value == 0.0 { 0.0 } else { value };
-    if write!(written, "{value:.*}", spec.decimals).is_err() {
-        // Too long for its room: written with its exponent, which always fits.
-        written = Small::new();
-        if write!(written, "{value:.*e}", spec.decimals.min(SCIENTIFIC_DIGITS)).is_err() {
-            return Small::new();
-        }
-    }
-    if look.decimal != '.' && look.decimal.is_ascii() {
-        let separator = look.decimal as u8;
-        for byte in &mut written.bytes[..written.len] {
-            if *byte == b'.' {
-                *byte = separator;
-            }
-        }
+    if write_number(&mut written, value, spec.decimals, look.decimal).is_err() {
+        return Small::new();
     }
     written
 }

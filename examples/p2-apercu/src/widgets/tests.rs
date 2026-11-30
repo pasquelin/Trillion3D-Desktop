@@ -129,6 +129,48 @@ fn a_press_under_the_threshold_is_a_click_that_edits() {
 }
 
 #[test]
+fn a_number_is_read_with_the_decimal_sign_of_the_language() {
+    let text = text(1.0);
+    let spec = NumberSpec {
+        exact_typing: true,
+        ..NumberSpec::new(1.0, 2)
+    };
+    let inside = (40.0, 20.0);
+    let typed = |look: &Look, typed: &str| {
+        let mut field = NumberField::new(3.0);
+        let events = [
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            Event::Text(typed),
+            Event::Key(Key::Enter, NONE),
+        ];
+        play_number(&mut field, &events, &spec, look, &text)
+    };
+    let mut english = Look::chart(1.0);
+    english.decimal = '.';
+    // In English a comma parts thousands: never 1.
+    assert_eq!(
+        typed(&english, "1,000"),
+        [Intent::Changed(1000.0), Intent::Committed(1000.0)]
+    );
+    assert_eq!(
+        typed(&english, "1.5"),
+        [Intent::Changed(1.5), Intent::Committed(1.5)]
+    );
+    // In French the comma is the decimal sign; a point still reads as one.
+    let french = Look::chart(1.0);
+    assert_eq!(
+        typed(&french, "1,5"),
+        [Intent::Changed(1.5), Intent::Committed(1.5)]
+    );
+    assert_eq!(
+        typed(&french, "2.25"),
+        [Intent::Changed(2.25), Intent::Committed(2.25)]
+    );
+}
+
+#[test]
 fn a_number_emptied_then_validated_comes_back_to_its_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);
@@ -276,8 +318,19 @@ fn a_number_is_written_with_the_separator_of_the_look() {
     assert_eq!(number::format(7.17, &spec, &look).as_str(), "7,17");
     assert_eq!(number::format(-0.0, &spec, &look).as_str(), "0,00");
     assert_eq!(number::format(0.0, &spec, &look).as_str(), "0,00");
+    // A value that rounds to zero is no negative zero either.
+    assert_eq!(number::format(-0.001, &spec, &look).as_str(), "0,00");
+    assert_eq!(number::format(-0.004, &spec, &look).as_str(), "0,00");
+    assert_eq!(number::format(-0.01, &spec, &look).as_str(), "-0,01");
     look.decimal = '.';
     assert_eq!(number::format(5.24, &spec, &look).as_str(), "5.24");
+    // The one writing of a number, whatever holds it, with the sign it is given.
+    let mut out = String::from("x = ");
+    write_number(&mut out, 2.614, 2, ',').ok();
+    assert_eq!(out, "x = 2,61");
+    out.clear();
+    write_number(&mut out, -2.614, 1, '.').ok();
+    assert_eq!(out, "-2.6");
     let half = NumberSpec::new(0.5, 1).within(-1.0, 1.0);
     assert_eq!(
         (half.snap(0.74), half.constrain(0.74), half.snap(9.0)),
