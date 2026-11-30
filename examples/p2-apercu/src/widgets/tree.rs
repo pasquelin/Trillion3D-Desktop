@@ -14,10 +14,8 @@
 //! row walked to; Delete, Command A and Command D ask to remove, choose all and duplicate.
 
 use super::pointer::Pointer;
-use super::scroll::Rows;
-use super::{
-    ButtonState, Event, Intent, Key, Look, Rect, ScrollBar, TextField, ToolButton, ToolHost, paint,
-};
+use super::scroll::{Rows, Scroller};
+use super::{ButtonState, Event, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::{self, Icon};
 use crate::text::{Cut, Style, Text};
@@ -287,10 +285,8 @@ pub(crate) enum TreeIntent {
 /// The state of a tree, kept by the caller with its rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ScrolledTree {
-    /// The pixels it is scrolled down.
-    offset: i64,
-    /// Its bar of scrolling.
-    bar: ScrollBar,
+    /// Its place and its bar.
+    scroll: Scroller,
     /// The row the pointer plays on, and its state.
     under: Option<(usize, TreeRow)>,
     /// Whether the main button went down on a row and is not up yet: that row keeps the pointer.
@@ -306,7 +302,7 @@ impl ScrolledTree {
             view: Rect::new(rect.x, rect.y, (rect.w - look.scroll_room).max(0), rect.h),
             pitch: look.control,
             count: branches.count(),
-            offset: self.offset,
+            offset: self.scroll.offset,
         };
         Rows {
             offset: rows.within(),
@@ -349,14 +345,8 @@ impl ScrolledTree {
         rect: Rect,
         branches: &B,
     ) -> TreeIntent {
-        let rows = self.rows(look, rect, branches);
-        self.offset = rows.offset;
-        let content = (rows.content() as f64, rows.offset as f64);
-        if let Intent::Scrolled(place) = self.bar.event(event, look, rect, content) {
-            self.offset = place.round() as i64;
-            return TreeIntent::None;
-        }
-        if self.bar.holds() {
+        let content = self.rows(look, rect, branches).content();
+        if self.scroll.event(event, look, rect, content) {
             return TreeIntent::None;
         }
         let rows = self.rows(look, rect, branches);
@@ -389,7 +379,7 @@ impl ScrolledTree {
             return TreeIntent::None;
         };
         self.lead = Some(to);
-        self.offset = rows.reveal(to);
+        self.scroll.offset = rows.reveal(to);
         TreeIntent::Row(
             to,
             RowIntent::Choose {
@@ -471,7 +461,6 @@ impl ScrolledTree {
             let spec = branches.row(index);
             state.draw(canvas, (text, look), rows.place(index), &spec, field);
         }
-        let content = (rows.content() as f64, rows.offset as f64);
-        self.bar.draw(canvas, look, rect, content);
+        self.scroll.draw(canvas, look, rect, rows.content());
     }
 }

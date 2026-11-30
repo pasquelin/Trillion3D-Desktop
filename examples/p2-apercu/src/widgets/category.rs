@@ -7,11 +7,11 @@
 //! shows only the lines that hold its words, and the categories that hold one; the arrows walk the
 //! lines found from the search; the view follows the line lit. Only the lines in view are drawn.
 
-use super::combo::holds;
+use super::combo::{holds, searches};
+use super::scroll::{Scroller, bounded};
 use super::tile::draw_tile_line;
 use super::{
-    Event, FieldKind, Intent, Key, Look, Rect, ScrollBar, SectionHead, SectionSpec, TextField,
-    TileSpec,
+    Event, FieldKind, Intent, Key, Look, Rect, SectionHead, SectionSpec, TextField, TileSpec,
 };
 use crate::canvas::Canvas;
 use crate::text::Text;
@@ -57,10 +57,8 @@ pub(crate) struct Shelves {
     search: TextField,
     /// The head of each category, whether it is open.
     heads: Vec<SectionHead>,
-    /// The pixels its body is scrolled down.
-    offset: i64,
-    /// The bar of its body.
-    bar: ScrollBar,
+    /// The place of its body and its bar.
+    scroll: Scroller,
     /// The thing under the pointer.
     hover: Option<(usize, usize)>,
     /// The thing lit.
@@ -76,8 +74,7 @@ impl Shelves {
         Self {
             search: TextField::new(FieldKind::Search, "", capacity),
             heads: vec![SectionHead::new(true); categories],
-            offset: 0,
-            bar: ScrollBar::default(),
+            scroll: Scroller::default(),
             hover: None,
             lit: None,
             pressed: None,
@@ -109,7 +106,7 @@ impl Shelves {
 
     /// Whether a search is on.
     fn searching(&self) -> bool {
-        !self.search.text().trim().is_empty()
+        searches(self.search.text())
     }
 
     /// Whether the category `category` shows its things.
@@ -135,7 +132,7 @@ impl Shelves {
         // The room of the bar, drawn over the lines, kept at their end.
         let width = (body.w - look.scroll_room).max(0);
         let (head, pitch) = (look.control, look.tile_row.max(1));
-        let top = body.y - self.offset;
+        let top = body.y - self.scroll.offset;
         let seen = |y: i64, h: i64| all || (top + y + h > body.y && top + y < body.bottom());
         let mut stopped = false;
         let mut y = 0;
@@ -234,7 +231,7 @@ impl Shelves {
         at: (usize, usize),
     ) -> i64 {
         let mut place = None;
-        let top = body.y - self.offset;
+        let top = body.y - self.scroll.offset;
         let content = self.walk(look, (catalog, body, true), |seen, rect| {
             if seen == Place::Item(at.0, at.1) {
                 place = Some(rect.y - top);
@@ -242,16 +239,16 @@ impl Shelves {
             place.is_some()
         });
         let Some(y) = place else {
-            return self.offset;
+            return self.scroll.offset;
         };
-        let offset = if y < self.offset {
+        let offset = if y < self.scroll.offset {
             y
-        } else if y + look.tile_row > self.offset + body.h {
+        } else if y + look.tile_row > self.scroll.offset + body.h {
             y + look.tile_row - body.h
         } else {
-            self.offset
+            self.scroll.offset
         };
-        offset.clamp(0, (content - body.h).max(0))
+        bounded(offset, content, body.h)
     }
 
     /// Takes `event` for the panel at `rect` showing `catalog`.
@@ -264,13 +261,7 @@ impl Shelves {
     ) -> ShelfIntent {
         let (field, body) = Self::parts(look, rect);
         let content = self.walk(look, (catalog, body, false), |_, _| false);
-        self.offset = self.offset.clamp(0, (content - body.h).max(0));
-        let scroll = (content as f64, self.offset as f64);
-        if let Intent::Scrolled(place) = self.bar.event(event, look, body, scroll) {
-            self.offset = place.round() as i64;
-            return ShelfIntent::None;
-        }
-        if self.bar.holds() {
+        if self.scroll.event(event, look, body, content) {
             return ShelfIntent::None;
         }
         match event {
@@ -279,7 +270,7 @@ impl Shelves {
                     return ShelfIntent::None;
                 };
                 self.lit = Some(at);
-                self.offset = self.reveal(look, catalog, body, at);
+                self.scroll.offset = self.reveal(look, catalog, body, at);
                 return ShelfIntent::Lit(at.0, at.1);
             }
             Event::Key(Key::Enter, _) if self.lit.is_some() => {
@@ -291,7 +282,7 @@ impl Shelves {
         }
         match self.search.event(event, field, look, text) {
             Intent::Edited => {
-                self.offset = 0;
+                self.scroll.offset = 0;
                 self.lit = None;
                 return ShelfIntent::Searched;
             }
@@ -401,7 +392,6 @@ impl Shelves {
             first = false;
             false
         });
-        self.bar
-            .draw(canvas, look, body, (content as f64, self.offset as f64));
+        self.scroll.draw(canvas, look, body, content);
     }
 }

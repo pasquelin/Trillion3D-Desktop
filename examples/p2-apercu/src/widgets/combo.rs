@@ -18,11 +18,17 @@ pub(crate) struct Found<'a> {
     pub(crate) query: &'a str,
 }
 
+/// Whether `query` searches anything: words that are not all spaces. Without them, every name is
+/// held, and a list need not read its names to know it.
+pub(super) fn searches(query: &str) -> bool {
+    !query.trim().is_empty()
+}
+
 /// Whether `name` holds the words of `query` (letters of either case alike); an empty query is
 /// held by every name.
 pub(super) fn holds(name: &str, query: &str) -> bool {
     let query = query.trim();
-    query.is_empty()
+    !searches(query)
         || name
             .char_indices()
             .any(|(at, _)| starts_alike(&name[at..], query))

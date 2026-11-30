@@ -5,12 +5,10 @@
 //! chosen, Enter takes the one lit, Escape or a press outside closes; only the lines in view are
 //! drawn.
 
-use super::combo::holds;
-use super::scroll::Rows;
+use super::combo::{holds, searches};
+use super::scroll::{Rows, Scroller};
 use super::tile::draw_tile_line;
-use super::{
-    ButtonState, Event, FieldKind, Intent, Key, Look, Rect, ScrollBar, TextField, TileSpec, paint,
-};
+use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
 use crate::text::Text;
@@ -49,10 +47,8 @@ pub(crate) struct ModelChoice {
     search: TextField,
     /// The model lit, by its index among all.
     lit: Option<usize>,
-    /// The pixels the lines of the list are scrolled down.
-    offset: i64,
-    /// The bar of the list.
-    bar: ScrollBar,
+    /// The place of the lines of the list and its bar.
+    scroll: Scroller,
 }
 
 impl ModelChoice {
@@ -63,8 +59,7 @@ impl ModelChoice {
             open: false,
             search: TextField::new(FieldKind::Search, "", capacity),
             lit: None,
-            offset: 0,
-            bar: ScrollBar::default(),
+            scroll: Scroller::default(),
         }
     }
 
@@ -80,7 +75,7 @@ impl ModelChoice {
 
     /// Whether a search is on: without one, every model is found and none is read to know it.
     fn searching(&self) -> bool {
-        !self.search.text().trim().is_empty()
+        searches(self.search.text())
     }
 
     /// The count of models found.
@@ -136,7 +131,7 @@ impl ModelChoice {
             view: Rect::new(view.x, view.y, (view.w - look.scroll_room).max(0), view.h),
             pitch: look.tile_row,
             count: self.found_count(models),
-            offset: self.offset,
+            offset: self.scroll.offset,
         };
         Rows {
             offset: rows.within(),
@@ -176,7 +171,7 @@ impl ModelChoice {
     fn close(&mut self) {
         self.open = false;
         self.lit = None;
-        self.offset = 0;
+        self.scroll.offset = 0;
         // Emptied even while it is edited: the next opening starts from every model.
         self.search.replace("");
     }
@@ -202,16 +197,11 @@ impl ModelChoice {
             return ModelIntent::None;
         }
         let (frame, search, view) = self.list(look, (rect, bounds), models);
+        let content = self.rows(look, view, models).content();
+        if self.scroll.event(event, look, view, content) {
+            return ModelIntent::None;
+        }
         let rows = self.rows(look, view, models);
-        self.offset = rows.offset;
-        let content = (rows.content() as f64, rows.offset as f64);
-        if let Intent::Scrolled(place) = self.bar.event(event, look, view, content) {
-            self.offset = place.round() as i64;
-            return ModelIntent::None;
-        }
-        if self.bar.holds() {
-            return ModelIntent::None;
-        }
         match event {
             Event::Key(Key::Escape, _) => {
                 self.close();
@@ -220,7 +210,7 @@ impl ModelChoice {
             Event::Key(key @ (Key::Up | Key::Down), _) => {
                 if let Some((index, place)) = self.step(models, key == Key::Down) {
                     self.lit = Some(index);
-                    self.offset = rows.reveal(place);
+                    self.scroll.offset = rows.reveal(place);
                 }
                 return ModelIntent::None;
             }
@@ -262,7 +252,7 @@ impl ModelChoice {
         }
         if self.search.event(event, search, look, text) == Intent::Edited {
             self.lit = None;
-            self.offset = 0;
+            self.scroll.offset = 0;
         }
         ModelIntent::None
     }
@@ -349,7 +339,6 @@ impl ModelChoice {
                 paint::grey(canvas, look, line, look.surface);
             }
         }
-        let content = (rows.content() as f64, rows.offset as f64);
-        self.bar.draw(canvas, look, view, content);
+        self.scroll.draw(canvas, look, view, rows.content());
     }
 }
