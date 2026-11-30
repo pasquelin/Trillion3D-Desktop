@@ -451,7 +451,7 @@ impl SettingsRegistry {
         rank: usize,
     ) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)> {
         let state = self.sets.get(rank)?;
-        (!state.changed.is_clear()).then(|| (state.decl, &state.changed, &*state.reference))
+        (!state.changed.is_clear()).then_some((state.decl, &state.changed, &*state.reference))
     }
 
     /// The number of sets the registry holds: the most ranks a batch may change.
