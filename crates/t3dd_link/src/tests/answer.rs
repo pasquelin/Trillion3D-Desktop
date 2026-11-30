@@ -68,7 +68,8 @@ fn a_late_answer_near_the_bound_is_measured_with_the_widest_head() -> Outcome {
 fn a_written_answer_and_a_late_one_count_alike() -> Outcome {
     let (registry, _jobs) = probe::registry()?;
     let envelope = late_answer(1000);
-    // Written to the call 1, the narrowest number but one: its head is short of the widest.
+    // Written to the call 1: its head, one digit, is shorter than the widest head, which a late
+    // answer is counted with; both must count alike all the same.
     let mut out = Vec::new();
     let mut written = wire::start_answer(&mut out, 1);
     envelope.write_json(&registry, written.body())?;
