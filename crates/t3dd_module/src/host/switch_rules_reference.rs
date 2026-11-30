@@ -42,15 +42,19 @@ const MISSED: u64 = 12;
 /// The reason it gives, by its rank plus one.
 const REASON: u64 = 1;
 
-/// An answer, as both the decider and the reference say it: compared whole (I5).
+/// An answer, as both the decider and the reference say it, compared (I5): the exact kind of
+/// the request, the decision, the code, the bit « unchanged », the modules named, the
+/// capability and the reason of a block (its rank, and whether it was not kept). The cause of
+/// the head is not compared: no reader reads it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Said {
-    sense: Direction,
+    kind: SwitchKind,
     decision: SwitchDecision,
     code: u64,
     unchanged: bool,
     named: Vec<usize>,
     capability: u64,
+    reason: (u64, bool),
 }
 
 /// A request waiting, in the reference.
@@ -120,15 +124,22 @@ impl Reference {
         capability: u64,
     ) {
         let (decision, code, unchanged) = head;
+        // A refusal of a module blocked carries the reason its preparation gave, kept.
+        let reason = if code == CODES.blocked {
+            (REASON, false)
+        } else {
+            (0, false)
+        };
         self.answers.insert(
             invocation,
             Said {
-                sense: kind.sense(),
+                kind,
                 decision,
                 code,
                 unchanged,
                 named,
                 capability,
+                reason,
             },
         );
     }
@@ -530,10 +541,52 @@ pub(super) struct TestHost {
     asked: BTreeMap<u64, (usize, Direction)>,
     /// The published state, as the changes the decider gives say it (I2).
     table: Vec<StateByte>,
-    out: Effects,
+    out: Buffers,
     /// The letters played since the host was made, its start included: what a failed check
     /// says, so that the suite that found it reads at once.
     played: Vec<Letter>,
+    /// The room of the buffers of `out` at birth (11).
+    room: [usize; 6],
+}
+
+/// The buffers of the entries of the host of the test. A clone makes them again with their
+/// room, as the host makes them once at its birth: the clone of a `Vec` keeps its length, not
+/// its room, and what an entry left in them is never read by the next.
+struct Buffers(Effects);
+
+impl Clone for Buffers {
+    fn clone(&self) -> Self {
+        Self(Effects::with_room(
+            self.0.answers.capacity(),
+            self.0.touched.len(),
+        ))
+    }
+}
+
+impl core::ops::Deref for Buffers {
+    type Target = Effects;
+
+    fn deref(&self) -> &Effects {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for Buffers {
+    fn deref_mut(&mut self) -> &mut Effects {
+        &mut self.0
+    }
+}
+
+/// The room of each buffer of `out`.
+fn room_of(out: &Effects) -> [usize; 6] {
+    [
+        out.answers.capacity(),
+        out.failed_starts.capacity(),
+        out.wanted.capacity(),
+        out.acts.capacity(),
+        out.changed.capacity(),
+        out.touched_list.capacity(),
+    ]
 }
 
 /// Fixed (test): the most passes and outcomes the rest takes before the test says it never
@@ -565,6 +618,8 @@ impl TestHost {
         if let Some(fault) = fault {
             rules = rules.with_fault(fault);
         }
+        let out = Buffers(Effects::with_room(places, count));
+        let room = room_of(&out);
         Self {
             rules,
             reference: Reference {
@@ -597,8 +652,9 @@ impl TestHost {
             said: BTreeMap::new(),
             asked: BTreeMap::new(),
             table: vec![StateByte::Off; count],
-            out: Effects::with_room(places, count),
+            out,
             played: Vec::new(),
+            room,
         }
     }
 
@@ -683,12 +739,13 @@ impl TestHost {
     fn refused_by_command(&mut self, invocation: u64, kind: SwitchKind, code: u64) {
         self.reference.refused(invocation, kind, code);
         let said = Said {
-            sense: kind.sense(),
+            kind,
             decision: SwitchDecision::Failed,
             code,
             unchanged: false,
             named: Vec::new(),
             capability: 0,
+            reason: (0, false),
         };
         assert!(
             self.said.insert(invocation, said).is_none(),
@@ -777,12 +834,13 @@ impl TestHost {
             })
             .collect();
         let said = Said {
-            sense: head.kind.sense(),
+            kind: head.kind,
             decision: head.decision,
             code: head.code,
             unchanged: head.unchanged,
             named,
             capability: head.capability,
+            reason: (head.reason, head.reason_not_kept),
         };
         assert!(
             self.said.insert(invocation, said).is_none(),
@@ -832,6 +890,29 @@ impl TestHost {
                 );
             }
         }
+        for module in 0..self.held.len() {
+            // (2) I2 at each step: the table the changes said keep is the state published.
+            assert_eq!(
+                self.table[module],
+                self.rules.published(module),
+                "the state published is the state, at a step: {module}, after {:?}",
+                self.played
+            );
+            // (7) The phase the decider keeps is the one the host holds.
+            assert_eq!(
+                self.rules.phase(module),
+                self.held[module].phase,
+                "the phases are the host's: {module}, after {:?}",
+                self.played
+            );
+        }
+        // (11) No buffer of an entry grows.
+        assert_eq!(
+            room_of(&self.out),
+            self.room,
+            "no buffer grows, after {:?}",
+            self.played
+        );
         // S: a request applied and not answered waits on its module, whose list holds the sense
         // of its demand alone — save a module whose imposed end waits for its act.
         for (&invocation, &(target, sense)) in &self.asked {
@@ -1054,6 +1135,11 @@ impl TestHost {
                 self.rules.asked(module),
                 self.reference.demand[module],
                 "the demands are those of the reference: {module}, after {played:?}"
+            );
+            // (8) At rest, a module the reference does not ask on is off at the host.
+            assert!(
+                self.reference.demand[module] || self.held[module].phase == RulePhase::Off,
+                "at rest a module asked off is off: {module}, after {played:?}"
             );
         }
         assert_eq!(
