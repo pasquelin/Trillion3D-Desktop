@@ -2074,7 +2074,7 @@ fn a_span_just_sent_is_not_sent_again_with_the_fresh_one() {
     ranges
         .write(range, 0, &rewritten)
         .unwrap_or_else(|error| panic!("written: {error}"));
-    // Room for both spans whole, so that a byte sent twice would show.
+    // Room for both spans whole, so that a byte sent twice would show: L bytes in all.
     let handed = send_within(&mut ranges, 2 * RANGE_BYTES, &mut received);
     assert_eq!(
         handed,
@@ -2083,14 +2083,53 @@ fn a_span_just_sent_is_not_sent_again_with_the_fresh_one() {
             (range.offset(), SENT_IN_PART)
         ]
     );
-    assert_eq!(
-        handed.iter().map(|&(_, taken)| taken).sum::<u64>(),
-        RANGE_BYTES
-    );
     assert_eq!(bytes_of(&received, range), rewritten.as_slice());
     // Nothing left listed for nothing.
     assert_eq!(ranges.pending_bytes(), 0);
     assert!(send_within(&mut ranges, RANGE_BYTES, &mut received).is_empty());
+}
+
+/// Fixed (test): where a range is written in its middle.
+const MIDDLE_AT: u64 = 16;
+/// Fixed (test): the bytes written there, more than a send in part takes.
+const MIDDLE_BYTES: u64 = 32;
+
+#[test]
+fn a_span_sent_inside_the_fresh_one_is_not_sent_again() {
+    let device = device(&DeviceOptions::default());
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(RANGE_BYTES), 1)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range = ranges
+        .take_range(RANGE_BYTES, 1)
+        .unwrap_or_else(|| panic!("a range"));
+    let mut received = vec![0; usize::try_from(RANGE_BYTES).unwrap_or(0)];
+    send_all(&mut ranges, &mut |_, _| {});
+    // Written in its middle, sent in part; then written whole, the rest of the middle lying
+    // strictly inside the fresh span.
+    ranges
+        .write(range, MIDDLE_AT, &image_bytes(MIDDLE_BYTES, 1))
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    send_within(&mut ranges, SENT_IN_PART, &mut received);
+    let rewritten = image_bytes(RANGE_BYTES, 2);
+    ranges
+        .write(range, 0, &rewritten)
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    // Room for every span whole: the rest of the middle, then the fresh span before it and
+    // after it, each byte once, L bytes in all.
+    let rest = MIDDLE_AT + SENT_IN_PART;
+    let end = MIDDLE_AT + MIDDLE_BYTES;
+    let handed = send_within(&mut ranges, 2 * RANGE_BYTES, &mut received);
+    assert_eq!(
+        handed,
+        vec![
+            (range.offset() + rest, end - rest),
+            (range.offset(), rest),
+            (range.offset() + end, RANGE_BYTES - end)
+        ]
+    );
+    assert_eq!(bytes_of(&received, range), rewritten.as_slice());
+    assert_eq!(ranges.pending_bytes(), 0);
 }
 
 #[test]
