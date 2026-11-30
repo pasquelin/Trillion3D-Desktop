@@ -732,8 +732,9 @@ fn gpu_off_costs_nothing() -> Outcome {
             host.serve(&mut ctx, unbounded());
         }
     });
-    // Chosen and off: no allocation at its service points, no call to a backend, no thread,
-    // no state in the world, no capability, no fact.
+    // Chosen and off: no allocation at its service points, no backend made (a thread of the
+    // layer is opened by a backend or its device, so none either), no thread asked of the
+    // scheduler, no state in the world, no capability, no fact.
     assert_eq!(counted.count_total, 0);
     assert_eq!(host.state_of("gpu"), Some(ModuleState::Off));
     assert_eq!(NEVER_MADE.load(Ordering::Relaxed), 0);
