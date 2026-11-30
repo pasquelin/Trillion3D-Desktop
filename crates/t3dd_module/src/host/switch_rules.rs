@@ -337,6 +337,8 @@ pub(crate) enum RuleFault {
     /// RF25: a module not asked on that prepares, keeping a fall or ending by it, nothing
     /// waiting to switch it off, is shown starting.
     FallShownStarting,
+    /// RF26: a failure takes no dependent behind a module off and not asked.
+    FailureStopsAtOff,
 }
 
 /// The decider.
@@ -1204,7 +1206,9 @@ impl SwitchRules {
     }
 
     /// Marks in `reach` the dependents at any depth of the module at `x` that a failure takes:
-    /// asked on, or running.
+    /// every module that requires it through every link, whatever the demand and the phase of
+    /// the modules passed through — each then follows its own rule. Each link is looked at
+    /// once at most.
     fn walk_failed(&mut self, x: usize) {
         self.reach.fill(false);
         self.stack.clear();
@@ -1221,10 +1225,14 @@ impl SwitchRules {
                 continue;
             };
             for &dependent in &it.required_by {
-                let taken = self
-                    .modules
-                    .get(dependent)
-                    .is_some_and(|dep| dep.asked || dep.phase != RulePhase::Off);
+                let taken = fault!(
+                    self,
+                    FailureStopsAtOff,
+                    self.modules
+                        .get(dependent)
+                        .is_some_and(|dep| dep.asked || dep.phase != RulePhase::Off),
+                    true
+                );
                 if taken
                     && let Some(flag) = self.reach.get_mut(dependent)
                     && !*flag
@@ -2056,6 +2064,61 @@ mod tests {
         assert_eq!(rules.published(1), StateByte::Stopping);
         rules.event(HostEvent::PreparationEnded(1), &mut out);
         assert_eq!(rules.published(1), StateByte::Off);
+    }
+
+    /// C requires B, which requires A; C asked on (1); A and C are posted, C prepared, B left
+    /// off; the cascade on B (2) withdraws B and C; then the preparation of A falls, `fault`
+    /// posed: the failure ends C now, behind B off, with the end of its withdrawal — the
+    /// cascade, a switch-on cancelled —, and says only A failed; once its act is done, C is
+    /// off.
+    fn failure_behind_a_module_off(fault: Option<RuleFault>) {
+        let (rules, mut out) = chain_of(3);
+        let mut rules = match fault {
+            Some(fault) => rules.with_fault(fault),
+            None => rules,
+        };
+        rules.apply(0, 1, word_for(2, SwitchKind::Enable), &mut out);
+        rules.event(HostEvent::PreparationPosted(0), &mut out);
+        rules.event(HostEvent::PreparationPosted(2), &mut out);
+        rules.event(HostEvent::Prepared(2), &mut out);
+        rules.apply(1, 2, word_for(1, SwitchKind::DisableCascade), &mut out);
+        assert!(!rules.asked(1) && !rules.asked(2));
+        rules.event(
+            HostEvent::Fell {
+                module: 0,
+                code: 42,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out.acts,
+            [Act::EndUnstarted(2)],
+            "a failure ends a prepared dependent behind a module off"
+        );
+        let withdrawn = Ending {
+            cause: ChangeCause::Command { invocation: 2 },
+            code: CODES.start_cancelled,
+        };
+        assert_eq!(rules.ending(2), Some(withdrawn));
+        let failed: Vec<usize> = out.failed_starts.iter().map(|it| it.module).collect();
+        assert_eq!(failed, [0]);
+        rules.event(HostEvent::EndedUnstarted(2), &mut out);
+        assert_eq!(rules.published(2), StateByte::Off);
+    }
+
+    /// A failure takes its dependents through every link, behind a module off and not asked.
+    #[test]
+    fn a_failure_ends_a_prepared_dependent_behind_a_module_off() {
+        failure_behind_a_module_off(None);
+    }
+
+    /// The walk of a failure that stops at a module off and not asked leaves C: no act. No
+    /// suite of the batteries reaches the case — the host of the test posts every preparation
+    /// due at once —: this case alone finds the fault.
+    #[test]
+    #[should_panic(expected = "a failure ends a prepared dependent behind a module off")]
+    fn a_failure_stopping_at_a_module_off_is_found() {
+        failure_behind_a_module_off(Some(RuleFault::FailureStopsAtOff));
     }
 
     /// The stop of the host leaves the preparations of the modules a fall took: C requires B,
