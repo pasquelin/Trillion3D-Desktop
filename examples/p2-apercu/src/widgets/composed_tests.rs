@@ -469,6 +469,92 @@ fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     );
 }
 
+/// One open branch and its leaves under it, a source that knows the parent of each row; it counts
+/// the rows read.
+struct Broad {
+    count: usize,
+    reads: Cell<usize>,
+}
+
+impl Branches for Broad {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn row(&self, index: usize) -> TreeSpec<'_> {
+        self.reads.set(self.reads.get() + 1);
+        TreeSpec {
+            depth: usize::from(index > 0),
+            branch: (index == 0).then_some(true),
+            icon: None,
+            name: LEAVES[index % LEAVES.len()],
+            suffix: "",
+            chosen: false,
+            shown: None,
+        }
+    }
+
+    fn parent(&self, index: usize) -> Option<usize> {
+        (index > 0).then_some(0)
+    }
+}
+
+#[test]
+fn left_from_the_last_of_a_hundred_thousand_children_asks_its_parent_of_the_source() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let broad = Broad {
+        count: 100_000,
+        reads: Cell::new(0),
+    };
+    let mut tree = ScrolledTree::default();
+    tree.event(Event::Key(Key::End, NONE), &look, rect, &broad);
+    broad.reads.set(0);
+    assert_eq!(
+        tree.event(Event::Key(Key::Left, NONE), &look, rect, &broad),
+        TreeIntent::Row(
+            0,
+            RowIntent::Choose {
+                extend: false,
+                add: false
+            }
+        )
+    );
+    assert!(broad.reads.get() <= 2, "{} rows read", broad.reads.get());
+}
+
+#[test]
+fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let side = look.control_inline;
+    let end = rect.w - look.scroll_room - look.tab_padding;
+    let eye = ((end - side / 2) as f32, on_row(&look, rect, 1).1);
+    // The ground of the eye of the row seen at `row`, beside its glyph.
+    let ground = |canvas: &Canvas, row: i64| {
+        canvas.pixel(
+            end - side + look.edge * 2,
+            on_row(&look, rect, row).1 as i64,
+        )
+    };
+    tree.event(Event::Move(eye, NONE), &look, rect, &forest);
+    tree.event(Event::Wheel(eye, look.control as f32), &look, rect, &forest);
+    let mut canvas = canvas(300, 400);
+    tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    assert_eq!(
+        ground(&canvas, 1),
+        Some(look.elevated),
+        "the eye under the pointer is lit"
+    );
+    assert_ne!(
+        ground(&canvas, 0),
+        Some(look.elevated),
+        "the eye scrolled away from the pointer is not"
+    );
+}
+
 #[test]
 fn an_empty_or_flat_tree_takes_every_event_without_harm() {
     let (look, text) = (Look::chart(1.0), text(1.0));

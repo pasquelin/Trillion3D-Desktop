@@ -15,7 +15,9 @@
 
 use super::pointer::Pointer;
 use super::scroll::{Rows, Scroller};
-use super::{ButtonState, Event, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint};
+use super::{
+    ButtonState, Event, Intent, Key, Look, Mods, Rect, TextField, ToolButton, ToolHost, paint,
+};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -325,6 +327,13 @@ pub(crate) trait Branches {
     fn count(&self) -> usize;
     /// What the row at `index` shows.
     fn row(&self, index: usize) -> TreeSpec<'_>;
+    /// The row of the branch the row at `index` lies in, if any. By default the rows above it are
+    /// read up to the first one less deep: a source that knows its parents says it at once, and
+    /// Left from the last of a hundred thousand children then reads one row, not all of them.
+    fn parent(&self, index: usize) -> Option<usize> {
+        let depth = self.row(index).depth;
+        (0..index).rev().find(|at| self.row(*at).depth < depth)
+    }
 }
 
 /// What a tree means.
@@ -392,10 +401,7 @@ impl ScrolledTree {
                 let child = (from + 1).min(last);
                 (row.branch == Some(true) && branches.row(child).depth > row.depth).then_some(child)
             }
-            (Key::Left, Some(from)) => {
-                let depth = branches.row(from).depth;
-                (0..from).rev().find(|at| branches.row(*at).depth < depth)
-            }
+            (Key::Left, Some(from)) => branches.parent(from),
             _ => None,
         }
     }
@@ -410,6 +416,21 @@ impl ScrolledTree {
     ) -> TreeIntent {
         let rows = self.rows(look, rect, branches);
         if self.scroll.event(event, look, rect, rows.content()) {
+            // Scrolled under a pointer that stays: the row under it is another one.
+            if let Event::Wheel(point, _) = event
+                && !self.pressed
+            {
+                let rows = Rows {
+                    offset: self.scroll.offset,
+                    ..rows
+                };
+                self.under = rows.at(point).map(|index| {
+                    let mut row = TreeRow::default();
+                    let moved = Event::Move(point, Mods::NONE);
+                    row.event(moved, look, rows.place(index), &branches.row(index));
+                    (index, row)
+                });
+            }
             return TreeIntent::None;
         }
         // The bar bounded the place within the same content and height: no need to bound it again.
