@@ -146,22 +146,6 @@ impl ResetButton {
             (false, false, None),
         );
     }
-
-    /// Draws the button as [`ResetButton::draw_kept`] does, its glyph rasterized again at each
-    /// draw: the old form, withdrawn once its last caller passes the text.
-    pub(crate) fn draw(&self, canvas: &mut Canvas, look: &Look, rect: Rect, differs: bool) {
-        let mut state = self.state;
-        state.disabled = !differs;
-        let (x, y, side, ink) = ToolButton::draw_ground(
-            canvas,
-            look,
-            ToolHost::Row,
-            (rect.x, rect.y),
-            &state,
-            (false, false, None),
-        );
-        crate::icons::draw(canvas, Icon::Reset, x, y, side, ink);
-    }
 }
 
 /// Draws a line of help under a line of property, from `at` within `width`: muted.

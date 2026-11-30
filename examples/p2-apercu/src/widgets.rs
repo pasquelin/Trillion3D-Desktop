@@ -244,16 +244,28 @@ pub(crate) struct Mods {
     pub(crate) command: bool,
     /// Option on a Mac, Alt elsewhere.
     pub(crate) alt: bool,
+    /// Control on a Mac, where it is a key of its own beside Command; never set where Control
+    /// stands for Command.
+    pub(crate) control: bool,
 }
 
 impl Mods {
     /// No key held. The keys are added one by one (`Mods::NONE.with_shift(…)`), so that a key
-    /// told apart later (Control from Command on a Mac) changes no caller.
+    /// told apart later changes no caller.
     pub(crate) const NONE: Self = Self {
         shift: false,
         command: false,
         alt: false,
+        control: false,
     };
+
+    /// The same, Control held when `held`, where it is a key of its own beside Command (a Mac).
+    pub(crate) const fn with_control(self, held: bool) -> Self {
+        Self {
+            control: held,
+            ..self
+        }
+    }
 
     /// The same, Shift held when `held`.
     pub(crate) const fn with_shift(self, held: bool) -> Self {

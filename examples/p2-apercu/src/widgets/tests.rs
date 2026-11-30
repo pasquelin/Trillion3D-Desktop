@@ -1728,3 +1728,16 @@ fn a_number_dragged_over_a_thousand_values_draws_without_allocating() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
     assert!(field.value() > 1.0);
 }
+
+#[test]
+fn a_shortcut_captured_with_control_keeps_it_apart_from_command() {
+    let rect = Rect::new(0, 0, 200, 28);
+    let mut capture = KeyCapture::default();
+    capture.event(Event::Key(Key::Enter, NONE), rect);
+    let control = NONE.with_control(true);
+    assert_eq!(
+        capture.event(Event::Key(Key::Letter('k'), control), rect),
+        CaptureIntent::Captured(Key::Letter('k'), control)
+    );
+    assert_ne!(control, COMMAND, "Control is not Command");
+}
