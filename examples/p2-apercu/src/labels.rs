@@ -694,6 +694,11 @@ pub(crate) enum Label {
     ProjectNew,
     ProjectOpenFolder,
     ProjectClose,
+    // The bar of the view: the modes of the editor the engine has not yet; how what is moved
+    // lies on a surface.
+    ModeTerrain,
+    ModePlants,
+    SurfaceFlat,
 }
 
 impl Label {
@@ -1222,6 +1227,9 @@ impl Label {
             L::ProjectNew => ["Nouveau projet…", "New project…", "Neues Projekt…", "Nuevo proyecto…", "नया प्रोजेक्ट…", "Proyek baru…", "Nuovo progetto…", "新しいプロジェクト…", "새 프로젝트…", "Novo projeto…", "Новый проект…", "Yeni proje…", "Dự án mới…", "新建项目…", "مشروع جديد…"],
             L::ProjectOpenFolder => ["Ouvrir un dossier du disque…", "Open a Folder of the Disk…", "Ordner der Festplatte öffnen…", "Abrir una carpeta del disco…", "डिस्क का कोई फ़ोल्डर खोलें…", "Buka folder dari disk…", "Apri una cartella del disco…", "ディスクのフォルダーを開く…", "디스크의 폴더 열기…", "Abrir uma pasta do disco…", "Открыть папку на диске…", "Diskten klasör aç…", "Mở một thư mục trên đĩa…", "打开磁盘上的文件夹…", "فتح مجلد من القرص…"],
             L::ProjectClose => ["Fermer le projet", "Close Project", "Projekt schließen", "Cerrar el proyecto", "प्रोजेक्ट बंद करें", "Tutup proyek", "Chiudi il progetto", "プロジェクトを閉じる", "프로젝트 닫기", "Fechar o projeto", "Закрыть проект", "Projeyi kapat", "Đóng dự án", "关闭项目", "إغلاق المشروع"],
+            L::ModeTerrain => ["Paysage", "Landscape", "Landschaft", "Paisaje", "लैंडस्केप", "Lanskap", "Paesaggio", "地形", "랜드스케이프", "Paisagem", "Ландшафт", "Peyzaj", "Cảnh quan", "地形", "منظر طبيعي"],
+            L::ModePlants => ["Feuillage", "Foliage", "Blattwerk", "Follaje", "वनस्पति", "Vegetasi", "Fogliame", "フォリッジ", "폴리지", "Folhagem", "Растительность", "Bitki örtüsü", "Thảm thực vật", "植被", "النباتات"],
+            L::SurfaceFlat => ["À plat", "Upright", "Aufrecht", "Vertical", "सीधा", "Tegak lurus", "Dritto", "立っている", "수직", "Na vertical", "Вертикально", "Düz", "Thẳng đứng", "直立", "قائم"],
         }
     }
 }

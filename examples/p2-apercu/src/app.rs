@@ -51,7 +51,7 @@ use crate::swarm::{self, EntityKind, EntityValues, Swarm};
 use crate::sysmenu::{self, SystemMenu};
 use crate::text::Text;
 use crate::ui::{Edge, Hit, Inputs, Layer, Look, Paint, Rect, Ui};
-use crate::viewbar::{self, BarState};
+use crate::view_tools::{self, ToolAsk, ViewTools};
 use crate::widgets::{self, Intent};
 
 /// The title of the window: the mark alone; the figures are in the header.
@@ -260,7 +260,6 @@ struct Texts {
     readout: String,
     counts: String,
     camera: String,
-    bar: [String; 5],
     items: String,
 }
 
@@ -316,6 +315,11 @@ struct Running {
     /// Whether a window of the editor lost the focus since the last turn of the loop: whether
     /// the application is still the active one is read again.
     focus_lost: bool,
+    /// The bars of tools over the view, and the bar the pointer was over, if one.
+    tools: ViewTools,
+    over_tools: Option<view_tools::Bar>,
+    /// The item of a bar of tools under the pointer, and where it lies: its tooltip.
+    tool_tip: Option<(view_tools::Bar, usize, widgets::Rect)>,
     folds: Folds,
     tree_rows: TreeRows,
     details: DetailTexts,
@@ -570,7 +574,7 @@ impl Running {
     /// What a control of a window opens over the content now, if anything: whose it is, the
     /// surface it gives, and whether it opens from the window of settings (else the main
     /// window).
-    fn surface_asked(&self) -> Option<(Owner, widgets::Surface, bool)> {
+    fn surface_asked(&mut self) -> Option<(Owner, widgets::Surface, bool)> {
         if let Some(surface) = self
             .config
             .as_ref()
@@ -579,6 +583,12 @@ impl Running {
             return Some((Owner::Settings, surface, true));
         }
         let setup = (&self.text, &self.inputs.look);
+        let state = (self.session.editor.moving, self.language);
+        for bar in view_tools::Bar::ALL {
+            if let Some(surface) = self.tools.surface(bar, setup, state) {
+                return Some((Owner::Tools(bar), surface, false));
+            }
+        }
         let colour = (0..)
             .zip(self.inputs.colours.iter())
             .find_map(|(place, field)| {
@@ -755,6 +765,12 @@ impl Running {
                 self.take_asset(place, intent);
                 self.layer_stale = true;
             }
+            Some(Owner::Tools(bar)) => {
+                let state = (self.session.editor.moving, self.language);
+                let look = self.inputs.look;
+                let ask = self.tools.event_surface(bar, event, &look, (state, size));
+                self.play_tools(ask);
+            }
             None => {}
         }
         self.surface.touch();
@@ -810,8 +826,68 @@ impl Running {
                     field.draw_surface(canvas, setup, files, size);
                 })
             }
+            Some(Owner::Tools(bar)) => {
+                let state = (self.session.editor.moving, self.language);
+                let tools = &mut self.tools;
+                self.surface.draw((&mut self.gpu, main), |canvas, size| {
+                    tools.draw_surface(bar, canvas, setup, (state, size));
+                })
+            }
             None => Ok(()),
         }
+    }
+
+    /// Plays what a press in the bars of tools asked; the bars are drawn again with the view.
+    fn play_tools(&mut self, ask: ToolAsk) {
+        if let ToolAsk::Play(action) = ask {
+            self.call(action, Source::Button);
+        }
+        self.woken = true;
+    }
+
+    /// Gives `event` to the bar of tools `bar`: a tool pressed plays its command; a list opened
+    /// keeps the focus (its keys, a press away closing it), else the focus goes back at the
+    /// release, so that the keys of the editor play again.
+    fn give_tools(&mut self, bar: view_tools::Bar, event: widgets::Event<'_>) -> bool {
+        let state = (self.session.editor.moving, self.language);
+        let setup = (&self.text, &self.inputs.look);
+        let was_open = self.tools.surface(bar, setup, state).is_some();
+        let ask = self.tools.event(bar, event, setup, state);
+        let open = self.tools.surface(bar, setup, state).is_some();
+        self.play_tools(ask);
+        if !open && matches!(event, widgets::Event::Up(..)) {
+            self.focus = None;
+        }
+        // A key a list took (Escape that closes it) plays nothing else.
+        was_open || open || event.is_pointer()
+    }
+
+    /// The middle of the item `index` of the bar `bar`, as the bar itself names the item under a
+    /// point (the self-test): the pointer is walked along the bar until the bar names it.
+    fn tool_point(&mut self, bar: view_tools::Bar, index: usize) -> Option<(f64, f64)> {
+        let frame = self.tools.frame(bar)?;
+        let state = (self.session.editor.moving, self.language);
+        let step = (self.inputs.look.gap / 2).max(1);
+        let (along, across) = match bar {
+            view_tools::Bar::Column => (frame.h, frame.w),
+            view_tools::Bar::Row => (frame.w, frame.h),
+        };
+        for at in (0..along).step_by(usize::try_from(step).unwrap_or(1)) {
+            let point = match bar {
+                view_tools::Bar::Column => (frame.x + across / 2, frame.y + at),
+                view_tools::Bar::Row => (frame.x + at, frame.y + across / 2),
+            };
+            let mods = widgets::Mods::default();
+            let moved = widgets::Event::Move((point.0 as f32, point.1 as f32), mods);
+            let setup = (&self.text, &self.inputs.look);
+            let _ = self.tools.event(bar, moved, setup, state);
+            if let Some((found, rect)) = self.tools.tip(bar, setup, state)
+                && found == index
+            {
+                return Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64));
+            }
+        }
+        None
     }
 
     /// Whether a window of the editor has the focus: the application is the active one.
@@ -862,6 +938,7 @@ impl Running {
             ui: &self.ui,
             zones: &self.zones,
             language: self.language,
+            tool: self.tool_tip,
         }
     }
 
@@ -1373,6 +1450,7 @@ impl Running {
                 self.give_shelves(event);
                 return true;
             }
+            Hit::Tools(bar) => return self.give_tools(bar, event),
             Hit::Form(place) => {
                 // The forms of the panels hold values of example: what is typed or dragged
                 // stays in the form, which the layer shows again.
@@ -1634,24 +1712,6 @@ impl Running {
             Label::Pitch.text(language),
             -pitch * DEGREES
         );
-        let [speed, field, grid, angle, scale] = &mut texts.bar;
-        for text in [
-            &mut *speed,
-            &mut *field,
-            &mut *grid,
-            &mut *angle,
-            &mut *scale,
-        ] {
-            text.clear();
-        }
-        labels::decimal(speed, crate::theme::CAMERA_SPEED, 1, language);
-        let _ = write!(speed, " m/s");
-        let _ = write!(field, "{:.0}°", space::FIELD_OF_VIEW * DEGREES);
-        labels::decimal(grid, f64::from(self.session.editor.grid_step), 1, language);
-        let _ = write!(grid, " {}", Label::Metres.text(language));
-        let _ = write!(angle, "{:.0}°", crate::theme::ANGLE_STEP);
-        scale.push('×');
-        labels::decimal(scale, crate::theme::SCALE_STEP, 1, language);
     }
 
     /// Places the zones for an image of `width` by `height` pixels; the glyphs of the text are
@@ -1683,7 +1743,6 @@ impl Running {
                 readout: String::new(),
                 counts: String::new(),
                 camera: String::new(),
-                bar: Default::default(),
                 items: String::new(),
             },
         );
@@ -1717,7 +1776,7 @@ impl Running {
             &self.session.editor,
         );
         shell::status(&mut paint, zones.status, &state);
-        viewbar::tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
+        shell::document_tabs(&mut paint, zones.document, zones.view, panels::SCENE_NAME);
         let editor = &self.session.editor;
         let (left, top, start, end) = (
             editor.open_in(PanelZone::Left),
@@ -1949,6 +2008,9 @@ impl App {
             readout_changed: true,
             surface: SurfaceHost::default(),
             focus_lost: false,
+            tools: ViewTools::new(),
+            over_tools: None,
+            tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             details: DetailTexts::new(),
@@ -1957,7 +2019,6 @@ impl App {
                 readout: text_bytes(),
                 counts: text_bytes(),
                 camera: text_bytes(),
-                bar: std::array::from_fn(|_| text_bytes()),
                 items: text_bytes(),
             },
             project: Project::read(&self.options.project),
@@ -2055,24 +2116,21 @@ impl App {
             .step_and_draw(|swarm| space.draw(frame, view, scale, swarm, &shot))?;
         let viewed = Instant::now();
         running.ui.begin_over();
-        let mut paint = Paint {
-            canvas: &mut running.frame,
-            text: &running.text,
-            scale,
-            language: running.language,
-            ui: &mut running.ui,
-            layer: Layer::Over,
-            inputs: &mut running.inputs,
-        };
-        let [speed, field, grid, angle, size] = &running.texts.bar;
-        viewbar::bars(
-            &mut paint,
-            running.zones.view,
-            &BarState {
-                moving: running.session.editor.moving,
-                values: [speed, field, grid, angle, size],
-            },
+        // The bars of tools over the view, each the component of a bar; what they hold, here.
+        let inset = crate::theme::px(crate::theme::INSET, scale);
+        let state = (running.session.editor.moving, running.language);
+        running.tools.draw(
+            &mut running.frame,
+            (&running.text, &running.inputs.look),
+            (running.zones.view.control(), inset),
+            state,
         );
+        for bar in view_tools::Bar::ALL {
+            if let Some(frame) = running.tools.frame(bar) {
+                let rect = crate::ui::Rect::new(frame.x, frame.y, frame.w, frame.h);
+                running.ui.note_over(rect, Hit::Tools(bar));
+            }
+        }
         running.composed += 1;
         let fingerprint = self
             .self_test
@@ -2166,6 +2224,7 @@ impl App {
                         opened_passes: running.surface.passes(),
                         tip: tip_asked(running.tip_sources()).is_some(),
                         lists: running.inputs.list_chosen,
+                        speed: running.tools.number_chosen(view_tools::SPEED),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -2302,6 +2361,31 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
                 }
+                // A bar of tools lights its item under the pointer, and lets it go when the
+                // pointer leaves.
+                let tools = match running.ui.at(at) {
+                    Some(Hit::Tools(bar)) => Some(bar),
+                    _ => None,
+                };
+                let point = (at.0 as f32, at.1 as f32);
+                for bar in [running.over_tools, tools].into_iter().flatten() {
+                    let mods = mods_of(running.modifiers);
+                    let state = (running.session.editor.moving, running.language);
+                    let setup = (&running.text, &running.inputs.look);
+                    let _ =
+                        running
+                            .tools
+                            .event(bar, widgets::Event::Move(point, mods), setup, state);
+                    running.woken = true;
+                }
+                running.over_tools = tools;
+                // The item under the pointer, for the tooltip that names it.
+                running.tool_tip = tools.and_then(|bar| {
+                    let state = (running.session.editor.moving, running.language);
+                    let setup = (&running.text, &running.inputs.look);
+                    let (index, rect) = running.tools.tip(bar, setup, state)?;
+                    Some((bar, index, rect))
+                });
                 running.hover();
             }
             _ => running.hover(),
@@ -2405,7 +2489,8 @@ impl App {
                     | Hit::LibraryTiles
                     | Hit::List(_)
                     | Hit::Model
-                    | Hit::Asset(_)),
+                    | Hit::Asset(_)
+                    | Hit::Tools(_)),
                 ) = under
                 {
                     running.focus = Some(hit);
@@ -2931,6 +3016,33 @@ impl App {
         }
     }
 
+    /// `--open <name>` without `--settings`: once the main window has drawn its pieces, presses
+    /// the control of that name, as the mouse would: its list or its picker opens in a window of
+    /// its own (and its image is written beside the snapshot).
+    fn open_named(&mut self) {
+        if self.options.settings.is_some() || self.self_test.is_some() {
+            return;
+        }
+        let drawn = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.composed > 0);
+        let Some(name) = self.options.open.take_if(|_| drawn) else {
+            return;
+        };
+        let gesture = match name.split_once('.') {
+            Some(("view", item)) => view_tools::ViewTools::item_named(item)
+                .map(|(bar, index)| Gesture::ClickTool(bar, index)),
+            _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
+        };
+        let played = gesture
+            .ok_or_else(|| format!("--open: no control {name} in the main window"))
+            .and_then(|gesture| self.play_as_a_person(gesture));
+        if let Err(message) = played {
+            eprintln!("p2-apercu: {message}");
+        }
+    }
+
     /// Plays an order of the self-test for the mouse or the keys through the very functions the
     /// events call, with the positions and the clicks given.
     fn play_as_a_person(&mut self, gesture: Gesture) -> Result<(), String> {
@@ -3094,6 +3206,17 @@ impl App {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;
                 }
+                Ok(())
+            }
+            Gesture::ClickTool(bar, index) => {
+                let point = self
+                    .running
+                    .as_mut()
+                    .and_then(|running| running.tool_point(bar, index))
+                    .ok_or_else(|| format!("no item {index} of the bar {bar:?} drawn"))?;
+                self.cursor_moved(Some(point));
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::Leave => {
@@ -3538,6 +3661,8 @@ struct TipSources<'a> {
     ui: &'a Ui,
     zones: &'a Zones,
     language: Language,
+    /// The item of a bar of tools under the pointer, and where it lies.
+    tool: Option<(view_tools::Bar, usize, widgets::Rect)>,
 }
 
 /// The tooltip of what is under the pointer, if it has one: in the window of settings while the
@@ -3549,6 +3674,14 @@ fn tip_asked(
     if sources.over_settings {
         let (anchor, tip) = sources.config?.tip()?;
         return Some((anchor, widgets::Placement::Bottom, tip, true));
+    }
+    if let (Some(Hit::Tools(_)), Some((bar, index, anchor))) = (sources.ui.hovered, sources.tool) {
+        let tip = widgets::Tip {
+            name: ViewTools::tip_of(bar, index).text(sources.language),
+            shortcut: "",
+            explains: "",
+        };
+        return Some((anchor, widgets::Placement::Bottom, tip, false));
     }
     let hit = sources.ui.hovered?;
     let anchor = sources.ui.rect_of(hit)?;
@@ -3602,6 +3735,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::List(_)
         | Hit::Model
         | Hit::Asset(_)
+        | Hit::Tools(_)
         | Hit::Inert(_) => {}
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
@@ -3826,6 +3960,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         let wake = self.self_test_turn(event_loop, now);
+        self.open_named();
         // `--spin`: the camera turns at every image, as a drag would turn it.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
             && running.showing()

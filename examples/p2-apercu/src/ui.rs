@@ -137,6 +137,8 @@ pub(crate) enum Hit {
     Model,
     /// A field of a file of a panel, by its place in [`Inputs::assets`].
     Asset(u8),
+    /// A bar of tools over the view: its items and the lists they open.
+    Tools(crate::view_tools::Bar),
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
@@ -222,6 +224,11 @@ impl Ui {
     /// The pieces over the view are drawn again.
     pub(crate) fn begin_over(&mut self) {
         self.over.clear();
+    }
+
+    /// Notes `rect`, drawn over the view, as playing `hit`.
+    pub(crate) fn note_over(&mut self, rect: Rect, hit: Hit) {
+        self.over.push((rect, hit));
     }
 
     /// The piece under the point `at`, if any: those over the view first, the last drawn first.

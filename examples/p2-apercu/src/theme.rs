@@ -151,6 +151,20 @@ pub(crate) const POSITION_DECIMALS: usize = 2;
 pub(crate) const CAMERA_SPEED: f64 = 4.0;
 pub(crate) const ANGLE_STEP: f64 = 15.0;
 pub(crate) const SCALE_STEP: f64 = 0.1;
+/// The step of the grid the bar of the view starts on, in metres, and the field of view, in
+/// degrees (that of the view, `space::FIELD_OF_VIEW`).
+pub(crate) const GRID_STEP: f64 = 0.5;
+pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
+/// The lines of the lists of the bar of the view: the speeds of the camera (metres a second), the
+/// fields of view and the steps of an angle (degrees), the steps of the grid (metres) and of a
+/// scale (times).
+pub(crate) const CAMERA_SPEEDS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+pub(crate) const FIELDS_OF_VIEW: [f64; 4] = [30.0, 50.0, 70.0, 90.0];
+pub(crate) const GRID_STEPS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0];
+pub(crate) const ANGLE_STEPS: [f64; 6] = [5.0, 10.0, 15.0, 30.0, 45.0, 90.0];
+pub(crate) const SCALE_STEPS: [f64; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
+/// Two numbers of the bars closer than this are the same.
+pub(crate) const NUMBER_EPSILON: f64 = 1e-9;
 /// The least size of the window, in points (§1.3): the self-test, which tries smaller sizes, goes
 /// under it.
 pub(crate) const WINDOW_LEAST: (f64, f64) = (1280.0, 720.0);

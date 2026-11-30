@@ -576,6 +576,26 @@ const GAME_VIEWS: [Label; 5] = [
     Label::GmAircraft,
 ];
 
+/// The place of the list of a panel named `name` (`--open`): details.background,
+/// quality.<rank>, outliner.order, generation.family, generation.operation, game.view,
+/// scene.view or scene.interface.
+pub(crate) fn list_named(name: &str) -> Option<u8> {
+    Some(match name {
+        "details.background" => LIST_BACKGROUND,
+        "outliner.order" => LIST_SCENE_ORDER,
+        "generation.family" => LIST_GEN_FAMILY,
+        "generation.operation" => LIST_GEN_OPERATION,
+        "game.view" => LIST_GAME_VIEW,
+        "scene.view" => LIST_SCENE_VIEW,
+        "scene.interface" => LIST_SCENE_INTERFACE,
+        _ => {
+            let rank: u8 = name.strip_prefix("quality.")?.parse().ok()?;
+            let place = LIST_QUALITY_FIRST.checked_add(rank)?;
+            return (place < LIST_QUALITY_END).then_some(place);
+        }
+    })
+}
+
 /// The line of the settings of example the list of place `place` sets, if it sets one (a list of
 /// the quality of the rendering), and its rank among the lines.
 pub(crate) fn list_setting(place: u8) -> Option<(usize, &'static str)> {

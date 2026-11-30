@@ -72,8 +72,9 @@ mod text;
 mod theme;
 #[cfg(target_os = "macos")]
 mod ui;
+// The bars of tools over the view.
 #[cfg(target_os = "macos")]
-mod viewbar;
+mod view_tools;
 #[cfg(target_os = "macos")]
 mod widgets;
 

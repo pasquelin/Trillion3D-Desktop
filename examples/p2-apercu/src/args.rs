@@ -57,7 +57,12 @@ Options:
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
   --open <line>      with --settings, press the control of the line of that name at the opening:
-                     its list or its picker opens in a window of its own (general.theme…)
+                     its list or its picker opens in a window of its own (general.theme…);
+                     without, press that control of the main window: view.add, view.light,
+                     view.mode, view.speed, view.field, view.surface, view.grid, view.angle,
+                     view.scale, details.background, quality.<rank>, outliner.order,
+                     generation.family, generation.operation, game.view, scene.view or
+                     scene.interface
   --window <name>    open a window of the editor at the opening: modules, new-document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, outliner,

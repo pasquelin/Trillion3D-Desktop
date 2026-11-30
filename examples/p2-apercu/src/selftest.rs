@@ -43,6 +43,7 @@ use crate::shell::Row;
 use crate::surfaces::Owner;
 use crate::ui::Hit;
 use crate::ui::Look;
+use crate::view_tools::{self, Bar};
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -161,6 +162,8 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// Clicks the item of this place of this bar of tools over the view.
+    ClickTool(Bar, usize),
     /// The application passes to the background (another comes in front), as the system says
     /// it: no window of the editor has the focus.
     Leave,
@@ -231,6 +234,8 @@ pub(crate) struct Seen {
     pub(crate) tip: bool,
     /// The line chosen in each list of the panels, by its place.
     pub(crate) lists: [usize; crate::panels::LISTS],
+    /// The line chosen in the list of the speed of the camera of the bar of the view.
+    pub(crate) speed: Option<usize>,
 }
 
 /// What a step waits for once its order is given.
@@ -290,6 +295,9 @@ enum Expect {
     Tip(bool),
     /// Images where the list of the panels of this place has chosen this line.
     List(u8, usize),
+    /// Images where the list of the speed of the camera of the bar of the view has chosen this
+    /// line.
+    Speed(usize),
     /// The preview asked to quit.
     Quit,
 }
@@ -441,12 +449,37 @@ impl SelfTest {
             step(key(KeyCode::KeyX), Expect::ViewChanged),
             step(key(KeyCode::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
-            step(Gesture::Click(Action::ToolSelect), Expect::Tool(false)),
-            step(Gesture::Click(Action::ToolMove), Expect::Tool(true)),
+            step(
+                Gesture::ClickTool(Bar::Column, view_tools::CHOOSE),
+                Expect::Tool(false),
+            ),
+            step(
+                Gesture::ClickTool(Bar::Column, view_tools::MOVE),
+                Expect::Tool(true),
+            ),
             // The bars over the view changed with the tool: the view noted again.
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::DragAxis, Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // The bars of tools: a list of the bar opens in a window of its own, a line chosen in
+            // it is kept, Escape closes it; the modes of the tool that adds: the box added, undone.
+            step(
+                Gesture::ClickTool(Bar::Row, view_tools::SPEED),
+                Expect::Surface(Some(Owner::Tools(Bar::Row))),
+            ),
+            step(Gesture::ChooseInSurface(0), Expect::Speed(0)),
+            step(
+                Gesture::ClickTool(Bar::Row, view_tools::SPEED),
+                Expect::Surface(Some(Owner::Tools(Bar::Row))),
+            ),
+            step(key(KeyCode::Escape), Expect::Surface(None)),
+            step(
+                Gesture::ClickTool(Bar::Column, view_tools::ADD_SHAPE),
+                Expect::Surface(Some(Owner::Tools(Bar::Column))),
+            ),
+            step(Gesture::ChooseInSurface(0), Expect::Entities(entities + 1)),
+            step(command(KeyCode::KeyZ), Expect::Entities(entities)),
+            step(Gesture::ChooseNearest, Expect::Chosen),
             // The colour typed in its field: the tree closed, for the properties to show it.
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
@@ -957,6 +990,7 @@ impl SelfTest {
             Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
             Expect::Tip(shown) => seen.tip == shown,
             Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
+            Expect::Speed(line) => seen.speed == Some(line),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1075,6 +1109,7 @@ mod tests {
             opened_passes: false,
             tip: false,
             lists: [0; crate::panels::LISTS],
+            speed: None,
         }
     }
 

@@ -12,8 +12,8 @@ use crate::session::{Editor, PanelId, WindowKind};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
-use crate::widgets::ToolHost;
 use crate::widgets::WindowHead;
+use crate::widgets::{Tab, TabKind, TabStrip, ToolHost};
 
 /// A row of a menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -171,6 +171,27 @@ pub(crate) struct FrameState<'a> {
     pub(crate) scene: &'a str,
     /// The counts of the status bar, written.
     pub(crate) counts: &'a str,
+}
+
+/// Paints the band of tabs of the document at `document` (§4.8): on the panel, the tab of the
+/// scene open, its ground raised, its name and its close; the view under it is the caller's.
+pub(crate) fn document_tabs(paint: &mut Paint<'_>, document: Rect, view: Rect, scene: &str) {
+    paint.round(document, theme::RADIUS_LARGE, theme::PANEL);
+    paint.fill(view, theme::VIEWPORT);
+    let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
+    let tabs = [Tab {
+        label: scene,
+        icon: Some(Icon::Scene),
+        unsaved: false,
+        closable: true,
+    }];
+    TabStrip::default().draw(
+        paint.canvas,
+        paint.text,
+        &paint.inputs.look,
+        (band.control(), TabKind::Documents { focused: true }),
+        (&tabs, 0),
+    );
 }
 
 /// Paints the header at `rect` (§1.3): the mark, and at its end the readout, the project, the
