@@ -1749,3 +1749,46 @@ fn a_shortcut_captured_with_control_keeps_it_apart_from_command() {
     );
     assert_ne!(control, COMMAND, "Control is not Command");
 }
+
+#[test]
+fn every_button_shows_the_hand_over_it_and_not_allowed_when_it_cannot_play() {
+    let mut button = ButtonState::default();
+    assert_eq!(button.cursor(), Cursor::Pointer, "a button that plays");
+    assert_eq!(ResetButton::default().cursor(), Cursor::Pointer);
+    assert_eq!(MenuButton::default().cursor(), Cursor::Pointer);
+    assert_eq!(Toggle::new().cursor(), Cursor::Pointer);
+    assert_eq!(SectionHead::new(true).cursor(), Cursor::Pointer);
+    button.disabled = true;
+    assert_eq!(button.cursor(), Cursor::NotAllowed, "one that cannot");
+}
+
+#[test]
+fn what_is_chosen_from_shows_the_hand_and_a_field_typed_in_the_bar_of_text() {
+    for cursor in [
+        Menu::default().cursor(),
+        TabStrip::default().cursor(),
+        Crumbs::default().cursor(),
+        Segmented::default().cursor(),
+        RadioList::default().cursor(),
+        ScrolledTree::default().cursor(),
+        Table::default().cursor(),
+        Tiles::default().cursor(),
+        AssetField::new().cursor(),
+        ModelChoice::new(8).cursor(),
+    ] {
+        assert_eq!(cursor, Cursor::Pointer);
+    }
+    assert_eq!(
+        TextField::new(FieldKind::Text, "", 8).cursor(),
+        Cursor::Text
+    );
+    assert_eq!(Combo::new(FieldKind::Text, "", 8).cursor(), Cursor::Text);
+    // A number drags across at rest, as the web field does, and is typed once edited.
+    assert_eq!(NumberField::new(1.0).cursor(), Cursor::ResizeHorizontal);
+    let columns = SashSpec {
+        axis: SashAxis::Columns,
+        span: (0, 100),
+        least: (0, 0),
+    };
+    assert_eq!(Sash::cursor(&columns), Cursor::ColumnResize);
+}

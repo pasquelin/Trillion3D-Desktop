@@ -121,6 +121,12 @@ struct Lay {
 }
 
 impl TabStrip {
+    /// What the pointer looks like over it: the hand, each tab and its button that closes being
+    /// pressed.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The width of `tab` with its whole name.
     fn width(text: &Text, look: &Look, tab: &Tab<'_>) -> i64 {
         let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);

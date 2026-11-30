@@ -192,6 +192,11 @@ pub(crate) struct Combo {
 }
 
 impl Combo {
+    /// What the pointer looks like over its field: the bar of text, as over every field typed in.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        self.field.cursor()
+    }
+
     /// A field of `kind` showing `text`, holding `capacity` bytes. Off the images.
     pub(crate) fn new(kind: FieldKind, text: &str, capacity: usize) -> Self {
         Self {

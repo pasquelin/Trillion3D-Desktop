@@ -31,6 +31,11 @@ pub(super) fn opens_at(event: Event<'_>, rect: Rect) -> bool {
 }
 
 impl MenuButton {
+    /// What the pointer looks like over it: the hand, or not allowed when it cannot be played.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        self.button.cursor()
+    }
+
     /// Whether its menu is open.
     pub(crate) fn is_open(&self) -> bool {
         self.menu.is_open()

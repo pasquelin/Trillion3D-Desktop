@@ -181,6 +181,7 @@ impl ScrollBar {
             }
             Event::Up(..) | Event::FocusLost => {
                 self.grab = None;
+                self.track.click(event, Rect::default());
                 Intent::None
             }
             _ => Intent::None,
@@ -312,6 +313,28 @@ pub(crate) fn revealed((top, size): (i64, i64), offset: i64, height: i64) -> i64
 #[cfg(test)]
 mod tests {
     use super::{Look, Rect, ScrollBar, revealed};
+    use crate::widgets::{Event, Mods};
+
+    #[test]
+    fn a_bar_is_lit_under_the_pointer_only_and_put_out_as_it_leaves_or_the_window_does() {
+        let look = Look::chart(1.0);
+        let view = Rect::new(0, 0, 100, 100);
+        let place = (1000.0, 0.0);
+        let mut bar = ScrollBar::default();
+        let on_track = ((view.right() - look.scroll_inset - 2) as f32, 10.0);
+        let away = (10.0, 10.0);
+        let mut play = |bar: &mut ScrollBar, event| bar.event(event, &look, view, place);
+        play(&mut bar, Event::Move(on_track, Mods::NONE));
+        assert!(bar.track.hover(), "lit under the pointer");
+        play(&mut bar, Event::Move(away, Mods::NONE));
+        assert!(!bar.track.hover(), "put out as the pointer leaves");
+        play(&mut bar, Event::Move(on_track, Mods::NONE));
+        play(&mut bar, Event::FocusLost);
+        assert!(
+            !bar.track.hover(),
+            "put out as the window is no longer active"
+        );
+    }
 
     #[test]
     fn a_view_lower_than_the_ends_of_its_track_has_no_thumb() {
@@ -377,6 +400,11 @@ impl Scroller {
             return true;
         }
         self.bar.holds()
+    }
+
+    /// What the pointer looks like over its bar: the arrow, as over the bar of the system.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::Default
     }
 
     /// When its bar hides, on the clock of the caller ([`ScrollBar::due`]).

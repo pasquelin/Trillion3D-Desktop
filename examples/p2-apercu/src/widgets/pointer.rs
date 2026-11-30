@@ -32,8 +32,10 @@ impl Pointer {
                 false
             }
             Event::Up(point, _) => std::mem::take(&mut self.down) && rect.contains(point),
+            // The window no longer active: nothing stays pressed nor lit under a pointer it no
+            // longer follows.
             Event::FocusLost => {
-                self.down = false;
+                *self = Self::AT_REST;
                 false
             }
             _ => false,

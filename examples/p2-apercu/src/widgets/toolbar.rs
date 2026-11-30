@@ -147,6 +147,12 @@ pub(crate) struct Toolbar {
 }
 
 impl Toolbar {
+    /// What the pointer looks like over the tool of `tools` at `index`: the hand, or not allowed
+    /// for a tool that cannot be played.
+    pub(crate) fn cursor(tools: &[Tool<'_>], index: usize) -> super::Cursor {
+        super::Cursor::hand(tools.get(index).is_some_and(|tool| tool.disabled))
+    }
+
     /// A bar of `count` items. Off the images: it allocates their states.
     pub(crate) fn new(count: usize, host: ToolHost, lay: Lay) -> Self {
         Self {

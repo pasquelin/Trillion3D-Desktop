@@ -161,6 +161,11 @@ pub(crate) enum TileLay {
 }
 
 impl Tiles {
+    /// What the pointer looks like over it: the hand, every tile being chosen by a click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The columns of a lay in `rect`.
     fn columns(look: &Look, lay: TileLay, rect: Rect) -> usize {
         match lay {

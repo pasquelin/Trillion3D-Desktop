@@ -18,6 +18,11 @@ pub(crate) struct Crumbs {
 }
 
 impl Crumbs {
+    /// What the pointer looks like over it: the hand, each folder opening by a click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// The width of a chevron and its spaces.
     fn joint(look: &Look) -> i64 {
         look.glyph_small + look.gap

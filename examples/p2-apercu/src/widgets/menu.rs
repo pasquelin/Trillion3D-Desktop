@@ -368,6 +368,11 @@ fn step<L: Lines + ?Sized>(lines: &L, from: Option<usize>, down: bool) -> Option
 }
 
 impl Menu {
+    /// What the pointer looks like over its lines: the hand, each line being chosen by a click.
+    pub(crate) fn cursor(&self) -> super::Cursor {
+        super::Cursor::hand(false)
+    }
+
     /// Opens the list under the field at `field`, the line `lit` lit (the choice of a select).
     pub(crate) fn open_under(&mut self, field: Rect, lit: Option<usize>) {
         *self = Self {
