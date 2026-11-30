@@ -100,7 +100,8 @@ impl OutputCadence {
 
     /// Chooses the case again from `inputs`, at the real instant `now`: a case that changes
     /// is counted, and the instants pass from the former rule to the new one in `blend_ticks`
-    /// steps of the measure of D (`frame.interpolation.blend_ticks`, a count of steps).
+    /// steps of the measure of D (`frame.interpolation.blend_ticks`, a count of steps); before
+    /// the very first image, nothing shown is to be kept continuous, and no blend starts.
     ///
     /// # Errors
     ///
@@ -121,11 +122,13 @@ impl OutputCadence {
         }
         if choice != self.choice {
             self.changes += 1;
-            self.blend = Some(Blend {
-                offset_ns: None,
-                from: now,
-                span_ns: self.meter.step_ns().saturating_mul(u64::from(blend_ticks)),
-            });
+            if self.last.is_some() {
+                self.blend = Some(Blend {
+                    offset_ns: None,
+                    from: now,
+                    span_ns: self.meter.step_ns().saturating_mul(u64::from(blend_ticks)),
+                });
+            }
         }
         self.choice = choice;
         Ok(choice)

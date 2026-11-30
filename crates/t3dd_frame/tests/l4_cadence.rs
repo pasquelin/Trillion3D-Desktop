@@ -481,6 +481,19 @@ fn interpolation_blend_from_a_locked_display_starves_no_image() {
 }
 
 #[test]
+fn a_case_chosen_before_the_first_image_starts_no_blend() {
+    // Born locked, then measured before its first image, D not measured yet: that image is
+    // the start itself, even past the newest step, never bounded by a blend.
+    let mut cadence = cadence_of(&inputs(120.0, InterpolationMode::Auto), rules(16));
+    let start = Nanos(16 * STEP_NS + STEP_NS / 2);
+    let measured = inputs(144.0, InterpolationMode::Auto);
+    assert!(cadence.choose(&measured, 8, Nanos(16 * STEP_NS)).is_ok());
+    assert_eq!(cadence.changes(), 1);
+    let shown = cadence.instant(start, anchor(), step_clock(15), false);
+    assert_eq!(shown.tau, SimInstant(start.0));
+}
+
+#[test]
 fn interpolation_fraction_starts_at_zero() {
     // D not measured yet: the instant is the start of the image itself.
     let mut cadence = cadence_of(&inputs(144.0, InterpolationMode::Auto), rules(16));
