@@ -332,6 +332,9 @@ pub(crate) struct Inputs {
     /// names), which the engine does not keep yet.
     pub(crate) collections_row: widgets::TreeRow,
     pub(crate) collections: Vec<String>,
+    /// The folders chosen in the system's box, the last first: the recent projects of the
+    /// chooser (the engine opens no other project yet).
+    pub(crate) recent_projects: Vec<String>,
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each.
@@ -363,6 +366,7 @@ impl Inputs {
             project_menu: widgets::MenuButton::default(),
             collections_row: widgets::TreeRow::default(),
             collections: Vec::new(),
+            recent_projects: Vec::new(),
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
             lists: std::array::from_fn(|_| widgets::Select::default()),

@@ -162,6 +162,9 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// The system's box to choose a folder answers this folder (none: cancelled), as a person
+    /// choosing in it would.
+    Folder(Option<&'static str>),
     /// Presses the « + » of the line of the collections of the content browser.
     NewCollection,
     /// Presses the bar of the content browser until a menu of it opens (its order).
@@ -246,6 +249,9 @@ pub(crate) struct Seen {
     pub(crate) category: Option<usize>,
     /// The collections the content browser holds.
     pub(crate) collections: usize,
+    /// Whether the system's box to choose a folder is open; the first recent project.
+    pub(crate) picking: bool,
+    pub(crate) recent: Option<String>,
 }
 
 /// What a step waits for once its order is given.
@@ -308,6 +314,10 @@ enum Expect {
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
     /// line.
     Speed(usize),
+    /// Images where the system's box to choose a folder is open, or not.
+    Picking(bool),
+    /// Images where the first recent project of the chooser is this one.
+    Recent(&'static str),
     /// Images where the content browser holds this many collections.
     Collections(usize),
     /// Images where the panel of things to place shows this category (none: all of them).
@@ -546,15 +556,16 @@ impl SelfTest {
                 Expect::Played("preview.settings.open"),
             ),
             step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
-            // A value waiting for Apply: closing asks first, in a window of its own; Escape and
-            // its button that cancels keep the window and the value, its default drops them.
+            // A value waiting for Apply: closing asks first, by an alert of the system; Enter
+            // (its first button) and its button that keeps keep the window and the value, its
+            // button that acts drops them. The test answers it: it cannot press the system's.
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::Stage("general.autosave", "true"),
                 Expect::Dialog(false),
             ),
             step(key(KeyCode::Escape), Expect::Dialog(true)),
-            step(key(KeyCode::Escape), Expect::Dialog(false)),
+            step(key(KeyCode::Enter), Expect::Dialog(false)),
             step(key(KeyCode::Escape), Expect::Dialog(true)),
             step(Gesture::DialogButton(1), Expect::Dialog(false)),
             step(key(KeyCode::Escape), Expect::Dialog(true)),
@@ -585,8 +596,8 @@ impl SelfTest {
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
                 Expect::Module(0, true),
             ),
-            // Off, a module the modules on need asks first, in a window of its own: Escape
-            // keeps it, its default switches it off with them.
+            // Off, a module the modules on need asks first, by an alert of the system: its
+            // button that keeps keeps it, the one that acts switches it off with them.
             step(
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
                 Expect::Module(4, true),
@@ -599,7 +610,7 @@ impl SelfTest {
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
                 Expect::Dialog(true),
             ),
-            step(key(KeyCode::Escape), Expect::Dialog(false)),
+            step(Gesture::DialogButton(1), Expect::Dialog(false)),
             step(
                 Gesture::InWindow(WindowKind::Modules, Part::Switch(4)),
                 Expect::Dialog(true),
@@ -795,6 +806,23 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
+            // « Ouvrir un projet… » asks the system's box; a folder chosen joins the recent
+            // projects; cancelled, nothing changes.
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(Gesture::ChooseInSurface(4), Expect::Picking(true)),
+            step(
+                Gesture::Folder(Some("/Users/one/Projects/Rivage")),
+                Expect::Recent("Rivage"),
+            ),
+            step(
+                Gesture::ClickPiece(Hit::Project),
+                Expect::Surface(Some(Owner::Project)),
+            ),
+            step(Gesture::ChooseInSurface(6), Expect::Picking(true)),
+            step(Gesture::Folder(None), Expect::Picking(false)),
             step(
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
@@ -1043,6 +1071,8 @@ impl SelfTest {
             Expect::Speed(line) => seen.speed == Some(line),
             Expect::Category(shown) => seen.category == shown,
             Expect::Collections(count) => seen.collections == count,
+            Expect::Picking(open) => seen.picking == open,
+            Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1164,6 +1194,8 @@ mod tests {
             speed: None,
             category: None,
             collections: 0,
+            picking: false,
+            recent: None,
         }
     }
 

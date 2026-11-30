@@ -13,7 +13,7 @@ use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::platform::macos::WindowAttributesExtMacOS;
-use winit::window::{Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
+use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
 use crate::presenter::{Gpu, Presenter, Shown};
@@ -28,9 +28,6 @@ pub(crate) enum PaneKind {
         title: &'static str,
         least: (f64, f64),
     },
-    /// A dialog: the editor's head with its title, of the size of its content, neither resized
-    /// nor zoomed.
-    Dialog { title: &'static str },
     /// A surface without a frame put at its place on the screen (a list, a menu, a picker, a
     /// tooltip), over the windows; it takes the keys when `takes_keys`, else the window that opened
     /// it keeps them and gives them on; it takes the pointer when `takes_pointer`, else the pointer
@@ -121,10 +118,6 @@ impl Pane {
                 .with_title(title)
                 .with_resizable(true)
                 .with_min_inner_size(LogicalSize::new(least.0, least.1)),
-            PaneKind::Dialog { title } => head_of_ours(attributes)
-                .with_title(title)
-                .with_resizable(false)
-                .with_enabled_buttons(WindowButtons::CLOSE),
             PaneKind::Surface { takes_keys, .. } => attributes
                 .with_decorations(false)
                 .with_resizable(false)

@@ -2143,7 +2143,7 @@ pub(crate) fn files(
     paint.note(bar, Hit::Browser);
     let words = browser_words(paint.language);
     let orders = browser_orders(paint.language);
-    let view = browser_view(&paint.inputs, session.editor.descending, &orders);
+    let view = browser_view(paint.inputs, session.editor.descending, &orders);
     let look = paint.inputs.look;
     paint.inputs.browser.draw(
         paint.canvas,

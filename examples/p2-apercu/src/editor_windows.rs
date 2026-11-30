@@ -13,9 +13,9 @@ use t3dd_metal_bridge::MainThreadMarker;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
+use crate::asks::Question;
 use crate::canvas::Canvas;
 use crate::command::Action;
-use crate::dialogs::Question;
 use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::panes::{Pane, PaneKind, Place};
@@ -104,7 +104,6 @@ fn off_question(place: usize, along: [bool; MODULE_COUNT], language: Language) -
         message,
         confirm: Label::ModuleOffConfirm.text(language),
         cancel: Label::SetCancel.text(language),
-        danger: true,
     }
 }
 

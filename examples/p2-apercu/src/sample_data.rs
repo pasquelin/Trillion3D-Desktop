@@ -382,6 +382,7 @@ pub(crate) static LICENCES: &[[&str; 3]] = &[
     ["objc2-metal", "0.3.2", "Zlib OR Apache-2.0 OR MIT"],
     ["objc2-quartz-core", "0.3.2", "Zlib OR Apache-2.0 OR MIT"],
     ["raw-window-handle", "0.6.2", "MIT OR Apache-2.0 OR Zlib"],
+    ["rfd", "0.18.0", "MIT"],
     ["smallvec", "1.16.5", "MIT OR Apache-2.0"],
     ["ttf-parser", "0.25.1", "MIT OR Apache-2.0"],
     ["winit", "0.30.13", "Apache-2.0"],

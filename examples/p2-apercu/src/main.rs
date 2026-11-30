@@ -11,14 +11,15 @@
 mod app;
 #[cfg(target_os = "macos")]
 mod args;
+// What the editor asks the system to show: its alerts, its boxes to open.
+#[cfg(target_os = "macos")]
+mod asks;
 #[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
 mod command;
 #[cfg(target_os = "macos")]
 mod config;
-#[cfg(target_os = "macos")]
-mod dialogs;
 #[cfg(target_os = "macos")]
 mod editor;
 // The windows of the editor: the modules, a new document, the licences.

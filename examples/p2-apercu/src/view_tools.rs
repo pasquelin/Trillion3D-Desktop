@@ -574,9 +574,8 @@ mod tests {
     #[test]
     fn the_lists_start_on_the_defaults_of_their_settings() {
         let tools = ViewTools::new();
-        for list in 0..NUMBER_LISTS {
+        for (list, at) in tools.chosen.numbers.into_iter().enumerate() {
             let (values, _, default) = numbers(list);
-            let at = tools.chosen.numbers[list];
             assert!(
                 (values[at] - default).abs() < theme::NUMBER_EPSILON,
                 "{list}"

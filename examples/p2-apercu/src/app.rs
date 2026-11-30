@@ -29,10 +29,10 @@ use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
+use crate::asks::{self, Pending, Question};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, Source};
 use crate::config::{Config, ConfigIntent};
-use crate::dialogs::{DialogWindow, Question};
 use crate::editor::{self, Sizes, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::input;
@@ -211,6 +211,24 @@ enum Asker {
     Module(usize),
 }
 
+/// A question open.
+#[derive(Debug)]
+enum Open {
+    /// An alert of the system, whose answer comes later.
+    Alert(Pending<bool>),
+    /// While the self-test runs, which answers it itself (it cannot press the system's alert).
+    Test,
+}
+
+/// The system's box to choose a folder, open.
+#[derive(Debug)]
+enum Picking {
+    /// The system's box, whose answer comes later.
+    Box(Pending<Option<std::path::PathBuf>>),
+    /// While the self-test runs, which answers it itself.
+    Test,
+}
+
 /// A drag under way.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
@@ -355,12 +373,15 @@ struct Running {
     modifiers: ModifiersState,
     occluded: bool,
     proxy: EventLoopProxy<Wake>,
-    /// The question asked over the window of settings, waiting for its window; then that
-    /// window, which alone takes the input while it is open.
+    /// The question asked, waiting to be shown; then the question open, an alert of the system
+    /// attached to the window that asked (its answer read at each turn), which alone takes the
+    /// input while it is open; and who asked it.
     asked: Option<(Question, Asker)>,
-    /// Who asked the question open.
+    question: Option<Open>,
     asker: Asker,
-    dialog: Option<DialogWindow>,
+    /// Whether the system's box to choose a folder was asked, and the box open.
+    folder_asked: bool,
+    picking: Option<Picking>,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
     /// The one device every window presents through: last, so that it ends after every
@@ -496,11 +517,7 @@ impl Running {
             (Some(_), false) => {
                 self.config = None;
                 self.asked = None;
-                if let Some(dialog) = self.dialog.take()
-                    && let Err(message) = dialog.pane.close(&mut self.gpu)
-                {
-                    eprintln!("p2-apercu: {message}");
-                }
+                self.question = None;
                 if let Some(pane) = self.settings_pane.take()
                     && let Err(message) = pane.close(&mut self.gpu)
                 {
@@ -597,9 +614,16 @@ impl Running {
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
         }
-        let lines = shell::project_lines(self.language, &self.project.name);
+        let (lines, count) = shell::project_lines(
+            self.language,
+            (&self.project.name, &self.inputs.recent_projects),
+        );
         let list = (widgets::Level::List, widgets::Rect::default());
-        if let Some(surface) = self.inputs.project_menu.surface(list, setup, &lines) {
+        if let Some(surface) = self
+            .inputs
+            .project_menu
+            .surface(list, setup, &lines[..count])
+        {
             return Some((Owner::Project, surface, false));
         }
         if let Some(rect) = self.ui.rect_of(Hit::Browser) {
@@ -794,13 +818,16 @@ impl Running {
                 self.play_tools(ask);
             }
             Some(Owner::Project) => {
-                let lines = shell::project_lines(self.language, &self.project.name);
+                let (lines, count) = shell::project_lines(
+                    self.language,
+                    (&self.project.name, &self.inputs.recent_projects),
+                );
                 let look = self.inputs.look;
                 let at = (widgets::Level::List, event);
-                let intent = self
-                    .inputs
-                    .project_menu
-                    .event_surface(at, &look, &lines, size);
+                let intent =
+                    self.inputs
+                        .project_menu
+                        .event_surface(at, &look, &lines[..count], size);
                 self.take_project(intent);
             }
             Some(Owner::Browser) => {
@@ -893,10 +920,14 @@ impl Running {
                 })
             }
             Some(Owner::Project) => {
-                let lines = shell::project_lines(self.language, &self.project.name);
+                let (lines, count) = shell::project_lines(
+                    self.language,
+                    (&self.project.name, &self.inputs.recent_projects),
+                );
                 let menu = &self.inputs.project_menu;
                 self.surface.draw((&mut self.gpu, main), |canvas, size| {
-                    menu.draw_surface((widgets::Level::List, canvas), setup, &lines, size);
+                    let lines = &lines[..count];
+                    menu.draw_surface((widgets::Level::List, canvas), setup, lines, size);
                 })
             }
             Some(Owner::Browser) => {
@@ -990,10 +1021,13 @@ impl Running {
     /// own; a line chosen plays its command. The focus goes back at the release when no menu is
     /// open, so that the keys of the editor play again.
     fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
-        let lines = shell::project_lines(self.language, &self.project.name);
+        let (lines, count) = shell::project_lines(
+            self.language,
+            (&self.project.name, &self.inputs.recent_projects),
+        );
         let menu = &mut self.inputs.project_menu;
         let was_open = menu.is_open();
-        let intent = menu.event_button(event, rect, &lines);
+        let intent = menu.event_button(event, rect, &lines[..count]);
         let open = menu.is_open();
         self.take_project(intent);
         if !open && matches!(event, widgets::Event::Up(..)) {
@@ -1002,15 +1036,61 @@ impl Running {
         was_open || open || event.is_pointer()
     }
 
-    /// What the menu of the chooser of the project meant: a line chosen plays its command.
+    /// What the menu of the chooser of the project meant: a line chosen plays its command, or
+    /// asks the system's box to choose a folder.
     fn take_project(&mut self, intent: Intent) {
-        if let Intent::Chosen(line) = intent
-            && let Some(action) = shell::project_action(line)
-        {
-            self.call(action, Source::Menu);
+        if let Intent::Chosen(line) = intent {
+            match shell::project_ask(line, self.inputs.recent_projects.len()) {
+                Some(shell::ProjectAsk::Play(action)) => self.call(action, Source::Menu),
+                Some(shell::ProjectAsk::Folder) => self.folder_asked = true,
+                None => {}
+            }
         }
         self.layer_stale = true;
         self.woken = true;
+    }
+
+    /// Shows the system's box to choose a folder, when one was asked: the one function every box
+    /// passes through. While the self-test runs (`testing`), none is shown: the test answers it.
+    fn follow_folder(&mut self, testing: bool) {
+        if !std::mem::take(&mut self.folder_asked) {
+            return;
+        }
+        let title = Label::OpenProject.text(self.language);
+        self.picking = Some(if testing {
+            Picking::Test
+        } else {
+            Picking::Box(asks::folder(&self.window, title))
+        });
+    }
+
+    /// Reads the folder the system's box answered, if it did.
+    fn read_folder(&mut self) {
+        let answer = match self.picking.as_mut() {
+            Some(Picking::Box(pending)) => pending.answer(),
+            _ => None,
+        };
+        if let Some(chosen) = answer {
+            self.take_folder(chosen);
+        }
+    }
+
+    /// The folder chosen in the system's box (none: the box was cancelled): the engine opens no
+    /// project yet, so it joins the recent projects of the chooser, the last first.
+    fn take_folder(&mut self, chosen: Option<std::path::PathBuf>) {
+        self.picking = None;
+        self.woken = true;
+        let Some(name) = chosen
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        let recent = &mut self.inputs.recent_projects;
+        recent.retain(|known| *known != name);
+        recent.insert(0, name);
+        recent.truncate(shell::RECENT_MOST);
     }
 
     /// Gives `event` to the bar of the content browser, and plays what it means.
@@ -1114,10 +1194,6 @@ impl Running {
                 .settings_pane
                 .as_ref()
                 .is_some_and(|pane| pane.window.has_focus())
-            || self
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.pane.window.has_focus())
             || self
                 .windows
                 .iter()
@@ -1306,16 +1382,18 @@ impl Running {
                 }
             }
             ConfigIntent::Ask(words) => {
-                self.asked = Some((Question::of(words, true), Asker::Settings));
+                self.asked = Some((Question::of(words), Asker::Settings));
             }
         }
         true
     }
 
-    /// Opens the window of the question asked, over the window of settings.
-    fn follow_dialog(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+    /// Shows the question asked, as an alert of the system attached to the window that asked:
+    /// the one function every question passes through. While the self-test runs (`testing`), no
+    /// alert is shown: the test answers it ([`Self::answer_question`]).
+    fn follow_question(&mut self, testing: bool) {
         let Some((question, asker)) = self.asked.take() else {
-            return Ok(());
+            return;
         };
         let over = match asker {
             Asker::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
@@ -1325,29 +1403,32 @@ impl Running {
                 .find(|window| window.kind == WindowKind::Modules)
                 .map(|window| &window.pane.window),
         };
-        let dialog = DialogWindow::open(
-            (event_loop, &mut self.gpu),
-            (over.unwrap_or(&self.window), main_marker()?),
-            (&self.text, &self.inputs.look),
-            question,
-        )?;
-        self.dialog = Some(dialog);
+        self.question = Some(if testing {
+            Open::Test
+        } else {
+            Open::Alert(asks::alert(&question, over.unwrap_or(&self.window)))
+        });
         self.asker = asker;
-        Ok(())
     }
 
-    /// The question was answered: its window closes, the window that asked hears the answer.
-    fn answer_dialog(&mut self, intent: widgets::DialogIntent) {
-        let drop = match intent {
-            widgets::DialogIntent::Confirmed => true,
-            widgets::DialogIntent::Cancelled => false,
-            widgets::DialogIntent::None => return,
+    /// Reads the answer of the alert open, if the system gave it.
+    fn read_answer(&mut self) {
+        let answer = match self.question.as_mut() {
+            Some(Open::Alert(pending)) => pending.answer(),
+            _ => None,
         };
-        if let Some(dialog) = self.dialog.take()
-            && let Err(message) = dialog.pane.close(&mut self.gpu)
-        {
-            eprintln!("p2-apercu: {message}");
+        if let Some(acts) = answer {
+            self.answer_question(acts);
         }
+    }
+
+    /// The question was answered (`drop`: by the button that acts, else it keeps): the window
+    /// that asked hears the answer.
+    fn answer_question(&mut self, drop: bool) {
+        if self.question.take().is_none() {
+            return;
+        }
+        self.woken = true;
         if let Asker::Module(place) = self.asker {
             if let Some(window) = self
                 .windows
@@ -1384,16 +1465,6 @@ impl Running {
         if config.answer(drop, &self.session) == ConfigIntent::Close {
             self.call(Action::Settings(false), Source::Button);
         }
-    }
-
-    /// Gives `event` to the question open, in the pixels of its window, and plays its answer.
-    fn give_dialog(&mut self, event: widgets::Event<'_>) {
-        let Some(dialog) = self.dialog.as_mut() else {
-            return;
-        };
-        self.woken = true;
-        let intent = dialog.event(event, (&self.text, &self.inputs.look));
-        self.answer_dialog(intent);
     }
 
     /// Calls the command that gives the setting `name` the value `value` (in words), or puts it
@@ -2150,8 +2221,6 @@ struct App {
     finished: bool,
     self_test: Option<SelfTest>,
     self_test_passed: bool,
-    /// Whether the snapshot of a question was written.
-    dialog_shot: bool,
 }
 
 impl App {
@@ -2166,7 +2235,6 @@ impl App {
             finished: false,
             self_test: None,
             self_test_passed: false,
-            dialog_shot: false,
         }
     }
 
@@ -2312,8 +2380,10 @@ impl App {
             config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
             asked: None,
+            question: None,
             asker: Asker::Settings,
-            dialog: None,
+            folder_asked: false,
+            picking: None,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             gpu,
         })
@@ -2458,7 +2528,7 @@ impl App {
                         chosen: running.session.editor.chosen.map(swarm::number),
                         rows: running.ui.rows(),
                         settings: running.config.is_some() && running.settings_pane.is_some(),
-                        dialog: running.dialog.is_some(),
+                        dialog: running.question.is_some(),
                         windows: WindowKind::ALL
                             .map(|kind| running.windows.iter().any(|window| window.kind == kind)),
                         modules: std::array::from_fn(|place| {
@@ -2493,6 +2563,8 @@ impl App {
                         speed: running.tools.number_chosen(view_tools::SPEED),
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
+                        picking: running.picking.is_some(),
+                        recent: running.inputs.recent_projects.first().cloned(),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -3155,98 +3227,6 @@ impl App {
     }
 
     /// Draws the window of settings; a failure ends the preview.
-    fn dialog_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
-        let by_hand = matches!(
-            event,
-            WindowEvent::KeyboardInput { .. }
-                | WindowEvent::CursorMoved { .. }
-                | WindowEvent::MouseInput { .. }
-        );
-        if by_hand && self.self_test.is_some() {
-            return;
-        }
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        let mods = mods_of(running.modifiers);
-        match event {
-            // Its button of the system: cancelled.
-            WindowEvent::CloseRequested => {
-                running.answer_dialog(widgets::DialogIntent::Cancelled);
-            }
-            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        ..
-                    },
-                ..
-            } => {
-                if let Some(key) = control_key(&logical_key, mods) {
-                    running.give_dialog(widgets::Event::Key(key, mods));
-                }
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                let point = input::cursor_in_image(position);
-                if let Some(dialog) = running.dialog.as_mut() {
-                    dialog.pane.cursor = Some(point);
-                }
-                running.give_dialog(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let at = running
-                    .dialog
-                    .as_ref()
-                    .and_then(|dialog| dialog.pane.cursor);
-                if let Some(at) = at {
-                    let point = (at.0 as f32, at.1 as f32);
-                    running.give_dialog(match state {
-                        ElementState::Pressed => widgets::Event::Down(point, mods),
-                        ElementState::Released => widgets::Event::Up(point, mods),
-                    });
-                }
-            }
-            WindowEvent::RedrawRequested => self.draw_dialog_or_fail(event_loop),
-            _ => {}
-        }
-    }
-
-    /// Draws the question into its window; the first time, writes its snapshot beside the one
-    /// asked (« -dialog » after the name); a failure ends the preview.
-    fn draw_dialog_or_fail(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(running) = self.running.as_mut() else {
-            return;
-        };
-        let Some(dialog) = running.dialog.as_mut() else {
-            return;
-        };
-        let result = main_marker().and_then(|main| {
-            dialog.draw(
-                &mut running.gpu,
-                (&running.text, &running.inputs.look),
-                main,
-            )
-        });
-        if let Err(message) = result {
-            self.fail(event_loop, message);
-            return;
-        }
-        if let Some(path) = self.options.snapshot.as_ref().filter(|_| !self.dialog_shot) {
-            self.dialog_shot = true;
-            let path = beside(path, "dialog");
-            match snapshot::write(&dialog.pane.canvas, &path) {
-                Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
-                Err(message) => eprintln!("p2-apercu: {message}"),
-            }
-        }
-    }
-
     fn draw_settings_or_fail(&mut self, event_loop: &ActiveEventLoop) {
         let result = self.running.as_mut().map_or(Ok(()), Running::draw_settings);
         if let Err(message) = result {
@@ -3388,14 +3368,20 @@ impl App {
                 }
                 Ok(())
             }
+            Gesture::Folder(chosen) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.picking.is_none() {
+                    return Err("no box to choose a folder open".to_owned());
+                }
+                running.take_folder(chosen.map(std::path::PathBuf::from));
+                Ok(())
+            }
             Gesture::DialogButton(index) => {
                 let running = self.running.as_mut().ok_or("no window")?;
-                let dialog = running.dialog.as_ref().ok_or("no question open")?;
-                let point = dialog.button_middle((&running.text, &running.inputs.look), index);
-                let mods = widgets::Mods::default();
-                running.give_dialog(widgets::Event::Move(point, mods));
-                running.give_dialog(widgets::Event::Down(point, mods));
-                running.give_dialog(widgets::Event::Up(point, mods));
+                if running.question.is_none() {
+                    return Err("no question open".to_owned());
+                }
+                running.answer_question(index == 0);
                 Ok(())
             }
             Gesture::InWindow(kind, part) => {
@@ -3614,21 +3600,17 @@ impl App {
                 } else {
                     Key::Unidentified(NativeKey::Unidentified)
                 };
-                // The question open takes the keys alone: Escape and Enter are its answers.
-                let to_dialog = self
+                // The question open is the system's alert, which takes the keys alone: Enter plays
+                // its first button, the one that keeps (as the system does); any other key does
+                // nothing to it here (the system gives Escape to a button named « Cancel » only).
+                let to_question = self
                     .running
                     .as_ref()
-                    .is_some_and(|running| running.dialog.is_some());
-                if to_dialog {
-                    let key = match code {
-                        winit::keyboard::KeyCode::Escape => Some(widgets::Key::Escape),
-                        winit::keyboard::KeyCode::Enter => Some(widgets::Key::Enter),
-                        _ => None,
-                    };
+                    .is_some_and(|running| running.question.is_some());
+                if to_question {
                     let running = self.running.as_mut().ok_or("no window")?;
-                    if let Some(key) = key {
-                        let mods = widgets::Mods::default();
-                        running.give_dialog(widgets::Event::Key(key, mods));
+                    if code == winit::keyboard::KeyCode::Enter {
+                        running.answer_question(false);
                     }
                     running.modifiers = ModifiersState::empty();
                     return Ok(());
@@ -4159,20 +4141,11 @@ impl ApplicationHandler<Wake> for App {
             .as_ref()
             .and_then(|running| running.settings_pane.as_ref())
             .is_some_and(|pane| pane.id() == id);
-        let dialog = self
-            .running
-            .as_ref()
-            .and_then(|running| running.dialog.as_ref())
-            .is_some_and(|dialog| dialog.pane.id() == id);
-        if dialog {
-            self.dialog_event(event_loop, event);
-            return;
-        }
         // While a question is open, it alone takes the input: the other windows drop theirs.
         let modal = self
             .running
             .as_ref()
-            .is_some_and(|running| running.dialog.is_some());
+            .is_some_and(|running| running.question.is_some());
         if modal
             && matches!(
                 event,
@@ -4300,10 +4273,12 @@ impl ApplicationHandler<Wake> for App {
         {
             running.leave();
         }
-        if let Some(running) = self.running.as_mut()
-            && let Err(message) = running.follow_dialog(event_loop)
-        {
-            eprintln!("p2-apercu: {message}");
+        // The question asked is shown by the system; its answer is read when it comes.
+        if let Some(running) = self.running.as_mut() {
+            running.follow_question(testing);
+            running.read_answer();
+            running.follow_folder(testing);
+            running.read_folder();
         }
         // What the controls open over the content follows them, in windows of its own.
         if let Some(running) = self.running.as_mut()
@@ -4314,10 +4289,6 @@ impl ApplicationHandler<Wake> for App {
         let Some(running) = &self.running else {
             return;
         };
-        // The question asked opens its window; it draws only when it changed.
-        if let Some(dialog) = running.dialog.as_ref().filter(|dialog| dialog.pane.stale) {
-            dialog.pane.window.request_redraw();
-        }
         // The window of settings and the other windows draw only when what they show changed.
         if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
             pane.window.request_redraw();

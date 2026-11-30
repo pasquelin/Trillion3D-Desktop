@@ -173,39 +173,84 @@ pub(crate) struct FrameState<'a> {
     pub(crate) counts: &'a str,
 }
 
-/// The lines of the menu of the chooser of the project: the recent projects (`project`, the one
-/// open, ticked), then what to do with a project; what the engine does not do yet is greyed.
-pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>; PROJECT_LINES] {
+/// The most folders the chooser of the project keeps among its recent projects, besides the one
+/// open.
+pub(crate) const RECENT_MOST: usize = 5;
+
+/// The most lines of the menu of the chooser of the project.
+const PROJECT_LINES: usize = RECENT_MOST + 8;
+
+/// The lines of the menu of the chooser of the project, and their count: the recent projects
+/// (`project`, the one open, ticked; then the folders chosen by the system's box, `recent`), then
+/// what to do with a project; what the engine does not do yet is greyed.
+pub(crate) fn project_lines<'a>(
+    language: Language,
+    (project, recent): (&'a str, &'a [String]),
+) -> ([MenuEntry<'a>; PROJECT_LINES], usize) {
     let item = |label: Label, disabled: bool| {
         MenuEntry::Item(MenuItem {
             disabled,
             ..MenuItem::new(label.text(language))
         })
     };
-    [
-        MenuEntry::Heading(Label::ProjectRecent.text(language)),
+    let folder = |name: &'a str, open: bool| {
         MenuEntry::Item(MenuItem {
-            tick: Some(true),
+            tick: Some(open),
             icon: Some((Icon::Folder, None)),
-            ..MenuItem::new(project)
-        }),
+            // The engine opens no other project yet.
+            disabled: !open,
+            ..MenuItem::new(name)
+        })
+    };
+    let mut lines = [MenuEntry::Separator; PROJECT_LINES];
+    let mut count = 0;
+    let recents = recent
+        .iter()
+        .take(RECENT_MOST)
+        .map(|name| folder(name, false));
+    let head = [
+        MenuEntry::Heading(Label::ProjectRecent.text(language)),
+        folder(project, true),
+    ];
+    let tail = [
         MenuEntry::Separator,
         item(Label::ProjectNew, false),
-        item(Label::OpenProject, true),
-        item(Label::ProjectOpenFolder, true),
+        item(Label::OpenProject, false),
+        item(Label::ProjectOpenFolder, false),
         MenuEntry::Separator,
         item(Label::ProjectClose, true),
-    ]
+    ];
+    for (slot, line) in lines
+        .iter_mut()
+        .zip(head.into_iter().chain(recents).chain(tail))
+    {
+        *slot = line;
+        count += 1;
+    }
+    (lines, count)
 }
 
-/// The count of the lines of the menu of the chooser of the project.
-pub(crate) const PROJECT_LINES: usize = 8;
+/// What a line of the menu of the chooser of the project asks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ProjectAsk {
+    /// The command of this action.
+    Play(Action),
+    /// The system's box to choose a folder: a project, or a folder of the disk.
+    Folder,
+}
 
-/// What the line `line` of the menu of the chooser of the project plays, if anything.
-pub(crate) fn project_action(line: usize) -> Option<Action> {
-    match line {
+/// What the line `line` of the menu of the chooser of the project asks, `recent` folders listed
+/// in it, if anything.
+pub(crate) fn project_ask(line: usize, recent: usize) -> Option<ProjectAsk> {
+    // The heading, the project open, the recent folders, the rule: then what to do.
+    let first = 3 + recent.min(RECENT_MOST);
+    match line.checked_sub(first)? {
         // A new project: the window of a new document.
-        3 => Some(Action::Window(WindowKind::NewDocument, true)),
+        0 => Some(ProjectAsk::Play(Action::Window(
+            WindowKind::NewDocument,
+            true,
+        ))),
+        1 | 2 => Some(ProjectAsk::Folder),
         _ => None,
     }
 }
