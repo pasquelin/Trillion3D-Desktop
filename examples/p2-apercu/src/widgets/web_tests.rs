@@ -249,3 +249,52 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
         "only the held axis differs: nothing to put back"
     );
 }
+
+#[test]
+fn a_line_of_setting_puts_its_words_under_its_head_its_name_in_place_and_its_reset_hidden_at_rest()
+{
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let height = SettingLine::height(&text, &look, true);
+    assert_eq!(
+        height,
+        2 * look.setting_padding + look.control + look.gap + text.line_height(look.caption.1),
+        "12 above and under, the head of a control, a gap, the words"
+    );
+    let row = Rect::new(0, 0, 700, height);
+    let line = SettingLine::at(&text, &look, row);
+    assert_eq!(line.help.y, look.setting_padding + look.control + look.gap);
+    assert_eq!(
+        line.help.w, look.legend_width,
+        "across the line, no wider than a legend"
+    );
+    assert_eq!(
+        (line.reset.w, line.reset.h),
+        (look.window_button, look.window_button)
+    );
+    assert_eq!(line.reset.right(), row.right());
+    // The name stays in its place, its mark drawn or not; the rule is the raised surface.
+    let draw = |modified: bool| {
+        let mut canvas = canvas(700, height as u32);
+        canvas.fill(0, 0, 700, height, look.chassis);
+        line.draw(&mut canvas, &text, &look, ("Densité", "L'espace"), modified);
+        canvas
+    };
+    let (plain, marked) = (draw(false), draw(true));
+    let mark = Rect::new(line.label.x, line.label.y, look.modified_mark, line.label.h);
+    assert!(!drawn(&plain, mark, look.chassis) && drawn(&marked, mark, look.chassis));
+    let name = Rect::new(mark.right(), line.label.y, 200, line.label.h);
+    assert_eq!(
+        seen(&plain, name),
+        seen(&marked, name),
+        "the name does not move"
+    );
+    assert_eq!(plain.pixel(10, height - 1), Some(look.elevated));
+    // At its default the reset of a window shows nothing.
+    let mut canvas = canvas(700, height as u32);
+    canvas.fill(0, 0, 700, height, look.chassis);
+    let reset = ResetButton::default();
+    reset.draw_in_window(&mut canvas, (&text, &look), line.reset, false);
+    assert!(!drawn(&canvas, line.reset, look.chassis));
+    reset.draw_in_window(&mut canvas, (&text, &look), line.reset, true);
+    assert!(drawn(&canvas, line.reset, look.chassis));
+}

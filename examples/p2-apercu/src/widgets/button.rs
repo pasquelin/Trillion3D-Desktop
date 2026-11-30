@@ -175,9 +175,26 @@ impl ToolButton {
         state: &ButtonState,
         (active, accented, tone): (bool, bool, Option<Pixel>),
     ) -> (i64, i64, i64, Pixel) {
-        let disabled = state.disabled;
-        let rect = Self::rect(look, host, at);
         let (_, glyph) = Self::sizes(look, host);
+        Self::ground_in(
+            canvas,
+            look,
+            (Self::rect(look, host, at), glyph),
+            state,
+            (active, accented, tone),
+        )
+    }
+
+    /// Draws the ground of a button filling `rect`, its glyph of `glyph` pixels; gives where its
+    /// glyph goes, its side and its ink.
+    pub(super) fn ground_in(
+        canvas: &mut Canvas,
+        look: &Look,
+        (rect, glyph): (Rect, i64),
+        state: &ButtonState,
+        (active, accented, tone): (bool, bool, Option<Pixel>),
+    ) -> (i64, i64, i64, Pixel) {
+        let disabled = state.disabled;
         let (fill, ink) = if accented {
             (Some(look.accent), look.accent_content)
         } else if active || state.lit() {

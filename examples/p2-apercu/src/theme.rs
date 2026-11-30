@@ -243,6 +243,10 @@ pub(crate) const PANEL_HEAD_RULE: (f64, f64) = (16.0, 4.0);
 pub(crate) const CARD: (f64, f64, f64) = (32.0, 6.0, 8.0);
 /// The space between the chevron or the glyph of the name of a line of property and the name.
 pub(crate) const LABEL_GLYPH_GAP: f64 = 6.0;
+/// A button of a glyph in a line of a window (the reset of a setting: `btn-xs`).
+pub(crate) const WINDOW_BUTTON: f64 = 24.0;
+/// The words that explain a line of a window: the text at this share over the ground (70 %).
+pub(crate) const CAPTION_SHARE: u8 = 179;
 /// The colours of the kinds of documents (`--color-domain-*`): images, videos, code, skies,
 /// materials, models, interfaces, foliage, sequences.
 pub(crate) const TINT_IMAGE: Pixel = rgb(0xde, 0x8c, 0xbb);

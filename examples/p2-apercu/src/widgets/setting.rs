@@ -1,11 +1,13 @@
-//! The line of a setting in a window of settings: its name (with a mark when its value is not its
-//! default) and the words that explain it under it, its control at the end, the button that puts
-//! back the default after it (a [`super::ResetButton`] at [`SettingLine::reset`]), played only
-//! while the value differs; a rule under the line, a space of 12 points above and under it.
+//! The line of a setting in a window of settings: on its head its name (after the place of a mark
+//! of a change not yet applied, kept whether drawn or not), its control, and the button that puts
+//! back the default at the end (a [`super::ResetButton`] at [`SettingLine::reset`], drawn by
+//! [`super::ResetButton::draw_in_window`]: nothing while the value is its default); the words that
+//! explain it a gap under the head, across the line; a rule of the raised surface under the line,
+//! a space of 12 points above and under it.
 
 use super::{Look, Rect};
 use crate::canvas::Canvas;
-use crate::text::{Cut, Style, Text};
+use crate::text::{Cut, Text};
 
 /// Where the parts of a line of setting lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,17 +25,20 @@ pub(crate) struct SettingLine {
 }
 
 impl SettingLine {
-    /// The height of a line, with words that explain or not.
+    /// The height of a line, with words that explain or not: the head of a control high, and
+    /// the words a gap under it.
     pub(crate) fn height(text: &Text, look: &Look, explained: bool) -> i64 {
         let words = if explained {
-            text.line_height(look.menu_style)
+            look.gap + text.line_height(look.caption.1)
         } else {
             0
         };
-        2 * look.setting_padding + look.control.max(text.line_height(Style::Body) + words)
+        2 * look.setting_padding + look.control.max(text.line_height(look.setting_style)) + words
     }
 
-    /// The parts of the line at `row`.
+    /// The parts of the line at `row`: on its head the name in the middle of the height of a
+    /// control, the control, the button of the default at the end; under it, a gap below, the
+    /// words that explain, across the line (no wider than a legend).
     pub(crate) fn at(text: &Text, look: &Look, row: Rect) -> Self {
         let inner = Rect::new(
             row.x,
@@ -41,27 +46,28 @@ impl SettingLine {
             row.w,
             row.h - 2 * look.setting_padding,
         );
+        let head = look.control.max(text.line_height(look.setting_style));
         let name = inner.w * look.setting_share / 1000;
-        let side = look.control_inline;
+        let side = look.window_button;
         let reset = Rect::new(
             inner.right() - side,
-            inner.y + (look.control - side) / 2,
+            inner.y + (head - side) / 2,
             side,
             side,
         );
         let control_x = inner.x + name + look.gap;
-        let line = text.line_height(Style::Body);
+        let line = text.line_height(look.setting_style);
         Self {
-            label: Rect::new(inner.x, inner.y, name, line),
+            label: Rect::new(inner.x, inner.y + (head - line) / 2, name, line),
             help: Rect::new(
                 inner.x,
-                inner.y + line,
-                name,
-                text.line_height(look.menu_style),
+                inner.y + head + look.gap,
+                inner.w.min(look.legend_width),
+                text.line_height(look.caption.1),
             ),
             control: Rect::new(
                 control_x,
-                inner.y,
+                inner.y + (head - look.control) / 2,
                 (reset.x - look.gap - control_x).max(0),
                 look.control,
             ),
@@ -92,8 +98,8 @@ impl SettingLine {
         )
     }
 
-    /// Draws the name of the line, its mark if `modified`, the words that explain if any, and its
-    /// rule.
+    /// Draws the name of the line after the place of its mark (the mark drawn there if
+    /// `modified`: the name never moves), the words that explain if any, and its rule.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
@@ -102,33 +108,34 @@ impl SettingLine {
         (name, help): (&str, &str),
         modified: bool,
     ) {
-        let mut x = self.label.x;
+        let mark = look.modified_mark;
         if modified {
-            let mark = look.modified_mark;
             let center = (
-                (x + mark / 2) as f32,
+                (self.label.x + mark / 2) as f32,
                 (self.label.y + self.label.h / 2) as f32,
             );
             super::paint::disc(canvas, center, mark as f32 / 2.0, look.accent);
-            x += mark + look.gap / 2;
         }
+        let x = self.label.x + mark + look.label_glyph_gap;
         text.draw_within(
             canvas,
             (x, self.label.y),
-            Style::Body,
+            look.setting_style,
             look.text,
             name,
             (self.label.right() - x).max(0),
             Cut::End,
         );
         if !help.is_empty() {
-            super::draw_help(
+            let (ink, style) = look.caption;
+            text.draw_within(
                 canvas,
-                text,
-                look,
                 (self.help.x, self.help.y),
-                self.help.w,
+                style,
+                ink,
                 help,
+                self.help.w,
+                Cut::End,
             );
         }
         canvas.fill(
@@ -136,7 +143,7 @@ impl SettingLine {
             self.row.bottom() - look.edge,
             self.row.w,
             look.edge,
-            look.border,
+            look.elevated,
         );
     }
 }

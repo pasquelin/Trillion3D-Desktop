@@ -624,6 +624,12 @@ pub(crate) struct Look {
     pub(crate) setting_padding: i64,
     /// The share of a line of a setting its name takes, in thousandths.
     pub(crate) setting_share: i64,
+    /// The style of the name of a setting.
+    pub(crate) setting_style: Style,
+    /// The words that explain a line of a window, and their style.
+    pub(crate) caption: (Pixel, Style),
+    /// The side of a button of a glyph in a line of a window.
+    pub(crate) window_button: i64,
     /// The diameter of the mark of a value changed from its default.
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
@@ -790,6 +796,12 @@ impl Look {
             nav: (px(224.0), px(8.0)),
             setting_padding: px(12.0),
             setting_share: 400,
+            setting_style: Style::Button,
+            caption: (
+                crate::canvas::mix(theme::CHASSIS, theme::TEXT, theme::CAPTION_SHARE),
+                Style::Row,
+            ),
+            window_button: px(theme::WINDOW_BUTTON),
             modified_mark: px(6.0),
             chip_padding: px(8.0),
             tag_padding: (px(8.0), px(4.0)),

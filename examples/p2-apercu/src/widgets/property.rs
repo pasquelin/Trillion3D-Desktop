@@ -8,7 +8,7 @@
 //! readout of 56 points with digits of one width. A block of fields groups lines on the surface.
 
 use super::empty::{Align, draw_lines, lines_height};
-use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, ToolHost, paint};
+use super::{ButtonState, Cursor, Event, Intent, Look, Rect, ToolButton, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -176,8 +176,8 @@ impl ResetButton {
         self.state.cursor()
     }
 
-    /// Draws the button at `rect`, played only while `differs`, its glyph from the cache of icons
-    /// of `text`.
+    /// Draws the button filling `rect`, played only while `differs` (faded otherwise, as a line of
+    /// property shows it), its glyph from the cache of icons of `text`.
     pub(crate) fn draw_kept(
         &self,
         canvas: &mut Canvas,
@@ -187,14 +187,28 @@ impl ResetButton {
     ) {
         let mut state = self.state;
         state.disabled = !differs;
-        ToolButton::draw_kept(
+        let (x, y, glyph, ink) = ToolButton::ground_in(
             canvas,
-            (text, look),
-            (ToolHost::Header, Icon::Reset),
-            (rect.x, rect.y),
+            look,
+            (rect, look.glyph_row),
             &state,
             (false, false, None),
         );
+        text.icon(canvas, Icon::Reset, x, y, glyph, ink);
+    }
+
+    /// Draws the button filling `rect` as a line of a window of settings shows it: its glyph only
+    /// while `differs`; at the default its place stays, empty, not allowed under the pointer.
+    pub(crate) fn draw_in_window(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        differs: bool,
+    ) {
+        if differs {
+            self.draw_kept(canvas, (text, look), rect, differs);
+        }
     }
 }
 
