@@ -172,11 +172,12 @@ pub struct InputInjectSettings {
     pub max_events: u32,
 }
 
-/// The records of each ring: `ring_records` when given, otherwise the rule, the most rate over
-/// the span of a ring rounded up to a power of two, within the bounds of the setting.
+/// The records of each ring: `ring_records` when given (the registry holds it within its
+/// bounds), otherwise the rule, the most rate over the span of a ring rounded up to a power of
+/// two, within the bounds of the setting.
 pub fn ring_records(settings: &InputBaseSettings) -> u32 {
     if let Some(records) = settings.ring_records {
-        return records.clamp(RING_RECORDS_LEAST, RING_RECORDS_MOST);
+        return records;
     }
     let events = u64::from(settings.max_event_rate_hz) * u64::from(settings.ring_span_ms);
     let records = events.div_ceil(MS_PER_SECOND).next_power_of_two();
