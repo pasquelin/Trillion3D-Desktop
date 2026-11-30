@@ -803,6 +803,7 @@ fn write_present_entry(out: &mut String, entry: &PresentEntry<'_>) {
         "#[rustfmt::skip]\nstatic {}: t3dd_module::PresentModule = t3dd_module::PresentModule {{\n    \
          name: t3dd_base::ModuleName(\"{}\"),\n    extra_domains: {},\n    requires: {},\n    \
          hosts: {},\n    switch_needs_admin: {},\n    module: &{}::MODULE,\n    reloadable: {},\n    \
+         needs: {},\n    initial_state: t3dd_module::InitialState {{ development: {}, shipped: {} }},\n    \
          fingerprint: t3dd_module::LoadFingerprint {{\n        toolchain: {},\n        \
          build_options: {},\n        api_catalog: {},\n    }},\n}};\n",
         entry.static_name,
@@ -813,6 +814,9 @@ fn write_present_entry(out: &mut String, entry: &PresentEntry<'_>) {
         module.switch_needs_admin,
         entry.code_name,
         module.reloadable,
+        text_list(&module.needs),
+        module.initial_state.development,
+        module.initial_state.shipped,
         bytes_literal(&entry.fingerprint.toolchain),
         bytes_literal(&entry.fingerprint.build_options),
         bytes_literal(&entry.fingerprint.api_catalog),

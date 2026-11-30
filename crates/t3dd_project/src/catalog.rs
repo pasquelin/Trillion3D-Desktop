@@ -1,4 +1,4 @@
-//! The catalogue of the engine's modules, `t3dd.modules.v1`: drawn from the manifests of
+//! The catalogue of the engine's modules, `t3dd.modules.v2`: drawn from the manifests of
 //! every crate of kind `module` of the engine's repository, versioned, shipped with the
 //! tool (docs/design/core.md §3.6). It holds what the tools and the module window show of
 //! each module, and the part a game's generated list needs (names, domains, hosts). It also
@@ -18,7 +18,18 @@ use crate::programs::{MetadataRequest, RustTools};
 use crate::writer::ProjectWriter;
 
 /// The format of the catalogue, written in its `format` key.
-pub const CATALOG_FORMAT: &str = "t3dd.modules.v1";
+pub const CATALOG_FORMAT: &str = "t3dd.modules.v2";
+
+/// Fixed (format): the format before the state at the launch was asked of every module.
+const OLD_CATALOG_FORMAT: &str = "t3dd.modules.v1";
+
+/// Fixed (format): the command that writes the catalogue again, as the refusal of an old one
+/// names it.
+const EXPORT_COMMAND: &str = "t3dd project.module.export_catalog";
+
+/// Fixed (format): the two states a module may take at the launch, as a manifest writes them.
+const STATE_ON: &str = "on";
+const STATE_OFF: &str = "off";
 
 /// Fixed (structure): the crates of the engine that a game names besides its modules: the
 /// facade that starts the engine, the contract of the modules and the foundation types that
@@ -55,6 +66,9 @@ mod key {
     pub const REQUIRES: &str = "requires";
     pub const PROVIDES: &str = "provides";
     pub const NEEDS: &str = "needs";
+    pub const INITIAL_STATE: &str = "initial-state";
+    pub const DEVELOPMENT: &str = "development";
+    pub const SHIPPED: &str = "shipped";
     pub const ACTIVE_BY_DEFAULT: &str = "active-by-default";
     pub const DEFAULT_ONLY_IN: &str = "default-only-in";
     pub const SWITCH_SCOPE: &str = "switch-scope";
@@ -102,6 +116,8 @@ pub struct CatalogModule {
     pub provides: Vec<String>,
     /// The facts without which it is blocked.
     pub needs: Vec<String>,
+    /// Whether it is on at the launch, by the profile of the launch.
+    pub initial_state: CatalogInitialState,
     /// Whether a new project takes it.
     pub active_by_default: bool,
     /// The mark it takes when a project takes it without saying one.
@@ -113,6 +129,16 @@ pub struct CatalogModule {
     /// Whether its crate offers the option that puts the explanations of the commands in a
     /// build (`descriptions`), which the feature `t3dd-test` of a game turns on.
     pub offers_descriptions: bool,
+}
+
+/// Whether a module is switched on at the launch, in development and in a shipped game: the
+/// key `initial-state` of its manifest, which every module gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CatalogInitialState {
+    /// On in development (and in a host without a window).
+    pub development: bool,
+    /// On in a shipped game.
+    pub shipped: bool,
 }
 
 impl CatalogModule {
@@ -260,6 +286,14 @@ impl ModuleCatalog {
             .map_err(|error: toml_edit::TomlError| invalid("its text", error.message()))?;
         match document.get(key::FORMAT).and_then(Item::as_str) {
             Some(CATALOG_FORMAT) => {}
+            Some(OLD_CATALOG_FORMAT) => {
+                return Err(invalid(
+                    key::FORMAT,
+                    &format!(
+                        "format `{OLD_CATALOG_FORMAT}`, written before every module said its state at the launch: write it again with `{EXPORT_COMMAND}`"
+                    ),
+                ));
+            }
             Some(other) => {
                 return Err(invalid(
                     key::FORMAT,
@@ -464,6 +498,17 @@ impl ModuleCatalog {
             table.insert(key::REQUIRES, list(strs(&module.requires)));
             table.insert(key::PROVIDES, list(strs(&module.provides)));
             table.insert(key::NEEDS, list(strs(&module.needs)));
+            let mut states = toml_edit::InlineTable::new();
+            for (profile, on) in [
+                (key::DEVELOPMENT, module.initial_state.development),
+                (key::SHIPPED, module.initial_state.shipped),
+            ] {
+                states.insert(profile, state_text(on).into());
+            }
+            table.insert(
+                key::INITIAL_STATE,
+                Item::Value(toml_edit::Value::InlineTable(states)),
+            );
             table.insert(key::ACTIVE_BY_DEFAULT, value(module.active_by_default));
             table.insert(key::DEFAULT_ONLY_IN, value(module.default_only_in.as_str()));
             if module.switch_needs_admin {
@@ -562,6 +607,42 @@ trait Fields {
     fn texts(&self, key: &str) -> Result<Vec<String>, EngineError>;
     /// The flag at `key`; none when absent.
     fn flag(&self, key: &str) -> Result<Option<bool>, EngineError>;
+    /// The text at `field` of the table at `key`; none when either is absent.
+    fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError>;
+}
+
+/// The text of a state at the launch.
+fn state_text(on: bool) -> &'static str {
+    if on { STATE_ON } else { STATE_OFF }
+}
+
+/// The state at the launch of the module at `place`, from its `initial-state`: refused when
+/// it lacks, or when a profile says neither `on` nor `off`.
+fn read_initial_state(
+    fields: &dyn Fields,
+    place: &str,
+) -> Result<CatalogInitialState, EngineError> {
+    let state = |profile: &str| -> Result<bool, EngineError> {
+        match fields.entry(key::INITIAL_STATE, profile)?.as_deref() {
+            Some(STATE_ON) => Ok(true),
+            Some(STATE_OFF) => Ok(false),
+            Some(other) => Err(invalid(
+                place,
+                &format!(
+                    "`{}.{profile}` is `{other}`, not `{STATE_ON}` or `{STATE_OFF}`",
+                    key::INITIAL_STATE
+                ),
+            )),
+            None => Err(invalid(
+                place,
+                &format!("no `{}.{profile}`", key::INITIAL_STATE),
+            )),
+        }
+    };
+    Ok(CatalogInitialState {
+        development: state(key::DEVELOPMENT)?,
+        shipped: state(key::SHIPPED)?,
+    })
 }
 
 /// Reads a module from its table.
@@ -647,6 +728,7 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
         requires: sorted(key::REQUIRES)?,
         provides: sorted(key::PROVIDES)?,
         needs: sorted(key::NEEDS)?,
+        initial_state: read_initial_state(fields, &place)?,
         active_by_default: fields.flag(key::ACTIVE_BY_DEFAULT)?.unwrap_or(false),
         default_only_in,
         switch_needs_admin,
@@ -709,6 +791,22 @@ impl Fields for TomlFields<'_> {
                 .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
         }
     }
+
+    fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
+        let Some(item) = self.table.get(key) else {
+            return Ok(None);
+        };
+        let Some(table) = item.as_table_like() else {
+            return Err(invalid(&self.place(), &format!("`{key}` is not a table")));
+        };
+        match table.get(field) {
+            None => Ok(None),
+            Some(found) => found
+                .as_str()
+                .map(|text| Some(text.to_owned()))
+                .ok_or_else(|| invalid(&self.place(), &format!("`{key}.{field}` is not a text"))),
+        }
+    }
 }
 
 /// The module table of a manifest, as Cargo prints it.
@@ -754,6 +852,22 @@ impl Fields for JsonFields<'_> {
                 .as_bool()
                 .map(Some)
                 .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
+        }
+    }
+
+    fn entry(&self, key: &str, field: &str) -> Result<Option<String>, EngineError> {
+        match self.object.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::Object(table)) => match table.get(field) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(found) => found
+                    .as_str()
+                    .map(|text| Some(text.to_owned()))
+                    .ok_or_else(|| {
+                        invalid(&self.place(), &format!("`{key}.{field}` is not a text"))
+                    }),
+            },
+            Some(_) => Err(invalid(&self.place(), &format!("`{key}` is not a table"))),
         }
     }
 }
@@ -835,6 +949,10 @@ pub(crate) mod tests {
                 .collect(),
             provides: Vec::new(),
             needs: Vec::new(),
+            initial_state: CatalogInitialState {
+                development: true,
+                shipped: true,
+            },
             active_by_default: active,
             default_only_in: only_in,
             switch_needs_admin: false,
@@ -878,7 +996,7 @@ pub(crate) mod tests {
     fn catalog_text_roundtrip() -> Result<(), EngineError> {
         let catalog = sample();
         let written = catalog.to_text();
-        assert!(written.contains("format = \"t3dd.modules.v1\""));
+        assert!(written.contains("format = \"t3dd.modules.v2\""));
         assert!(written.contains("switch-scope = \"admin\""));
         assert!(written.contains("edition = \"2024\""));
         assert_eq!(written.matches("descriptions-option = true").count(), 2);
@@ -897,6 +1015,65 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// The state at the launch of the module of the tests that refuse a catalogue.
+    const SKY_INITIAL_STATE: &str = "initial-state = { development = \"on\", shipped = \"off\" }\n";
+
+    /// A catalogue written before the state at the launch was asked is refused, and the
+    /// refusal gives the command that writes it again.
+    #[test]
+    fn an_old_catalog_names_its_regeneration() {
+        let refused = ModuleCatalog::parse("format = \"t3dd.modules.v1\"").err();
+        let Some(error) = refused else {
+            panic!("an old catalogue was read");
+        };
+        assert_eq!(error.code, codes::CATALOG_INVALID);
+        assert!(
+            error
+                .to_string()
+                .contains("t3dd project.module.export_catalog"),
+            "{error}"
+        );
+    }
+
+    /// A module whose manifest lacks its state at the launch is refused, the key named; the
+    /// state written comes back as it was read.
+    #[test]
+    fn module_without_initial_state_refused() {
+        let mut catalog = sample();
+        let Some(first) = catalog.modules.first_mut() else {
+            panic!("the sample has modules");
+        };
+        first.initial_state = CatalogInitialState {
+            development: true,
+            shipped: false,
+        };
+        let written = catalog.to_text();
+        let read = match ModuleCatalog::parse(&written) {
+            Ok(read) => read,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(
+            read.modules.first().map(|module| module.initial_state),
+            Some(CatalogInitialState {
+                development: true,
+                shipped: false,
+            })
+        );
+        let lacking = written.replacen(
+            "initial-state = { development = \"on\", shipped = \"off\" }\n",
+            "",
+            1,
+        );
+        let reason = ModuleCatalog::parse(&lacking)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            reason.contains("no `initial-state.development`"),
+            "{reason}"
+        );
+    }
+
     #[test]
     fn catalog_refuses_what_it_cannot_hold() {
         let refused = |written: &str| ModuleCatalog::parse(written).map_err(|error| error.code);
@@ -905,7 +1082,7 @@ pub(crate) mod tests {
             Err(codes::CATALOG_INVALID)
         );
         assert_eq!(refused("[[module]]"), Err(codes::CATALOG_INVALID));
-        let unknown_host = "format = \"t3dd.modules.v1\"\n[[module]]\nname = \"sky\"\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\nhosts = [\"client\"]\n";
+        let unknown_host = "format = \"t3dd.modules.v2\"\n[[module]]\nname = \"sky\"\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\nhosts = [\"client\"]\n";
         assert_eq!(refused(unknown_host), Err(codes::CATALOG_INVALID));
         // With the crates every game names, so that each case below is refused for its own
         // reason.
@@ -913,11 +1090,12 @@ pub(crate) mod tests {
             .iter()
             .map(|name| format!("[[engine-crate]]\nname = \"{name}\"\npath = \"crates/{name}\"\n"))
             .collect();
-        let module = |table: &str| {
+        let without_state = |table: &str| {
             format!(
-                "format = \"t3dd.modules.v1\"\nedition = \"2024\"\n{engine}[[module]]\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\n{table}"
+                "format = \"t3dd.modules.v2\"\nedition = \"2024\"\n{engine}[[module]]\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\n{table}"
             )
         };
+        let module = |table: &str| without_state(&format!("{table}{SKY_INITIAL_STATE}"));
         let reason = |written: &str| {
             ModuleCatalog::parse(written)
                 .err()
@@ -925,6 +1103,14 @@ pub(crate) mod tests {
                 .unwrap_or_default()
         };
         assert!(ModuleCatalog::parse(&module("name = \"sky\"\n")).is_ok());
+        // Every module says its state at the launch, for each profile.
+        assert!(
+            reason(&without_state("name = \"sky\"\n")).contains("no `initial-state.development`")
+        );
+        assert!(
+            reason(&module("name = \"sky\"\n").replace("shipped = \"off\"", "shipped = \"maybe\""))
+                .contains("`initial-state.shipped` is `maybe`")
+        );
         assert!(
             reason(&module("name = \"sky\"\nrequires = [\"gpu\"]\n"))
                 .contains("\"gpu\", which no crate carries")

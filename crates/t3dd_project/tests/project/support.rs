@@ -132,7 +132,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     FixtureCrate {
         name: "t3dd_module",
         manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[dependencies]\nt3dd_base = { path = \"../t3dd_base\" }\n",
-        library: "//! The contract of the modules, as the generated list names it.\n\n/// A module's behaviour.\npub trait ModuleDefinition: Sync {}\n\n/// A module of the game.\npub struct PresentModule {\n    /// Its name.\n    pub name: t3dd_base::ModuleName,\n    /// Its other domains.\n    pub extra_domains: &'static [&'static str],\n    /// What it requires.\n    pub requires: &'static [&'static str],\n    /// Its hosts.\n    pub hosts: t3dd_base::HostSet,\n    /// Whether switching it asks `admin`.\n    pub switch_needs_admin: bool,\n    /// Its definition.\n    pub module: &'static dyn ModuleDefinition,\n    /// Whether it reloads.\n    pub reloadable: bool,\n    /// Its load fingerprint.\n    pub fingerprint: LoadFingerprint,\n}\n\n/// A load fingerprint.\npub struct LoadFingerprint {\n    /// The compiler.\n    pub toolchain: [u8; 16],\n    /// The options.\n    pub build_options: [u8; 16],\n    /// The interface.\n    pub api_catalog: [u8; 16],\n}\n\n/// A build mark.\npub struct BuildMark(pub &'static str);\n",
+        library: "//! The contract of the modules, as the generated list names it.\n\n/// A module's behaviour.\npub trait ModuleDefinition: Sync {}\n\n/// A module of the game.\npub struct PresentModule {\n    /// Its name.\n    pub name: t3dd_base::ModuleName,\n    /// Its other domains.\n    pub extra_domains: &'static [&'static str],\n    /// What it requires.\n    pub requires: &'static [&'static str],\n    /// Its hosts.\n    pub hosts: t3dd_base::HostSet,\n    /// Whether switching it asks `admin`.\n    pub switch_needs_admin: bool,\n    /// Its definition.\n    pub module: &'static dyn ModuleDefinition,\n    /// Whether it reloads.\n    pub reloadable: bool,\n    /// Its load fingerprint.\n    pub fingerprint: LoadFingerprint,\n    /// The facts without which it is blocked.\n    pub needs: &'static [&'static str],\n    /// Whether it is on at the launch.\n    pub initial_state: InitialState,\n}\n\n/// Whether a module is on at the launch, by profile.\npub struct InitialState {\n    /// In development.\n    pub development: bool,\n    /// In a shipped game.\n    pub shipped: bool,\n}\n\n/// A load fingerprint.\npub struct LoadFingerprint {\n    /// The compiler.\n    pub toolchain: [u8; 16],\n    /// The options.\n    pub build_options: [u8; 16],\n    /// The interface.\n    pub api_catalog: [u8; 16],\n}\n\n/// A build mark.\npub struct BuildMark(pub &'static str);\n",
     },
     FixtureCrate {
         name: "t3dd_reflect",
@@ -151,32 +151,32 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     },
     FixtureCrate {
         name: "t3dd_scene",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P1\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"scene\"\nhosts = [\"game\", \"editor\", \"tool\", \"server\"]\nactive-by-default = true\nprovides = [\"Prop\"]\n\n[features]\nfast = []\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P1\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"scene\"\nhosts = [\"game\", \"editor\", \"tool\", \"server\"]\nactive-by-default = true\nprovides = [\"Prop\"]\n\n[features]\nfast = []\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
         name: "t3dd_link",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P1\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"link\"\nhosts = [\"game\", \"editor\", \"tool\", \"server\"]\nactive-by-default = true\ndefault-only-in = \"test\"\nswitch-scope = \"admin\"\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P1\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"off\" }\nname = \"link\"\nhosts = [\"game\", \"editor\", \"tool\", \"server\"]\nactive-by-default = true\ndefault-only-in = \"test\"\nswitch-scope = \"admin\"\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
         name: "t3dd_net",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P9\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"net\"\nhosts = [\"game\", \"server\"]\nactive-by-default = true\nprovides = [\"NetworkIdentity\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_frame = { path = \"../t3dd_frame\", features = [\"rollback\", \"paired-tracks\", \"replication\"] }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P9\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"net\"\nhosts = [\"game\", \"server\"]\nactive-by-default = true\nprovides = [\"NetworkIdentity\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_frame = { path = \"../t3dd_frame\", features = [\"rollback\", \"paired-tracks\", \"replication\"] }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
         name: "t3dd_renderer",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P3\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"renderer\"\nhosts = [\"game\", \"editor\"]\nactive-by-default = true\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P3\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"renderer\"\nhosts = [\"game\", \"editor\"]\nactive-by-default = true\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
         name: "t3dd_sky",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P3c\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"sky\"\nhosts = [\"game\", \"editor\"]\nrequires = [\"renderer\"]\nprovides = [\"ScatteringSky\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_renderer = { path = \"../t3dd_renderer\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P3c\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"sky\"\nhosts = [\"game\", \"editor\"]\nrequires = [\"renderer\"]\nprovides = [\"ScatteringSky\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_renderer = { path = \"../t3dd_renderer\" }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
         name: "t3dd_inspector",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P3b\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"inspector\"\nhosts = [\"game\", \"editor\"]\nrequires = [\"sky\"]\ndefault-only-in = \"development\"\nreloadable = true\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_sky = { path = \"../t3dd_sky\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P3b\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\ninitial-state = { development = \"on\", shipped = \"on\" }\nname = \"inspector\"\nhosts = [\"game\", \"editor\"]\nrequires = [\"sky\"]\ndefault-only-in = \"development\"\nreloadable = true\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_sky = { path = \"../t3dd_sky\" }\n",
         library: MODULE_LIBRARY,
     },
 ];
