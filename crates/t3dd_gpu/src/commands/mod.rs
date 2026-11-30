@@ -1,3 +1,225 @@
-//! The commands `gpu.*` of the module, and the state they read.
+//! The commands `gpu.*` of the module, and the state they read. They are global: the device
+//! belongs to the process, not to a track. Accepted at the boundary of the main track, they run
+//! at node S2 of its service lot, on the state of the module in its world, which they copy; a
+//! command that asks something of the module writes it in that state and asks its service,
+//! and the module does the work at node S3 of the same lot (`RunningModule::serve`).
 
 pub(crate) mod status;
+
+use std::sync::Arc;
+
+use t3dd_command::{CommandError, Registry};
+use t3dd_module::{ModuleBoard, ModuleState};
+
+use crate::commands::status::{GpuState, GpuStatus, STATE_BLOCKED};
+
+pub use set::{CapabilityGetArgs, CapabilityListArgs, RereadResult, SET};
+
+/// Fixed (format): the name of the module, as the host of the modules knows it.
+const MODULE_NAME: &str = "gpu";
+
+/// The status of a module that has no state in the world: blocked, as the board of the modules
+/// says, missing what it names; unavailable otherwise.
+fn status_without_state(
+    registry: &Registry,
+    missing: CommandError,
+) -> Result<GpuStatus, CommandError> {
+    let state = t3dd_command::published::<Arc<ModuleBoard>>(registry)
+        .and_then(|board| board.state_of(MODULE_NAME));
+    match state {
+        Some(ModuleState::Blocked { capability }) => Ok(GpuStatus {
+            state: STATE_BLOCKED.to_owned(),
+            detail: capability.to_owned(),
+            ..GpuStatus::default()
+        }),
+        _ => Err(missing),
+    }
+}
+
+/// The error of a capability that the table of paths does not name.
+fn unknown_capability(name: &str) -> CommandError {
+    CommandError::new(
+        t3dd_command::codes::NOT_FOUND,
+        t3dd_base::message!(
+            "the table of paths has no capability {name}",
+            name = name;
+            hint_command = "gpu.capability.list"
+        ),
+    )
+}
+
+#[t3dd_command::command_set(module = "gpu")]
+mod set {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+    };
+
+    use super::{GpuState, status_without_state, unknown_capability};
+    use crate::commands::status::{AdapterList, CapabilityEntry, CapabilityList, GpuStatus};
+
+    /// The device of the module: its state, realization, generation, adapter and choice.
+    ///
+    /// `open`, `off` (a host without a window under `gpu.headless = none` opens none) or
+    /// `blocked` (no adapter the module may open, and what it misses); the realization and the
+    /// generation of API it speaks; the adapter opened; the choice of adapter that named
+    /// nothing at the floor, when the rule of `auto` was taken instead; the version of the
+    /// system the identities carry.
+    #[command(
+        name = "gpu.status",
+        effect = observe,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn gpu_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GpuStatus, CommandError> {
+        match ctx.with_module_state::<GpuState, _>(|state| state.status.clone()) {
+            Ok(status) => Ok(status),
+            Err(missing) => status_without_state(ctx.registry(), missing),
+        }
+    }
+
+    /// The adapters, each with its identity, kind, memory, displays and verdict.
+    ///
+    /// Every adapter of the list, in its order: its `id:` and `rank:` as `gpu.adapter.choice`
+    /// takes them, its driver and the identity the pipeline cache keeps, its memory and the
+    /// displays it drives; under the floor, what it misses and why; and what the last reading
+    /// of the list changed.
+    #[command(
+        name = "gpu.adapter.list",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{}"),
+    )]
+    fn gpu_adapter_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<AdapterList, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|state| state.adapters.clone())
+    }
+
+    /// What `gpu.adapter.reread` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "gpu.reread_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RereadResult {
+        /// Whether the reading waits for the next service point of the module.
+        pub pending: bool,
+    }
+
+    /// Read the adapters again, at the next service point; `gpu.adapter.list` says what changed.
+    ///
+    /// The module reads the list of the system again at node S3 of this service lot, off the
+    /// frame; the adapters added and removed are in `gpu.adapter.list` (`last_change`), and
+    /// the fact `gpu.adapter_count` follows when the count changes.
+    #[command(
+        name = "gpu.adapter.reread",
+        effect = control,
+        scope = global,
+        requires(gpu),
+        example(args = "{}"),
+    )]
+    fn gpu_adapter_reread(
+        _args: &NoArgs,
+        result: &mut RereadResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        ctx.with_module_state::<GpuState, _>(|state| {
+            state.asked.reread = true;
+            if let Some(requester) = &state.asked.requester {
+                requester.request();
+            }
+        })?;
+        result.pending = true;
+        Ok(Applied::Done)
+    }
+
+    /// What `gpu.adapter.reread` would do.
+    #[plan]
+    fn gpu_adapter_reread_plan(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: "the adapters would be read again at the next service point".to_owned(),
+            ..Plan::default()
+        })
+    }
+
+    /// The arguments of `gpu.capability.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.capability_list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CapabilityListArgs {
+        /// Only the capabilities in this state; every one when absent.
+        #[reflect(pattern = "^(taken|forced|blocked)$")]
+        pub filter: Option<String>,
+    }
+
+    /// Each capability of the table of paths: path taken, forced or blocked; the limits read.
+    ///
+    /// For each capability, in the order of the table: its state (`taken` from what was read,
+    /// `forced` by a setting, `blocked`), the path in use, why it is blocked, and the settings
+    /// that may force it; then the level of driving by the GPU in use and the limits read.
+    #[command(
+        name = "gpu.capability.list",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{}"),
+        example(args = "{\"filter\":\"blocked\"}"),
+    )]
+    fn gpu_capability_list(
+        args: &CapabilityListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<CapabilityList, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|state| {
+            let all = &state.capabilities;
+            CapabilityList {
+                capabilities: all
+                    .capabilities
+                    .iter()
+                    .filter(|entry| args.filter.as_ref().is_none_or(|kept| entry.state == *kept))
+                    .cloned()
+                    .collect(),
+                indirect_level: all.indirect_level,
+                limits: all.limits.clone(),
+            }
+        })
+    }
+
+    /// The arguments of `gpu.capability.get`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "gpu.capability_get_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct CapabilityGetArgs {
+        /// The capability, as the table of paths names it.
+        #[reflect(length(1..=64))]
+        pub name: String,
+    }
+
+    /// One capability of the table of paths, and what fixes it: read, or forced by a setting.
+    ///
+    /// Its state, the path in use, why it is blocked, and the settings that may force it.
+    #[command(
+        name = "gpu.capability.get",
+        effect = observe,
+        scope = global,
+        idempotent,
+        requires(gpu),
+        example(args = "{\"name\":\"binding\"}"),
+    )]
+    fn gpu_capability_get(
+        args: &CapabilityGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<CapabilityEntry, CommandError> {
+        ctx.with_module_state::<GpuState, _>(|state| {
+            state
+                .capabilities
+                .capabilities
+                .iter()
+                .find(|entry| entry.name == args.name)
+                .cloned()
+        })?
+        .ok_or_else(|| unknown_capability(&args.name))
+    }
+}

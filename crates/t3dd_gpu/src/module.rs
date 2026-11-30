@@ -14,14 +14,15 @@ use t3dd_base::{EngineError, ErrorMessage, HasErrorCode, HostProfile, MessageTem
 use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::{
-    HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
+    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::{Reflected, value_as};
-use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
+use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetValue};
 
 use crate::backend::{BackendOptions, DeviceOptions, Realization};
+use crate::commands;
 use crate::commands::status::{GpuState, OpenedBy, STATE_RESOURCE};
 use crate::device::GpuDevice;
 use crate::facts;
@@ -401,6 +402,7 @@ impl ModuleDefinition for GpuModule {
         declared.journal_channel(GPU_CHANNEL, JournalLevel::Info);
         declared.capability(HOST_CAPABILITY);
         declared.fact(facts::GPU_FACTS);
+        declared.commands(&commands::SET);
         Ok(declared)
     }
 
@@ -412,7 +414,7 @@ impl ModuleDefinition for GpuModule {
         let os_version = os_version(context.facts());
         if values.no_device(context.facts()) {
             return Ok(Box::new(Prepared {
-                opened: None,
+                live: None,
                 state: GpuState::without_device(os_version),
             }));
         }
@@ -423,11 +425,12 @@ impl ModuleDefinition for GpuModule {
             .unwrap_or_default();
         match self.open(&values, os_version, kept) {
             Ok(opened) => {
+                let allow_software = values.adapter.allow_software;
                 facts::publish_device(
                     context.facts_out(),
                     &opened.system,
                     &opened.device,
-                    values.adapter.allow_software,
+                    allow_software,
                 )?;
                 let state = GpuState::open(
                     &opened.system,
@@ -435,8 +438,14 @@ impl ModuleDefinition for GpuModule {
                     opened.by,
                     context.opener().service_requester(),
                 );
+                let adapter_count = facts::adapter_count(&opened.system, allow_software);
                 Ok(Box::new(Prepared {
-                    opened: Some(opened),
+                    live: Some(Live {
+                        opened,
+                        facts: context.facts_out().clone(),
+                        allow_software,
+                        adapter_count,
+                    }),
                     state,
                 }))
             }
@@ -453,9 +462,51 @@ impl ModuleDefinition for GpuModule {
     }
 }
 
+/// A device open, and what its service needs: the outbox of the facts and what the count of
+/// the adapters was published as.
+struct Live {
+    opened: Opened,
+    facts: FactOutbox,
+    allow_software: bool,
+    adapter_count: u64,
+}
+
+impl Live {
+    /// Reads the adapters again, as a command asked, and writes what it found in `state`;
+    /// publishes the count again when it changed. Off the frame, at node S3.
+    fn read_again(&mut self, state: &mut GpuState) {
+        let Opened { device, system, .. } = &mut self.opened;
+        let reading = system.reread_adapters();
+        if let Err(error) = &reading {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the adapters could not be read again ({}): the former list is kept",
+                error.code()
+            );
+        }
+        state.read_again(system, device, reading);
+        let count = facts::adapter_count(system, self.allow_software);
+        if count != self.adapter_count {
+            self.adapter_count = count;
+            let published = self
+                .facts
+                .publish(GPU_ADAPTER_COUNT, FactValue::Unsigned(count));
+            if let Err(error) = published {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the fact gpu.adapter_count was not published: {}",
+                    error.code
+                );
+            }
+        }
+    }
+}
+
 /// The module prepared: its device, when the host opens one, and the state its commands read.
 struct Prepared {
-    opened: Option<Opened>,
+    live: Option<Live>,
     state: GpuState,
 }
 
@@ -465,7 +516,7 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        let Self { opened, state } = *self;
+        let Self { live, state } = *self;
         ctx.world
             .insert_resource(state)
             .map_err(|error| refusal(&error))?;
@@ -473,10 +524,10 @@ impl PreparedModule for Prepared {
             name: STATE_RESOURCE,
             remove: remove_state,
         });
-        if opened.is_none() {
+        if live.is_none() {
             output.withhold_capability(HOST_CAPABILITY);
         }
-        Ok(Box::new(Running { opened }))
+        Ok(Box::new(Running { live }))
     }
 }
 
@@ -487,11 +538,23 @@ fn remove_state(world: &mut World) -> bool {
 
 /// The module running: its device, when the host opens one.
 struct Running {
-    opened: Option<Opened>,
+    live: Option<Live>,
 }
 
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let Ok(mut state) = ctx.world.resource_mut::<GpuState>() else {
+            return;
+        };
+        if state.take_reread() {
+            live.read_again(&mut state);
+        }
+    }
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         context.remove_resource(STATE_RESOURCE);

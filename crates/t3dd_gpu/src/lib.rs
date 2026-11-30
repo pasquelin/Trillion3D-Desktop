@@ -41,9 +41,10 @@ pub use backend::{
     BackendOptions, DeviceBackend, DeviceOptions, GpuBackend, Realization, RuntimeConstraints,
 };
 pub use commands::status::{
-    AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GPU_RESOURCES,
-    GpuState, GpuStatus, LimitsEntry,
+    AdapterChangeEntry, AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback,
+    GPU_RESOURCES, GpuState, GpuStatus, LimitsEntry,
 };
+pub use commands::{CapabilityGetArgs, CapabilityListArgs, RereadResult, SET as GPU_COMMANDS};
 pub use device::GpuDevice;
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};

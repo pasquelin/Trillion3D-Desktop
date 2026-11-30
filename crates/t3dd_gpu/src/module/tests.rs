@@ -2,6 +2,8 @@
 //! prepared in the background on a scheduler, installed in a world, served, stopped. The
 //! realizations are the reference backend over adapters each test gives.
 
+use core::any::TypeId;
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::num::NonZeroUsize;
@@ -9,15 +11,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
-use t3dd_base::{NanoDuration, SessionSeed, TrackId};
+use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
+    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
+    HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
+    Status, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
     InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState, PrepareInputs,
     PresentModule, ServeLent, ServiceContext,
 };
+use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
@@ -25,7 +31,10 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
-use crate::commands::status::{ChoiceFallback, GPU_RESOURCES, GpuStatus};
+use crate::commands::RereadResult;
+use crate::commands::status::{
+    AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GPU_RESOURCES, GpuStatus,
+};
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
 use crate::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
@@ -206,6 +215,18 @@ fn host_of(
 ) -> Result<ModuleHost, EngineError> {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    prepare(&mut host, start, scheduler, commands, clock)?;
+    Ok(host)
+}
+
+/// Prepares `host` on `scheduler`, its preparations reading `commands` and what `start` gives.
+fn prepare(
+    host: &mut ModuleHost,
+    start: &Start,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<(), EngineError> {
     host.prepare_all(
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
@@ -218,7 +239,7 @@ fn host_of(
         },
     )?;
     host.attach_commands(Arc::clone(commands));
-    Ok(host)
+    Ok(())
 }
 
 /// What a service point of the tests is lent: no settings service, no deadline.
@@ -653,6 +674,432 @@ fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
             FactValue::Unsigned(u64::MAX)
         );
     }
+    scheduler.stop();
+    Ok(())
+}
+
+/// What the boundary of the main track of the tests reads: its table of reads.
+struct BoundaryWorld {
+    reads: BoundaryReads,
+}
+
+impl WorldRead for BoundaryWorld {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id != TypeId::of::<BoundaryReads>() {
+            return false;
+        }
+        f(&self.reads);
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for BoundaryWorld {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id != TypeId::of::<BoundaryReads>() {
+            return false;
+        }
+        f(&mut self.reads);
+        true
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The gate of the commands of the tests: a person who may call every class, the boundary of
+/// the main track, then node S2 on the world of the module, as a service lot runs them.
+struct Gate {
+    registry: Arc<Registry>,
+    main: TrackCommands,
+    boundary: BoundaryWorld,
+    history: HistoryStore,
+    global: GlobalCommands,
+    source: CallSource,
+    tick: u64,
+}
+
+impl Gate {
+    /// The gate of `registry`.
+    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
+        let limits = play_limits()?;
+        let main = registry.open_track(MAIN_TRACK, &limits)?;
+        let boundary = BoundaryWorld {
+            reads: BoundaryReads::new(&main),
+        };
+        let mut source = CallSource::interface(1);
+        source.set_grants(Grants::interface().grant_all());
+        Ok(Self {
+            registry: Arc::clone(registry),
+            main,
+            boundary,
+            history: HistoryStore::new(HistoryBounds {
+                max_steps: 100,
+                max_bytes: 1 << 20,
+            }),
+            global: registry.open_global().ok_or("the state of node S2 opens")?,
+            source,
+            tick: 0,
+        })
+    }
+
+    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
+    fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
+        let ticket = self
+            .registry
+            .call(&mut self.source, CallRequest::json(name, args));
+        let invocation = match ticket {
+            CallTicket::Ready(envelope) => return Ok(*envelope),
+            CallTicket::Queued(invocation) => invocation,
+        };
+        let limits = play_limits()?;
+        t3dd_command::apply_surface_writes(
+            &self.registry,
+            BoundaryInput {
+                world: &mut self.boundary,
+                steps: &mut self.history,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: BoundaryBudget::with_defaults(STEP_NS),
+                play_limits: limits,
+                commands: &mut self.main,
+                hook: None,
+            },
+        );
+        t3dd_command::apply_global_writes(
+            &self.registry,
+            self.global
+                .input(world, &mut self.history, TickIndex(self.tick), None, None),
+        );
+        self.tick += 1;
+        while let Some(envelope) = self.registry.take_outbound() {
+            if envelope.invocation == invocation {
+                return Ok(*envelope);
+            }
+        }
+        Err(format!("{name} answers after its service lot").into())
+    }
+
+    /// The result of `name` called with `args`, read as `T`.
+    fn result<T: Reflect + Clone>(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        args: &str,
+    ) -> Outcome<T> {
+        let envelope = self.run(world, name, args)?;
+        if envelope.status != Status::Done {
+            return Err(format!("{name}: {:?}", envelope.error).into());
+        }
+        envelope
+            .result_as::<T>()
+            .cloned()
+            .ok_or_else(|| format!("{name} answers its result").into())
+    }
+}
+
+/// Fixed (structure): the steps a second of the main track of the tests plays.
+const STEPS_PER_SECOND: u32 = 120;
+/// The duration of one of its steps, in nanoseconds.
+const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+
+/// The limits of the game actions of the tests.
+fn play_limits() -> Outcome<PlayLimits> {
+    Ok(PlayLimits::with_rules(
+        NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+    ))
+}
+
+/// The host of `present` and the registry of its commands, the board of the host published
+/// with it, as the facade builds them; the host has the capabilities `capabilities`.
+fn host_with_commands(
+    present: &'static PresentModule,
+    start: &Start,
+    scheduler: &Scheduler,
+    capabilities: Capabilities,
+) -> Outcome<(ModuleHost, Arc<Registry>)> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &settings,
+        HostFacts {
+            capabilities,
+            ..host_facts()
+        },
+    );
+    builder.add_set(&commands::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let registry = Arc::new(builder.freeze()?);
+    prepare(&mut host, start, scheduler, &registry, clock)?;
+    Ok((host, registry))
+}
+
+/// The times `growing` listed its adapters.
+static GROWING_LISTED: AtomicUsize = AtomicUsize::new(0);
+
+/// A backend whose first listing finds one card, and every later one a second card too.
+struct Growing {
+    inner: ReferenceBackend,
+}
+
+impl GpuBackend for Growing {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
+        let mut listed = self.inner.adapters()?;
+        if GROWING_LISTED.fetch_add(1, Ordering::Relaxed) == 0 {
+            listed.truncate(1);
+        }
+        Ok(listed)
+    }
+
+    fn open(
+        &mut self,
+        adapter: AdapterId,
+        capabilities: &GpuCapabilities,
+        options: &DeviceOptions,
+    ) -> Result<Box<dyn DeviceBackend>, GpuError> {
+        self.inner.open(adapter, capabilities, options)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Makes `Growing`.
+fn growing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    Ok(Box::new(Growing {
+        inner: ReferenceBackend::new(vec![
+            adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
+            adapter(0x3c, AdapterKind::Discrete, FloorVerdict::Meets),
+        ]),
+    }))
+}
+
+static SERVES: GpuModule = GpuModule::new(&[realization(growing)], None);
+static P_SERVES: PresentModule = present(&SERVES);
+
+#[test]
+fn the_commands_of_the_module_enter_the_registry() -> Outcome {
+    let scheduler = scheduler()?;
+    let (_host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    for (name, plan, needs_gpu) in [
+        ("gpu.status", false, false),
+        ("gpu.adapter.list", false, true),
+        ("gpu.adapter.reread", true, true),
+        ("gpu.capability.list", false, true),
+        ("gpu.capability.get", false, true),
+    ] {
+        let decl = registry
+            .find(name)
+            .and_then(|id| registry.decl(id))
+            .ok_or_else(|| format!("{name} is declared"))?;
+        assert_eq!(decl.plan.is_some(), plan, "{name}: its plan");
+        assert_eq!(
+            decl.requires.contains(Capabilities::GPU),
+            needs_gpu,
+            "{name}: the capability gpu"
+        );
+        assert!(!decl.examples.is_empty(), "{name}: an example");
+    }
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn the_commands_read_the_state_of_the_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut gate = Gate::new(&registry)?;
+    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(
+        (
+            said.state.as_str(),
+            said.realization.as_str(),
+            said.api.as_str()
+        ),
+        ("open", "vulkan", "reference")
+    );
+    assert_eq!(said.adapter, "id:1f");
+    // Every adapter, under the floor with what it misses, each as the choice takes it.
+    let listed: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    let seen: Vec<(&str, &str, &str, bool)> = listed
+        .adapters
+        .iter()
+        .map(|entry| {
+            (
+                entry.id.as_str(),
+                entry.rank.as_str(),
+                entry.missing.as_str(),
+                entry.opened,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("id:1f", "rank:0", "", true),
+            ("id:2a", "rank:1", "gpu.family.apple7", false)
+        ]
+    );
+    // Each capability of the table, and the blocked ones alone when asked.
+    let every: CapabilityList = gate.result(ctx.world, "gpu.capability.list", "{}")?;
+    assert_eq!(every.capabilities.len(), Technique::COUNT);
+    assert_eq!(every.indirect_level, 2);
+    let blocked: CapabilityList =
+        gate.result(ctx.world, "gpu.capability.list", r#"{"filter":"blocked"}"#)?;
+    assert!(!blocked.capabilities.is_empty());
+    assert!(
+        blocked
+            .capabilities
+            .iter()
+            .all(|entry| entry.state == "blocked" && !entry.reason.is_empty())
+    );
+    assert!(blocked.capabilities.len() < every.capabilities.len());
+    // One capability, and what may force it.
+    let binding: CapabilityEntry =
+        gate.result(ctx.world, "gpu.capability.get", r#"{"name":"binding"}"#)?;
+    assert_eq!(binding.state, "taken");
+    assert_eq!(binding.path, "descriptor_heap");
+    assert_eq!(binding.forced_by, Technique::Binding.row().forced_by);
+    let unknown = gate.run(ctx.world, "gpu.capability.get", r#"{"name":"nothing"}"#)?;
+    assert_eq!(unknown.error_code(), Some(t3dd_command::codes::NOT_FOUND));
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn gpu_adapter_reread_reads_the_adapters_at_the_next_service() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, registry) = host_with_commands(
+        &P_SERVES,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
+    let mut gate = Gate::new(&registry)?;
+    // Asked: the reading waits for the service of the module.
+    let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+    assert!(asked.pending);
+    let before: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    assert_eq!(before.adapters.len(), 1);
+    assert_eq!(before.last_change.readings, 0);
+    // Served: the adapters are read again, the change said, the count published again.
+    let served = host.serve(&mut ctx, unbounded());
+    assert_eq!(served.served, 1);
+    let after: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    assert_eq!(after.adapters.len(), 2);
+    assert_eq!(after.last_change.readings, 1);
+    assert_eq!(after.last_change.added, ["id:3c"]);
+    assert!(after.last_change.removed.is_empty());
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(2));
+    // Nothing asked, nothing read: the service is not asked again.
+    let served = host.serve(&mut ctx, unbounded());
+    assert_eq!(served.served, 0);
+    assert_eq!(GROWING_LISTED.load(Ordering::Relaxed), 2);
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn the_commands_say_why_they_cannot_answer() -> Outcome {
+    let scheduler = scheduler()?;
+    // Blocked: the status says it and what the module misses.
+    let (mut host, registry) = host_with_commands(
+        &P_WAITS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut gate = Gate::new(&registry)?;
+    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(
+        (said.state.as_str(), said.detail.as_str()),
+        ("blocked", "gpu.adapter")
+    );
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    // Switched off: every command says the module is off.
+    registry.set_module_on("gpu", false);
+    let off = gate.run(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(off.error_code(), Some(t3dd_command::codes::MODULE_OFF));
+    // A host without the capability gpu: what needs a device is refused by its mode; the status
+    // answers.
+    let start = Start {
+        facts: FactSet::new().with(
+            HOST_PROFILE,
+            FactValue::Text(HostProfile::Headless.as_str().into()),
+        ),
+        settings: vec![Box::new(GpuSettings {
+            headless: HeadlessChoice::None,
+            ..GpuSettings::default()
+        })],
+        on: true,
+    };
+    let (mut host, registry) =
+        host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
+    let mut world = new_world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut gate = Gate::new(&registry)?;
+    for name in [
+        "gpu.adapter.list",
+        "gpu.adapter.reread",
+        "gpu.capability.list",
+    ] {
+        let refused = gate.run(ctx.world, name, "{}")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::UNSUPPORTED_IN_MODE),
+            "{name}"
+        );
+    }
+    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(said.state, "off");
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }

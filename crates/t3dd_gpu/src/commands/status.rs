@@ -11,7 +11,11 @@ use crate::device::GpuDevice;
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{FloorVerdict, GpuAdapterInfo, OsVersion};
 use crate::model::path::{PathState, Technique};
-use crate::system::{AdapterChoice, GpuSystem};
+use t3dd_base::HasErrorCode;
+
+use crate::model::error::GpuError;
+use crate::model::handles::AdapterId;
+use crate::system::{AdapterChange, AdapterChoice, GpuSystem};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <GpuState as Resource>::DECL.desc.stable_name;
@@ -20,6 +24,8 @@ pub(crate) const STATE_RESOURCE: &str = <GpuState as Resource>::DECL.desc.stable
 const STATE_OPEN: &str = "open";
 /// Fixed (format): what `gpu.status` says of a host that opens no device.
 const STATE_OFF: &str = "off";
+/// Fixed (format): what `gpu.status` says of a module that waits for an adapter.
+pub(crate) const STATE_BLOCKED: &str = "blocked";
 /// Fixed (format): why a host opens no device.
 const OFF_DETAIL: &str = "gpu.headless is none: no device in a host without a window";
 /// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
@@ -135,6 +141,27 @@ pub struct AdapterList {
     /// The adapters, in the order of the list: every one, those under the floor with what
     /// they miss.
     pub adapters: Vec<AdapterEntry>,
+    /// What the last reading of the list asked by `gpu.adapter.reread` changed.
+    pub last_change: AdapterChangeEntry,
+}
+
+/// What a reading of the adapters changed.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.adapter_change", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AdapterChangeEntry {
+    /// How many readings `gpu.adapter.reread` asked were done.
+    pub readings: u64,
+    /// The adapters the list gained, `id:<x>`.
+    #[reflect(trusted)]
+    pub added: Vec<String>,
+    /// The adapters the list lost, `id:<x>`.
+    #[reflect(trusted)]
+    pub removed: Vec<String>,
+    /// The code of the refusal of the backend when the last reading failed, the list kept;
+    /// empty otherwise.
+    #[reflect(trusted)]
+    pub refused: String,
 }
 
 /// One capability of the table of paths on the device, as `gpu.capability.*` say it.
@@ -256,7 +283,10 @@ impl GpuState {
                 }),
                 os_version: os_version_text(opened.os_version),
             },
-            adapters: adapter_list(system, Some(device)),
+            adapters: AdapterList {
+                adapters: adapter_entries(system, device),
+                last_change: AdapterChangeEntry::default(),
+            },
             capabilities: capability_list(device.capabilities()),
             asked: Asked {
                 reread: false,
@@ -287,23 +317,46 @@ fn os_version_text(version: Option<OsVersion>) -> String {
 }
 
 /// The adapters of `system`, `device` open on one of them.
-pub(crate) fn adapter_list(system: &GpuSystem, device: Option<&GpuDevice>) -> AdapterList {
-    AdapterList {
-        adapters: system
-            .adapters()
-            .iter()
-            .enumerate()
-            .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
-            .collect(),
+fn adapter_entries(system: &GpuSystem, device: &GpuDevice) -> Vec<AdapterEntry> {
+    system
+        .adapters()
+        .iter()
+        .enumerate()
+        .map(|(rank, adapter)| adapter_entry(rank, adapter, device))
+        .collect()
+}
+
+impl GpuState {
+    /// Takes the reading of the adapters a command asked: whether one was.
+    pub(crate) fn take_reread(&mut self) -> bool {
+        core::mem::take(&mut self.asked.reread)
+    }
+
+    /// Writes what a reading of the adapters of `system` gave: the list as it is now, and what
+    /// changed, or the refusal of the backend, the list kept.
+    pub(crate) fn read_again(
+        &mut self,
+        system: &GpuSystem,
+        device: &GpuDevice,
+        reading: Result<AdapterChange, GpuError>,
+    ) {
+        let last = &mut self.adapters.last_change;
+        last.readings = last.readings.saturating_add(1);
+        match reading {
+            Ok(change) => {
+                let ids = |ids: &[AdapterId]| ids.iter().map(ToString::to_string).collect();
+                last.added = ids(&change.added);
+                last.removed = ids(&change.removed);
+                last.refused.clear();
+                self.adapters.adapters = adapter_entries(system, device);
+            }
+            Err(error) => last.refused = error.code().as_str().to_owned(),
+        }
     }
 }
 
 /// The entry of `adapter`, at `rank` in its list.
-fn adapter_entry(
-    rank: usize,
-    adapter: &GpuAdapterInfo,
-    device: Option<&GpuDevice>,
-) -> AdapterEntry {
+fn adapter_entry(rank: usize, adapter: &GpuAdapterInfo, device: &GpuDevice) -> AdapterEntry {
     let rank = u32::try_from(rank).unwrap_or(u32::MAX);
     let (floor, missing, reason) = match adapter.floor {
         FloorVerdict::Meets => (FLOOR_MEETS, "", ""),
@@ -328,7 +381,7 @@ fn adapter_entry(
         floor: floor.to_owned(),
         missing: missing.to_owned(),
         reason: reason.to_owned(),
-        opened: device.is_some_and(|device| device.adapter() == adapter.id),
+        opened: device.adapter() == adapter.id,
     }
 }
 
