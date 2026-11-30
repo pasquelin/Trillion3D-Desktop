@@ -8,6 +8,7 @@
 //! table, tree and grid: which lines are in view (the only ones read and drawn), which is under a
 //! point, where one lies, and where to scroll to bring one into view.
 
+use super::pointer::Pointer;
 use super::{Event, Intent, Look, Rect, paint};
 use crate::canvas::Canvas;
 
@@ -25,8 +26,8 @@ pub(crate) enum ScrollShown {
 pub(crate) struct ScrollBar {
     /// While the thumb is dragged: where it was grabbed, from its top, in pixels.
     grab: Option<f32>,
-    /// Whether the pointer is over the track.
-    hover: bool,
+    /// The pointer over the track.
+    track: Pointer,
     /// The clock of the caller at its last tick, in milliseconds.
     clock: u64,
     /// Until when, on that clock, it shows after a scroll where it shows only while scrolling.
@@ -54,9 +55,6 @@ impl ScrollBar {
     /// fits.
     fn thumb(look: &Look, view: Rect, content: f64, offset: f64) -> Option<Thumb> {
         let shown = view.h as f64;
-        if content <= shown || view.h <= 0 {
-            return None;
-        }
         let (width, least) = look.scroll_thumb;
         let track = Rect::new(
             view.right() - look.scroll_inset - width,
@@ -64,6 +62,10 @@ impl ScrollBar {
             width,
             view.h - 2 * look.scroll_inset,
         );
+        // A view lower than the spaces at the ends of its track has no room for a thumb.
+        if content <= shown || track.h <= 0 {
+            return None;
+        }
         let length = (track.h as f64 * shown / content)
             .max(least as f64)
             .min(track.h as f64);
@@ -92,7 +94,7 @@ impl ScrollBar {
     /// scrolling, under the pointer, dragged, or until a moment after the last scroll.
     fn seen(&self, look: &Look) -> bool {
         look.scroll_shown == ScrollShown::Always
-            || self.hover
+            || self.track.hover()
             || self.grab.is_some()
             || self.clock < self.shown_until
     }
@@ -168,7 +170,8 @@ impl ScrollBar {
                 }
             }
             Event::Move(point, _) => {
-                self.hover = thumb.is_some_and(|thumb| thumb.track.contains(point));
+                let track = thumb.map_or_else(Rect::default, |thumb| thumb.track);
+                self.track.click(event, track);
                 match (self.grab, thumb) {
                     (Some(grab), Some(thumb)) => {
                         scrolled(Self::offset_at(&thumb, point.1 - grab, content, view))
@@ -198,7 +201,7 @@ impl ScrollBar {
         if !self.seen(look) {
             return;
         }
-        let lit = self.hover || self.grab.is_some();
+        let lit = self.track.hover() || self.grab.is_some();
         let mut color = look.muted;
         color[3] = if lit {
             u8::MAX
@@ -308,7 +311,16 @@ pub(crate) fn revealed((top, size): (i64, i64), offset: i64, height: i64) -> i64
 
 #[cfg(test)]
 mod tests {
-    use super::revealed;
+    use super::{Look, Rect, ScrollBar, revealed};
+
+    #[test]
+    fn a_view_lower_than_the_ends_of_its_track_has_no_thumb() {
+        let look = Look::chart(1.0);
+        let low = Rect::new(0, 0, 20, 2 * look.scroll_inset);
+        assert_eq!(ScrollBar::thumb(&look, low, 1000.0, 0.0), None);
+        let high = Rect::new(0, 0, 20, 2 * look.scroll_inset + 1);
+        assert!(ScrollBar::thumb(&look, high, 1000.0, 0.0).is_some());
+    }
 
     #[test]
     fn bringing_a_line_into_view_moves_the_least() {
