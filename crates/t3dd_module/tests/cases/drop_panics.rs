@@ -2,18 +2,23 @@
 //! installed (the outcome of a module asked off while it prepares, a switch-on cancelled, a
 //! launch that failed), an offer as its life ends, a running value whose installation is
 //! refused, what a blocked life kept when its next preparation is refused —: the panic is
-//! caught, the host goes on, and the other modules run.
+//! caught, counted in `module.status` and said in the journal, the host goes on, and the other
+//! modules run.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Fault, Inert, Latch, Log, Outcome, TRACK, Witness, ask, closed, commands,
-    hold_job_places, install_launch, prepare_every, prepared_host, present, scheduler, serve,
-    serve_only, serve_until, until, values, witness, world,
+    DIRECTORY, Fault, Inert, Latch, Log, Outcome, TRACK, Witness, ask, board_registry, closed,
+    commands, hold_job_places, install_launch, journal_lines_after, prepare_every, prepared_host,
+    present, result, said_host, scheduler, serve, serve_only, serve_until, until, values, witness,
+    world,
 };
+use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_command::Registry;
+use t3dd_module::commands::HostStatus;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
@@ -49,6 +54,14 @@ impl RunningModule for Bomb {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// What the host says of the drops that panicked: the count `module.status` gives, and the
+/// records of the journal past `after` that say one for `module`.
+fn drops_said(commands: &Registry, module: &str, after: u64) -> Outcome<(u64, usize)> {
+    let status: HostStatus = result(commands, "module.status", "{}")?;
+    let text = format!("module.drop_panicked: a value the module {module} made");
+    Ok((status.drop_panicked, journal_lines_after(after, &text)?))
 }
 
 /// A module whose preparation gives a `Bomb`; with a gate, it says it began, then waits behind
@@ -91,8 +104,8 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     let scheduler = scheduler()?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let late_gate = LATE_GATE.held();
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_LATE], false, &scheduler, &commands)?;
+    let after = t3dd_journal::newest_sequence();
+    let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -111,7 +124,9 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
         ModuleState::Off
     ));
     assert_eq!(LATE_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(drops_said(&commands, "fused_late", after)?, (1, 1));
     scheduler.stop();
+    drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -129,8 +144,8 @@ static P_CANCELLED: PresentModule = present("fused_cancelled", &[], &CANCELLED);
 #[test]
 fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_CANCELLED], true, &scheduler, &commands)?;
+    let after = t3dd_journal::newest_sequence();
+    let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -144,7 +159,9 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
         Some(ModuleState::Off)
     );
     assert_eq!(CANCELLED_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(drops_said(&commands, "fused_cancelled", after)?, (1, 1));
     scheduler.stop();
+    drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -167,9 +184,11 @@ static P_FAILING: PresentModule = present("fused_failing", &["fused_first"], &FA
 #[test]
 fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
+    let after = t3dd_journal::newest_sequence();
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_FIRST, &P_FAILING], DIRECTORY, values(), clock)?;
+    let commands = Arc::new(board_registry(&host, DIRECTORY)?);
+    host.attach_commands(Arc::clone(&commands));
     let launched = prepare_every(&mut host, &scheduler, &commands, clock);
     assert_eq!(
         launched.err().map(|error| error.code),
@@ -177,7 +196,9 @@ fn a_drop_that_panics_at_a_failed_launch_is_caught() -> Outcome {
     );
     assert_eq!(FIRST_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(host.board().state_of("fused_first"), Some(ModuleState::Off));
+    assert_eq!(drops_said(&commands, "fused_first", after)?, (1, 1));
     scheduler.stop();
+    drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -220,8 +241,8 @@ static P_STEADY: PresentModule = present("bomb_steady", &[], &STEADY);
 #[test]
 fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_OFFERING, &P_STEADY], true, &scheduler, &commands)?;
+    let after = t3dd_journal::newest_sequence();
+    let (mut host, commands) = said_host(&[&P_OFFERING, &P_STEADY], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -238,7 +259,9 @@ fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
     assert_eq!(OFFERING_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(serve(&mut host, &mut ctx).failed, 0);
     assert_eq!(host.board().state_of("bomb_steady"), Some(ModuleState::On));
+    assert_eq!(drops_said(&commands, "bomb_offering", after)?, (1, 1));
     scheduler.stop();
+    drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -297,8 +320,8 @@ static P_BESIDE: PresentModule = present("bomb_beside", &[], &BESIDE);
 #[test]
 fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler, &commands)?;
+    let after = t3dd_journal::newest_sequence();
+    let (mut host, commands) = said_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -312,7 +335,9 @@ fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
         Some(ModuleState::Off)
     );
     assert_eq!(host.board().state_of("bomb_beside"), Some(ModuleState::On));
+    assert_eq!(drops_said(&commands, "bomb_withholding", after)?, (1, 1));
     scheduler.stop();
+    drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -362,8 +387,8 @@ static P_NEAR: PresentModule = present("bomb_near", &[], &NEAR);
 #[test]
 fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_KEEPS, &P_NEAR], true, &scheduler, &commands)?;
+    let after = t3dd_journal::newest_sequence();
+    let (mut host, commands) = said_host(&[&P_KEEPS, &P_NEAR], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -388,8 +413,10 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     assert_eq!(KEEPS_DROPS.load(Ordering::Relaxed), 1);
     assert_eq!(host.board().state_of("bomb_keeper"), Some(ModuleState::Off));
     assert_eq!(host.board().state_of("bomb_near"), Some(ModuleState::On));
+    assert_eq!(drops_said(&commands, "bomb_keeper", after)?, (1, 1));
     drop(requester);
     scheduler.stop();
+    drop(commands);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
@@ -402,12 +429,13 @@ static RUNNING: RunsBomb = RunsBomb {
 static P_RUNNING: PresentModule = present("bomb_running", &[], &RUNNING);
 
 /// A host dropped without its stop while a module runs whose value panics as it drops: the
-/// panic is caught, nothing leaves the drop of the host, and the board goes with it.
+/// panic is caught, counted and said, nothing leaves the drop of the host, and the board goes
+/// with it once the registry that reads it lets it go.
 #[test]
 fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_RUNNING], true, &scheduler, &commands)?;
+    let after = t3dd_journal::newest_sequence();
+    let (mut host, commands) = said_host(&[&P_RUNNING], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -416,8 +444,15 @@ fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("bomb_running"), Some(ModuleState::On));
     scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    let board = Arc::downgrade(&host.board());
+    drop(host);
     assert_eq!(RUNNING_DROPS.load(Ordering::Relaxed), 1);
+    assert_eq!(drops_said(&commands, "bomb_running", after)?, (1, 1));
+    drop(commands);
+    assert!(
+        until(|| board.upgrade().is_none()),
+        "the host kept its board"
+    );
     Ok(())
 }
 

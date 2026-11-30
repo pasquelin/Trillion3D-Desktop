@@ -232,6 +232,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         host_not_lent: counts.not_lent.load(Acquire),
         settings_missed: counts.missed_lots.load(Acquire),
         service_overran: counts.overran.load(Acquire),
+        drop_panicked: counts.drop_panicked.load(Acquire),
         threads_watched: counts.waiting_threads.load(Acquire),
         blocked,
     }
@@ -825,6 +826,9 @@ mod set {
         pub settings_missed: u64,
         /// The steps of modules that lasted past the share of their lot.
         pub service_overran: u64,
+        /// The drops of values the modules made that panicked as the host dropped them: each
+        /// caught, the host going on, and said in the journal (`module.drop_panicked`).
+        pub drop_panicked: u64,
         /// The threads of stopped modules still watched.
         pub threads_watched: u32,
         /// The modules waiting, blocked, with what they miss.
@@ -835,8 +839,8 @@ mod set {
     ///
     /// The generations wanted and in force, whether a recipe of graphs is out, the last graphs
     /// refused with their code, the mode of authority waited, the lots that came without the
-    /// host, the steps of modules past their share, the threads of stopped modules still
-    /// watched, and each module blocked with the name of the capability it misses and the head
+    /// host, the steps of modules past their share, the drops of values of modules that
+    /// panicked, caught, the threads of stopped modules still watched, and each module blocked with the name of the capability it misses and the head
     /// of its hash, which `module.blocked` carries. Read without a lock on the frame path.
     #[command(
         name = "module.status",

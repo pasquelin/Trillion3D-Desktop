@@ -61,7 +61,12 @@ impl Drop for Outcomes {
     /// whichever thread lets the queue go last.
     fn drop(&mut self) {
         while let Some(outcome) = self.results.pop() {
-            drop_caught(outcome);
+            let name = self
+                .board
+                .entries
+                .get(outcome.place)
+                .map_or(ModuleName(""), |entry| entry.name);
+            drop_caught(&self.board.counts, name, outcome);
         }
     }
 }
@@ -75,7 +80,7 @@ impl Outcomes {
         // stays in its preparation until it is asked again.
         if let Err(lost) = self.results.push(outcome) {
             // What the module made drops caught.
-            drop_caught(lost);
+            drop_caught(&self.board.counts, name, lost);
             t3dd_journal::journal!(
                 error,
                 "module",
@@ -167,7 +172,7 @@ impl SteppedJob for PrepareJob {
             _ => None,
         };
         // What the module kept and did not take, or offered and failed, drops caught.
-        drop_caught(context);
+        drop_caught(&self.outcomes.board.counts, self.present.name, context);
         self.given = true;
         self.outcomes.give(
             self.present.name,
@@ -192,7 +197,11 @@ impl Drop for PrepareJob {
     fn drop(&mut self) {
         // What the module made among the inputs — what a blocked life kept, the places of the
         // offers it may take — drops caught, run or refused.
-        drop_caught(self.inputs.take_module_values());
+        drop_caught(
+            &self.outcomes.board.counts,
+            self.present.name,
+            self.inputs.take_module_values(),
+        );
         if self.given {
             return;
         }

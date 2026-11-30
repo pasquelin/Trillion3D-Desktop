@@ -20,7 +20,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, FactSet, FieldBits, Lookup, SettingValue, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
-use super::board::{BoardEntry, ModuleBoard, StateByte};
+use super::board::{BoardEntry, HostCounts, ModuleBoard, StateByte};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
@@ -146,18 +146,32 @@ pub(super) fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
     catch_unwind(AssertUnwindSafe(call)).ok()
 }
 
-/// Drops `value`, which holds what the code of a module made, catching a panic of its drop:
-/// a drop that panics leaves nothing to undo.
-pub(super) fn drop_caught<T>(value: T) {
-    let _ = caught(move || drop(value));
+/// Drops `value`, which holds what the code of the module `module` made, catching a panic of
+/// its drop: a drop that panics leaves nothing to undo. A panic caught is counted in `counts`
+/// (`module.status`, `drop_panicked`) and said in the journal (`module.drop_panicked`); without
+/// a panic, a call.
+pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) {
+    if caught(move || drop(value)).is_none() {
+        counts.drop_panicked.fetch_add(1, Ordering::Relaxed);
+        t3dd_journal::journal!(
+            error,
+            "module",
+            "module.drop_panicked: a value the module {} made panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on",
+            module.0
+        );
+    }
 }
 
-/// Empties the places of the offers of a module, each dropped caught: the last hold on a place
-/// drops the value the module made. Nothing allocated.
-pub(super) fn drop_offers(offered: &mut [Option<Arc<OfferPlace>>]) {
+/// Empties the places of the offers of the module `module`, each dropped caught, a panic counted
+/// in `counts`: the last hold on a place drops the value the module made. Nothing allocated.
+pub(super) fn drop_offers(
+    counts: &HostCounts,
+    module: ModuleName,
+    offered: &mut [Option<Arc<OfferPlace>>],
+) {
     for slot in offered {
         if let Some(place) = slot.take() {
-            drop_caught(place);
+            drop_caught(counts, module, place);
         }
     }
 }
@@ -1176,7 +1190,7 @@ impl ModuleHost {
         let mut inputs = match self.inputs_now(place, ctx, facts) {
             Ok(inputs) => inputs,
             Err(error) => {
-                drop_caught(kept);
+                drop_caught(&self.board.counts, self.modules[place].present.name, kept);
                 return Err(error);
             }
         };
@@ -1200,7 +1214,7 @@ impl ModuleHost {
             // A new life of the module: its handles carry its number, never given before.
             let Some(next) = next_life(self.lives) else {
                 self.modules[place].starting = true;
-                drop_caught(inputs);
+                drop_caught(&self.board.counts, name, inputs);
                 return Err(lives_exhausted(name));
             };
             self.lives = next;
@@ -1210,7 +1224,7 @@ impl ModuleHost {
         let instance = self.modules[place].instance;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
             // What a blocked life kept drops here, caught.
-            drop_caught(inputs);
+            drop_caught(&self.board.counts, name, inputs);
             return Err(EngineError::new(
                 t3dd_tasks::codes::STOPPING,
                 t3dd_base::message!("no scheduler is given to the host of the modules"),
@@ -1289,7 +1303,11 @@ impl ModuleHost {
             return Ok(false);
         };
         if !matches!(module.phase, Phase::Preparing) || module.instance != instance {
-            drop_caught((prepared, offered, blocked));
+            drop_caught(
+                &self.board.counts,
+                module.present.name,
+                (prepared, offered, blocked),
+            );
             return Ok(false);
         }
         let name = module.present.name;
@@ -1310,7 +1328,7 @@ impl ModuleHost {
         if !asked_on {
             // Asked off while it was prepared, or failed by the host meanwhile: what it
             // prepared, offered or kept drops here, and that end is said and recorded.
-            drop_caught((prepared, offered, blocked));
+            drop_caught(&self.board.counts, name, (prepared, offered, blocked));
             self.end_unwanted_preparation(place, cause_of(0), facts);
             return Ok(true);
         }
@@ -1322,7 +1340,7 @@ impl ModuleHost {
                 module.phase = Phase::Prepared(prepared);
                 // Each place at the rank of its offer among those the module declares: a search
                 // of the names, once per preparation.
-                drop_offers(&mut module.offered);
+                drop_offers(&self.board.counts, name, &mut module.offered);
                 for (name, value) in offered {
                     let rank = module
                         .declarations
@@ -1346,7 +1364,7 @@ impl ModuleHost {
                 Ok(true)
             }
             Err(_) if let Some(blocked) = blocked => {
-                drop_caught(offered);
+                drop_caught(&self.board.counts, name, offered);
                 // Its life stays: its handles, its outbox and its threads live on.
                 module.phase = Phase::Blocked(blocked.keep);
                 module.was_blocked = true;
@@ -1371,7 +1389,7 @@ impl ModuleHost {
                 Ok(true)
             }
             Err(error) => {
-                drop_caught((offered, blocked));
+                drop_caught(&self.board.counts, name, (offered, blocked));
                 module.phase = Phase::Off;
                 let failed = step_failed("prepare", name, &error);
                 t3dd_journal::journal!(
@@ -1458,7 +1476,11 @@ impl ModuleHost {
                     .is_some_and(|entry| entry.lives(module.instance));
             if !preparing {
                 // What it prepared or kept drops before its life ends.
-                drop_caught(core::mem::replace(&mut module.phase, Phase::Off));
+                drop_caught(
+                    &self.board.counts,
+                    module.present.name,
+                    core::mem::replace(&mut module.phase, Phase::Off),
+                );
             }
             if preparing {
                 // Its outcome, which comes later, is recorded with this cause and this code.
@@ -1616,7 +1638,11 @@ impl ModuleHost {
         module.presence.set_absent();
         module.trim_panicked = false;
         // Its fields drop here, caught as well.
-        drop_caught(core::mem::replace(&mut module.phase, Phase::Off));
+        drop_caught(
+            &self.board.counts,
+            module.present.name,
+            core::mem::replace(&mut module.phase, Phase::Off),
+        );
         let _ = self.modules[place].record.clear_left_over(ctx.world);
         self.ask(place, false);
         self.end_life(place, facts);
@@ -1698,7 +1724,7 @@ impl ModuleHost {
                     // Never stopped: it has done nothing yet but its installation, which the
                     // host undoes.
                     Some(capability) => {
-                        drop_caught(running);
+                        drop_caught(&self.board.counts, name, running);
                         Err(capability_unknown(name, capability))
                     }
                     None => Ok(running),
@@ -2090,7 +2116,7 @@ impl ModuleHost {
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.
         if let Some(module) = self.modules.get_mut(place) {
-            drop_offers(&mut module.offered);
+            drop_offers(&self.board.counts, module.present.name, &mut module.offered);
             module.was_blocked = false;
         }
         if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {

@@ -429,6 +429,8 @@ pub(crate) struct HostCounts {
     pub(crate) missed_lots: AtomicU64,
     /// The steps of modules that lasted past the share of their lot.
     pub(crate) overran: AtomicU64,
+    /// The drops of values the modules made that panicked as the host dropped them, caught.
+    pub(crate) drop_panicked: AtomicU64,
     /// The threads of stopped modules still watched.
     pub(crate) waiting_threads: AtomicU32,
     /// The generation of the last recipe built.

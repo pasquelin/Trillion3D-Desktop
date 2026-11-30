@@ -239,8 +239,14 @@ impl Drop for ModuleHost {
     fn drop(&mut self) {
         self.board.close_recipes();
         for module in self.modules.iter_mut().rev() {
-            serve::drop_caught(core::mem::replace(&mut module.phase, Phase::Off));
-            serve::drop_offers(&mut module.offered);
+            let name = module.present.name;
+            let counts = &self.board.counts;
+            serve::drop_caught(
+                counts,
+                name,
+                core::mem::replace(&mut module.phase, Phase::Off),
+            );
+            serve::drop_offers(counts, name, &mut module.offered);
         }
     }
 }

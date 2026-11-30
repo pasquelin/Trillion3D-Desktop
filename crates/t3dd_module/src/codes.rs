@@ -149,6 +149,11 @@ t3dd_base::error_code!(
     pub PANICKED = "module.panicked"
 );
 t3dd_base::error_code!(
+    /// The drop of a value a module made panicked as the host dropped it: caught and counted,
+    /// the host goes on.
+    pub DROP_PANICKED = "module.drop_panicked"
+);
+t3dd_base::error_code!(
     /// A module switched on again, whose threads of an earlier life still run past the time its
     /// stop gives them: the switch-on fails.
     pub EARLIER_THREAD_ALIVE = "module.earlier_thread_alive"
@@ -203,6 +208,7 @@ pub static ALL: &[&ErrorCode] = &[
     &REQUIREMENT_FAILED,
     &SERVICE_OVERRAN,
     &PANICKED,
+    &DROP_PANICKED,
     &EARLIER_THREAD_ALIVE,
     &LAUNCH_RECIPE_LATE,
     &NOT_A_TRACK_LOT,
