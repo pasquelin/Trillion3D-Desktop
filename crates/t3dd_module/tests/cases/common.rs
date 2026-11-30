@@ -411,6 +411,23 @@ impl Latch {
     pub fn prepared(&self) -> usize {
         self.prepared.load(Ordering::Relaxed)
     }
+
+    /// Waits until the latch opens. Bounded: a test that fails before it opens the latch ends,
+    /// the worker freed, the preparation failed.
+    ///
+    /// # Errors
+    ///
+    /// `witness.latch_shut`: the latch never opened.
+    pub fn pass(&self) -> Result<(), EngineError> {
+        if until(|| self.open.load(Ordering::Acquire)) {
+            return Ok(());
+        }
+        t3dd_base::error_code!(SHUT = "witness.latch_shut");
+        Err(EngineError::new(
+            SHUT,
+            t3dd_base::message!("the latch of the test never opened"),
+        ))
+    }
 }
 
 /// A module whose preparation waits until its latch opens: while it waits, its preparation is
@@ -435,14 +452,7 @@ impl ModuleDefinition for Latched {
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         self.latch.prepared.fetch_add(1, Ordering::Relaxed);
-        // Bounded: a test that fails before it opens the latch ends, its worker freed.
-        if !until(|| self.latch.open.load(Ordering::Acquire)) {
-            t3dd_base::error_code!(SHUT = "witness.latch_shut");
-            return Err(EngineError::new(
-                SHUT,
-                t3dd_base::message!("the latch of the test never opened"),
-            ));
-        }
+        self.latch.pass()?;
         Ok(Box::new(Inert))
     }
 }
@@ -1254,6 +1264,14 @@ pub fn install_launch(
             t3dd_base::message!("an installation of the launch failed"),
         ))
     }
+}
+
+/// Drops `host`, the scheduler of its jobs stopped before: whether its board went with it,
+/// nothing left holding it.
+pub fn closed(host: ModuleHost) -> bool {
+    let board = Arc::downgrade(&host.board());
+    drop(host);
+    board.upgrade().is_none()
 }
 
 /// The track of the tests.

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Latch, Latched, Log, Outcome, Step, TRACK, Witness, ask, behind, board_registry,
-    commands, journal_lines_after, launch_target, points_with_work, prepared_host, present, result,
-    scheduler, serve_only, until, values, witness, world,
+    closed, commands, journal_lines_after, launch_target, points_with_work, prepared_host, present,
+    result, scheduler, serve_only, until, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_ecs::AuthorityCheck;
@@ -62,6 +62,7 @@ fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
     assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
     assert_eq!(host.board().state_of("early"), Some(ModuleState::On));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -87,6 +88,7 @@ fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     assert!(serve_only_until_on(&mut host, &mut ctx, "late"));
     assert_eq!(LATE_LOG.of(Step::Install), ["late"]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -115,6 +117,7 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
     assert_eq!(host.board().state_of("off_one"), Some(ModuleState::Off));
     assert_eq!(host.board().generation_in_force(), in_force);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -158,6 +161,7 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
     serve_only(&mut host, &mut ctx);
     assert!(REFUSED_LOG.of(Step::Install).is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -190,6 +194,7 @@ fn an_undone_request_restores_the_state() -> Outcome {
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
     assert!(!host.board().pending());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -267,6 +272,9 @@ fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
     );
     assert_eq!(BARE_LOG.of(Step::Install), ["bare"]);
     scheduler.stop();
+    drop(commands);
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -298,6 +306,7 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
     assert!(host.board().pending());
     assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -305,8 +314,9 @@ static CHANGED_MIND_LOG: Log = Log::new();
 static CHANGED_MIND: Witness = witness("changed_mind", &CHANGED_MIND_LOG);
 static P_CHANGED_MIND: PresentModule = present("changed_mind", &[], &CHANGED_MIND);
 
-/// A switch-on undone before node S3 leaves the set wanted as the set in force: no recipe is
-/// built, and the generation in force rises to the one wanted, so that nothing waits.
+/// A switch-on undone before node S3, on a host that has its recipes, runs one lot: it leaves
+/// the set wanted as the set in force, so no recipe is built, the generation in force rises to
+/// the one wanted by the shortcut, nothing waits, and no other lot is asked.
 #[test]
 fn an_undone_request_compiles_nothing() -> Outcome {
     let scheduler = scheduler()?;
@@ -321,8 +331,14 @@ fn an_undone_request_compiles_nothing() -> Outcome {
     };
     ask(&host, "changed_mind", true, 13)?;
     ask(&host, "changed_mind", false, 14)?;
+    assert!(host.board().pending(), "the switches ask a lot");
     let report = serve_only(&mut host, &mut ctx);
     assert!(!report.recipe_built, "{report:?}");
+    assert!(!host.board().pending(), "the shortcut asks another lot");
+    assert_eq!(
+        host.board().state_of("changed_mind"),
+        Some(ModuleState::Off)
+    );
     assert!(host.board().take_recipe().is_none());
     assert_eq!(
         host.board().generation_in_force(),
@@ -331,6 +347,9 @@ fn an_undone_request_compiles_nothing() -> Outcome {
     assert!(behind(&scheduler)?);
     assert!(CHANGED_MIND_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    drop(commands);
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -378,6 +397,7 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
         assert_eq!(built.generation(), host.board().wanted_generation());
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -443,6 +463,9 @@ fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
     host.graphs_in_force(with.generation());
     assert!(serve_only_until_on(&mut host, &mut ctx, "quick_top"));
     scheduler.stop();
+    drop(commands);
+    drop((without, with));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -477,6 +500,7 @@ fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
     assert_eq!(host.board().state_of("spared"), Some(ModuleState::Starting));
     assert!(serve_only_until_on(&mut host, &mut ctx, "spared"));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -543,6 +567,7 @@ fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
     host.graphs_in_force(with);
     assert!(serve_only_until_on(&mut host, &mut ctx, "held"));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -593,6 +618,10 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
     let next = host.board().take_recipe().ok_or("the next recipe")?;
     assert_eq!(next.authority(), None);
     scheduler.stop();
+    drop(commands);
+    drop(registry);
+    drop(next);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -633,6 +662,7 @@ fn a_newer_generation_still_installs() -> Outcome {
     }));
     assert_eq!(host.board().generation_in_force(), second);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -666,5 +696,6 @@ fn two_recipes_given_back_are_both_kept() -> Outcome {
         host.board().take_recipe().ok_or(round)?;
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

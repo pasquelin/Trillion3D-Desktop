@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, commands, installed, prepared_host, present, put_facts,
+    DIRECTORY, Outcome, TRACK, ask, closed, commands, installed, prepared_host, present, put_facts,
     scheduler, serve_with, settings_service, until, values, world, write_setting,
 };
 use super::settings::TunedSettings;
@@ -238,6 +238,7 @@ fn a_host_without_modules_applies_a_core_setting() -> Outcome {
     assert_eq!(ranks, [vec![rank]]);
     assert_eq!(ALONE_CORE.width.load(Ordering::Relaxed), WRITTEN_WIDTH);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -285,6 +286,7 @@ fn core_settings_told_before_the_modules() -> Outcome {
         .clone();
     assert_eq!(order, ["core", "tuned"]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -333,6 +335,7 @@ fn a_set_change_tells_only_its_module() -> Outcome {
     assert_eq!(OWN_TUNED_TOLD.settings(), tuned + 1);
     assert_eq!(OWN_LINGER_TOLD.settings(), linger);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -387,6 +390,7 @@ fn a_module_is_told_the_facts_it_reads() -> Outcome {
     assert_eq!(report.facts_told, 1, "{report:?}");
     assert_eq!(READER_TOLD.facts(), [(vec![READ_FACT], warm)]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -421,6 +425,7 @@ fn a_fact_it_does_not_read_tells_it_nothing() -> Outcome {
     assert_eq!(report.facts_told, 0, "{report:?}");
     assert!(DEAF_TOLD.facts().is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -462,6 +467,7 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
         .collect();
     assert_eq!(told, [vec![FAMILY]]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -547,6 +553,7 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
         assert_eq!(counted.count_total, 0, "{what}: {counted:?}");
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -590,6 +597,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     let report = installing.ok_or("installed")?;
     assert_eq!(report.facts_told, 0, "told by the installation: {report:?}");
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -645,6 +653,7 @@ fn facts_of_a_stopped_module_go_absent() -> Outcome {
         [(GIVEN, &FactValue::Absent), (MEMBER, &FactValue::Absent)]
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -718,6 +727,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
         );
     }
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -801,5 +811,6 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
         .clone();
     assert_eq!(saw, Some(FactValue::Text(Box::from(PUBLISHED_OS))));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

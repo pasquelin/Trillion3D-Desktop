@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, behind, commands, install_launch, installed, launched,
+    DIRECTORY, Outcome, TRACK, ask, behind, closed, commands, install_launch, installed, launched,
     prepared_host, present, scheduler, serve_with, settings_service, values, world, write_setting,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -144,6 +144,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
         )]
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -268,6 +269,7 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
     assert_eq!(FIRST_COUNTS.told(), at_install + 1);
     assert_eq!(counted.count_total, 0, "{counted:?}");
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -315,6 +317,7 @@ fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
         WRITTEN_WIDTH
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -359,6 +362,7 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
     }
     assert_eq!(allocations, 0);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 

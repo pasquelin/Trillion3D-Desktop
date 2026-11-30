@@ -6,8 +6,8 @@
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    DIRECTORY, Inert, Outcome, TRACK, commands, install_launch, prepared_host, present, scheduler,
-    switch_and_serve, values, world,
+    DIRECTORY, Inert, Outcome, TRACK, closed, commands, install_launch, prepared_host, present,
+    scheduler, switch_and_serve, values, world,
 };
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{
@@ -82,6 +82,7 @@ fn a_fact_not_declared_is_refused() -> Outcome {
     host.board().take_facts(&mut taken);
     assert_eq!(taken.get(NOT_DECLARED), &FactValue::Absent);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -143,6 +144,10 @@ fn a_fact_published_reaches_the_registry() -> Outcome {
     board.take_facts(&mut taken);
     assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("later")));
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    drop(kept);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -194,6 +199,9 @@ fn nothing_published_costs_one_load() -> Outcome {
     assert_eq!(counted.count_total, 0);
     assert!(taken.is_empty());
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -331,5 +339,9 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     board.take_facts(&mut taken);
     assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("next life")));
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    drop((first, second));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

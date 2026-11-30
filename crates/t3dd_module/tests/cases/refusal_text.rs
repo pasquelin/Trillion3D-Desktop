@@ -3,8 +3,8 @@
 //! comes from.
 
 use super::common::{
-    DIRECTORY, Log, Outcome, Witness, board_registry, commands, prepared_host, present, result,
-    scheduler, witness,
+    DIRECTORY, Log, Outcome, Witness, board_registry, closed, commands, prepared_host, present,
+    result, scheduler, witness,
 };
 use t3dd_base::ErrorCode;
 use t3dd_module::PresentModule;
@@ -35,5 +35,8 @@ fn a_refusal_by_the_scheduler_is_said_in_full() -> Outcome {
         );
     }
     scheduler.stop();
+    drop(commands);
+    drop(registry);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

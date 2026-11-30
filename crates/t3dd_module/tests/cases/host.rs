@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::common::{
     DIRECTORY, Fault, Heard, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
-    commands, head_of, history, install_launch, prepared_host, present, present_now, said_host,
-    scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve, serve_with,
-    settings_service, switch_and_serve, until, values, witness, world,
+    closed, commands, head_of, history, install_launch, prepared_host, present, present_now,
+    said_host, scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
+    serve_with, settings_service, switch_and_serve, until, values, witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -61,6 +61,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         assert!(left.is_empty());
         assert_eq!(ORDER_LOG.of(Step::Stop), ["voice", "net", "base", "audio"]);
         assert_eq!(host.board().state_of("base"), Some(ModuleState::Off));
+        assert!(closed(host), "launch {launch}: the host kept its board");
     }
     scheduler.stop();
     Ok(())
@@ -119,6 +120,7 @@ fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
     assert_eq!(TRAIL_LOG.of(Step::Install), ["a_trailing", "b_leading"]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -185,6 +187,8 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     assert_eq!(*last, (2, ChangeCause::Failure));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -419,6 +423,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     assert_eq!(PULSE_REMOVED.load(Ordering::Relaxed), 100);
     assert_eq!(LEAKY_REMOVED.load(Ordering::Relaxed), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -496,6 +501,7 @@ fn switches_follow_requirements() -> Outcome {
     let last = changes.last().ok_or("no change recorded")?;
     assert_eq!(last.1, ChangeCause::Command { invocation: 10 });
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -557,6 +563,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
     assert_eq!(counted.count_total, 0);
     assert_eq!(served, ServeReport::default());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -593,6 +600,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     }
     assert!(BRITTLE_LOG.of(Step::Install).is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -683,6 +691,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
         Some(ModuleState::Off)
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -749,5 +758,7 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     }
     assert!(REFUSED_JOB_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

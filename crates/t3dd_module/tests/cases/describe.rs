@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, present, result, scheduler, serve,
-    values, witness, world,
+    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, closed, present, result, scheduler,
+    serve, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_module::commands::ModuleDescription;
@@ -58,5 +58,7 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     )?;
     assert_eq!(described.last_cause, "host_start");
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

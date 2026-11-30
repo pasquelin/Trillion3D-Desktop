@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::common::{
     CAUSE_COMMAND, DIRECTORY, Fault, Heard, Latch, Latched, Log, Outcome, Step, TRACK, UNCHANGED,
-    Witness, ask, behind, commands, head_of, history, launch_target, prepared_host, present,
-    said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until, until,
-    values, witness, world,
+    Witness, ask, behind, closed, commands, head_of, history, launch_target, prepared_host,
+    present, said_host, scheduler, scheduler_refusing_preparations, serve, serve_only, serve_until,
+    until, values, witness, world,
 };
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_frame::service::{CompiledService, ServicePlace, ServiceTemplate};
@@ -64,6 +64,8 @@ fn start_failure_is_said_with_its_invocation() -> Outcome {
     );
     assert_eq!(host.board().state_of("failing"), Some(ModuleState::Off));
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -122,6 +124,8 @@ fn disable_during_preparation_says_both() -> Outcome {
     assert_eq!(stopped[4..6], [CAUSE_COMMAND | UNCHANGED, cancelled]);
     assert_eq!(CROSSED_LATCH.prepared(), 1);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -157,6 +161,7 @@ fn preparation_is_posted_at_the_next_service() -> Outcome {
         ModuleState::On
     ));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -201,6 +206,7 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     assert!(behind(&scheduler)?);
     assert_eq!((TWICE_LATCH.prepared(), installed), (1, 1));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -237,6 +243,7 @@ fn a_preparation_refused_at_the_launch_leaves_its_module_off() -> Outcome {
     assert_eq!(host.board().state_of("no_job"), Some(ModuleState::Off));
     assert!(REFUSED_LAUNCH_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -308,6 +315,8 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
     expected.sort_unstable();
     assert_eq!(said, expected);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -340,6 +349,9 @@ fn the_launch_recipe_is_generation_one() -> Outcome {
     let late = host.launch_recipe(target, 0).err().map(|error| error.code);
     assert_eq!(late, Some(codes::LAUNCH_RECIPE_LATE));
     scheduler.stop();
+    drop(commands);
+    drop(launch);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -448,6 +460,8 @@ fn an_undone_request_ends_its_waits() -> Outcome {
     assert_eq!(host.board().state_of("undone_on"), Some(ModuleState::On));
     assert_eq!(host.board().state_of("undone_off"), Some(ModuleState::Off));
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -564,5 +578,8 @@ fn module_nodes_only_in_the_main_service_graph() -> Outcome {
         .map(|error| error.code);
     assert_eq!(other, Some(codes::RECIPE_NOT_MAIN));
     scheduler.stop();
+    drop(commands);
+    drop(recipe);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

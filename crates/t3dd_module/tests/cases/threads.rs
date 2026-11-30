@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::common::{
-    Heard, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, commands, grace_service,
-    head_of, history, open_thread, past, prepared_host_with, present, result, said_host, scheduler,
-    serve, serve_until_with, serve_with, until, values, world,
+    Heard, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, closed, commands,
+    grace_service, head_of, history, open_thread, past, prepared_host_with, present, result,
+    said_host, scheduler, serve, serve_until_with, serve_with, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -213,6 +213,9 @@ fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
     assert_eq!(CLOSED_SEEN.ended.load(Ordering::Relaxed), 1);
     assert_eq!(outlived(&mut heard, &commands), 0);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -258,6 +261,9 @@ fn stop_wait_extends_the_grace() -> Outcome {
     EXTENDED_SEEN.release();
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -309,6 +315,9 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     assert_eq!(watched(&commands)?, 0);
     OUTLIVING_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -371,6 +380,9 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
     assert_eq!(watched(&commands)?, 0);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -434,6 +446,9 @@ fn a_restart_past_its_delay_fails() -> Outcome {
     );
     LATE_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -480,6 +495,9 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     assert_eq!(watched(&commands)?, 1, "its thread is watched");
     QUIET_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -621,6 +639,8 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
     STALLS.release.store(true, Ordering::Release);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -683,5 +703,6 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     assert_eq!(counted.count_total, 0, "{counted:?}");
     SECOND_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

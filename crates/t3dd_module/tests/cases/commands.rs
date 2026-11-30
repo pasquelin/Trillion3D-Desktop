@@ -3,8 +3,8 @@
 //! and their refusals.
 
 use super::common::{
-    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, present, result, said_host,
-    scheduler, serve, serve_until, values, witness, world,
+    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, closed, present, result,
+    said_host, scheduler, serve, serve_until, values, witness, world,
 };
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::{CallRequest, Plan, Registry};
@@ -406,5 +406,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
     assert_eq!(cause(&commands)?, "command");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

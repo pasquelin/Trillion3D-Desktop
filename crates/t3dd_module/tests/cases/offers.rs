@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, commands,
-    grace_service, head_of, install_launch, open_thread, past, points_with_work, prepared_host,
-    present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
+    DIRECTORY, Heard, Inert, LONG_GRACE_MS, Outcome, SHORT_GRACE_MS, TRACK, ask, behind, closed,
+    commands, grace_service, head_of, install_launch, open_thread, past, points_with_work,
+    prepared_host, present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
     switch_and_serve, switch_and_serve_with, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -249,6 +249,7 @@ fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -285,6 +286,7 @@ fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
     assert_eq!(BACK_SEEN.found(), [vec![], vec![0]]);
     assert_eq!(BACK_SEEN.dropped.load(Ordering::Relaxed), 0);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -331,6 +333,7 @@ fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
     assert_eq!(THREAD_SEEN.found(), [vec![], vec![0]]);
     THREAD_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -394,6 +397,7 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     assert_eq!(WAIT_SEEN.found().len(), 2);
     WAIT_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -435,6 +439,7 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     switch_and_serve(&mut host, &mut ctx, "panic_window", true)?;
     assert_eq!(PANIC_SEEN.found().last(), Some(&vec![0]));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -485,6 +490,7 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     // its worker drops it: the value drops then.
     assert!(until(|| DIES_SEEN.dropped.load(Ordering::Relaxed) == 1));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -609,6 +615,7 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
     );
     assert!(STUCK_SEEN.found().is_empty(), "never prepared");
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -683,6 +690,7 @@ fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
     assert_eq!(OUTSIDE_SEEN.found(), [vec![], vec![0]]);
     OUTSIDE_SEEN.release();
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -750,5 +758,8 @@ fn a_lease_held_past_its_time_fails_the_start() -> Outcome {
     assert_eq!(PAST_SEEN.found().len(), 1, "never prepared again");
     PAST_SEEN.release();
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

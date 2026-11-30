@@ -3,23 +3,10 @@
 //! undone afterwards still takes the shortcut, with no recipe built.
 
 use super::common::{
-    Log, Outcome, TRACK, Witness, ask, commands, launch_target, prepared_host, present, scheduler,
-    serve, witness, world,
+    Log, Outcome, TRACK, Witness, ask, closed, commands, launch_target, prepared_host, present,
+    scheduler, serve, serve_only, witness, world,
 };
-use t3dd_module::{
-    ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext, codes,
-};
-
-/// A lot of service with no graphs said in force before it: only those the test says.
-fn lot(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
-    host.serve(
-        ctx,
-        ServeLent {
-            settings: None,
-            budget: None,
-        },
-    )
-}
+use t3dd_module::{ModuleState, PresentModule, ServiceContext, codes};
 
 static STAYING_LOG: Log = Log::new();
 static STAYING: Witness = witness("staying", &STAYING_LOG);
@@ -46,7 +33,7 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
     };
     assert_eq!(serve(&mut host, &mut ctx).installed, 2);
     ask(&host, "leaving", false, 13)?;
-    let stopped = lot(&mut host, &mut ctx);
+    let stopped = serve_only(&mut host, &mut ctx);
     assert_eq!(stopped.stopped, 1, "{stopped:?}");
     assert!(stopped.recipe_built, "{stopped:?}");
     let without = host
@@ -56,7 +43,7 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
     host.graphs_refused(without.generation(), codes::GRAPHS_REFUSED);
     host.board().give_recipe_back(without);
     ask(&host, "leaving", true, 14)?;
-    let undone = lot(&mut host, &mut ctx);
+    let undone = serve_only(&mut host, &mut ctx);
     assert!(!undone.recipe_built, "{undone:?}");
     assert_eq!(
         host.board().generation_in_force(),
@@ -67,5 +54,6 @@ fn a_refusal_that_fails_nothing_leaves_no_recipe_in_flight() -> Outcome {
         Some(ModuleState::Starting)
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

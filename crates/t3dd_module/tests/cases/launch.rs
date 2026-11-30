@@ -7,8 +7,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::common::{
-    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, commands, head_of, present,
-    scheduler, scheduler_refusing_preparations, until, values, witness,
+    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
+    present, scheduler, scheduler_refusing_preparations, until, values, witness,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_command::{JobPriority, JobStep};
@@ -94,6 +94,9 @@ fn a_launch_refusal_waits_for_the_preparations_already_posted() -> Outcome {
     assert_eq!(board.state_of("first_of_rank"), Some(ModuleState::Off));
     assert_eq!(board.state_of("second_of_rank"), Some(ModuleState::Off));
     scheduler.stop();
+    drop(commands);
+    drop(board);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -141,5 +144,7 @@ fn a_launch_refusal_says_the_code_of_the_scheduler() -> Outcome {
     );
     assert!(LONG_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

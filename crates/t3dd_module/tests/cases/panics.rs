@@ -8,9 +8,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, UNCHANGED,
-    Witness, ask, commands, head_of, history, install_launch, open_thread, prepared_host, present,
-    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service, until,
-    witness, world,
+    Witness, ask, closed, commands, head_of, history, install_launch, open_thread, prepared_host,
+    present, present_now, remove_nothing, said_host, scheduler, serve, serve_with,
+    settings_service, until, witness, world,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -252,6 +252,9 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     assert_eq!(serve(&mut host, &mut ctx).failed, 0);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop(opener);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -327,6 +330,8 @@ fn a_panicking_install_fails_the_start() -> Outcome {
     );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -357,7 +362,7 @@ static P_DOWN_ASIDE: PresentModule = present("aside", &[], &DOWN_ASIDE);
 #[test]
 fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, _commands) = said_host(
+    let (mut host, commands) = said_host(
         &[
             &P_DOWN_FRAGILE,
             &P_DOWN_CHILD,
@@ -410,6 +415,8 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     assert!(until(|| DOWN_HELD.thread_ended.load(Ordering::Relaxed) == 1));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -461,7 +468,7 @@ static P_FACTS_CHILD: PresentModule = present("t3dd_topology", &["facade"], &FAC
 #[test]
 fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, _commands) = said_host(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD], true, &scheduler)?;
+    let (mut host, commands) = said_host(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -489,6 +496,9 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(board);
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -572,6 +582,9 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     assert_eq!(said.len(), 3, "{said:?}");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop((TRIM_HELD.opener.take()?, TRIM_CHILD_HELD.opener.take()?));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -663,5 +676,9 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
     }
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    drop(service);
+    drop(TUNED_CHILD_HELD.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

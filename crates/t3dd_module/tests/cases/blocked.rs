@@ -9,7 +9,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
 use super::common::{
-    Heard, Inert, Log, Outcome, TRACK, Witness, ask, commands, head_of, install_launch,
+    Heard, Inert, Log, Outcome, TRACK, Witness, ask, closed, commands, head_of, install_launch,
     open_thread, prepared_host, present, result, said_host, scheduler, serve, serve_until, until,
     witness, world,
 };
@@ -183,6 +183,7 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
         .load(Ordering::Relaxed)
         > 0));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -222,6 +223,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
         "the watching thread never ended"
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -293,6 +295,12 @@ fn blocked_and_unblocked_carry_the_place_and_the_capability() -> Outcome {
     assert_eq!(said, [(0, blocked_words), (1, unblocked_words)]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    // Its watching thread holds the opener of its life until it ends.
+    assert!(until(
+        || SAYING_SEEN.watchers_ended.load(Ordering::Relaxed) > 0
+    ));
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -350,5 +358,7 @@ fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
     assert!(heard.said(&commands).is_empty());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

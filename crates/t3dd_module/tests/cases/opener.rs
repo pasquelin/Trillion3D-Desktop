@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    Inert, KeptOpener, Outcome, TRACK, ask, commands, install_launch, prepared_host,
+    Inert, KeptOpener, Outcome, TRACK, ask, closed, commands, install_launch, prepared_host,
     prepared_host_on, present, scheduler, scheduler_with, serve, switch_and_serve, thread_spec,
     until, world,
 };
@@ -118,6 +118,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert!(until(|| !listed(&scheduler, AT_INSTALL)));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -226,6 +227,9 @@ fn serve_is_not_called_at_rest() -> Outcome {
     assert_eq!(NEIGHBOUR_SEEN.served(), 1);
     assert_eq!(AT_REST_SEEN.served(), 0);
     scheduler.stop();
+    drop(commands);
+    drop(AT_REST_SEEN.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -254,6 +258,7 @@ fn serve_is_called_when_asked() -> Outcome {
     assert_eq!(serve(&mut host, &mut ctx).served, 0);
     assert_eq!(ASKED_SEEN.served(), 1);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -292,6 +297,9 @@ fn a_command_requests_its_module_service() -> Outcome {
     requester.request();
     assert!(!host.board().pending(), "a stopped life asked a service");
     scheduler.stop();
+    drop(commands);
+    drop(requester);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -323,6 +331,9 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
     assert_eq!(report.served, 1, "{report:?}");
     assert_eq!(EARLY_SEEN.served(), 1);
     scheduler.stop();
+    drop(commands);
+    drop(EARLY_SEEN.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -475,6 +486,9 @@ fn opener_refused_after_stop() -> Outcome {
             .any(|reading| reading.name == REVOKED_NAME)
     );
     scheduler.stop();
+    drop(commands);
+    drop(opener);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -559,6 +573,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     assert_eq!(opened, Err(TaskError::OwnerRevoked));
     assert!(until(|| !listed(&scheduler, RACING)));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -605,6 +620,9 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     assert_eq!(left.timers, 1, "{left:?}");
     assert!(!armed(&scheduler), "the forgotten timer is still armed");
     scheduler.stop();
+    drop(commands);
+    drop(opener);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -641,5 +659,8 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
         "the next life was served for the one before"
     );
     scheduler.stop();
+    drop(commands);
+    drop(DEAD_SEEN.opener.take()?);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

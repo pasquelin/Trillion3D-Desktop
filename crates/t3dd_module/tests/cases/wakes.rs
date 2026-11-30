@@ -1,51 +1,17 @@
-//! What wakes node S3: a lot of service runs only when it has something to do. A switch undone
-//! by the shortcut, a recipe given back while none is awaited, and graphs said in force while
-//! the module that waits for them still prepares run no lot.
+//! What wakes node S3: a lot of service runs only when it has something to do. A recipe given
+//! back while none is awaited, and graphs said in force while the module that waits for them
+//! still prepares, run no lot. (A switch undone by the shortcut: `generations.rs`.)
 
 use super::common::{
-    Inert, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind, commands,
-    launch_target, prepared_host, present, scheduler, until, witness, world,
+    Latch, Latched, Log, Outcome, TRACK, Witness, ask, behind, closed, commands, launch_target,
+    prepared_host, present, scheduler, serve_only, until, witness, world,
 };
-use super::held::HeldGate;
-use t3dd_base::EngineError;
-use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServeLent, ServeReport, ServiceContext,
-};
-
-/// A module whose systems shape the graphs and whose preparation waits behind its gate.
-struct HeldShaper {
-    gate: &'static HeldGate,
-}
-
-impl ModuleDefinition for HeldShaper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.system(&WITNESS_SYSTEM);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        self.gate.pass()?;
-        Ok(Box::new(Inert))
-    }
-}
+use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext};
 
 /// A lot of service of the main track, as the conductor runs it: only when the board says node
 /// S3 has work. Whether it ran, and what it did.
 fn lot(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Option<ServeReport> {
-    host.board().pending().then(|| {
-        host.serve(
-            ctx,
-            ServeLent {
-                settings: None,
-                budget: None,
-            },
-        )
-    })
+    host.board().pending().then(|| serve_only(host, ctx))
 }
 
 /// Runs the lots asked until none is: how many ran.
@@ -62,9 +28,10 @@ fn lots_until_rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outco
     Ok(ran)
 }
 
-static ORDINARY_GATE: HeldGate = HeldGate::new();
-static ORDINARY: HeldShaper = HeldShaper {
-    gate: &ORDINARY_GATE,
+static ORDINARY_LATCH: Latch = Latch::new();
+static ORDINARY: Latched = Latched {
+    latch: &ORDINARY_LATCH,
+    shapes_graphs: true,
 };
 static P_ORDINARY: PresentModule = present("ordinary", &[], &ORDINARY);
 
@@ -98,7 +65,7 @@ fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
     host.graphs_in_force(recipe.generation());
     host.board().give_recipe_back(recipe);
     let between = lot(&mut host, &mut ctx);
-    ORDINARY_GATE.open();
+    ORDINARY_LATCH.open();
     assert!(between.is_none(), "a lot with nothing to do: {between:?}");
     // The preparation ran, its outcome given.
     assert!(behind(&scheduler)?);
@@ -107,44 +74,7 @@ fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
     assert_eq!(host.board().state_of("ordinary"), Some(ModuleState::On));
     assert!(!host.board().pending());
     scheduler.stop();
-    Ok(())
-}
-
-static UNDONE_LOG: Log = Log::new();
-static UNDONE: Witness = witness("undone_quickly", &UNDONE_LOG);
-static P_UNDONE: PresentModule = present("undone_quickly", &[], &UNDONE);
-
-/// A switch-on undone before node S3 took it, on a host that has its recipes: the one lot that
-/// says it undone raises the generation in force by the shortcut, and asks no other.
-#[test]
-fn a_switch_undone_by_the_shortcut_runs_one_lot() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_UNDONE], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    host.board().give_recipe_back(launch);
-    let mut ctx = ServiceContext {
-        track: TRACK,
-        world: &mut world,
-    };
-    lots_until_rest(&mut host, &mut ctx)?;
-    ask(&host, "undone_quickly", true, 8)?;
-    ask(&host, "undone_quickly", false, 9)?;
-    let undone = lot(&mut host, &mut ctx).ok_or("the switches ask a lot")?;
-    assert!(!undone.recipe_built, "{undone:?}");
-    assert_eq!(
-        host.board().generation_in_force(),
-        host.board().wanted_generation()
-    );
-    assert!(!host.board().pending(), "a lot with nothing to do");
-    assert_eq!(
-        host.board().state_of("undone_quickly"),
-        Some(ModuleState::Off)
-    );
-    assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
-    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -183,5 +113,6 @@ fn a_recipe_given_back_while_one_is_due_wakes_the_node() -> Outcome {
     assert!(again.recipe_built, "{again:?}");
     drop(spare);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }

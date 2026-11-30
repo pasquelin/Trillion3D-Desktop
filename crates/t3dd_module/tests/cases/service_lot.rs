@@ -8,9 +8,9 @@ use core::time::Duration;
 use std::time::Instant;
 
 use super::common::{
-    KeptOpener, Log, Outcome, Step, TRACK, Witness, ask, commands, install_launch, prepared_host,
-    prepared_host_on, present, result, said_host, scheduler, serve, serve_lent, until, witness,
-    world,
+    KeptOpener, Log, Outcome, Step, TRACK, Witness, ask, closed, commands, install_launch,
+    prepared_host, prepared_host_on, present, result, said_host, scheduler, serve, serve_lent,
+    until, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
@@ -99,6 +99,7 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
         ["loaded_c", "loaded_b", "loaded_a"]
     );
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -151,6 +152,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
     assert!(!report.unfinished, "{report:?}");
     assert_eq!(OWN_LOG.of(Step::Stop), ["own_c", "own_b", "own_a"]);
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -230,6 +232,8 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     assert_eq!(status.service_overran, 1);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -279,6 +283,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
     assert_eq!(host.board().state_of("trim_a"), Some(ModuleState::On));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
 
@@ -311,5 +316,6 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     assert_eq!(SKIP_LOG.of(Step::Trim), ["skip_on"]);
     assert!(!host.board().demand().contains(ModuleDemand::TRIM_LEFT));
     scheduler.stop();
+    assert!(closed(host), "the host kept its board");
     Ok(())
 }
