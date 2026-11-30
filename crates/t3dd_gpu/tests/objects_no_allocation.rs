@@ -1,15 +1,17 @@
-//! No allocation once warm (C-2): making resources in a block and of their own allocation,
-//! writing cases of both tables, taking slices of the upload ring at their exact bytes, writing a buffer of ranges,
-//! destroying everything and releasing it at the service point (the texture, destroyed with
-//! its view, waiting on it out of every queue and put back when it leaves) allocate nothing
-//! on any thread of the process. The counting allocator of t3dd_alloc sees every allocation of the process;
-//! one test in this program, so that no other test allocates while its window is open.
+//! No allocation once warm (C-2): making resources in a block and of their own allocation, a
+//! heap of its owner and a buffer placed in it, writing cases of both tables, taking slices of
+//! the upload ring at their exact bytes, writing a buffer of ranges, destroying everything and
+//! releasing it at the service point (the texture, destroyed with its view, and the heap,
+//! destroyed before the buffer placed in it, each waiting out of every queue and put back when
+//! what names it leaves) allocate nothing on any thread of the process. The counting allocator
+//! of t3dd_alloc sees every allocation of the process; one test in this program, so that no
+//! other test allocates while its window is open.
 
 use core::mem::MaybeUninit;
 
 use t3dd_alloc::counting::AllocationWindow;
-use t3dd_alloc::declare_account;
-use t3dd_collections::intern;
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_collections::{NameId, intern};
 use t3dd_gpu::reference::{
     ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
@@ -21,16 +23,22 @@ use t3dd_gpu::{
 
 t3dd_alloc::install_counting_allocator!();
 
-/// Rounds of warm-up, then counted.
+/// Rounds of warm-up.
 const WARM_ROUNDS: u32 = 8;
+/// Rounds counted, once warm.
 const COUNTED_ROUNDS: u32 = 64;
-/// Service points that release what a round destroyed: a view takes two.
+/// Service points that release what a round destroyed: a view takes two, and the texture it
+/// names one more.
 const SERVICE_POINTS: u32 = 4;
 
-/// One round: everything made, used, destroyed and released.
-fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
-    let account = declare_account("test.gpu").unwrap_or_else(|_| panic!("an account"));
-    let name = intern("test").unwrap_or_else(|_| panic!("a name"));
+/// One round: everything made, under `account` and `name`, used, destroyed and released.
+fn round(
+    device: &GpuDevice,
+    ranges: &mut t3dd_gpu::RangeBuffer,
+    round: u32,
+    account: MemoryAccount,
+    name: NameId,
+) {
     let buffer = |bytes| BufferDesc {
         bytes,
         kind: MemoryKind::Device,
@@ -156,6 +164,7 @@ fn retire_without_allocation() {
         .open(AdapterId(1), &DeviceOptions::default())
         .unwrap_or_else(|error| panic!("the device opens: {error}"));
     let account = declare_account("test.gpu").unwrap_or_else(|_| panic!("an account"));
+    let name = intern("test").unwrap_or_else(|_| panic!("a name"));
     let mut ranges = device
         .create_range_buffer(
             &BufferDesc {
@@ -163,17 +172,17 @@ fn retire_without_allocation() {
                 kind: MemoryKind::Device,
                 usage: BufferUsage::COPY_DESTINATION,
                 account,
-                name: intern("test").unwrap_or_else(|_| panic!("a name")),
+                name,
             },
             8,
         )
         .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
     for index in 0..WARM_ROUNDS {
-        round(&device, &mut ranges, index);
+        round(&device, &mut ranges, index, account, name);
     }
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     for index in 0..COUNTED_ROUNDS {
-        round(&device, &mut ranges, WARM_ROUNDS + index);
+        round(&device, &mut ranges, WARM_ROUNDS + index, account, name);
     }
     assert_eq!(window.allocated_bytes(), 0, "bytes allocated once warm");
 }
