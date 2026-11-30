@@ -585,7 +585,7 @@ fn a_stop_wait_on_an_unknown_setting_is_refused() -> Outcome {
         return Err("a stop_wait on an unknown setting was accepted".into());
     };
     assert_eq!(error.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);
-    assert!(error.to_string().contains("tuned"), "{error}");
+    assert!(error.to_string().contains("the module tuned"), "{error}");
     Ok(())
 }
 

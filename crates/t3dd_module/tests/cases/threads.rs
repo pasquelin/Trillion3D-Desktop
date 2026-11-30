@@ -332,15 +332,15 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
         serve_with(&mut host, &mut ctx, &mut service);
     }
     let place = u64::try_from(host.board().place_of("outliving").ok_or("outliving")?)?;
-    let said: Vec<[u64; 2]> = heard
+    let said: Vec<[u64; 3]> = heard
         .said(&commands)
         .iter()
-        .map(|(_, words)| [words[0], words[3]])
+        .map(|(_, words)| [words[0], words[2], words[3]])
         .collect();
     assert_eq!(
         said,
-        [[place, 1]],
-        "said once, with its module and its count"
+        [[place, head_of("thread_outlived_stop"), 1]],
+        "said once, with its module, its kind and its count"
     );
     assert_eq!(watched(&commands)?, 0);
     OUTLIVING_SEEN.release();

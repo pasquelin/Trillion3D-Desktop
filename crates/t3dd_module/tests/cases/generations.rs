@@ -7,9 +7,9 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::{
-    DIRECTORY, Inert, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, board_registry,
-    commands, journal_lines_after, launch_target, prepared_host, present, result, scheduler, until,
-    values, witness, world,
+    DIRECTORY, Inert, Log, Outcome, Step, TRACK, WITNESS_SYSTEM, Witness, ask, behind,
+    board_registry, commands, journal_lines_after, launch_target, prepared_host, present, result,
+    scheduler, until, values, witness, world,
 };
 use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_ecs::AuthorityCheck;
@@ -191,6 +191,8 @@ fn an_undone_request_restores_the_state() -> Outcome {
     assert_eq!(host.board().wanted_generation(), wanted + 2);
     serve_only(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("undone"), Some(ModuleState::Off));
+    // A preparation posted by that pass would have run before this job.
+    assert!(behind(&scheduler)?);
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
     assert!(!host.board().pending());
     scheduler.stop();
@@ -342,6 +344,7 @@ fn an_undone_request_compiles_nothing() -> Outcome {
         host.board().generation_in_force(),
         host.board().wanted_generation()
     );
+    assert!(behind(&scheduler)?);
     assert!(CHANGED_MIND_LOG.of(Step::Prepare).is_empty());
     scheduler.stop();
     Ok(())

@@ -224,7 +224,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     OVERLONG_OPENER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+        .take()
         .ok_or("the overlong module kept no opener")?
         .request_service();
     let lot = LotBudget {
