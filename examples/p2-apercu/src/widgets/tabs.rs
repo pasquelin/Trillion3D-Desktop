@@ -15,6 +15,7 @@
 use super::choice::{Answer, Choice};
 use super::name::draw_unsaved_mark;
 use super::pointer::Pointer;
+use super::scroll::{Rows, Scroller};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::icons::{self, Icon};
@@ -251,30 +252,191 @@ impl TabStrip {
     }
 }
 
+/// A page of the list of categories of a window: its glyph and its name, its level (0 a page, 1
+/// a page under another), and whether it holds pages under it, open or folded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NavPage<'a> {
+    /// Its glyph and its name.
+    pub(crate) answer: Answer<'a>,
+    /// Its level.
+    pub(crate) depth: usize,
+    /// Whether pages lie under it, and whether they are shown.
+    pub(crate) fold: Option<bool>,
+}
+
+/// The lines of a list of categories, read one by one: the pages shown (those under a folded
+/// page left out by the caller), or plain answers of one level.
+trait Pages {
+    /// The count of lines.
+    fn count(&self) -> usize;
+    /// The line at `index`.
+    fn page(&self, index: usize) -> NavPage<'_>;
+}
+
+impl Pages for [Answer<'_>] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn page(&self, index: usize) -> NavPage<'_> {
+        NavPage {
+            answer: self[index],
+            depth: 0,
+            fold: None,
+        }
+    }
+}
+
+impl Pages for [NavPage<'_>] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn page(&self, index: usize) -> NavPage<'_> {
+        self[index]
+    }
+}
+
+/// What a list of categories means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NavIntent {
+    /// Nothing to do.
+    None,
+    /// The page at the index is chosen.
+    Chosen(usize),
+    /// The pages under the page at the index are shown (`true`) or folded.
+    Fold(usize, bool),
+}
+
 /// A list of categories at the start of a window (its navigation): lines the height of a control,
 /// a glyph and a name each, the chosen one filled with the accent, the others taking the surface
 /// under the pointer; the arrows move the choice when it has the focus (the one engine of
-/// [`Choice`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// [`Choice`]). Its pages may hold pages under them, shown or folded by the chevron before them
+/// (Right and Left too); a list longer than its room scrolls, the page walked to kept in view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct NavList {
     /// The engine.
     choice: Choice,
+    /// Its place and its bar.
+    scroll: Scroller,
 }
 
 impl NavList {
-    /// The line at `index` of the list at `rect`.
-    fn line(look: &Look, rect: Rect, index: usize) -> Rect {
-        let index = i64::try_from(index).unwrap_or(i64::MAX);
+    /// The view of the lines of the list at `rect`, inside its padding and its rule.
+    fn view(look: &Look, rect: Rect) -> Rect {
         let inset = look.nav.1;
         Rect::new(
             rect.x + inset,
-            rect.y + inset + index * (look.control + look.menu_gap),
-            rect.w - 2 * inset - look.edge,
-            look.control,
+            rect.y + inset,
+            (rect.w - 2 * inset - look.edge).max(0),
+            (rect.h - 2 * inset).max(0),
         )
     }
 
-    /// Takes `event` for the list at `rect` of `items`, `chosen` chosen; gives
+    /// The lines of `count` pages in the list at `rect`, the room of the bar kept when they scroll.
+    fn rows(&self, look: &Look, rect: Rect, count: usize) -> Rows {
+        let view = Self::view(look, rect);
+        let rows = Rows {
+            view,
+            pitch: look.control + look.menu_gap,
+            count,
+            offset: self.scroll.offset,
+        };
+        let room = if rows.content() > view.h {
+            look.scroll_room
+        } else {
+            0
+        };
+        Rows {
+            view: Rect {
+                w: (view.w - room).max(0),
+                ..view
+            },
+            offset: rows.within(),
+            ..rows
+        }
+    }
+
+    /// The line of the page at `index`, its height a control.
+    fn line(rows: &Rows, look: &Look, index: usize) -> Rect {
+        Rect {
+            h: look.control,
+            ..rows.place(index)
+        }
+    }
+
+    /// The chevron of the page `page` on the line `line`.
+    fn chevron(look: &Look, line: Rect, page: &NavPage<'_>) -> Rect {
+        let depth = i64::try_from(page.depth).unwrap_or(0);
+        let x = line.x + look.field_padding + depth * look.indent;
+        Rect::new(x, line.y, look.glyph_small, line.h)
+    }
+
+    /// Takes `event` for the list at `rect` of `pages`, `chosen` chosen.
+    fn play<P: Pages + ?Sized>(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        rect: Rect,
+        (pages, chosen): (&P, usize),
+    ) -> NavIntent {
+        let count = pages.count();
+        let content = self.rows(look, rect, count).content();
+        if self
+            .scroll
+            .event(event, look, Self::view(look, rect), content)
+        {
+            return NavIntent::None;
+        }
+        let rows = self.rows(look, rect, count);
+        let place = |index| Self::line(&rows, look, index);
+        let seen = |point: (f32, f32)| rows.view.contains(point);
+        // A click released on the chevron it went down on shows or folds the pages under it.
+        if let Event::Up(point, _) = event
+            && let Some(index) = self.choice.pressed()
+            && index < count
+            && seen(point)
+        {
+            let page = pages.page(index);
+            if let Some(open) = page.fold
+                && Self::chevron(look, place(index), &page).contains(point)
+            {
+                self.choice.event(
+                    Event::FocusLost,
+                    (count, place),
+                    chosen,
+                    (Key::Down, Key::Up),
+                );
+                return NavIntent::Fold(index, !open);
+            }
+        }
+        if let Event::Key(key @ (Key::Right | Key::Left), _) = event
+            && chosen < count
+            && let Some(open) = pages.page(chosen).fold
+            && open == (key == Key::Left)
+        {
+            return NavIntent::Fold(chosen, !open);
+        }
+        // The lines under the view, scrolled away, take no press.
+        let event = match event {
+            Event::Down(point, _) | Event::Up(point, _) if !seen(point) => Event::FocusLost,
+            other => other,
+        };
+        match self
+            .choice
+            .event(event, (count, place), chosen, (Key::Down, Key::Up))
+        {
+            Intent::Chosen(index) => {
+                if matches!(event, Event::Key(..)) {
+                    self.scroll.offset = rows.reveal(index);
+                }
+                NavIntent::Chosen(index)
+            }
+            _ => NavIntent::None,
+        }
+    }
+
+    /// Takes `event` for the list at `rect` of `items` (one level), `chosen` chosen; gives
     /// [`Intent::Chosen`] with the line chosen.
     pub(crate) fn event(
         &mut self,
@@ -283,13 +445,26 @@ impl NavList {
         rect: Rect,
         (items, chosen): (&[Answer<'_>], usize),
     ) -> Intent {
-        let place = |index| Self::line(look, rect, index);
-        self.choice
-            .event(event, (items.len(), place), chosen, (Key::Down, Key::Up))
+        match self.play(event, look, rect, (items, chosen)) {
+            NavIntent::Chosen(index) => Intent::Chosen(index),
+            _ => Intent::None,
+        }
+    }
+
+    /// Takes `event` for the list at `rect` of `pages` (the pages shown, at two levels), `chosen`
+    /// chosen; gives [`NavIntent::Chosen`] or [`NavIntent::Fold`].
+    pub(crate) fn event_pages(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        rect: Rect,
+        (pages, chosen): (&[NavPage<'_>], usize),
+    ) -> NavIntent {
+        self.play(event, look, rect, (pages, chosen))
     }
 
     /// Draws the list at `rect` of `items` (a glyph and a name each), `chosen` chosen: its ground,
-    /// the rule at its end, its lines.
+    /// the rule at its end, its lines in view.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
@@ -298,6 +473,29 @@ impl NavList {
         rect: Rect,
         (items, chosen): (&[Answer<'_>], usize),
     ) {
+        self.paint(canvas, (text, look), rect, (items, chosen));
+    }
+
+    /// Draws the list at `rect` of `pages`, `chosen` chosen.
+    pub(crate) fn draw_pages(
+        &self,
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        rect: Rect,
+        (pages, chosen): (&[NavPage<'_>], usize),
+    ) {
+        self.paint(canvas, (text, look), rect, (pages, chosen));
+    }
+
+    /// Draws the list at `rect` of `pages`, `chosen` chosen.
+    fn paint<P: Pages + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (pages, chosen): (&P, usize),
+    ) {
         canvas.fill(
             rect.right() - look.edge,
             rect.y,
@@ -305,8 +503,10 @@ impl NavList {
             rect.h,
             look.border,
         );
-        for (index, (icon, label)) in items.iter().enumerate() {
-            let line = Self::line(look, rect, index);
+        let rows = self.rows(look, rect, pages.count());
+        for index in rows.seen() {
+            let line = Self::line(&rows, look, index);
+            let page = pages.page(index);
             let (ground, ink) = if index == chosen {
                 (Some(look.accent), look.accent_content)
             } else {
@@ -316,22 +516,29 @@ impl NavList {
             if let Some(ground) = ground {
                 paint::rounded(canvas, line, look.radius_middle, Some(ground), None);
             }
-            let mut x = line.x + look.field_padding;
+            let chevron = Self::chevron(look, line, &page);
+            let mut x = chevron.x;
+            if let Some(open) = page.fold {
+                let icon = if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                let side = look.glyph_small;
+                icons::draw(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                x += side + look.gap / 2;
+            }
+            let (icon, label) = page.answer;
             if let Some(icon) = icon {
                 let side = look.glyph_row;
-                icons::draw(canvas, *icon, x, line.y + (line.h - side) / 2, side, ink);
+                icons::draw(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
                 x += side + look.gap;
             }
             let top = text.centred(Style::Row, line.y, line.h);
-            text.draw_within(
-                canvas,
-                (x, top),
-                Style::Row,
-                ink,
-                label,
-                (line.right() - look.field_padding - x).max(0),
-                Cut::End,
-            );
+            let room = (line.right() - look.field_padding - x).max(0);
+            text.draw_within(canvas, (x, top), Style::Row, ink, label, room, Cut::End);
         }
+        self.scroll
+            .draw(canvas, look, Self::view(look, rect), rows.content());
     }
 }

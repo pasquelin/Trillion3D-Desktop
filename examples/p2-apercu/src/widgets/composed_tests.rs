@@ -1425,6 +1425,108 @@ fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_al
     choice.draw_list(&mut canvas, (&text, &look), (tiny, tiny), &none, "");
 }
 
+/// Twelve pages of a window of settings, the second holding two pages under it.
+fn pages(open: bool) -> [NavPage<'static>; 12] {
+    let page = |label, depth, fold| NavPage {
+        answer: (None, label),
+        depth,
+        fold,
+    };
+    [
+        page("Général", 0, None),
+        page("Rendu", 0, Some(open)),
+        page("Ombres", 1, None),
+        page("Lumière", 1, None),
+        page("Clavier", 0, None),
+        page("Modules", 0, None),
+        page("Son", 0, None),
+        page("Réseau", 0, None),
+        page("Entrées", 0, None),
+        page("Langue", 0, None),
+        page("Sauvegarde", 0, None),
+        page("Licences", 0, None),
+    ]
+}
+
+#[test]
+fn a_list_of_pages_folds_by_its_chevron_and_its_keys_scrolls_and_keeps_the_page_walked_to_in_view()
+{
+    let look = Look::chart(1.0);
+    let pitch = look.control + look.menu_gap;
+    let inset = look.nav.1;
+    // Five lines of room.
+    let rect = Rect::new(0, 0, 220, 2 * inset + 5 * pitch);
+    let open = pages(true);
+    let mut nav = NavList::default();
+    let row = |line: i64| (60.0, (inset + line * pitch + look.control / 2) as f32);
+    let chevron = (
+        (inset + look.field_padding + look.glyph_small / 2) as f32,
+        row(1).1,
+    );
+    let [down, up] = click(chevron);
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Fold(1, false)
+    );
+    let [down, up] = click(row(3));
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Chosen(3)
+    );
+    // The keys fold and show the pages under the chosen one.
+    let right = Event::Key(Key::Right, NONE);
+    let left = Event::Key(Key::Left, NONE);
+    assert_eq!(
+        nav.event_pages(left, &look, rect, (&open, 1)),
+        NavIntent::Fold(1, false)
+    );
+    let folded = pages(false);
+    assert_eq!(
+        nav.event_pages(right, &look, rect, (&folded, 1)),
+        NavIntent::Fold(1, true)
+    );
+    // Walked down to the last, the view follows: the last line of the view is the last page.
+    let key = Event::Key(Key::Down, NONE);
+    assert_eq!(
+        nav.event_pages(key, &look, rect, (&open, 10)),
+        NavIntent::Chosen(11)
+    );
+    let [down, up] = click(row(4));
+    nav.event_pages(down, &look, rect, (&open, 11));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 11)),
+        NavIntent::None,
+        "the last, chosen"
+    );
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Chosen(11)
+    );
+    // The wheel back to the top; a press under the view takes nothing.
+    nav.event_pages(Event::Wheel(row(0), -10_000.0), &look, rect, (&open, 0));
+    let [down, up] = click(row(1));
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::Chosen(1)
+    );
+    let [down, up] = click((60.0, (rect.bottom() + 5) as f32));
+    nav.event_pages(down, &look, rect, (&open, 0));
+    assert_eq!(
+        nav.event_pages(up, &look, rect, (&open, 0)),
+        NavIntent::None
+    );
+    let mut canvas = canvas(240, 400);
+    let text = text(1.0);
+    nav.draw_pages(&mut canvas, &text, &look, rect, (&open, 2));
+    let counted =
+        allocation_counter::measure(|| nav.draw_pages(&mut canvas, &text, &look, rect, (&open, 2)));
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+}
+
 /// The size of the sheet.
 const SHEET: (u32, u32) = (1400, 1700);
 

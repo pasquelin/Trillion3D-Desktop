@@ -49,7 +49,7 @@
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
-//! | `TabStrip`, `NavList` | tabs; the categories of a window | `event` → `TabIntent`; `Chosen` |
+//! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
 //! | `ColumnHead` | the titles of columns that sort, over a table or a tree | `event` → the new sort |
 //! | `TreeRow` | a row of a tree | `event` → `RowIntent`; renamed by a `TextField` |
@@ -154,7 +154,7 @@ pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec, Span, SpanIntent};
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
-pub(crate) use tabs::{NavList, Tab, TabIntent, TabKind, TabStrip};
+pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::{Checkbox, Tick, Toggle};
 pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toast::{Toast, ToastIntent};
