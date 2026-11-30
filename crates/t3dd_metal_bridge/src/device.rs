@@ -2102,7 +2102,7 @@ mod tests {
         };
         let device = &opened.device;
         let long = usize::try_from(LONG).must();
-        let mut ring = device
+        let ring = device
             .create_upload_ring(
                 &BufferDesc {
                     bytes: 2 * LONG,
@@ -4042,7 +4042,7 @@ mod tests {
                 buffer(device, MemoryKind::Device, usage),
             );
             // The upload ring of one region, and the buffer its slice is copied into.
-            let mut ring = device
+            let ring = device
                 .create_upload_ring(
                     &BufferDesc {
                         bytes: 4096,
@@ -4100,6 +4100,8 @@ mod tests {
                     destination_offset: 0,
                     bytes: 256,
                 };
+                let (count, ()) = allocations(|| drop(slice));
+                counted(count, "the end of a slice");
                 let (count, batch) =
                     allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
                 counted(count, "open_batch");
