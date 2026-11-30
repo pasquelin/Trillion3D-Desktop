@@ -25,7 +25,7 @@ use super::history::{ChangeCause, ModuleChange, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::recipe::GraphRecipe;
 use super::waiting::{Waiting, millis, sweep};
-use super::{ModuleHost, Phase, SetOwner, step_failed};
+use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
 use crate::commands::ChangeSaid;
 use crate::contract::ServiceContext;
@@ -105,6 +105,16 @@ impl Share {
     fn may_go(&self, now: Nanos) -> bool {
         !self.done_one || self.deadline.is_none_or(|deadline| now <= deadline)
     }
+}
+
+/// What a preparation waits for among the offers its module takes.
+enum OfferWait {
+    /// Nothing: every module that makes one is prepared, every value home.
+    Nothing,
+    /// A module that makes one is not prepared yet.
+    Supplier,
+    /// A lease of an earlier life still holds a value.
+    Lease,
 }
 
 /// Calls `call`, catching a panic: `None` when it panicked. Without a panic, a call.
@@ -663,14 +673,15 @@ impl ModuleHost {
                 Ok(true)
             });
         }
-        if !self.offers_wait(place) {
-            self.modules[place].held_since = None;
-            return None;
-        }
-        if !self.lease_held(place) {
+        match self.offer_wait(place) {
+            OfferWait::Nothing => {
+                self.modules[place].held_since = None;
+                return None;
+            }
             // The module that makes an offer it takes is not prepared yet: the outcome of its
             // preparation wakes node S3.
-            return Some(Ok(false));
+            OfferWait::Supplier => return Some(Ok(false)),
+            OfferWait::Lease => {}
         }
         let at = self.clock.now();
         let module = &mut self.modules[place];
@@ -1219,8 +1230,19 @@ impl ModuleHost {
         match prepared {
             Ok(prepared) => {
                 module.phase = Phase::Prepared(prepared);
-                module.offered.clear();
-                module.offered.extend(offered);
+                // Each place at the rank of its offer among those the module declares: a search
+                // of the names, once per preparation.
+                module.offered.fill(None);
+                for (name, value) in offered {
+                    let rank = module
+                        .declarations
+                        .offered()
+                        .iter()
+                        .position(|declared| *declared == name);
+                    if let Some(slot) = rank.and_then(|rank| module.offered.get_mut(rank)) {
+                        *slot = Some(value);
+                    }
+                }
                 if core::mem::take(&mut module.was_blocked) {
                     if let Some(entry) = self.board.entries.get(place) {
                         entry.clear_blocked();
@@ -1836,57 +1858,40 @@ impl ModuleHost {
             .taken()
             .iter()
             .zip(&module.suppliers)
-            .map(|(&(from, name), &supplier)| OfferToTake {
+            .map(|(&(from, name), &offer)| OfferToTake {
                 from,
                 name,
-                place: self.offer_place(supplier, name).cloned(),
+                place: self.offer_place(offer).cloned(),
             })
             .collect()
     }
 
-    /// The place of the offer `name` of the module at `supplier`, when its living life made it.
-    fn offer_place(&self, supplier: usize, name: &str) -> Option<&Arc<OfferPlace>> {
-        self.modules
-            .get(supplier)?
-            .offered
-            .iter()
-            .find(|(offered, _)| *offered == name)
-            .map(|(_, place)| place)
+    /// The place of the offer `offer` — the module that makes it, and its rank among the offers
+    /// that module declares —, when its living life made it: two indexings.
+    fn offer_place(&self, (supplier, rank): SupplierOffer) -> Option<&Arc<OfferPlace>> {
+        self.modules.get(supplier)?.offered.get(rank)?.as_ref()
     }
 
-    /// Whether the preparation of the module at `place` waits for an offer it takes: the module
-    /// that makes it is not prepared yet, or a lease of an earlier life still holds the value.
-    fn offers_wait(&self, place: usize) -> bool {
-        let module = &self.modules[place];
-        module
-            .declarations
-            .taken()
-            .iter()
-            .zip(&module.suppliers)
-            .any(|(&(_, name), &supplier)| {
-                let ready = self.modules.get(supplier).is_some_and(|supplier| {
-                    matches!(supplier.phase, Phase::Prepared(_) | Phase::On(_))
-                });
-                !ready || self.held_out(supplier, name)
-            })
-    }
-
-    /// Whether a lease of an earlier life holds the value of an offer the module at `place`
-    /// takes.
-    fn lease_held(&self, place: usize) -> bool {
-        let module = &self.modules[place];
-        module
-            .declarations
-            .taken()
-            .iter()
-            .zip(&module.suppliers)
-            .any(|(&(_, name), &supplier)| self.held_out(supplier, name))
-    }
-
-    /// Whether the value of the offer `name` of the module at `supplier` is out of its place.
-    fn held_out(&self, supplier: usize, name: &str) -> bool {
-        self.offer_place(supplier, name)
-            .is_some_and(|place| !place.is_home())
+    /// What the preparation of the module at `place` waits for among the offers it takes, in
+    /// one walk: a lease of an earlier life that still holds a value, or else a module that
+    /// makes one and is not prepared yet. Two indexings and an atomic load per offer.
+    fn offer_wait(&self, place: usize) -> OfferWait {
+        let mut wait = OfferWait::Nothing;
+        for &offer in &self.modules[place].suppliers {
+            if self
+                .offer_place(offer)
+                .is_some_and(|value| !value.is_home())
+            {
+                return OfferWait::Lease;
+            }
+            let ready = self.modules.get(offer.0).is_some_and(|supplier| {
+                matches!(supplier.phase, Phase::Prepared(_) | Phase::On(_))
+            });
+            if !ready {
+                wait = OfferWait::Supplier;
+            }
+        }
+        wait
     }
 
     /// Ends the life of the module at `place`, after its stop or when its prepared value is
@@ -1911,7 +1916,7 @@ impl ModuleHost {
         // The places of its offers go: a lease still out keeps its own, until it drops. The next
         // life starts as never blocked.
         if let Some(module) = self.modules.get_mut(place) {
-            module.offered.clear();
+            module.offered.fill(None);
             module.was_blocked = false;
         }
         if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {

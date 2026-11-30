@@ -114,19 +114,25 @@ struct Hosted {
     trim_panicked: bool,
     /// The number of its current or last life: 0 before its first switch-on.
     instance: u32,
-    /// The places of the offers its living life made, held from the outcome of its
-    /// preparation until the life ends.
-    offered: Vec<(&'static str, Arc<OfferPlace>)>,
+    /// The places of the offers its living life made, each at the rank of its offer in
+    /// `ModuleDeclarations::offered`, held from the outcome of its preparation until the life
+    /// ends.
+    offered: Vec<Option<Arc<OfferPlace>>>,
     /// Whether its living life was blocked: its next success is said unblocked.
     was_blocked: bool,
     /// The cause and the code its switch-on was failed with by the host while it prepared:
     /// what the outcome of that preparation records when it comes.
     cancelled: Option<(ChangeCause, t3dd_base::ErrorCode)>,
-    /// The place of the module that makes each offer it takes, in the order of
-    /// `ModuleDeclarations::taken`, resolved at the declaration: node S3 reads it without a
-    /// search. `usize::MAX` for none, which the check of the offers refuses.
-    suppliers: Vec<usize>,
+    /// The module that makes each offer it takes, and the rank of that offer among those it
+    /// declares, in the order of `ModuleDeclarations::taken`, resolved at the declaration:
+    /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
+    /// offers refuses.
+    suppliers: Vec<SupplierOffer>,
 }
+
+/// An offer a module takes: the place of the module that makes it, and the rank of the offer
+/// among those that module declares.
+type SupplierOffer = (usize, usize);
 
 /// Which module declares the set of one rank of the registry of the settings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -245,8 +251,8 @@ impl ModuleHost {
                 .module
                 .declare()
                 .map_err(|error| step_failed("declare", module.present.name, &error))?;
-            // One place per offer it declares, reserved here.
-            let offered = Vec::with_capacity(declarations.offered().len());
+            // One place per offer it declares, made here.
+            let offered = vec![None; declarations.offered().len()];
             modules.push(Hosted {
                 present: module.present,
                 declarations,
@@ -267,18 +273,25 @@ impl ModuleHost {
         }
         check_names(&modules)?;
         check_offers(&modules)?;
-        let suppliers: Vec<Vec<usize>> = modules
+        let suppliers: Vec<Vec<SupplierOffer>> = modules
             .iter()
             .map(|module| {
                 module
                     .declarations
                     .taken()
                     .iter()
-                    .map(|&(from, _)| {
-                        modules
+                    .map(|&(from, name)| {
+                        let supplier = modules
                             .iter()
-                            .position(|supplier| supplier.present.name.0 == from)
-                            .unwrap_or(usize::MAX)
+                            .position(|supplier| supplier.present.name.0 == from);
+                        let rank = supplier.and_then(|at| {
+                            modules[at]
+                                .declarations
+                                .offered()
+                                .iter()
+                                .position(|offered| *offered == name)
+                        });
+                        (supplier.unwrap_or(usize::MAX), rank.unwrap_or(usize::MAX))
                     })
                     .collect()
             })

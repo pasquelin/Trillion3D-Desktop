@@ -10,6 +10,7 @@ pub mod held;
 pub mod host;
 pub mod install_values;
 pub mod launch;
+pub mod lease_wait;
 pub mod offers;
 pub mod opener;
 pub mod panics;
