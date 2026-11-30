@@ -619,9 +619,10 @@ impl Paint<'_> {
         self.icon_in(icon, rect, theme::RAIL_ICON, ink);
     }
 
-    /// The card of a panel at `rect` and its line of title (§3.1): the title in 13 points
-    /// semibold, its buttons at the end (fold, close), no rule under it. The body under the
-    /// line of title.
+    /// The card of a panel at `rect` and its head (§3.1), the component of a head: its title, its
+    /// tools (a button the engine has not yet, `extra`, dim; the one that folds every section
+    /// when `fold`), the rule and the button that closes it, each button noted as the piece it
+    /// plays. The body under the head.
     pub(crate) fn panel(
         &mut self,
         rect: Rect,
@@ -630,62 +631,74 @@ impl Paint<'_> {
         extra: Option<Icon>,
     ) -> Rect {
         self.round(rect, theme::RADIUS_LARGE, theme::PANEL);
-        let (head, body) = rect.split_top(self.p(theme::HEADER));
-        let button = self.p(theme::CONTROL);
-        let end = self.p(theme::INSET) - self.p(2.0);
-        let close = Rect::new(
-            head.right() - end - button,
-            head.y + (head.height - button) / 2,
-            button,
-            button,
-        );
-        self.tool(
-            close,
-            Hit::Act(Action::Panel(panel, false)),
-            Icon::Close,
-            ToolHost::Header,
-            Tool::default(),
-        );
-        let mut buttons_left = close.x;
-        if fold {
-            let collapse = Rect::new(close.x - button, close.y, button, button);
-            self.tool(
-                collapse,
-                Hit::Fold(Fold {
-                    panel,
-                    section: u8::MAX,
-                }),
-                Icon::Collapse,
-                ToolHost::Header,
-                Tool::default(),
-            );
-            buttons_left = collapse.x;
+        let look = self.inputs.look;
+        let (head, body) = rect.split_top(widgets::PanelHead::height(&look));
+        // In the order of the editor of the style: a new folder, then fold all.
+        let waiting = extra.map(|icon| {
+            let tool = widgets::Tool {
+                disabled: true,
+                ..widgets::Tool::new(icon)
+            };
+            (tool, Hit::Inert(0))
+        });
+        let folding = fold.then(|| {
+            let all = Fold {
+                panel,
+                section: u8::MAX,
+            };
+            (widgets::Tool::new(Icon::Collapse), Hit::Fold(all))
+        });
+        let mut tools = [widgets::Tool::new(Icon::Collapse); 2];
+        let mut hits = [Hit::Inert(0); 2];
+        let mut count = 0;
+        for (tool, hit) in [waiting, folding].into_iter().flatten() {
+            tools[count] = tool;
+            hits[count] = hit;
+            count += 1;
         }
-        // A button the engine has not yet (a new folder of the tree): drawn dim.
-        if let Some(icon) = extra {
-            let rect = Rect::new(buttons_left - button, close.y, button, button);
-            self.tool(
-                rect,
-                Hit::Inert(0),
-                icon,
-                ToolHost::Header,
-                Tool {
-                    inert: true,
-                    ..Tool::default()
-                },
-            );
-            buttons_left = rect.x;
-        }
-        let start = head.x + self.p(theme::HEADER_START);
-        let words = self.word(title);
-        self.write(
-            (start, head.y, head.height),
-            Style::Title,
-            theme::TEXT,
-            words,
-            buttons_left - start,
-        );
+        self.head(head, (panel, title), (&tools[..count], &hits[..count]));
         body
+    }
+
+    /// The head of the panel `panel` at `head`, the component of a head: its title, its tools,
+    /// each playing the piece of the same place in their hits (dim and noted as waiting for the
+    /// engine when it cannot be played), the rule and the button that closes the panel. Where
+    /// its title ends and where its tools start: the room between is for a bar of the panel.
+    pub(crate) fn head(
+        &mut self,
+        head: Rect,
+        (panel, title): (PanelId, Label),
+        (tools, hits): (&[widgets::Tool<'_>], &[Hit]),
+    ) -> (i64, i64) {
+        let look = self.inputs.look;
+        let (places, close) = widgets::PanelHead::buttons(&look, head.control(), tools.len());
+        let mut lit = None;
+        let mut first = None;
+        for (index, (place, (tool, hit))) in places.zip(tools.iter().zip(hits)).enumerate() {
+            let place = Rect::new(place.x, place.y, place.w, place.h);
+            first = first.or(Some(place.x));
+            if tool.disabled {
+                self.note_inert(place);
+            } else {
+                self.note(place, *hit);
+                lit = lit.or((self.ui.hovered == Some(*hit)).then_some(index));
+            }
+        }
+        let shut = Hit::Act(Action::Panel(panel, false));
+        self.note(Rect::new(close.x, close.y, close.w, close.h), shut);
+        lit = lit.or((self.ui.hovered == Some(shut)).then_some(tools.len()));
+        let words = self.word(title);
+        widgets::PanelHead::draw(
+            self.canvas,
+            (self.text, &look),
+            head.control(),
+            (words, tools),
+            lit,
+        );
+        let start = head.x + look.panel_head_inset.0;
+        let tools_x = first.unwrap_or(close.x);
+        let title_end = (start + self.width(Style::Title, words)).min(tools_x);
+        (title_end, tools_x)
     }
 
     /// The search of the panel of place `index` at `rect` (§4.2, a field that takes the keys):

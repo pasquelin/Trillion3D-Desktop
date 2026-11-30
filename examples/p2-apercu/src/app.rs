@@ -526,8 +526,11 @@ impl Running {
             Edge::Right => {
                 let side = zones.tree.or(zones.properties)?;
                 let start = zones.document.x;
+                // As high as the right column: down to the bottom, or to the low band when it
+                // takes the whole width.
+                let bottom = zones.properties.unwrap_or(side).bottom();
                 place(
-                    Rect::new(side.x - gutter, side.y, gutter, zones.left_rail.height),
+                    Rect::new(side.x - gutter, side.y, gutter, bottom - side.y),
                     SashAxis::Columns,
                     (start, side.right()),
                     (document, gutter + column),
@@ -2877,9 +2880,9 @@ impl Running {
         shell::status(&mut paint, zones.status, &state);
         crate::documents::paint(&mut paint, (zones.document, zones.view), &self.project.name);
         let editor = &self.session.editor;
-        let (left, top, start, end) = (
+        let (left, under, start, end) = (
             editor.open_in(PanelZone::Left),
-            editor.open_in(PanelZone::RightTop),
+            editor.open_in(PanelZone::RightBottom),
             editor.open_in(PanelZone::LowStart),
             editor.open_in(PanelZone::LowEnd),
         );
@@ -2914,24 +2917,24 @@ impl Running {
         }
         let mut result = Ok(());
         if let Some(rect) = zones.tree {
-            match top {
+            result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
+        }
+        // The bottom of the right column: the details, or the quality or the game mode in their
+        // place.
+        if let Some(rect) = zones.properties {
+            match under {
                 Some(PanelId::Quality) => panels::quality(&mut paint, rect, &self.session.samples),
                 Some(PanelId::GameMode) => {
                     panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
                 }
-                _ => {
-                    result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
-                }
+                _ => panels::details(
+                    &mut paint,
+                    rect,
+                    &mut self.session,
+                    &self.folds,
+                    &mut self.details,
+                ),
             }
-        }
-        if let Some(rect) = zones.properties {
-            panels::details(
-                &mut paint,
-                rect,
-                &mut self.session,
-                &self.folds,
-                &mut self.details,
-            );
         }
         // The handles a drag moves, in the gutters between the zones.
         let look = paint.inputs.look;
@@ -3552,10 +3555,9 @@ impl App {
         let over = |zone: Option<crate::ui::Rect>| {
             zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
         };
-        let game_mode = running.session.editor.open_in(PanelZone::RightTop)
-            == Some(PanelId::GameMode)
-            && over(running.zones.tree);
-        if over(running.zones.properties) || game_mode {
+        let game_mode =
+            running.session.editor.open_in(PanelZone::RightBottom) == Some(PanelId::GameMode);
+        if over(running.zones.properties) {
             // The properties, or the game mode, scroll, no further down than their end.
             let scroll = if game_mode {
                 &mut running.game_scroll

@@ -161,7 +161,7 @@ pub(crate) use monitor::{Monitor, MonitorParts};
 pub(crate) use name::{draw_document_name, draw_unsaved_mark};
 pub(crate) use number::{NumberField, NumberSpec, Shown};
 pub(crate) use palette::Palette;
-pub(crate) use panel_head::{PanelHead, PanelHeadIntent};
+pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{
     draw_progress, draw_spinner, draw_status_task, draw_task, status_task_width,
 };

@@ -120,8 +120,8 @@ impl PanelId {
     pub(crate) fn zone(self) -> PanelZone {
         match self {
             Self::Palette | Self::Generation => PanelZone::Left,
-            Self::SceneTree | Self::Quality | Self::GameMode => PanelZone::RightTop,
-            Self::Properties => PanelZone::RightBottom,
+            Self::SceneTree => PanelZone::RightTop,
+            Self::Properties | Self::Quality | Self::GameMode => PanelZone::RightBottom,
             Self::Files | Self::Library => PanelZone::LowStart,
             Self::Log | Self::Problems | Self::History => PanelZone::LowEnd,
         }

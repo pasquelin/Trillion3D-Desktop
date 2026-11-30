@@ -1004,21 +1004,25 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
     scroll.end_seen = true;
 }
 
-/// The card of a panel of the low band at `rect` and its title `title` (§3.1 rule 2: its bar in
-/// the line of its title): the line of title, the body, and where the bar may start after the
-/// title. Drawn here until a component of a card exists.
-fn band_card(paint: &mut Paint<'_>, rect: Rect, title: Label) -> (Rect, Rect, i64) {
+/// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
+/// in the line of its title), its head the component of a head, its one tool (fold all) waiting
+/// for the engine: the head, the body, and the room of its bar, from after its title to before
+/// its tools.
+fn band_card(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    (panel, title): (PanelId, Label),
+) -> (Rect, Rect, (i64, i64)) {
     paint.round(rect, theme::RADIUS_LARGE, theme::PANEL);
-    let (head, body) = rect.split_top(paint.p(theme::HEADER));
-    let words = paint.word(title);
-    let x = paint.write(
-        (head.x + paint.p(theme::HEADER_START), head.y, head.height),
-        Style::Title,
-        theme::TEXT,
-        words,
-        head.width / 4,
-    ) + paint.p(theme::INSET);
-    (head, body, x)
+    let look = paint.inputs.look;
+    let (head, body) = rect.split_top(crate::widgets::PanelHead::height(&look));
+    let fold_all = crate::widgets::Tool {
+        disabled: true,
+        ..crate::widgets::Tool::new(Icon::Collapse)
+    };
+    let (title_end, tools) = paint.head(head, (panel, title), (&[fold_all], &[Hit::Inert(0)]));
+    let inset = paint.p(theme::INSET);
+    (head, body, (title_end + inset, tools - inset))
 }
 
 /// The kinds of document the library offers templates of: those of a new document but the
@@ -1070,19 +1074,11 @@ pub(crate) fn library_templates(
 /// kind, the button that creates it, inert while the engine creates no document) or what to do
 /// to see one. The templates are those of a new document, of example.
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
-    let (head, body, x) = band_card(paint, rect, Label::PanelLibrary);
+    let (head, body, (x, right)) = band_card(paint, rect, (PanelId::Library, Label::PanelLibrary));
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
-    let close = Rect::new(head.right() - paint.p(6.0) - control, y, control, control);
-    paint.tool(
-        close,
-        Hit::Act(Action::Panel(PanelId::Library, false)),
-        Icon::Close,
-        ToolHost::Header,
-        Tool::default(),
-    );
-    let search = paint.p(theme::HEADER_SEARCH).min(close.x - inset - x);
+    let search = paint.p(theme::HEADER_SEARCH).min(right - x);
     let place = crate::ui::search_of(PanelId::Library);
     if let Some(place) = place
         && search >= paint.p(theme::COLUMN_LEAST)
@@ -2204,7 +2200,7 @@ pub(crate) fn files(
     session: &Session,
     count: &mut String,
 ) {
-    let (head, body, mut x) = band_card(paint, rect, Label::PanelFiles);
+    let (head, body, (mut x, right)) = band_card(paint, rect, (PanelId::Files, Label::PanelFiles));
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
@@ -2223,28 +2219,10 @@ pub(crate) fn files(
         x += control;
     }
     x += inset;
-    // What the end of the head holds, from the end: close, fold; before them the bar of the
-    // collection (its search, its order, the switch between icons and list, the sizes of the
-    // tiles; what does not fit folds into its menu « ⋯ »); before it the folders hidden, then the
-    // steps of the folders, which give way first when the panel is narrow.
-    let mut right = head.right() - paint.p(6.0);
-    right -= control;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Act(Action::Panel(PanelId::Files, false)),
-        Icon::Close,
-        ToolHost::Header,
-        Tool::default(),
-    );
-    right -= control;
-    paint.tool(
-        Rect::new(right, y, control, control),
-        Hit::Inert(0),
-        Icon::Collapse,
-        ToolHost::Header,
-        inert,
-    );
-    right -= inset;
+    // Before the tools of the head (fold, close): the bar of the collection (its search, its
+    // order, the switch between icons and list, the sizes of the tiles; what does not fit folds
+    // into its menu « ⋯ »); before it the folders hidden, then the steps of the folders, which
+    // give way first when the panel is narrow.
     let least = paint.inputs.look.header_search.1;
     let steps = [
         Icon::ArrowLeft,

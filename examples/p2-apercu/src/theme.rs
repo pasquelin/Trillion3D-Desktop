@@ -54,8 +54,6 @@ pub(crate) const TITLE_BAR: f64 = 40.0;
 pub(crate) const STATUS_BAR: f64 = 24.0;
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;
-/// The space at the start of the title of a panel.
-pub(crate) const HEADER_START: f64 = 12.0;
 /// The space between two controls.
 pub(crate) const GAP: f64 = 8.0;
 /// The band along the edges of a window with no frame of the system that resizes it, in points
@@ -121,9 +119,11 @@ pub(crate) const RAIL: f64 = 48.0;
 pub(crate) const RAIL_BUTTON: f64 = 36.0;
 pub(crate) const RAIL_ICON: f64 = 22.0;
 /// The columns: the left one, the right one; the height of the low zone.
-pub(crate) const LEFT_COLUMN: f64 = 295.0;
-pub(crate) const RIGHT_COLUMN: f64 = 422.0;
-pub(crate) const LOW_ZONE: f64 = 220.0;
+pub(crate) const LEFT_COLUMN: f64 = 320.0;
+pub(crate) const RIGHT_COLUMN: f64 = 460.0;
+pub(crate) const LOW_ZONE: f64 = 240.0;
+/// The room above and under the panels, between the header and the status bar.
+pub(crate) const COLUMNS_PADDING: f64 = 6.0;
 /// The least a column or the low zone takes once resized.
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
 /// The share of the right column its top half takes.

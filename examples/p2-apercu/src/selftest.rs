@@ -655,6 +655,16 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Log, false)),
                 Expect::Panel(PanelId::Log, false),
             ),
+            // The problems take the end of the low band, which then runs the whole width under
+            // the right column; closed, the band goes back under the left column and the centre.
+            step(
+                Gesture::Click(Action::Panel(PanelId::Problems, true)),
+                Expect::Panel(PanelId::Problems, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::Problems, false)),
+                Expect::Panel(PanelId::Problems, false),
+            ),
             step(
                 Gesture::Point(Target::Away),
                 Expect::Picker(Some(PickerSeen::Details(0))),
@@ -999,6 +1009,11 @@ impl SelfTest {
                 key(KeyCode::Escape),
                 Expect::Played("preview.selection.clear"),
             ),
+            // The quality took the place of the details: they are given back.
+            step(
+                Gesture::Click(Action::Panel(PanelId::Properties, true)),
+                Expect::Panel(PanelId::Quality, false),
+            ),
             step(
                 Gesture::ClickPiece(Hit::Asset(0)),
                 Expect::Surface(Some(Owner::Asset(0))),
@@ -1026,8 +1041,8 @@ impl SelfTest {
             step(key(KeyCode::ArrowDown), Expect::List(GAME_VIEW, 2)),
             step(key(KeyCode::ArrowUp), Expect::List(GAME_VIEW, 1)),
             step(
-                Gesture::Click(Action::Panel(PanelId::SceneTree, true)),
-                Expect::Panel(PanelId::SceneTree, true),
+                Gesture::Click(Action::Panel(PanelId::Properties, true)),
+                Expect::Panel(PanelId::GameMode, false),
             ),
             // The order of the tree: chosen in its list; closed by a press away in the view, and
             // when the application passes to the background.

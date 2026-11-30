@@ -3,9 +3,11 @@
 //! to bottom, the header (one row), the middle zone and the status bar. The middle zone has a
 //! rail of icons on the left and one on the right, always shown; between them, the left column
 //! (the palette), the document in the middle (the 3D view), the right column (the tree of the
-//! scene over the properties, two halves) and, under the left column and the document, the low
-//! zone (the files, or the log). Each panel is a darker rounded card parted from the others by a
-//! gutter; a zone no panel takes takes no room.
+//! scene over the details, two halves) and the low band: the files alone under the left column
+//! and the document, the right column going down to the bottom; with the log, the problems or the
+//! history open, the band runs the whole width, the files and that panel side by side, and the
+//! right column stops above it. Each panel is a darker rounded card parted from the others, from
+//! the header and from the status bar by a gutter; a zone no panel takes takes no room.
 //!
 //! The layout is a pure function of the size, the density, the panels open and the sizes of
 //! the zones, which the tests call without a window.
@@ -133,12 +135,15 @@ pub(crate) fn arrange(
     let header = Rect::new(0, 0, width, p(theme::HEADER_ROW).min(height));
     let status_height = p(theme::STATUS_BAR).min((height - header.height).max(0));
     let status = Rect::new(0, height - status_height, width, status_height);
-    let top = header.bottom();
-    let bottom = status.y;
-    let middle_height = (bottom - top).max(0);
     let rail = p(theme::RAIL).min(width / 2);
-    let left_rail = Rect::new(0, top, rail, middle_height);
-    let right_rail = Rect::new(width - rail, top, rail, middle_height);
+    let rails_height = (status.y - header.bottom()).max(0);
+    let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
+    let right_rail = Rect::new(width - rail, header.bottom(), rail, rails_height);
+    // The panels keep a gutter from the header and from the status bar.
+    let padding = p(theme::COLUMNS_PADDING).min(rails_height / 4);
+    let top = header.bottom() + padding;
+    let bottom = status.y - padding;
+    let middle_height = (bottom - top).max(0);
     let (inner_left, inner_right) = (left_rail.right(), right_rail.x);
     let room = (inner_right - inner_left).max(0);
     let least = p(MIN_DOCUMENT_POINTS);
@@ -152,11 +157,23 @@ pub(crate) fn arrange(
     let left_width = column(sizes.left);
     let left_shown = open(PanelZone::Left) && room >= right_taken + left_width + gutter + least;
     let right_x = inner_right - right_width;
+    // The low band: its start (the files, the library) under the left column and the document
+    // alone, the right column going down to the bottom; its end open (the log, the problems, the
+    // history), the band takes the whole width, its start and its end side by side, and the right
+    // column stops above it.
+    let (start_open, end_open) = (open(PanelZone::LowStart), open(PanelZone::LowEnd));
+    let low_height = p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / 2);
+    let band_y = bottom - low_height;
+    let right_height = if end_open {
+        (band_y - gutter - top).max(0)
+    } else {
+        middle_height
+    };
     let (tree, properties) = if right_shown {
-        let whole = Rect::new(right_x, top, right_width, middle_height);
+        let whole = Rect::new(right_x, top, right_width, right_height);
         match (open(PanelZone::RightTop), open(PanelZone::RightBottom)) {
             (true, true) => {
-                let first = ((middle_height - gutter) as f64
+                let first = ((right_height - gutter) as f64
                     * sizes.split.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1))
                     as i64;
                 (
@@ -165,7 +182,7 @@ pub(crate) fn arrange(
                         right_x,
                         top + first + gutter,
                         right_width,
-                        middle_height - first - gutter,
+                        right_height - first - gutter,
                     )),
                 )
             }
@@ -180,15 +197,12 @@ pub(crate) fn arrange(
     } else {
         inner_right
     };
-    // The low band, under the left column and the document: its start (the files, the library)
-    // and its end (the log, the problems, the history) side by side when both are open.
-    let (start_open, end_open) = (open(PanelZone::LowStart), open(PanelZone::LowEnd));
-    let low_height = p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / 2);
+    let band_right = if end_open { inner_right } else { centre_right };
     let band = (start_open || end_open).then(|| {
         Rect::new(
             inner_left,
-            bottom - low_height,
-            (centre_right - inner_left).max(0),
+            band_y,
+            (band_right - inner_left).max(0),
             low_height,
         )
     });
@@ -285,14 +299,55 @@ mod tests {
         assert_eq!(zones.palette, None);
         assert_eq!(zones.low, None);
         assert_eq!(zones.document.x, zones.left_rail.right());
-        assert_eq!(zones.document.bottom(), zones.status.y);
+        let padding = px(theme::COLUMNS_PADDING, 2.0);
+        assert_eq!(zones.document.bottom(), zones.status.y - padding);
         editor.panels[PanelId::SceneTree.index()] = false;
         let zones = arrange((3200, 2000), 2.0, &editor, Sizes::OPENING);
         assert_eq!(zones.tree, None);
         assert_eq!(
             zones.properties.map(|rect| rect.height),
-            Some(zones.left_rail.height),
+            Some(zones.left_rail.height - 2 * padding),
             "one half alone takes the column"
+        );
+    }
+
+    #[test]
+    fn the_log_opened_takes_the_whole_width_of_the_low_band_its_half_and_the_right_column_stops_above()
+     {
+        // The web editor's window of 1440 by 900, at one pixel to the point.
+        let mut editor = Editor::new(crate::history::DEPTH);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let (Some(palette), Some(low), Some(tree), Some(details)) =
+            (zones.palette, zones.low, zones.tree, zones.properties)
+        else {
+            panic!("the panels of the opening");
+        };
+        // By default: the files under the left column and the document alone, 240 high; the
+        // right column, 460 wide, down to the bottom; a gutter of 6 around every panel.
+        assert_eq!((palette.x, palette.y, palette.width), (48, 52, 320));
+        assert_eq!(
+            (low.x, low.right(), low.height),
+            (48, zones.document.right(), 240)
+        );
+        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 52));
+        assert_eq!(
+            details.bottom(),
+            low.bottom(),
+            "the right column down to the bottom"
+        );
+        assert_eq!(low.bottom(), zones.status.y - 6);
+        editor.panels[PanelId::Problems.index()] = true;
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let (Some(low), Some(log), Some(details)) = (zones.low, zones.log, zones.properties) else {
+            panic!("the files and the problems");
+        };
+        assert_eq!((low.x, log.right()), (48, 1392), "the whole width");
+        assert_eq!(log.x - low.right(), 6);
+        assert!((low.width - log.width).abs() <= 1, "two halves");
+        assert_eq!(
+            details.bottom() + 6,
+            low.y,
+            "the right column stops above the band"
         );
     }
 }

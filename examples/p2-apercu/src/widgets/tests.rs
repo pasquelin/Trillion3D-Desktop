@@ -160,38 +160,23 @@ fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_we
     let rect = Rect::new(0, 0, 300, PanelHead::height(&look));
     assert_eq!(rect.h, 40);
     let tools = [Tool::new(crate::icons::Icon::Reset)];
-    let mut head = PanelHead::new(tools.len());
     // The close last, 6 from the end; a rule 4 before it; the tool 4 before the rule.
-    let (side, middle) = (look.control, (rect.h / 2) as f32);
-    let close = (rect.right() - 6 - side / 2) as f32;
-    let rule = rect.right() - 6 - side - 4 - look.edge;
-    let tool = (rule - 4 - side / 2) as f32;
-    assert_eq!(
-        PanelHead::cursor_at(&look, rect, &tools, (close, middle)),
-        Cursor::Pointer
-    );
-    assert_eq!(
-        PanelHead::cursor_at(&look, rect, &tools, (tool, middle)),
-        Cursor::Pointer
-    );
-    assert_eq!(
-        PanelHead::cursor_at(&look, rect, &tools, (100.0, middle)),
-        Cursor::Default
-    );
-    let play = |head: &mut PanelHead, at: f32| {
-        click((at, middle))
-            .into_iter()
-            .map(|event| head.event(event, &look, rect, &tools))
-            .find(|intent| *intent != PanelHeadIntent::None)
-            .unwrap_or(PanelHeadIntent::None)
-    };
-    assert_eq!(play(&mut head, tool), PanelHeadIntent::Tool(0));
-    assert_eq!(play(&mut head, close), PanelHeadIntent::Close);
-    // Drawn: the close lit under the pointer, the rule, the title from 12.
-    head.event(Event::Move((close, middle), NONE), &look, rect, &tools);
-    let mut canvas = canvas_at(&look);
-    head.draw(&mut canvas, (&text, &look), rect, ("Problèmes", &tools));
+    let side = look.control;
     let close_x = rect.right() - 6 - side;
+    let rule = close_x - 4 - look.edge;
+    let (mut places, close) = PanelHead::buttons(&look, rect, tools.len());
+    assert_eq!((close.x, close.w, close.h), (close_x, side, side));
+    assert_eq!(places.next().map(|tool| tool.right()), Some(rule - 4));
+    assert_eq!(places.next(), None);
+    // Drawn: the close lit under the pointer, the rule, the title from 12.
+    let mut canvas = canvas_at(&look);
+    PanelHead::draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        ("Problèmes", &tools),
+        Some(tools.len()),
+    );
     assert_eq!(
         canvas.pixel(close_x + side / 2, (rect.h - side) / 2 + 1),
         Some(look.elevated)
@@ -204,10 +189,15 @@ fn the_head_of_a_panel_lays_its_title_its_tools_its_rule_and_its_close_as_the_we
     };
     assert!(!inked(0..12), "nothing before the title");
     assert!(inked(12..16), "the title at 12");
-    // Moved away, the close is clear again.
-    head.event(Event::Move((100.0, middle), NONE), &look, rect, &tools);
+    // The pointer away, the close is clear again.
     let mut canvas = canvas_at(&look);
-    head.draw(&mut canvas, (&text, &look), rect, ("Problèmes", &tools));
+    PanelHead::draw(
+        &mut canvas,
+        (&text, &look),
+        rect,
+        ("Problèmes", &tools),
+        None,
+    );
     assert_eq!(
         canvas.pixel(close_x + side / 2, (rect.h - side) / 2 + 1),
         Some(look.panel)
