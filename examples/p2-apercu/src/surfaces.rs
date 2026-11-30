@@ -58,6 +58,9 @@ pub(crate) struct SurfaceHost {
     shown: Option<Shown>,
     /// Whether the surface shown took the focus (a picker whose values are typed).
     pub(crate) focused: bool,
+    /// The size the surface was last drawn at, in pixels: its window's, which the system may
+    /// round to its points; its events are read at that size.
+    drawn: Option<(i64, i64)>,
 }
 
 impl SurfaceHost {
@@ -125,6 +128,7 @@ impl SurfaceHost {
                     main,
                 )?;
                 self.pane = Some((pane, kind));
+                self.drawn = None;
             }
         }
         self.shown = Some(shown);
@@ -175,8 +179,9 @@ impl SurfaceHost {
 
     /// The size the surface shown was given, in pixels.
     pub(crate) fn size(&self) -> (i64, i64) {
-        self.shown
-            .map_or((0, 0), |shown| (shown.placed.w, shown.placed.h))
+        self.shown.map_or((0, 0), |shown| {
+            self.drawn.unwrap_or((shown.placed.w, shown.placed.h))
+        })
     }
 
     /// The window of the surface shown, to hear the pointer over it.
@@ -211,8 +216,14 @@ impl SurfaceHost {
             return Ok(());
         };
         pane.begin(gpu, main)?;
-        let bounds = pane.bounds();
-        draw(&mut pane.canvas, (bounds.w, bounds.h));
+        // At the size of the canvas, the window's: the content fills it whole, never a band of
+        // it left undrawn when the system rounded the window to its points.
+        let size = (
+            i64::from(pane.canvas.width()),
+            i64::from(pane.canvas.height()),
+        );
+        self.drawn = Some(size);
+        draw(&mut pane.canvas, size);
         pane.present(gpu)
     }
 

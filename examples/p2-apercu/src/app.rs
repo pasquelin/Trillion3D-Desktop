@@ -2875,6 +2875,11 @@ impl App {
                     pane.cursor = None;
                 }
             }
+            // The system gave the window another size: its content is drawn again at it.
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                running.surface.touch();
+                running.surface.request();
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
