@@ -1844,7 +1844,7 @@ static PAST_THE_KEYS: MessageTemplate = MessageTemplate::checked(
 );
 
 impl InPlace {
-    /// Every one, for a refusal kept to be told apart from any other.
+    /// Fixed (structure): every one, for a refusal kept to be told apart from any other.
     const ALL: [Self; 3] = [Self::PastTheMessage, Self::PastTheKeys, Self::Unwritable];
 
     /// The code of its refusal.
