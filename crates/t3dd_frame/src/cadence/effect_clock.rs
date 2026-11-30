@@ -164,8 +164,7 @@ impl EffectClock {
     #[inline]
     pub fn age(&self, born: RationalTime) -> RationalTime {
         let born = born.rescale(self.rules.rate, Rounding::Floor).value;
-        let now = i64::try_from(self.elapsed).unwrap_or(i64::MAX);
-        RationalTime::new(now.saturating_sub(born), self.rules.rate)
+        RationalTime::new(self.now().value.saturating_sub(born), self.rules.rate)
     }
 
     /// The effect steps given up past the most per image, since the clock was made.

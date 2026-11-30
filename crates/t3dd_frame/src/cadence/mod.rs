@@ -21,7 +21,7 @@ pub use delay::{
 pub use effect_clock::{EffectClock, EffectClockRules};
 
 use t3dd_base::Nanos;
-use t3dd_settings::{PublishedCopies, SettingType};
+use t3dd_settings::{PublishedCopies, SettingRef, SettingSetValue, SettingType};
 
 use crate::clock::{RealAnchor, SimClock, SimInstant};
 use crate::interp::{DisplayInstant, InterpolationMode};
@@ -281,13 +281,7 @@ impl StageRules {
             .get(FrameInterpolationSettings::DECL)
             .filter(|_| interpolation_changed)
         {
-            let read = |setting: t3dd_settings::SettingRef| copy.read(setting.field);
-            let whole = |setting, kept: u32| {
-                read(setting)
-                    .as_unsigned()
-                    .and_then(|value| u32::try_from(value).ok())
-                    .unwrap_or(kept)
-            };
+            let whole = |setting, kept| whole_of(copy, setting, kept);
             type Set = FrameInterpolationSettings;
             rules.delay.window_ticks = whole(Set::DELAY_WINDOW_TICKS, rules.delay.window_ticks);
             rules.delay.quantile_permille =
@@ -301,7 +295,7 @@ impl StageRules {
             );
             rules.extrapolate_max_ticks =
                 whole(Set::EXTRAPOLATE_MAX_TICKS, rules.extrapolate_max_ticks);
-            if let Ok(mode) = InterpolationMode::from_value(&read(Set::MODE)) {
+            if let Ok(mode) = InterpolationMode::from_value(&copy.read(Set::MODE.field)) {
                 rules.mode = mode;
             }
         }
@@ -313,12 +307,17 @@ impl StageRules {
             if let Ok(lock) = CadenceLock::from_value(&copy.read(Set::LOCK.field)) {
                 rules.lock = lock;
             }
-            rules.tolerance_ppm = copy
-                .read(Set::LOCK_TOLERANCE_PPM.field)
-                .as_unsigned()
-                .and_then(|value| u32::try_from(value).ok())
-                .unwrap_or(rules.tolerance_ppm);
+            rules.tolerance_ppm = whole_of(copy, Set::LOCK_TOLERANCE_PPM, rules.tolerance_ppm);
         }
         Some(rules)
     }
+}
+
+/// The whole number `copy` holds for `setting`, or `kept` when it holds none that fits.
+#[inline]
+fn whole_of(copy: &dyn SettingSetValue, setting: SettingRef, kept: u32) -> u32 {
+    copy.read(setting.field)
+        .as_unsigned()
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(kept)
 }

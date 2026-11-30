@@ -130,14 +130,10 @@ fn interpolation_follow_sim_when_allowed() {
     let mut forced_here = variable;
     forced_here.mode = InterpolationMode::FollowSim;
     assert_eq!(choose_cadence(&forced_here), Ok(choice));
-    let mut cadence = OutputCadence::new(StageRules::default().delay, period(120.0));
-    let chosen = cadence.choose(&variable, 8, period(120.0), Nanos(0));
+    let mut cadence = OutputCadence::new(StageRules::default().delay, STEP_NS);
+    let chosen = cadence.choose(&variable, 8, STEP_NS, Nanos(0));
     assert!(chosen.is_ok());
-    let newest = SimClock {
-        tick: TickIndex(7),
-        start: SimInstant(7 * period(120.0)),
-        end: SimInstant(8 * period(120.0)),
-    };
+    let newest = step_clock(7);
     let shown = cadence.instant(Nanos(1_000), anchor(), newest, false);
     assert_eq!(shown.tau, newest.end);
     assert_eq!(shown.fraction, 1.0);
@@ -148,8 +144,8 @@ fn interpolation_follow_sim_when_allowed() {
         panic!("follow_sim forced without the display's leave is refused");
     };
     assert_eq!(error.code, codes::FOLLOW_SIM_UNAVAILABLE);
-    let mut cadence = OutputCadence::new(StageRules::default().delay, period(120.0));
-    assert!(cadence.choose(&forced, 8, period(120.0), Nanos(0)).is_err());
+    let mut cadence = OutputCadence::new(StageRules::default().delay, STEP_NS);
+    assert!(cadence.choose(&forced, 8, STEP_NS, Nanos(0)).is_err());
     assert_eq!(cadence.choice(), None);
 }
 
@@ -261,7 +257,7 @@ fn anchor() -> RealAnchor {
 
 #[test]
 fn interpolation_instant_is_the_image_start_less_the_delay() {
-    let step = period(120.0);
+    let step = STEP_NS;
     let mut cadence = OutputCadence::new(rules(16), step);
     // A display without a simple ratio: D measured.
     let chosen = cadence.choose(&inputs(144.0, InterpolationMode::Auto), 8, step, Nanos(0));
@@ -284,12 +280,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
             Vec3::ONE,
         ));
         publication.sets_mut().exchange(&mut case);
-        let clock = SimClock {
-            tick: TickIndex(first),
-            start: SimInstant(first * step),
-            end: SimInstant((first + 1) * step),
-        };
-        assert!(slot.close_tick(clock).is_ok());
+        assert!(slot.close_tick(step_clock(first)).is_ok());
         cadence.take_slot(&slot, Nanos(first * step + 1_500_000));
     }
     let Some(target) = cadence.meter().target() else {
@@ -302,11 +293,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
         (1_500_000 + margin..=1_680_000 + margin).contains(&target),
         "{target}"
     );
-    let newest = SimClock {
-        tick: TickIndex(15),
-        start: SimInstant(15 * step),
-        end: SimInstant(16 * step),
-    };
+    let newest = step_clock(15);
     let start = Nanos(16 * step);
     let shown = cadence.instant(start, anchor(), newest, false);
     assert_eq!(shown.tau, SimInstant(start.0 - target));
@@ -317,11 +304,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     assert_eq!(locked.map(|choice| choice.case), Ok(CadenceCase::Locked));
     assert_eq!(cadence.changes(), 1);
     let next = Nanos(start.0 + step);
-    let newer = SimClock {
-        tick: TickIndex(16),
-        start: SimInstant(16 * step),
-        end: SimInstant(17 * step),
-    };
+    let newer = step_clock(16);
     let blended = cadence.instant(next, anchor(), newer, false);
     assert!(
         blended.tau < newer.end,
@@ -329,11 +312,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
     );
     assert!(blended.tau.0 > shown.tau.0, "and moves on");
     let after = Nanos(start.0 + 9 * step);
-    let newest = SimClock {
-        tick: TickIndex(24),
-        start: SimInstant(24 * step),
-        end: SimInstant(25 * step),
-    };
+    let newest = step_clock(24);
     assert_eq!(
         cadence.instant(after, anchor(), newest, false).tau,
         newest.end
