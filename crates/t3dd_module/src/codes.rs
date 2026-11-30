@@ -124,8 +124,8 @@ t3dd_base::error_code!(
     pub GRAPHS_REFUSED = "module.graphs_refused"
 );
 t3dd_base::error_code!(
-    /// A compilation of the graphs failed with no switch-on waiting for it: the graphs in force stay;
-    /// any change that builds a recipe tries again.
+    /// A compilation of the graphs failed with no switch-on waiting for it: the graphs in force
+    /// stay; any change that builds a recipe tries again.
     pub GRAPHS_FAILED_WITHOUT_MODULE = "module.graphs_failed_without_module"
 );
 t3dd_base::error_code!(
@@ -149,12 +149,13 @@ t3dd_base::error_code!(
     pub PANICKED = "module.panicked"
 );
 t3dd_base::error_code!(
-    /// A module switched on again, whose threads of an earlier life still run past the time its stop
-    /// gives them: the switch-on fails.
+    /// A module switched on again, whose threads of an earlier life still run past the time its
+    /// stop gives them: the switch-on fails.
     pub EARLIER_THREAD_ALIVE = "module.earlier_thread_alive"
 );
 t3dd_base::error_code!(
-    /// The recipe of the launch asked once the host was lent: every later recipe comes from node S3.
+    /// The recipe of the launch asked once the host was lent: every later recipe comes from node
+    /// S3.
     pub LAUNCH_RECIPE_LATE = "module.launch_recipe_late"
 );
 t3dd_base::error_code!(

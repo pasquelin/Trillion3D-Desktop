@@ -886,15 +886,17 @@ mod set {
     /// A switch-on of a module failed or was cancelled.
     ///
     /// Its preparation, its installation or its graphs failed, a module it requires failed, or
-    /// a switch-off came first. Its place, the head of the hash of its name, the number of the command that asked the
-    /// switch-on (0 for the launch) and the head of the hash of the code of the failure.
+    /// a switch-off came first. Its place, the head of the hash of its name, the number of the
+    /// command that asked the switch-on (0 for the launch) and the head of the hash of the code
+    /// of the failure.
     #[event_topic(name = "module.start_failed")]
     pub type StartFailed = ModuleEventWords;
 
     /// A switch-off of a module was undone by a switch-on.
     ///
-    /// The switch-on came before the switch-off was done: the module runs on. Its place, the head of the hash of its name, the number of the command that asked the
-    /// switch-off and the head of the hash of the code `module.stop_cancelled`.
+    /// The switch-on came before the switch-off was done: the module runs on. Its place, the
+    /// head of the hash of its name, the number of the command that asked the switch-off and
+    /// the head of the hash of the code `module.stop_cancelled`.
     #[event_topic(name = "module.stop_cancelled")]
     pub type StopCancelled = ModuleEventWords;
 }

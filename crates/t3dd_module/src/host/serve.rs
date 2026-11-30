@@ -250,9 +250,9 @@ impl ModuleHost {
     /// The graph of steps of generation `generation` is installed on the main track: the
     /// generation in force rises to it, never lower, and node S3 is told when a switch marked
     /// at most `generation` waits for it. When they are the graphs of the last recipe built,
-    /// for a mode of authority waited, that mode is no longer waited. Called by the facade when the conductor says a graph
-    /// of steps installed (`ServiceSource::step_graph_installed`), or when the main track is
-    /// born with these graphs bound.
+    /// for a mode of authority waited, that mode is no longer waited. Called by the facade when
+    /// the conductor says a graph of steps installed (`ServiceSource::step_graph_installed`),
+    /// or when the main track is born with these graphs bound.
     pub fn graphs_in_force(&mut self, generation: u64) {
         let before = self.board.raise_in_force(generation);
         if generation == self.built {
@@ -362,11 +362,10 @@ impl ModuleHost {
         if !(had_work || sets_changed || facts_moved || threads_wait) {
             return report;
         }
-        let mut share = Share::begin(
-            self.clock.now(),
-            budget,
-            self.values.install_budget_fraction,
-        );
+        // The one reading of the clock of a pass that has something to do: the share counts
+        // from it, and the watch of the threads judges by it.
+        let now = self.clock.now();
+        let mut share = Share::begin(now, budget, self.values.install_budget_fraction);
         self.keep_room();
         if had_work {
             for place in 0..self.modules.len() {
@@ -406,7 +405,7 @@ impl ModuleHost {
             self.settle_modules_off(service.registry_mut());
         }
         if threads_wait {
-            self.sweep_threads();
+            self.sweep_threads(now);
         }
         report
     }
@@ -839,11 +838,10 @@ impl ModuleHost {
         }
     }
 
-    /// Reads each watch of a thread of a module stopped: an end leaves without a word, a thread
-    /// past its time is counted once and said (`module.stop_left_over`, kind
+    /// Reads each watch of a thread of a module stopped, at `now`: an end leaves without a
+    /// word, a thread past its time is counted once and said (`module.stop_left_over`, kind
     /// `thread_outlived_stop`).
-    fn sweep_threads(&mut self) {
-        let now = self.clock.now();
+    fn sweep_threads(&mut self, now: Nanos) {
         let commands = self.commands.as_deref();
         sweep(&mut self.waiting, now, &mut |waiting| {
             if let Some(commands) = commands {

@@ -272,8 +272,8 @@ impl ModuleOpener {
 }
 
 /// What asks the service of one life of a module, and nothing else: it opens nothing and
-/// publishes nothing, so it may be shared — `Clone`, `Send` and `Sync` — and held by the state of
-/// the module in the world, where its commands reach it.
+/// publishes nothing, so it may be shared — `Clone`, `Send` and `Sync` — and held by the state
+/// of the module in the world, where its commands reach it.
 #[derive(Clone)]
 pub struct ServiceRequester {
     board: Arc<ModuleBoard>,
