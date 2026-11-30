@@ -5,8 +5,9 @@
 
 use super::test_kit::{NONE, canvas, center, click, drag, text};
 use super::{
-    ColorField, ColorIntent, Combo, ComboIntent, Event, FieldKind, Intent, Key, Level, Look,
-    MenuButton, MenuEntry, MenuItem, Placement, Rect, Select, SurfaceKeys, Tip, Tooltip,
+    BarIntent, BarLay, BarView, BarWords, BrowserBar, ColorField, ColorIntent, Combo, ComboIntent,
+    Event, FieldKind, Intent, Key, Level, Look, MenuButton, MenuEntry, MenuItem, Placement, Rect,
+    Select, SurfaceKeys, Tip, Tooltip,
 };
 use crate::canvas::Canvas;
 
@@ -469,4 +470,50 @@ fn a_field_that_proposes_opens_its_list_in_a_surface_and_keeps_the_text_typed() 
         ComboIntent::Chosen(3)
     );
     assert_eq!(combo.text(), "Bois flotté");
+}
+
+#[test]
+fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let (side, least) = (look.control, look.header_search.1);
+    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Inline);
+    let more = ((least + side / 2) as f32, 10.0);
+    let orders = ["Nom", "Date", "Taille"];
+    let view = BarView {
+        grid: false,
+        tile: 96,
+        orders: &orders,
+        order: 0,
+    };
+    let words = BarWords {
+        search: "Chercher",
+        views: ("Icônes", "Liste"),
+        sizes: ("Plus petites", "Plus grandes"),
+    };
+    let shown = (&view, &words);
+    let mut bar = BrowserBar::new(64);
+    for event in click(more) {
+        bar.event_bar(event, (&text, &look), lay, shown);
+    }
+    let Some(surface) = bar.surface((&text, &look), lay, shown) else {
+        panic!("« ⋯ » open");
+    };
+    let placed = surface.place(WORK);
+    assert!(placed.y >= look.control, "under the bar: {placed:?}");
+    let size = (placed.w, placed.h);
+    let [down, up] = click(line_middle(&look, 1));
+    bar.event_surface(down, (&text, &look), lay, shown, size);
+    assert_eq!(
+        bar.event_surface(up, (&text, &look), lay, shown, size),
+        BarIntent::Order(1)
+    );
+    assert!(bar.surface((&text, &look), lay, shown).is_none(), "closed");
+    for event in click(more) {
+        bar.event_bar(event, (&text, &look), lay, shown);
+    }
+    bar.event_bar(Event::Key(Key::Escape, NONE), (&text, &look), lay, shown);
+    assert!(
+        bar.surface((&text, &look), lay, shown).is_none(),
+        "Escape closes it"
+    );
 }
