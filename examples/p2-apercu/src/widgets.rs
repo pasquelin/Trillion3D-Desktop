@@ -37,6 +37,7 @@
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
 //! | `Toggle`, `Checkbox` | on or off | `event` → `Toggled` |
 //! | `Segmented`, `RadioList`, `Palette` | one answer out of several: buttons, rounds, swatches | `event` → `Chosen` |
+//! | `BrowserBar` | the bar of a collection: search, order, icons or list, tile size, « ⋯ » | `event` → `BarIntent`; `draw_menu` last |
 //! | `Combo` | a field that proposes: free entry, search with suggestions | `event` → `ComboIntent`; `draw_list` last |
 //! | `MenuButton` | a button that opens a menu | `event` → `Opened`, `Chosen`; `draw_menu` last |
 //! | `Dialog` | confirm, alert, prompt over a veil | `event` → `DialogIntent`; Enter, Escape |
@@ -72,6 +73,7 @@
 //! shows its caret and its selection.
 
 mod asset;
+mod browser_bar;
 mod button;
 mod category;
 mod chip;
@@ -109,6 +111,7 @@ mod vector;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
+pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use category::{Catalog, CategoryIntent, CategoryPanel};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
@@ -509,6 +512,10 @@ pub(crate) struct Look {
     pub(crate) tile: (i64, i64, i64),
     /// How much of the color of its kind the ground of a tile takes, out of 255.
     pub(crate) tile_tint: u8,
+    /// The pixels a press on smaller or larger changes the side of a tile by.
+    pub(crate) tile_step: i64,
+    /// The width of the search in the title of a panel, and the least it shrinks to.
+    pub(crate) header_search: (i64, i64),
 }
 
 /// Default (setting): the shadow of what floats, black at 55 % (the chart's `0 8px 24px`).
@@ -620,8 +627,10 @@ impl Look {
             dialog_padding: px(16.0),
             palette_swatch: px(20.0),
             tile_row: px(44.0),
-            tile: (px(96.0), px(64.0), px(256.0)),
+            tile: (px(96.0), px(64.0), px(208.0)),
             tile_tint: 40,
+            tile_step: px(24.0),
+            header_search: (px(280.0), px(140.0)),
         }
     }
 

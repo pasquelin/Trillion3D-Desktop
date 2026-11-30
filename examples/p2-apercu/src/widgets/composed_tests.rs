@@ -689,6 +689,197 @@ fn a_head_of_columns_sorts_up_down_and_back_and_lets_go_of_columns_when_narrow()
     assert_eq!((spans[0], spans[1], spans[2]), (Some((0, 100)), None, None));
 }
 
+const ORDERS: [&str; 3] = ["Nom", "Date", "Taille"];
+
+const BAR_WORDS: BarWords<'static> = BarWords {
+    search: "Chercher un fichier",
+    views: ("Icônes", "Liste"),
+    sizes: ("Plus petites", "Plus grandes"),
+};
+
+/// What a bar shows: icons or a list, tiles of `tile`.
+fn bar_view(grid: bool, tile: i64) -> BarView<'static> {
+    BarView {
+        grid,
+        tile,
+        orders: &ORDERS,
+        order: 0,
+    }
+}
+
+/// Plays `events` on `bar` at `rect` showing `view`; gives the last intent that is not `None`.
+fn play_bar(
+    bar: &mut BrowserBar,
+    (text, look): (&Text, &Look),
+    (rect, lay): (Rect, BarLay),
+    view: &BarView<'_>,
+    events: &[Event<'_>],
+) -> BarIntent {
+    let bounds = Rect::new(0, 0, 1200, 800);
+    events
+        .iter()
+        .map(|event| {
+            bar.event(
+                *event,
+                (text, look),
+                (rect, lay),
+                (view, &BAR_WORDS),
+                bounds,
+            )
+        })
+        .filter(|intent| *intent != BarIntent::None)
+        .last()
+        .unwrap_or(BarIntent::None)
+}
+
+#[test]
+fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let side = look.control;
+    let gap = look.gap / 2;
+    let mut bar = BrowserBar::new(64);
+    let both = (&text, &look);
+    // From the end: larger, smaller, the switch.
+    let larger = (600.0 - side as f32 / 2.0, 10.0);
+    let smaller = (larger.0 - side as f32, 10.0);
+    let list = (
+        smaller.0 - side as f32 / 2.0 - gap as f32 - side as f32 / 2.0 - 4.0,
+        10.0,
+    );
+    let view = bar_view(true, 96);
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(larger)),
+        BarIntent::Tile(120)
+    );
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(smaller)),
+        BarIntent::Tile(72)
+    );
+    let (_, least, greatest) = look.tile;
+    let top = bar_view(true, greatest);
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &top, &click(larger)),
+        BarIntent::None,
+        "at the greatest"
+    );
+    let bottom = bar_view(true, least);
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &bottom, &click(smaller)),
+        BarIntent::None,
+        "at the least"
+    );
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(list)),
+        BarIntent::View(false)
+    );
+    // The search.
+    let mut typed = click((20.0, 10.0)).to_vec();
+    typed.push(Event::Text("sol"));
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &typed),
+        BarIntent::Searched
+    );
+    assert_eq!(bar.query(), "sol");
+    // The order: its button opens the list of orders, the arrows and Enter choose.
+    let order = MenuButton::width(&text, &look, ORDERS[0]);
+    let switch = Segmented::total(
+        &text,
+        &look,
+        &[(Some(Icon::GridView), ""), (Some(Icon::ListView), "")],
+    );
+    let order_at = (
+        600.0 - (2 * side + gap + switch + gap + order / 2) as f32,
+        10.0,
+    );
+    let keys = [
+        Event::Down(order_at, NONE),
+        Event::Up(order_at, NONE),
+        Event::Key(Key::Down, NONE),
+        Event::Key(Key::Down, NONE),
+        Event::Key(Key::Enter, NONE),
+    ];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &keys),
+        BarIntent::Order(1)
+    );
+}
+
+#[test]
+fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let both = (&text, &look);
+    let side = look.control;
+    let (_, least) = look.header_search;
+    let switch = Segmented::total(
+        &text,
+        &look,
+        &[(Some(Icon::GridView), ""), (Some(Icon::ListView), "")],
+    );
+    // Room for the search, the switch and « ⋯ » only.
+    let width = least + switch + side + look.gap;
+    let lay = (Rect::new(0, 0, width, look.control), BarLay::Inline);
+    let more = ((width - side / 2) as f32, 10.0);
+    let mut bar = BrowserBar::new(64);
+    let down = Event::Key(Key::Down, NONE);
+    let enter = Event::Key(Key::Enter, NONE);
+    let [press, release] = click(more);
+    // Three orders, a rule, smaller, larger: the fifth line that plays is « larger ».
+    let events = [press, release, down, down, down, down, down, enter];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &bar_view(true, 96), &events),
+        BarIntent::Tile(120)
+    );
+    let events = [press, release, down, down, enter];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &bar_view(true, 96), &events),
+        BarIntent::Order(1)
+    );
+    // The switch stays out, before « ⋯ ».
+    let list = ((width - side - look.gap / 2 - 6) as f32, 10.0);
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &bar_view(true, 96), &click(list)),
+        BarIntent::View(false)
+    );
+    // Narrower: the switch folds too; in a list, no sizes: the orders, a rule, icons, list.
+    let lay = (Rect::new(0, 0, least + side, look.control), BarLay::Inline);
+    let more = ((least + side / 2) as f32, 10.0);
+    let [press, release] = click(more);
+    let events = [press, release, down, down, down, down, enter];
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &bar_view(false, 96), &events),
+        BarIntent::View(true)
+    );
+    // Too narrow even for the search: nothing breaks.
+    let lay = (Rect::new(0, 0, 3, 2), BarLay::Header);
+    play_bar(&mut bar, both, lay, &bar_view(true, 96), &events);
+}
+
+#[test]
+fn in_a_title_the_search_keeps_its_width_and_inline_it_takes_the_room_left() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let both = (&text, &look);
+    let rect = Rect::new(0, 0, 900, look.control);
+    let (wide, _) = look.header_search;
+    let past = ((wide + 10) as f32, 10.0);
+    let mut typed = click(past).to_vec();
+    typed.push(Event::Text("sol"));
+    let mut bar = BrowserBar::new(64);
+    let view = bar_view(true, 96);
+    assert_eq!(
+        play_bar(&mut bar, both, (rect, BarLay::Header), &view, &typed),
+        BarIntent::None
+    );
+    let mut bar = BrowserBar::new(64);
+    assert_eq!(
+        play_bar(&mut bar, both, (rect, BarLay::Inline), &view, &typed),
+        BarIntent::Searched
+    );
+}
+
+/// The size of the sheet.
+const SHEET: (u32, u32) = (1400, 1400);
+
 /// The components drawn: once seen, drawn again with no allocation.
 fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut ComposedState) {
     let unit = look.control;
@@ -712,6 +903,23 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         &state.shelf,
         "Chercher un acteur",
     );
+    let bounds = Rect::new(0, 0, 1400, 1400);
+    let mut y = panel.bottom() + unit;
+    for (width, lay) in [
+        (20 * unit, BarLay::Header),
+        (11 * unit, BarLay::Inline),
+        (8 * unit, BarLay::Inline),
+    ] {
+        let rect = (Rect::new(unit / 2, y, width, unit), lay);
+        let view = bar_view(true, 96);
+        state
+            .bar
+            .draw(canvas, (text, look), rect, (&view, &BAR_WORDS));
+        state
+            .bar
+            .draw_menu(canvas, (text, look), rect, (&view, &BAR_WORDS), bounds);
+        y += unit + look.gap;
+    }
 }
 
 /// The state of the components drawn.
@@ -721,6 +929,7 @@ struct ComposedState {
     forest: Forest,
     panel: CategoryPanel,
     shelf: Shelf,
+    bar: BrowserBar,
 }
 
 impl ComposedState {
@@ -731,6 +940,7 @@ impl ComposedState {
             forest: Forest::new(40),
             panel: CategoryPanel::new(3, 64),
             shelf: shelf(0),
+            bar: BrowserBar::new(64),
         }
     }
 }
@@ -738,7 +948,7 @@ impl ComposedState {
 #[test]
 fn the_composed_components_draw_again_without_allocating() {
     let (look, text) = (Look::chart(2.0), text(2.0));
-    let mut canvas = canvas(1400, 1000);
+    let mut canvas = canvas(SHEET.0, SHEET.1);
     let mut state = ComposedState::new();
     draw_composed(&mut canvas, &text, &look, &mut state);
     let counted =
@@ -749,8 +959,14 @@ fn the_composed_components_draw_again_without_allocating() {
 #[test]
 fn the_sheet_of_the_composed_components() {
     let (look, text) = (Look::chart(2.0), text(2.0));
-    let mut canvas = canvas(1400, 1000);
-    canvas.fill(0, 0, 1400, 1000, crate::theme::PANEL);
+    let mut canvas = canvas(SHEET.0, SHEET.1);
+    canvas.fill(
+        0,
+        0,
+        i64::from(SHEET.0),
+        i64::from(SHEET.1),
+        crate::theme::PANEL,
+    );
     let mut state = ComposedState::new();
     draw_composed(&mut canvas, &text, &look, &mut state);
     keep_sheet(&canvas, "P2_APERCU_COMPOSED_SHEET");

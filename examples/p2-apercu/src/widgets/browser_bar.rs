@@ -1,0 +1,454 @@
+//! The bar of a collection (the content browser, a library): on one line, never stacked, the
+//! search, then at its end the order, the switch between icons and list, and the two buttons that
+//! make the tiles smaller and larger (hidden in a list, which has no tiles to size). Under the
+//! title of a side panel the search takes the room left; in the title of a panel of the bottom
+//! band it keeps one width, shrinking to a least one. When the room is short, the order and the
+//! sizes fold first into the menu « ⋯ », then the switch.
+
+use super::menu::{Choices, Lines};
+use super::{
+    Answer, ButtonState, Event, FieldKind, Intent, Look, MenuButton, MenuEntry, MenuItem, Rect,
+    Segmented, TextField, ToolButton, ToolHost,
+};
+use crate::canvas::Canvas;
+use crate::icons::Icon;
+use crate::text::Text;
+
+/// Where a bar lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarLay {
+    /// A line of its own under the title of a side panel: the search takes the room left.
+    Inline,
+    /// In the title of a panel of the bottom band: the search keeps one width.
+    Header,
+}
+
+/// What a bar shows of its collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BarView<'a> {
+    /// Whether the collection shows icons (else a list).
+    pub(crate) grid: bool,
+    /// The side of a tile.
+    pub(crate) tile: i64,
+    /// The names of the orders, from the table of labels.
+    pub(crate) orders: &'a [&'a str],
+    /// The order in force.
+    pub(crate) order: usize,
+}
+
+/// The words of a bar, from the table of labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BarWords<'a> {
+    /// What the search finds, shown while it is empty.
+    pub(crate) search: &'a str,
+    /// Icons, and list: the two answers of the switch, as the menu « ⋯ » writes them.
+    pub(crate) views: (&'a str, &'a str),
+    /// Smaller tiles, and larger: as the menu « ⋯ » writes them.
+    pub(crate) sizes: (&'a str, &'a str),
+}
+
+/// What a bar means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarIntent {
+    /// Nothing to do.
+    None,
+    /// The search changed: read it with [`BrowserBar::query`].
+    Searched,
+    /// Icons (`true`) or a list.
+    View(bool),
+    /// The order at the index.
+    Order(usize),
+    /// The tiles take this side.
+    Tile(i64),
+}
+
+/// What is folded into the menu « ⋯ ».
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Folds {
+    /// The order and the sizes.
+    first: bool,
+    /// The switch.
+    view: bool,
+}
+
+/// Where the parts of a bar lie; `None` for a part folded or hidden.
+#[derive(Clone, Copy, Debug)]
+struct Parts {
+    search: Rect,
+    order: Option<Rect>,
+    view: Option<Rect>,
+    sizes: Option<[Rect; 2]>,
+    more: Option<Rect>,
+    folds: Folds,
+}
+
+/// The two answers of the switch, glyphs alone.
+const VIEWS: [Answer<'static>; 2] = [(Some(Icon::GridView), ""), (Some(Icon::ListView), "")];
+
+/// The lines of the menu « ⋯ »: what folded into it, in the order of the bar, read one by one.
+struct Folded<'a> {
+    /// What the bar shows.
+    view: &'a BarView<'a>,
+    /// Its words.
+    words: &'a BarWords<'a>,
+    /// What folded.
+    folds: Folds,
+    /// The least and the greatest side of a tile.
+    bounds: (i64, i64),
+}
+
+/// A line of the menu « ⋯ ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fold {
+    /// The order at the index.
+    Order(usize),
+    /// A rule between two groups.
+    Rule,
+    /// Smaller (`false`) or larger tiles.
+    Size(bool),
+    /// Icons (`true`) or a list.
+    View(bool),
+}
+
+impl Folded<'_> {
+    /// The count of orders, sizes and views folded.
+    fn counts(&self) -> (usize, usize, usize) {
+        let orders = if self.folds.first {
+            self.view.orders.len()
+        } else {
+            0
+        };
+        let sizes = if self.folds.first && self.view.grid {
+            2
+        } else {
+            0
+        };
+        let views = if self.folds.view { 2 } else { 0 };
+        (orders, sizes, views)
+    }
+
+    /// What the line `index` is: the groups follow one another, a rule between two.
+    fn at(&self, index: usize) -> Fold {
+        let (orders, sizes, views) = self.counts();
+        let mut index = index;
+        for (count, group) in [(orders, 0), (sizes, 1), (views, 2)] {
+            if count == 0 {
+                continue;
+            }
+            if index < count {
+                return match group {
+                    0 => Fold::Order(index),
+                    1 => Fold::Size(index == 1),
+                    _ => Fold::View(index == 0),
+                };
+            }
+            index -= count;
+            if index == 0 {
+                return Fold::Rule;
+            }
+            index -= 1;
+        }
+        Fold::Rule
+    }
+}
+
+impl Lines for Folded<'_> {
+    fn count(&self) -> usize {
+        let (orders, sizes, views) = self.counts();
+        let groups = [orders, sizes, views]
+            .iter()
+            .filter(|count| **count > 0)
+            .count();
+        orders + sizes + views + groups.saturating_sub(1)
+    }
+
+    fn entry(&self, index: usize) -> MenuEntry<'_> {
+        let (least, greatest) = self.bounds;
+        match self.at(index) {
+            Fold::Order(order) => MenuEntry::Item(MenuItem {
+                tick: Some(order == self.view.order),
+                ..MenuItem::new(self.view.orders.get(order).copied().unwrap_or(""))
+            }),
+            Fold::Rule => MenuEntry::Separator,
+            Fold::Size(larger) => {
+                let (label, icon, disabled) = if larger {
+                    (self.words.sizes.1, Icon::Plus, self.view.tile >= greatest)
+                } else {
+                    (self.words.sizes.0, Icon::Minus, self.view.tile <= least)
+                };
+                MenuEntry::Item(MenuItem {
+                    icon: Some((icon, None)),
+                    disabled,
+                    ..MenuItem::new(label)
+                })
+            }
+            Fold::View(grid) => MenuEntry::Item(MenuItem {
+                tick: Some(grid == self.view.grid),
+                ..MenuItem::new(if grid {
+                    self.words.views.0
+                } else {
+                    self.words.views.1
+                })
+            }),
+        }
+    }
+}
+
+/// The state of a bar of a collection, kept by the caller.
+#[derive(Clone, Debug)]
+pub(crate) struct BrowserBar {
+    /// The search.
+    search: TextField,
+    /// The order.
+    order: MenuButton,
+    /// The switch between icons and list.
+    view: Segmented,
+    /// Smaller, larger.
+    sizes: [ButtonState; 2],
+    /// The menu « ⋯ ».
+    more: MenuButton,
+}
+
+impl BrowserBar {
+    /// A bar whose search holds `capacity` bytes. Off the images.
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            search: TextField::new(FieldKind::Search, "", capacity),
+            order: MenuButton::default(),
+            view: Segmented::default(),
+            sizes: [ButtonState::default(); 2],
+            more: MenuButton::default(),
+        }
+    }
+
+    /// The words searched.
+    pub(crate) fn query(&self) -> &str {
+        self.search.text()
+    }
+
+    /// The side of a tile one step smaller (`larger` false) or larger than `tile`, within the
+    /// least and the greatest.
+    fn resized(look: &Look, tile: i64, larger: bool) -> i64 {
+        let (_, least, greatest) = look.tile;
+        let step = if larger {
+            look.tile_step
+        } else {
+            -look.tile_step
+        };
+        (tile + step).clamp(least, greatest.max(least))
+    }
+
+    /// Where the parts of the bar at `rect` lie, folding what does not fit.
+    fn parts(text: &Text, look: &Look, (rect, lay): (Rect, BarLay), view: &BarView<'_>) -> Parts {
+        let (wide, least) = look.header_search;
+        let side = look.control;
+        let gap = look.gap / 2;
+        let label = view.orders.get(view.order).copied().unwrap_or("");
+        let order = MenuButton::width(text, look, label);
+        let switch = Segmented::total(text, look, &VIEWS);
+        let sizes = if view.grid { 2 * side } else { 0 };
+        let room = |folds: Folds| {
+            let mut tools = 0;
+            if !folds.first {
+                tools += order + gap + sizes + if view.grid { gap } else { 0 };
+            }
+            if !folds.view {
+                tools += switch + gap;
+            }
+            if folds.first || folds.view {
+                tools += side + gap;
+            }
+            tools
+        };
+        let fits = |folds: Folds| rect.w - room(folds) >= least;
+        let folds = [
+            Folds::default(),
+            Folds {
+                first: true,
+                view: false,
+            },
+            Folds {
+                first: true,
+                view: true,
+            },
+        ]
+        .into_iter()
+        .find(|folds| fits(*folds))
+        .unwrap_or(Folds {
+            first: true,
+            view: true,
+        });
+        let tools = room(folds);
+        let width = match lay {
+            BarLay::Inline => rect.w - tools,
+            BarLay::Header => (rect.w - tools).min(wide),
+        }
+        .max(0);
+        let search = Rect::new(rect.x, rect.y + (rect.h - side) / 2, width, side);
+        let y = search.y;
+        let mut x = rect.right() - tools + gap;
+        let mut place = |width: i64, after: i64| {
+            let at = Rect::new(x, y, width, side);
+            x += width + after;
+            at
+        };
+        let order = (!folds.first).then(|| place(order, gap));
+        let view_at = (!folds.view).then(|| place(switch, gap));
+        let sizes = (!folds.first && view.grid).then(|| [place(side, 0), place(side, gap)]);
+        let more = (folds.first || folds.view).then(|| place(side, gap));
+        Parts {
+            search,
+            order,
+            view: view_at,
+            sizes,
+            more,
+            folds,
+        }
+    }
+
+    /// Takes `event` for the bar at `rect` laid as `lay`, showing `view` with `words`, its menus
+    /// within `bounds`.
+    pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+        bounds: Rect,
+    ) -> BarIntent {
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let choices = Choices {
+            options: view.orders,
+            chosen: view.order,
+        };
+        if let Some(at) = parts.order
+            && (self.order.is_open() || event.is_pointer())
+        {
+            match self.order.event(event, (text, look), at, &choices, bounds) {
+                Intent::Chosen(order) => return BarIntent::Order(order),
+                Intent::None => {}
+                _ => return BarIntent::None,
+            }
+            if self.order.is_open() {
+                return BarIntent::None;
+            }
+        }
+        if let Some(at) = parts.more
+            && (self.more.is_open() || event.is_pointer())
+        {
+            let folded = Folded {
+                view,
+                words,
+                folds: parts.folds,
+                bounds: (look.tile.1, look.tile.2),
+            };
+            match self.more.event(event, (text, look), at, &folded, bounds) {
+                Intent::Chosen(index) => {
+                    return match folded.at(index) {
+                        Fold::Order(order) => BarIntent::Order(order),
+                        Fold::Size(larger) => {
+                            BarIntent::Tile(Self::resized(look, view.tile, larger))
+                        }
+                        Fold::View(grid) => BarIntent::View(grid),
+                        Fold::Rule => BarIntent::None,
+                    };
+                }
+                Intent::None => {}
+                _ => return BarIntent::None,
+            }
+            if self.more.is_open() {
+                return BarIntent::None;
+            }
+        }
+        match self.search.event(event, parts.search, look, text) {
+            Intent::Edited => return BarIntent::Searched,
+            Intent::None => {}
+            _ if event.is_pointer() => {}
+            _ => return BarIntent::None,
+        }
+        if !event.is_pointer() {
+            return BarIntent::None;
+        }
+        if let Some(at) = parts.view {
+            let chosen = usize::from(!view.grid);
+            if let Intent::Chosen(index) =
+                self.view.event(event, (text, look), at, (&VIEWS, chosen))
+            {
+                return BarIntent::View(index == 0);
+            }
+        }
+        if let Some(sizes) = parts.sizes {
+            let (_, least, greatest) = look.tile;
+            self.sizes[0].disabled = view.tile <= least;
+            self.sizes[1].disabled = view.tile >= greatest;
+            for (larger, (state, at)) in self.sizes.iter_mut().zip(sizes).enumerate() {
+                if state.event(event, at) == Intent::Pressed {
+                    return BarIntent::Tile(Self::resized(look, view.tile, larger == 1));
+                }
+            }
+        }
+        BarIntent::None
+    }
+
+    /// Draws the bar at `rect` laid as `lay`, showing `view` with `words`.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+    ) {
+        let parts = Self::parts(text, look, (rect, lay), view);
+        self.search
+            .draw(canvas, text, look, parts.search, words.search);
+        if let Some(at) = parts.order {
+            let label = view.orders.get(view.order).copied().unwrap_or("");
+            self.order.draw(canvas, text, look, at, label);
+        }
+        if let Some(at) = parts.view {
+            let chosen = usize::from(!view.grid);
+            self.view.draw(canvas, text, look, at, (&VIEWS, chosen));
+        }
+        if let Some(sizes) = parts.sizes {
+            for ((state, at), icon) in self.sizes.iter().zip(sizes).zip([Icon::Minus, Icon::Plus]) {
+                let host = (ToolHost::Header, icon);
+                ToolButton::draw(
+                    canvas,
+                    look,
+                    host,
+                    (at.x, at.y),
+                    state,
+                    (false, false, None),
+                );
+            }
+        }
+        if let Some(at) = parts.more {
+            self.more
+                .draw_glyph(canvas, look, (ToolHost::Header, Icon::More), (at.x, at.y));
+        }
+    }
+
+    /// Draws its open menu, after everything else, within `bounds`.
+    pub(crate) fn draw_menu(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+        bounds: Rect,
+    ) {
+        let parts = Self::parts(text, look, (rect, lay), view);
+        let choices = Choices {
+            options: view.orders,
+            chosen: view.order,
+        };
+        self.order.draw_menu(canvas, text, look, &choices, bounds);
+        let folded = Folded {
+            view,
+            words,
+            folds: parts.folds,
+            bounds: (look.tile.1, look.tile.2),
+        };
+        self.more.draw_menu(canvas, text, look, &folded, bounds);
+    }
+}
