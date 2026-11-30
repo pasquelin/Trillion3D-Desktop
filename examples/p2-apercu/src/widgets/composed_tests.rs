@@ -740,6 +740,15 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
         Cursor::NotAllowed,
         "it cannot be taken"
     );
+    // The arrow over a line that can be taken, as the web editor shows it; the hand over a head.
+    let cube = (150.0, (body + look.control + look.tile_row / 2) as f32);
+    play(&mut panel, Event::Move(cube, NONE));
+    assert_eq!(panel.cursor(&shelf), Cursor::Default, "a line");
+    let head = (150.0, (body + look.control / 2) as f32);
+    play(&mut panel, Event::Move(head, NONE));
+    assert_eq!(panel.cursor(&shelf), Cursor::Pointer, "a head");
+    play(&mut panel, Event::Move(cube, NONE));
+    assert_eq!(panel.cursor(&shelf), Cursor::Default, "the head left");
     for _ in 0..2 {
         assert_eq!(
             play(&mut panel, Event::Down(sphere, NONE)),

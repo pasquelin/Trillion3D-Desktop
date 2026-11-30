@@ -189,6 +189,8 @@ pub(crate) struct Shelves {
     scroll: Scroller,
     /// The thing under the pointer, for its tooltip: not drawn.
     hover: Option<(usize, usize)>,
+    /// Whether the pointer is over a head, for its cursor: not drawn.
+    over_head: bool,
     /// The thing lit.
     lit: Option<(usize, usize)>,
     /// The folds made, counted: a fold is seen.
@@ -212,6 +214,7 @@ impl Shelves {
             heads: vec![SectionHead::new(true); categories],
             scroll: Scroller::default(),
             hover: None,
+            over_head: false,
             lit: None,
             folds: 0,
             list: Select::default(),
@@ -236,13 +239,18 @@ impl Shelves {
         self.hover
     }
 
-    /// What the pointer looks like over its lines and its heads, of `catalog`: the hand, or not
-    /// allowed over a thing that cannot be added yet.
+    /// What the pointer looks like over it, of `catalog`: the hand over a head, which folds at a
+    /// click; the arrow over a line, which a click lights and a second takes or a drag carries;
+    /// not allowed over a thing that cannot be added yet.
     pub(crate) fn cursor<C: Catalog + ?Sized>(&self, catalog: &C) -> super::Cursor {
-        let greyed = self
-            .hover
-            .is_some_and(|(category, index)| !catalog.playable(category, index));
-        super::Cursor::hand(greyed)
+        match self.hover {
+            Some((category, index)) if !catalog.playable(category, index) => {
+                super::Cursor::NotAllowed
+            }
+            Some(_) => super::Cursor::Default,
+            None if self.over_head => super::Cursor::Pointer,
+            None => super::Cursor::Default,
+        }
     }
 
     /// The one category shown, or `None` for all of them.
@@ -683,6 +691,7 @@ impl Shelves {
         }
         if event == Event::FocusLost {
             self.hover = None;
+            self.over_head = false;
             self.play_heads(event, look, None);
         }
         match event {
@@ -725,6 +734,9 @@ impl Shelves {
             _ => None,
         };
         self.play_heads(event, look, head);
+        if let Event::Move(..) = event {
+            self.over_head = head.is_some();
+        }
         let under = match under {
             Some((Place::Item(category, index), _)) => Some((category, index)),
             _ => None,
