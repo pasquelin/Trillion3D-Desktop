@@ -1311,6 +1311,68 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
 }
 
 #[test]
+fn a_file_gone_with_a_long_name_still_says_it_is_gone() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let gone = AssetSpec {
+        name: Some("un nom de fichier bien trop long pour tenir dans le champ.hdr"),
+        missing: true,
+        ..ASSET
+    };
+    let mut canvas = canvas(300, look.control as u32);
+    AssetField::new().draw(&mut canvas, &text, &look, rect, &gone);
+    // Between the glyph and the chevron, the name in the color of danger, then the word in the
+    // muted grey: some of its ink is grey, lighter than the field.
+    let side = look.control_inline;
+    let field_end = rect.right() - 3 * (side + look.gap / 2) + look.gap / 2 - look.gap;
+    let from = look.field_padding + look.glyph_row + look.gap;
+    let to = field_end - look.field_padding - look.glyph_small - look.gap;
+    let grey = |pixel: [u8; 4]| {
+        pixel[0].abs_diff(pixel[1]) < 12
+            && pixel[1].abs_diff(pixel[2]) < 12
+            && pixel[0] > look.surface[0].saturating_add(40)
+    };
+    let worded = (from..to)
+        .flat_map(|x| (0..rect.h).map(move |y| (x, y)))
+        .filter(|(x, y)| canvas.pixel(*x, *y).is_some_and(grey))
+        .count();
+    assert!(worded > 0, "the word that says the file is gone is written");
+}
+
+#[test]
+fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 300, look.control);
+    let mut field = AssetField::new();
+    let play = |field: &mut AssetField, event| {
+        field.event_field(event, (&text, &look), (rect, &ASSET), &ASSETS)
+    };
+    for event in click((40.0, 20.0)) {
+        play(&mut field, event);
+    }
+    assert!(field.is_open());
+    field.disabled = true;
+    assert_eq!(
+        play(&mut field, Event::Move((40.0, 20.0), NONE)),
+        AssetIntent::Closed
+    );
+    assert!(!field.is_open());
+    field.disabled = false;
+    assert_eq!(
+        play(&mut field, Event::Secondary((40.0, 20.0), NONE)),
+        AssetIntent::Menu((40, 20))
+    );
+    // Over the first button, which cannot take now: the tooltip names it and says why.
+    let side = look.control_inline;
+    let first = (
+        (rect.right() - 3 * (side + look.gap / 2) + look.gap / 2 + side / 2) as f32,
+        (rect.y + rect.h / 2) as f32,
+    );
+    play(&mut field, Event::Move(first, NONE));
+    assert_eq!(field.button_over(), Some(0));
+}
+
+#[test]
 fn an_empty_panel_wraps_its_sentence_within_its_width() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let sentence = "Aucun objet dans la scène : glissez un fichier ici ou choisissez Ajouter.";

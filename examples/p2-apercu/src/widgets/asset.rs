@@ -61,6 +61,9 @@ pub(crate) enum AssetIntent {
     /// The line at the foot of the list was chosen: the host asks the box of files of the system
     /// (the field opens nothing itself).
     Browse,
+    /// The menu of the field is asked at the point pressed (in the pixels of the window): the
+    /// caller asks the system for it there.
+    Menu((i64, i64)),
 }
 
 /// The files found, and the line at their foot that asks the box of files of the system, if the
@@ -152,6 +155,12 @@ impl AssetField {
         self.list.is_open()
     }
 
+    /// The button under the pointer, played or not (0 take, 1 show, 2 open): the caller's tooltip
+    /// names it, and says why when it cannot play.
+    pub(crate) fn button_over(&self) -> Option<usize> {
+        self.buttons.iter().position(ButtonState::over)
+    }
+
     /// The field and its three buttons in `rect`.
     fn parts(look: &Look, rect: Rect) -> (Rect, [Rect; 3]) {
         let side = look.control_inline;
@@ -215,8 +224,14 @@ impl AssetField {
         files: &[&str],
     ) -> AssetIntent {
         if self.disabled {
+            // Made unplayable while its list is open: the list closes, and the caller is told.
+            let open = self.list.is_open();
             self.list.close();
-            return AssetIntent::None;
+            return if open {
+                AssetIntent::Closed
+            } else {
+                AssetIntent::None
+            };
         }
         if !self.list.is_open() {
             return self.closed_event(event, (text, look), (rect, spec));
@@ -313,6 +328,11 @@ impl AssetField {
     ) -> AssetIntent {
         let (field, buttons) = Self::parts(look, rect);
         let search = Self::search_rect(look, field);
+        if let Event::Secondary(point, _) = event
+            && field.contains(point)
+        {
+            return AssetIntent::Menu((point.0 as i64, point.1 as i64));
+        }
         if event.is_pointer() {
             let meant = [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
             for (index, button) in self.buttons.iter_mut().enumerate() {
@@ -374,20 +394,33 @@ impl AssetField {
             Some(name) => (name, look.text),
             None => (spec.empty, look.muted),
         };
+        // The word that says a file is gone is measured first: the name is cut in what it leaves,
+        // never the word, so that a file gone is never shown as one set.
+        let space = look.gap / 2;
+        let word = if gone {
+            text.width(look.field_style, spec.missing_word)
+        } else {
+            0
+        };
+        let name_room = if gone {
+            (room - word - space).max(0)
+        } else {
+            room
+        };
         let end = text.draw_within(
             canvas,
             (x, top),
             look.field_style,
             look.faded(color, disabled),
             words,
-            room,
+            name_room,
             Cut::End,
         );
         if gone {
-            let left = (chevron_x - look.gap - end - look.gap / 2).max(0);
+            let left = (chevron_x - look.gap - end - space).max(0);
             text.draw_within(
                 canvas,
-                (end + look.gap / 2, top),
+                (end + space, top),
                 look.field_style,
                 look.faded(look.muted, disabled),
                 spec.missing_word,
