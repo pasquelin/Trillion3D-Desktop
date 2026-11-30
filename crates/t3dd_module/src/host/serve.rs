@@ -1718,23 +1718,24 @@ impl ModuleHost {
     /// The offers the module at `place` takes, each with the place of its value when the
     /// living life of the module that makes it offered it.
     fn offers_to_take(&self, place: usize) -> Vec<OfferToTake> {
-        self.modules[place]
+        let module = &self.modules[place];
+        module
             .declarations
             .taken()
             .iter()
-            .map(|&(from, name)| OfferToTake {
+            .zip(&module.suppliers)
+            .map(|(&(from, name), &supplier)| OfferToTake {
                 from,
                 name,
-                place: self.offer_place(from, name).cloned(),
+                place: self.offer_place(supplier, name).cloned(),
             })
             .collect()
     }
 
-    /// The place of the offer `name` of the module `from`, when its living life made it.
-    fn offer_place(&self, from: &str, name: &str) -> Option<&Arc<OfferPlace>> {
+    /// The place of the offer `name` of the module at `supplier`, when its living life made it.
+    fn offer_place(&self, supplier: usize, name: &str) -> Option<&Arc<OfferPlace>> {
         self.modules
-            .iter()
-            .find(|module| module.present.name.0 == from)?
+            .get(supplier)?
             .offered
             .iter()
             .find(|(offered, _)| *offered == name)
@@ -1744,35 +1745,35 @@ impl ModuleHost {
     /// Whether the preparation of the module at `place` waits for an offer it takes: the module
     /// that makes it is not prepared yet, or a lease of an earlier life still holds the value.
     fn offers_wait(&self, place: usize) -> bool {
-        self.modules[place]
+        let module = &self.modules[place];
+        module
             .declarations
             .taken()
             .iter()
-            .any(|&(from, name)| {
-                let made = self
-                    .modules
-                    .iter()
-                    .find(|module| module.present.name.0 == from);
-                let ready = made.is_some_and(|module| {
-                    matches!(module.phase, Phase::Prepared(_) | Phase::On(_))
+            .zip(&module.suppliers)
+            .any(|(&(_, name), &supplier)| {
+                let ready = self.modules.get(supplier).is_some_and(|supplier| {
+                    matches!(supplier.phase, Phase::Prepared(_) | Phase::On(_))
                 });
-                !ready || self.held_out(from, name)
+                !ready || self.held_out(supplier, name)
             })
     }
 
     /// Whether a lease of an earlier life holds the value of an offer the module at `place`
     /// takes.
     fn lease_held(&self, place: usize) -> bool {
-        self.modules[place]
+        let module = &self.modules[place];
+        module
             .declarations
             .taken()
             .iter()
-            .any(|&(from, name)| self.held_out(from, name))
+            .zip(&module.suppliers)
+            .any(|(&(_, name), &supplier)| self.held_out(supplier, name))
     }
 
-    /// Whether the value of the offer `name` of `from` is out of its place.
-    fn held_out(&self, from: &str, name: &str) -> bool {
-        self.offer_place(from, name)
+    /// Whether the value of the offer `name` of the module at `supplier` is out of its place.
+    fn held_out(&self, supplier: usize, name: &str) -> bool {
+        self.offer_place(supplier, name)
             .is_some_and(|place| !place.is_home())
     }
 

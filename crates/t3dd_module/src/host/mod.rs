@@ -119,6 +119,10 @@ struct Hosted {
     offered: Vec<(&'static str, Arc<OfferPlace>)>,
     /// Whether its living life was blocked: its next success is said unblocked.
     was_blocked: bool,
+    /// The place of the module that makes each offer it takes, in the order of
+    /// `ModuleDeclarations::taken`, resolved at the declaration: node S3 reads it without a
+    /// search. `usize::MAX` for none, which the check of the offers refuses.
+    suppliers: Vec<usize>,
 }
 
 /// The host of the modules of a program.
@@ -231,10 +235,30 @@ impl ModuleHost {
                 instance: 0,
                 offered,
                 was_blocked: false,
+                suppliers: Vec::new(),
             });
         }
         check_names(&modules)?;
         check_offers(&modules)?;
+        let suppliers: Vec<Vec<usize>> = modules
+            .iter()
+            .map(|module| {
+                module
+                    .declarations
+                    .taken()
+                    .iter()
+                    .map(|&(from, _)| {
+                        modules
+                            .iter()
+                            .position(|supplier| supplier.present.name.0 == from)
+                            .unwrap_or(usize::MAX)
+                    })
+                    .collect()
+            })
+            .collect();
+        for (module, suppliers) in modules.iter_mut().zip(suppliers) {
+            module.suppliers = suppliers;
+        }
         let parts: Arc<[RecipePart]> = modules
             .iter()
             .map(|module| RecipePart {
