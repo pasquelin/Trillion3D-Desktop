@@ -11,7 +11,7 @@ use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::kinds::{
-    BufferDesc, BufferUsage, GpuObject, HeapDesc, MemoryKind, Placement, TextureDesc,
+    BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, TextureDesc,
     TextureFormat, TextureUsage,
 };
 use crate::model::error::GpuError;
@@ -124,7 +124,7 @@ fn retired_resource_outlives_every_queue() {
     let submitted = submit_everywhere(&device);
     for buffer in [small, own] {
         device
-            .destroy(GpuObject::Buffer(buffer))
+            .destroy(DeviceObject::Buffer(buffer))
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
     }
     for (rank, &(queue, value)) in submitted.iter().enumerate() {
@@ -136,7 +136,7 @@ fn retired_resource_outlives_every_queue() {
         assert_eq!(report.waiting, 2);
         assert!(
             device
-                .resource(GpuObject::Buffer(small))
+                .resource(DeviceObject::Buffer(small))
                 .is_some_and(|entry| entry.retiring)
         );
         reference(&device).simulate_progress(queue, value);
@@ -145,9 +145,9 @@ fn retired_resource_outlives_every_queue() {
     assert_eq!(report.released, 2, "every queue passed both");
     assert_eq!(report.waiting, 0);
     for buffer in [small, own] {
-        assert_eq!(device.resource(GpuObject::Buffer(buffer)), None);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
         assert_eq!(
-            device.destroy(GpuObject::Buffer(buffer)),
+            device.destroy(DeviceObject::Buffer(buffer)),
             Err(GpuError::StaleHandle { object: "buffer" })
         );
     }
@@ -159,14 +159,14 @@ fn double_retire_is_refused() {
     let buffer = device
         .create_buffer(&buffer_desc(256), None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"));
-    assert_eq!(device.destroy(GpuObject::Buffer(buffer)), Ok(()));
+    assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
     assert_eq!(
-        device.destroy(GpuObject::Buffer(buffer)),
+        device.destroy(DeviceObject::Buffer(buffer)),
         Err(GpuError::AlreadyRetiring)
     );
     assert_eq!(device.serve_objects().released, 1);
     assert_eq!(
-        device.destroy(GpuObject::Buffer(buffer)),
+        device.destroy(DeviceObject::Buffer(buffer)),
         Err(GpuError::StaleHandle { object: "buffer" })
     );
 }
@@ -199,7 +199,7 @@ fn null_descriptor_after_release() {
     let value = reference(&device).simulate_submission(main);
     for view in [texture_view, buffer_view] {
         device
-            .destroy(GpuObject::View(view))
+            .destroy(DeviceObject::View(view))
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
     }
     // The GPU may still read the cases: they keep their views.
@@ -215,7 +215,7 @@ fn null_descriptor_after_release() {
     assert_eq!(case(texture_view), Some(CaseContent::NeutralTexture));
     assert_eq!(case(buffer_view), Some(CaseContent::NeutralBuffer));
     assert_eq!(
-        device.destroy(GpuObject::View(texture_view)),
+        device.destroy(DeviceObject::View(texture_view)),
         Err(GpuError::AlreadyRetiring)
     );
     // At the next service point, the counters read at the writing of the neutral value are
@@ -223,7 +223,7 @@ fn null_descriptor_after_release() {
     assert_eq!(device.serve_objects().released, 2);
     assert_eq!(case(buffer_view), Some(CaseContent::NeutralBuffer));
     assert_eq!(
-        device.destroy(GpuObject::View(texture_view)),
+        device.destroy(DeviceObject::View(texture_view)),
         Err(GpuError::StaleHandle { object: "view" })
     );
     assert_eq!(
@@ -290,30 +290,30 @@ fn view_keeps_its_resource_and_heap_its_placed_resources() {
         })
         .unwrap_or_else(|error| panic!("a view: {error}"));
     device
-        .destroy(GpuObject::Heap(heap))
+        .destroy(DeviceObject::Heap(heap))
         .unwrap_or_else(|error| panic!("heap destroyed: {error}"));
     device
-        .destroy(GpuObject::Buffer(placed))
+        .destroy(DeviceObject::Buffer(placed))
         .unwrap_or_else(|error| panic!("buffer destroyed: {error}"));
     for _ in 0..4 {
         device.serve_objects();
     }
     let entry = device
-        .resource(GpuObject::Buffer(placed))
+        .resource(DeviceObject::Buffer(placed))
         .unwrap_or_else(|| panic!("the buffer is kept by its view"));
     assert!(entry.retiring);
     assert_eq!(entry.held_by, 1);
     assert_eq!(entry.placement, Some(Placement { heap, offset: 0 }));
-    assert!(device.resource(GpuObject::Heap(heap)).is_some());
+    assert!(device.resource(DeviceObject::Heap(heap)).is_some());
     device
-        .destroy(GpuObject::View(view))
+        .destroy(DeviceObject::View(view))
         .unwrap_or_else(|error| panic!("view destroyed: {error}"));
     let mut released = 0;
     for _ in 0..4 {
         released += device.serve_objects().released;
     }
     assert_eq!(released, 3, "the view, then the buffer, then the heap");
-    assert_eq!(device.resource(GpuObject::Heap(heap)), None);
+    assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
 }
 
 #[test]
@@ -330,17 +330,48 @@ fn small_resources_share_a_block_and_large_ones_have_their_own() {
         .unwrap_or_else(|error| panic!("a large buffer: {error}"));
     let placement = |object| device.resource(object).and_then(|entry| entry.placement);
     let (Some(first), Some(second)) = (
-        placement(GpuObject::Buffer(first)),
-        placement(GpuObject::Texture(second)),
+        placement(DeviceObject::Buffer(first)),
+        placement(DeviceObject::Texture(second)),
     ) else {
         panic!("both are in a block");
     };
     assert_eq!(first.heap, second.heap);
     assert_ne!(first.offset, second.offset);
-    assert_eq!(placement(GpuObject::Buffer(large)), None);
+    assert_eq!(placement(DeviceObject::Buffer(large)), None);
     let report = device.memory_report();
     assert_eq!(report.blocks, 1);
     assert_eq!(report.buffers, 2);
+}
+
+#[test]
+fn a_range_given_back_is_taken_before_a_new_block() {
+    let device = device(&DeviceOptions::default());
+    let block = device.objects.sizes.block_bytes;
+    let quarter = block / 4;
+    let make = || {
+        device
+            .create_buffer(&buffer_desc(quarter), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    };
+    let first: Vec<_> = (0..4).map(|_| make()).collect();
+    let spill = make();
+    // The first block is full: the next goes to the second, which has room.
+    make();
+    assert_eq!(device.memory_report().blocks, 2);
+    device
+        .destroy(DeviceObject::Buffer(first[1]))
+        .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    assert_eq!(device.serve_objects().released, 1);
+    let again = make();
+    assert_eq!(device.memory_report().blocks, 2, "no third block");
+    let heap_of = |buffer| {
+        device
+            .resource(DeviceObject::Buffer(buffer))
+            .and_then(|entry| entry.placement)
+            .map(|placement| placement.heap)
+    };
+    assert_eq!(heap_of(again), heap_of(first[0]));
+    assert_ne!(heap_of(spill), heap_of(first[0]));
 }
 
 #[test]
@@ -362,7 +393,7 @@ fn memory_pressure_trims() {
     assert_eq!(report.trimmed_bytes, 0);
     for buffer in buffers {
         device
-            .destroy(GpuObject::Buffer(buffer))
+            .destroy(DeviceObject::Buffer(buffer))
             .unwrap_or_else(|error| panic!("destroyed: {error}"));
     }
     assert_eq!(device.serve_objects().released, 8);
@@ -536,7 +567,7 @@ fn buffer_view_on_a_retiring_buffer_is_refused_and_takes_nothing() {
         .create_buffer(&buffer_desc(256), None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"));
     device
-        .destroy(GpuObject::Buffer(buffer))
+        .destroy(DeviceObject::Buffer(buffer))
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     let held = device.objects.views.held_count();
     assert_eq!(

@@ -32,7 +32,7 @@ use crate::binding::{SamplerDesc, ViewResource};
 use crate::device::GpuDevice;
 use crate::memory::budget::{BudgetChange, MemoryBudget, MemoryPressure};
 use crate::memory::heap::HeapBlocks;
-use crate::memory::kinds::{BufferDesc, BufferUsage, GpuObject, MemoryKind, TextureDesc};
+use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc};
 use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
@@ -532,16 +532,16 @@ impl GpuDevice {
     /// (nothing marked); `gpu.retire_full` when the queue of retirements is full (nothing
     /// marked: destroy it again after the next service point); what the realization refused,
     /// the object retiring anyway.
-    pub fn destroy(&self, object: GpuObject) -> Result<(), GpuError> {
+    pub fn destroy(&self, object: DeviceObject) -> Result<(), GpuError> {
         let objects = &self.objects;
         let (kind, handle) = match object {
-            GpuObject::Buffer(id) => (RetiredKind::Buffer, id.raw()),
-            GpuObject::Texture(id) => (RetiredKind::Texture, id.raw()),
-            GpuObject::Heap(id) => (RetiredKind::Heap, id.raw()),
-            GpuObject::View(BindIndex(case)) => {
+            DeviceObject::Buffer(id) => (RetiredKind::Buffer, id.raw()),
+            DeviceObject::Texture(id) => (RetiredKind::Texture, id.raw()),
+            DeviceObject::Heap(id) => (RetiredKind::Heap, id.raw()),
+            DeviceObject::View(BindIndex(case)) => {
                 (RetiredKind::View, objects.views.handle_at(case, "view")?)
             }
-            GpuObject::Sampler(SamplerIndex(case)) => (
+            DeviceObject::Sampler(SamplerIndex(case)) => (
                 RetiredKind::Sampler,
                 objects.samplers.handle_at(case, "sampler")?,
             ),
@@ -621,7 +621,7 @@ impl GpuDevice {
         self.trim_blocks(dry_run, |heap| {
             // A block closed is a live heap of the device: its destruction is not refused,
             // unless the queue is full, and then it stays until the realization closes.
-            let _ = self.destroy(GpuObject::Heap(heap));
+            let _ = self.destroy(DeviceObject::Heap(heap));
         })
     }
 

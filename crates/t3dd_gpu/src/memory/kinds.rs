@@ -248,7 +248,7 @@ pub enum ResourceState {
 
 /// An object of a device, as `destroy` takes it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum GpuObject {
+pub enum DeviceObject {
     /// A buffer.
     Buffer(BufferId),
     /// A texture.

@@ -11,8 +11,8 @@ use t3dd_gpu::reference::{
     ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, DeviceOptions, FloorVerdict,
-    GpuDevice, GpuObject, GpuSystem, MemoryKind, QueueRole, SamplerDesc, TextureDesc,
+    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, DeviceObject, DeviceOptions,
+    FloorVerdict, GpuDevice, GpuSystem, MemoryKind, QueueRole, SamplerDesc, TextureDesc,
     TextureFormat, TextureUsage, TimelinePoint, ViewDesc, ViewResource,
 };
 
@@ -101,11 +101,11 @@ fn round(device: &GpuDevice, ranges: &mut t3dd_gpu::RangeBuffer, round: u32) {
     ranges.send(&mut |_, bytes| sent += bytes.len());
     ranges.give_range(range);
     for object in [
-        GpuObject::View(view),
-        GpuObject::Sampler(sampler),
-        GpuObject::Texture(texture),
-        GpuObject::Buffer(small),
-        GpuObject::Buffer(own),
+        DeviceObject::View(view),
+        DeviceObject::Sampler(sampler),
+        DeviceObject::Texture(texture),
+        DeviceObject::Buffer(small),
+        DeviceObject::Buffer(own),
     ] {
         device
             .destroy(object)

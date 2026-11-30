@@ -7,7 +7,7 @@ use t3dd_collections::NameId;
 
 use crate::device::GpuDevice;
 use crate::memory::budget::MemoryPressure;
-use crate::memory::kinds::{GpuObject, MemoryKind, Placement};
+use crate::memory::kinds::{DeviceObject, MemoryKind, Placement};
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::retire::{Backing, Held, ResourceInfo};
 
@@ -40,7 +40,7 @@ impl ResourceSort {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResourceEntry {
     /// The object, its handle.
-    pub object: GpuObject,
+    pub object: DeviceObject,
     /// Its sort.
     pub sort: ResourceSort,
     /// Its name.
@@ -189,12 +189,12 @@ impl GpuDevice {
     }
 
     /// The resource `object`, when the device holds it.
-    pub fn resource(&self, object: GpuObject) -> Option<ResourceEntry> {
+    pub fn resource(&self, object: DeviceObject) -> Option<ResourceEntry> {
         let (sort, handle) = match object {
-            GpuObject::Buffer(id) => (ResourceSort::Buffer, id.raw()),
-            GpuObject::Texture(id) => (ResourceSort::Texture, id.raw()),
-            GpuObject::Heap(id) => (ResourceSort::Heap, id.raw()),
-            GpuObject::View(_) | GpuObject::Sampler(_) => return None,
+            DeviceObject::Buffer(id) => (ResourceSort::Buffer, id.raw()),
+            DeviceObject::Texture(id) => (ResourceSort::Texture, id.raw()),
+            DeviceObject::Heap(id) => (ResourceSort::Heap, id.raw()),
+            DeviceObject::View(_) | DeviceObject::Sampler(_) => return None,
         };
         let (entry, _) = self.entry_from(sort, handle.index())?;
         (entry.object == object).then_some(entry)
@@ -213,19 +213,19 @@ impl GpuDevice {
                 ResourceSort::Buffer => objects.buffers.held_at(index).map(|held| {
                     self.resource_entry(
                         held,
-                        |raw| GpuObject::Buffer(BufferId::from_raw(raw)),
+                        |raw| DeviceObject::Buffer(BufferId::from_raw(raw)),
                         sort,
                     )
                 }),
                 ResourceSort::Texture => objects.textures.held_at(index).map(|held| {
                     self.resource_entry(
                         held,
-                        |raw| GpuObject::Texture(TextureId::from_raw(raw)),
+                        |raw| DeviceObject::Texture(TextureId::from_raw(raw)),
                         sort,
                     )
                 }),
                 ResourceSort::Heap => objects.heaps.held_at(index).map(|held| ResourceEntry {
-                    object: GpuObject::Heap(HeapId::from_raw(held.handle)),
+                    object: DeviceObject::Heap(HeapId::from_raw(held.handle)),
                     sort,
                     name: held.info.name,
                     bytes: held.info.bytes,
@@ -245,7 +245,7 @@ impl GpuDevice {
     fn resource_entry(
         &self,
         held: Held<ResourceInfo>,
-        object: impl Fn(t3dd_base::RawHandle) -> GpuObject,
+        object: impl Fn(t3dd_base::RawHandle) -> DeviceObject,
         sort: ResourceSort,
     ) -> ResourceEntry {
         let info = held.info;

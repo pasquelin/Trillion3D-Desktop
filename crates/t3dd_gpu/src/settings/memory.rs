@@ -296,7 +296,7 @@ pub const OBJECTS_PIPELINES_AND_ACCELS: u32 = 65_536;
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.object_settings", version = 1, default)]
 #[settings(domain = "gpu.objects", group = none)]
-pub struct GpuObjectSettings {
+pub struct GpuHandleSettings {
     /// The buffers. Empty: the rule, the cases of the resource table.
     #[reflect(range(OBJECTS_LOWEST..=OBJECTS_HIGHEST), unit = "count(objects)")]
     #[setting(default = None, machine = none,
@@ -366,7 +366,7 @@ pub struct ObjectOptions {
     /// `gpu.memory.*`.
     pub memory: GpuMemorySettings,
     /// `gpu.objects.*`.
-    pub objects: GpuObjectSettings,
+    pub objects: GpuHandleSettings,
 }
 
 /// The sizes a device opens with, every rule applied: the same for the layer and its

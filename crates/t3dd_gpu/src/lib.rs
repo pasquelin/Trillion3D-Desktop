@@ -63,7 +63,7 @@ pub use commands::queue::{QueueEntry, QueuePriority};
 pub use device::GpuDevice;
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::kinds::{
-    BufferDesc, BufferUsage, GpuObject, HeapDesc, MemoryKind, Placement, ResourceState,
+    BufferDesc, BufferUsage, DeviceObject, HeapDesc, MemoryKind, Placement, ResourceState,
     TextureDesc, TextureFormat, TextureUsage,
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId};
@@ -93,8 +93,8 @@ pub use settings::base::{
 pub use settings::memory::{
     BLOCK_BYTES_HIGHEST, BLOCK_BYTES_LOWEST, BLOCKS_PER_BUDGET_DEFAULT, BLOCKS_PER_BUDGET_HIGHEST,
     BLOCKS_PER_BUDGET_LOWEST, DEDICATED_MIN_HIGHEST, DEDICATED_MIN_LOWEST,
-    DEDICATED_SHARE_OF_BLOCK, GpuBindSettings, GpuFlightSettings, GpuHeapSettings,
-    GpuMemorySettings, GpuObjectSettings, GpuRetireSettings, GpuTableSettings, GpuUploadSettings,
+    DEDICATED_SHARE_OF_BLOCK, GpuBindSettings, GpuFlightSettings, GpuHandleSettings,
+    GpuHeapSettings, GpuMemorySettings, GpuRetireSettings, GpuTableSettings, GpuUploadSettings,
     IMAGES_IN_FLIGHT_HIGHEST, IMAGES_IN_FLIGHT_LOWEST, NEUTRAL_BUFFER_HIGHEST,
     NEUTRAL_BUFFER_LOWEST, NEUTRAL_BUFFER_STEP, OBJECTS_HIGHEST, OBJECTS_LOWEST,
     OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes, PRESSURE_PERMILLE_HIGHEST,

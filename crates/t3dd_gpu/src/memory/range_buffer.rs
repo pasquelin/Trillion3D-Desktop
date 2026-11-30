@@ -7,7 +7,7 @@
 //! they differ; no allocation (the copy and the spans are reserved at its creation).
 
 use crate::device::GpuDevice;
-use crate::memory::kinds::{BufferDesc, BufferUsage, GpuObject, MemoryKind};
+use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
 use crate::memory::suballoc::{Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::BufferId;
@@ -201,7 +201,7 @@ impl RangeBuffer {
     ///
     /// What `destroy` refuses.
     pub fn destroy(self, device: &GpuDevice) -> Result<(), GpuError> {
-        device.destroy(GpuObject::Buffer(self.buffer))
+        device.destroy(DeviceObject::Buffer(self.buffer))
     }
 }
 

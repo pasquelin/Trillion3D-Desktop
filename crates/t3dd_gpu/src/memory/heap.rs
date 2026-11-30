@@ -279,13 +279,17 @@ impl GpuDevice {
         }
         let blocks = &objects.blocks;
         let mut set = blocks.lock();
-        let found = set.open.iter().enumerate().find_map(|(number, block)| {
-            let block = (*block)?;
-            (block.kind == kind).then_some((u32::try_from(number).ok()?, block))
-        });
-        let mut taken = found.and_then(|(number, block)| {
-            set.ranges
-                .take(number, footprint.bytes, footprint.align)
+        // Every open block of the kind is tried, in the order of their numbers: a few per
+        // device.
+        let BlockSet { ranges, open } = &mut *set;
+        let mut taken = open.iter().enumerate().find_map(|(number, block)| {
+            let block = (*block).filter(|block| block.kind == kind)?;
+            ranges
+                .take(
+                    u32::try_from(number).ok()?,
+                    footprint.bytes,
+                    footprint.align,
+                )
                 .map(|range| (range, block))
         });
         if taken.is_none() {
