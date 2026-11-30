@@ -61,9 +61,9 @@ impl core::fmt::Debug for InputState {
 
 /// One producer, as `input.status` says it.
 #[t3dd_command::command_result]
-#[reflect(name = "input.producer_entry", default)]
+#[reflect(name = "input.producer_status_line", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ProducerEntry {
+pub(crate) struct ProducerStatusLine {
     /// `window`, `game_controller`, `pads`, `raw`, `injection`, or `platform-<n>` for the
     /// producer `n` of the kit of a console.
     #[reflect(trusted)]
@@ -108,7 +108,7 @@ pub(crate) struct ProducerEntry {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct InputStatus {
     /// Each producer, in the order of equal times.
-    pub producers: Vec<ProducerEntry>,
+    pub producers: Vec<ProducerStatusLine>,
     /// The devices present now.
     pub devices_present: u32,
     /// The devices refused because every slot was taken.
@@ -288,7 +288,7 @@ impl InputState {
                 } else {
                     time_source
                 };
-                ProducerEntry {
+                ProducerStatusLine {
                     producer: producer_name(kind),
                     path: self.kit_path(kind).unwrap_or_default().to_owned(),
                     open: counts.open,

@@ -952,7 +952,7 @@ fn change(
 fn producer_line(
     state: &InputState,
     name: &str,
-) -> Outcome<crate::commands::status::ProducerEntry> {
+) -> Outcome<crate::commands::status::ProducerStatusLine> {
     state
         .status()
         .producers
@@ -1616,7 +1616,7 @@ fn handed(rings: &mut InputRings, now: u64) -> Vec<u16> {
 }
 
 /// The status of the injection queue, as `input.status` says it.
-fn injection_line(state: &InputState) -> Outcome<crate::commands::status::ProducerEntry> {
+fn injection_line(state: &InputState) -> Outcome<crate::commands::status::ProducerStatusLine> {
     producer_line(state, "injection")
 }
 
