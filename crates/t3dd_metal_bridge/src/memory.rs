@@ -583,8 +583,9 @@ pub(crate) fn new_texture(
     desc: &TextureDesc,
     limits: &MemoryLimits,
 ) -> Result<TextureObject, BridgeError> {
+    let shape = texture_shape(desc, limits)?;
     let native = device
-        .newTextureWithDescriptor(&texture_shape(desc, limits)?)
+        .newTextureWithDescriptor(&shape)
         .ok_or(BridgeError::NativeRefused)?;
     Ok(texture_object(native, desc, false))
 }
@@ -829,9 +830,10 @@ impl BridgeDevice {
                 self.native()
                     .heapBufferSizeAndAlignWithLength_options(length, options)
             }
-            ResourceDesc::Texture(texture) => self
-                .native()
-                .heapTextureSizeAndAlignWithDescriptor(&texture_shape(texture, limits)?),
+            ResourceDesc::Texture(texture) => {
+                let shape = texture_shape(texture, limits)?;
+                self.native().heapTextureSizeAndAlignWithDescriptor(&shape)
+            }
         };
         let bytes = u64::try_from(need.size).map_err(|_| BridgeError::NativeRefused)?;
         let align = u64::try_from(need.align).map_err(|_| BridgeError::NativeRefused)?;
