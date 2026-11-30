@@ -7,6 +7,7 @@ pub mod demands;
 pub mod facts;
 pub mod generations;
 pub mod host;
+pub mod install_values;
 pub mod launch;
 pub mod offers;
 pub mod opener;

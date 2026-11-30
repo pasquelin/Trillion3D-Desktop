@@ -1473,9 +1473,10 @@ impl ModuleHost {
     }
 
     /// Installs the module at `place`, prepared, in the world of `ctx`: what it registers is
-    /// kept; it is told of each of its sets with every field marked, and of the facts it reads
-    /// that changed since its preparation was posted; its flag set present, it is switched on
-    /// in the registry of the settings.
+    /// kept; it is told of each of its sets with every field marked — the values the registry
+    /// of `settings` holds for the track of the world, the copy of the world when it is not
+    /// lent —, and of the facts it reads that changed since its preparation was posted; its
+    /// flag set present, it is switched on in the registry of the settings.
     fn install_one(
         &mut self,
         place: usize,
@@ -1554,14 +1555,26 @@ impl ModuleHost {
         let sets = self.modules[place].declarations.setting_sets().len();
         for set_at in 0..sets {
             let set = self.modules[place].declarations.setting_sets()[set_at];
-            let Ok(Some(copy)) = copy_of(ctx, set) else {
-                continue;
+            // The values the registry holds for the track of the world: a pass may have changed
+            // them since the world copied them, and no pass tells them again. The copy of the
+            // world only when the registry is not lent, or does not hold the set.
+            let copy;
+            let values = match registry.and_then(|registry| registry.current(set, Some(ctx.track)))
+            {
+                Some(values) => values,
+                None => {
+                    let Ok(Some(held)) = copy_of(ctx, set) else {
+                        continue;
+                    };
+                    copy = held;
+                    &*copy
+                }
             };
             let every = FieldBits::all(set.settings.len());
             let Phase::On(running) = &mut self.modules[place].phase else {
                 return Ok(());
             };
-            if caught(|| running.settings_changed(set, &every, &*copy, ctx)).is_none() {
+            if caught(|| running.settings_changed(set, &every, values, ctx)).is_none() {
                 self.fail_running(place, ctx, registry, "settings_changed");
                 return Err(step_failed("settings_changed", name, &panicked(name)));
             }
