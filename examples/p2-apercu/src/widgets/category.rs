@@ -66,6 +66,19 @@ pub(crate) enum ShelfIntent {
     Shown(Option<usize>),
 }
 
+/// A part of a panel of categories, whose place a caller asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShelfPart {
+    /// The search of its bar.
+    Search,
+    /// The list of the categories at the end of its bar.
+    Categories,
+    /// The head of the category.
+    Head(usize),
+    /// The thing at the category and the index.
+    Thing(usize, usize),
+}
+
 /// A place in the panel: the head of a category, or a thing of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -258,6 +271,34 @@ impl Shelves {
         );
         let body = Rect::new(rect.x, rect.y + bar, rect.w, (rect.h - bar).max(0));
         (field, list, body)
+    }
+
+    /// Where `part` of the panel at `rect` showing `catalog` lies, with the list of its categories
+    /// at the end of its bar if `listed`: `None` for a part not shown (a head or a thing out of
+    /// view, a category left out, the list without `listed`). A line partly in view reaches past
+    /// the body.
+    pub(crate) fn part_rect<C: Catalog + ?Sized>(
+        &self,
+        look: &Look,
+        (rect, listed): (Rect, bool),
+        catalog: &C,
+        part: ShelfPart,
+    ) -> Option<Rect> {
+        let (field, list, body) = Self::parts(look, rect, listed);
+        let sought = match part {
+            ShelfPart::Search => return Some(field),
+            ShelfPart::Categories => return list,
+            ShelfPart::Head(category) => Place::Head(category),
+            ShelfPart::Thing(category, index) => Place::Item(category, index),
+        };
+        let mut found = None;
+        self.walk(look, (catalog, body, false), |place, at| {
+            if place == sought {
+                found = Some(at);
+            }
+            found.is_some()
+        });
+        found
     }
 
     /// Whether a search is on.

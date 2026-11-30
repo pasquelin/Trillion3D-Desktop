@@ -63,6 +63,32 @@ pub(crate) enum BarIntent {
     Tile(i64),
 }
 
+/// A part of a bar, whose place a caller asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarPart {
+    /// The search.
+    Search,
+    /// The button of the order.
+    Order,
+    /// The switch between icons and list.
+    View,
+    /// The button of smaller tiles.
+    Smaller,
+    /// The button of larger tiles.
+    Larger,
+    /// The menu « ⋯ ».
+    More,
+}
+
+/// What is seen of a bar besides what it shows: its search, its buttons, its menus.
+type BarFace = (
+    (bool, bool, bool, (usize, usize, usize)),
+    MenuButton,
+    Segmented,
+    [ButtonState; 2],
+    MenuButton,
+);
+
 /// What is folded into the menu « ⋯ ».
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Folds {
@@ -344,6 +370,50 @@ impl BrowserBar {
             Fold::View(grid) => BarIntent::View(grid),
             Fold::Rule => BarIntent::None,
         }
+    }
+
+    /// Where `part` of the bar at `rect` laid as `lay` showing `view` lies: `None` for a part
+    /// folded into « ⋯ » or not shown.
+    pub(crate) fn part_rect(
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        view: &BarView<'_>,
+        part: BarPart,
+    ) -> Option<Rect> {
+        let parts = Self::parts(text, look, (rect, lay), view);
+        match part {
+            BarPart::Search => Some(parts.search),
+            BarPart::Order => parts.order,
+            BarPart::View => parts.view,
+            BarPart::Smaller => parts.sizes.map(|sizes| sizes[0]),
+            BarPart::Larger => parts.sizes.map(|sizes| sizes[1]),
+            BarPart::More => parts.more,
+        }
+    }
+
+    /// What is seen of the bar: two equal faces draw the same.
+    fn face(&self) -> BarFace {
+        (
+            self.search.face(),
+            self.order,
+            self.view,
+            self.sizes,
+            self.more,
+        )
+    }
+
+    /// Takes `event` as [`Self::event_bar`] does, and says whether what the bar shows changed (a
+    /// hover, a press, the caret, a menu): when it did not, the bar need not be drawn again.
+    pub(crate) fn event_seen(
+        &mut self,
+        event: Event<'_>,
+        (text, look): (&Text, &Look),
+        (rect, lay): (Rect, BarLay),
+        (view, words): (&BarView<'_>, &BarWords<'_>),
+    ) -> (BarIntent, bool) {
+        let before = self.face();
+        let intent = self.event_bar(event, (text, look), (rect, lay), (view, words));
+        (intent, intent != BarIntent::None || self.face() != before)
     }
 
     /// Takes `event` of the window the bar at `rect` (laid as `lay`, showing `view` with

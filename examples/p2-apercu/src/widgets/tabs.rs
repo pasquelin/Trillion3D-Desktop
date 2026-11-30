@@ -208,6 +208,20 @@ impl TabStrip {
         })
     }
 
+    /// Where the tab `index` of `tabs` lies in the band at `band`, `chosen` the one visible, and
+    /// its button that closes it: `None` for a tab not shown (in the menu of the overflow).
+    pub(crate) fn tab_rect(
+        (text, look): (&Text, &Look),
+        band: Rect,
+        (tabs, chosen): (&[Tab<'_>], usize),
+        index: usize,
+    ) -> Option<(Rect, Option<Rect>)> {
+        let lay = Self::lay(text, look, band, (tabs, chosen));
+        Self::places(text, look, (band, lay), (tabs, chosen))
+            .find(|(at, _)| *at == index)
+            .map(|(_, place)| (place.tab, place.close))
+    }
+
     /// The tab shown of `tabs` under `point` in the band at `band` laid as `lay`, and whether
     /// over its button: never one past the band.
     fn under(

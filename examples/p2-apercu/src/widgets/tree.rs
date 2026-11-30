@@ -75,19 +75,29 @@ pub(crate) struct TreeRow {
 }
 
 /// Where the parts of a row lie.
-#[derive(Clone, Copy, Debug)]
-struct Parts {
-    chevron: Rect,
-    glyph: Rect,
-    name: Rect,
-    eye: Option<Rect>,
-    action: Option<Rect>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowParts {
+    /// The chevron that opens or closes a branch (its room, on a leaf).
+    pub(crate) chevron: Rect,
+    /// The glyph.
+    pub(crate) glyph: Rect,
+    /// The room of the name.
+    pub(crate) name: Rect,
+    /// The eye that shows or hides it, if it has one.
+    pub(crate) eye: Option<Rect>,
+    /// The button at its end, if it has one.
+    pub(crate) action: Option<Rect>,
 }
 
 impl TreeRow {
-    /// The parts of the row at `rect` showing `spec`, with a button at its end if `action`: the
-    /// button last, the eye before it.
-    fn parts(look: &Look, rect: Rect, spec: &TreeSpec<'_>, action: bool) -> Parts {
+    /// Where the parts of the row at `rect` showing `spec` lie, with a button at its end if
+    /// `action`: the button last, the eye before it.
+    pub(crate) fn parts(
+        look: &Look,
+        rect: Rect,
+        (spec, action): (&TreeSpec<'_>, Option<Icon>),
+    ) -> RowParts {
+        let action = action.is_some();
         let depth = i64::try_from(spec.depth).unwrap_or(0);
         let start = rect.x + look.tab_padding + depth * look.indent;
         let chevron = Rect::new(start, rect.y, look.glyph_small, rect.h);
@@ -109,7 +119,7 @@ impl TreeRow {
         let action = button(action);
         let eye = button(spec.shown.is_some());
         let name_x = glyph.right() + look.gap / 2;
-        Parts {
+        RowParts {
             chevron,
             glyph,
             name: Rect::new(name_x, rect.y, (end - name_x).max(0), rect.h),
@@ -120,16 +130,7 @@ impl TreeRow {
 
     /// The room of the name of the row at `rect`: where the field of a rename goes.
     pub(crate) fn name_rect(look: &Look, rect: Rect, spec: &TreeSpec<'_>) -> Rect {
-        Self::parts(look, rect, spec, false).name
-    }
-
-    /// The room of the name of the row at `rect` with a button at its end if `action`.
-    pub(crate) fn name_rect_with(
-        look: &Look,
-        rect: Rect,
-        (spec, action): (&TreeSpec<'_>, Option<Icon>),
-    ) -> Rect {
-        Self::parts(look, rect, spec, action.is_some()).name
+        Self::parts(look, rect, (spec, None)).name
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.
@@ -152,7 +153,7 @@ impl TreeRow {
         rect: Rect,
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
     ) -> RowIntent {
-        let parts = Self::parts(look, rect, spec, action.is_some());
+        let parts = Self::parts(look, rect, (spec, action));
         if let Some(button) = parts.action
             && event.is_pointer()
             && self.action.event(event, button) == Intent::Pressed
@@ -213,7 +214,7 @@ impl TreeRow {
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
         rename: Option<&mut TextField>,
     ) {
-        let parts = Self::parts(look, rect, spec, action.is_some());
+        let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
             paint::rounded(
                 canvas,

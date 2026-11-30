@@ -129,10 +129,10 @@ mod waiting;
 mod window;
 
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
-pub(crate) use browser_bar::{BarIntent, BarLay, BarView, BarWords, BrowserBar};
+pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
 pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, draw_combination};
-pub(crate) use category::{Catalog, ShelfIntent, Shelves};
+pub(crate) use category::{Catalog, ShelfIntent, ShelfPart, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
 pub(crate) use color::{ColorField, ColorIntent};

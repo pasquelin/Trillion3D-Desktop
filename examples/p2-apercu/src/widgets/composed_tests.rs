@@ -731,6 +731,36 @@ fn panel_rect(look: &Look) -> (Rect, i64) {
 }
 
 #[test]
+fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, _) = panel_rect(&look);
+    let shelf = shelf(0);
+    let mut panel = Shelves::new(3, 64);
+    let part = |panel: &Shelves, part| panel.part_rect(&look, (rect, false), &shelf, part);
+    let Some(sphere) = part(&panel, ShelfPart::Thing(0, 1)) else {
+        panic!("the sphere is in view");
+    };
+    assert_eq!(
+        panel.event(
+            Event::Down(center(sphere), NONE),
+            (&text, &look),
+            rect,
+            &shelf
+        ),
+        ShelfIntent::Lit(0, 1)
+    );
+    let Some(head) = part(&panel, ShelfPart::Head(0)) else {
+        panic!("the head of the shapes is in view");
+    };
+    for event in click(center(head)) {
+        panel.event(event, (&text, &look), rect, &shelf);
+    }
+    assert_eq!(part(&panel, ShelfPart::Thing(0, 1)), None, "folded away");
+    assert_eq!(part(&panel, ShelfPart::Categories), None, "no list asked");
+    assert!(part(&panel, ShelfPart::Search).is_some());
+}
+
+#[test]
 fn a_panel_of_categories_lights_takes_and_folds() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
@@ -1040,6 +1070,41 @@ fn play_bar(
         .filter(|intent| *intent != BarIntent::None)
         .last()
         .unwrap_or(BarIntent::None)
+}
+
+#[test]
+fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Inline);
+    let both = (&text, &look);
+    let view = bar_view(true, 96);
+    let mut bar = BrowserBar::new(64);
+    let part = |part| BrowserBar::part_rect(both, lay, &view, part);
+    let (Some(larger), Some(smaller)) = (part(BarPart::Larger), part(BarPart::Smaller)) else {
+        panic!("a wide bar shows its sizes");
+    };
+    assert_eq!(part(BarPart::More), None, "nothing folded");
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(center(larger))),
+        BarIntent::Tile(120)
+    );
+    assert_eq!(
+        play_bar(&mut bar, both, lay, &view, &click(center(smaller))),
+        BarIntent::Tile(72)
+    );
+    let seen = |bar: &mut BrowserBar, event| bar.event_seen(event, both, lay, (&view, &BAR_WORDS));
+    let over = center(larger);
+    assert!(seen(&mut bar, Event::Move(over, NONE)).1, "lit");
+    assert_eq!(
+        seen(&mut bar, Event::Move(over, NONE)),
+        (BarIntent::None, false)
+    );
+    let search = center(part(BarPart::Search).unwrap_or_default());
+    assert!(seen(&mut bar, Event::Move(search, NONE)).1, "unlit");
+    assert_eq!(
+        seen(&mut bar, Event::Move(search, NONE)),
+        (BarIntent::None, false)
+    );
 }
 
 #[test]

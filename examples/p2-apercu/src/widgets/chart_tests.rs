@@ -574,31 +574,18 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
     let band = Rect::new(0, 0, 600, look.title_bar);
     let mut strip = TabStrip::default();
     let play = |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&TABS, 0));
-    // The second tab: past the gutter and the first tab; its button at its end.
-    let second = (look.gutter as f32 + 140.0, 20.0);
+    let tab = |index| TabStrip::tab_rect((&text, &look), band, (&TABS, 0), index);
+    let (Some((first, Some(cross))), Some((second, _))) = (tab(0), tab(1)) else {
+        panic!("the first two tabs are shown, the first with its button");
+    };
+    assert!(cross.x >= first.x && cross.right() <= first.right());
+    let second = center(second);
     assert_eq!(
         play(&mut strip, Event::Down(second, NONE)),
         TabIntent::Choose(1)
     );
     assert_eq!(play(&mut strip, Event::Up(second, NONE)), TabIntent::None);
-    let mut close = None;
-    for x in 0..600 {
-        let point = (x as f32, 20.0);
-        play(&mut strip, Event::Move(point, NONE));
-        if strip == TabStrip::default() {
-            continue;
-        }
-        if play(&mut strip, Event::Down(point, NONE)) == TabIntent::None
-            && play(&mut strip, Event::Up(point, NONE)) != TabIntent::None
-        {
-            close = Some(x);
-            break;
-        }
-    }
-    let Some(x) = close else {
-        panic!("no button closes a tab");
-    };
-    let point = (x as f32, 20.0);
+    let point = center(cross);
     play(&mut strip, Event::Down(point, NONE));
     assert_eq!(
         play(&mut strip, Event::Up(point, NONE)),
@@ -925,7 +912,11 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
         row.event_with(Event::Up(eye, NONE), &look, rect, (&ROW, plus)),
         RowIntent::Show(false)
     );
-    let name = TreeRow::name_rect_with(&look, rect, (&ROW, plus));
+    // Its parts say where the button, the eye and the name lie.
+    let parts = TreeRow::parts(&look, rect, (&ROW, plus));
+    assert_eq!(parts.action, Some(button));
+    assert!(parts.eye.is_some_and(|at| at.contains(eye)));
+    let name = parts.name;
     assert!(name.right() < TreeRow::name_rect(&look, rect, &ROW).right());
     assert!(name.right() <= eye.0 as i64 - side / 2);
     // Drawn at rest, its glyph shows.
@@ -1389,6 +1380,12 @@ fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
             2 * inset + 4 * side + rule + 4 * look.menu_gap
         )
     );
+    // Where each item lies: the one pressed above, past the rule.
+    assert_eq!(
+        bar.item_rect((&text, &look), at, (&TOOLS, 4)).map(center),
+        Some(item_center(&look, at, 3, Some(2)))
+    );
+    assert_eq!(bar.item_rect((&text, &look), at, (&TOOLS, 9)), None);
 }
 
 #[test]
