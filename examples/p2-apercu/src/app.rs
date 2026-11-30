@@ -240,6 +240,8 @@ struct PanelsShown {
     files: (Option<u32>, bool),
     filters: usize,
     world: (u64, bool),
+    /// Whether a world is being made: a task the status bar shows.
+    making: bool,
     history: (usize, usize),
     fullscreen: bool,
 }
@@ -857,6 +859,7 @@ impl Running {
             files: (editor.folder, editor.descending),
             filters: editor.filters.iter().map(String::len).sum(),
             world: (self.session.swarm.entities(), self.session.swarm.paused()),
+            making: self.session.editor.making.is_some(),
             history: editor.history.depths(),
             fullscreen: editor.fullscreen,
         }

@@ -450,12 +450,36 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         theme::MUTED,
     );
     right = start - small - pad * 3;
-    paint.write_right(
+    let start = paint.write_right(
         (right, rect.y, rect.height),
         Style::Figures,
         theme::MUTED,
         state.counts,
     );
+    // The tasks under way, shown only while one runs (a world being made), as the editor of the
+    // style shows them; their list is a window of its own, to come.
+    if state.editor.making.is_some() {
+        let words = paint.word(Label::TaskOne);
+        let after = paint.write_right(
+            (start - pad * 3, rect.y, rect.height),
+            Style::Label,
+            theme::TEXT,
+            words,
+        );
+        let icon = Rect::new(
+            after - paint.p(4.0) - small,
+            rect.y + (rect.height - small) / 2,
+            small,
+            small,
+        );
+        paint.note_inert(icon);
+        paint.icon(
+            Icon::Gauge,
+            (icon.x, icon.y),
+            theme::ICON_SMALL,
+            theme::TEXT,
+        );
+    }
 }
 
 #[cfg(test)]
