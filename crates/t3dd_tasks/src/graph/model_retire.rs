@@ -14,7 +14,10 @@
 //! behind it rest, one installation lists the body of installation 2, and the task runs, all
 //! at once. Then, as the engine does, each participant still behind rests (woken by the task,
 //! or at its next work), and every task posted runs. Every participant is then clean of every
-//! installation: no body may be left in the list.
+//! installation: no body may be left in the list. What the play takes as given, and does not
+//! check: every participant behind rests again (the wakes of the task are not played), the
+//! participants keep their places, every post is taken, and the tasks posted during the play
+//! run after it, one at a time.
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

@@ -366,7 +366,8 @@ pub(crate) struct GraphRuntime {
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
     retired_taken: AtomicU32,
-    /// A task of retirement is posted and has not run yet.
+    /// A task of retirement is posted and has not lowered this yet, at the start of a turn
+    /// (`raise_posted`, `lower_posted`).
     retire_posted: AtomicBool,
     /// Per place of participant and band: the places of its inbox kept for bound nodes.
     kept_inbox: Box<[AtomicU32]>,
@@ -386,8 +387,8 @@ pub(crate) struct GraphRuntime {
     /// The codes of the closed lists of the scheduler, with their number in the table of
     /// names, given at start: an outcome keeps its code by that number, without a lock.
     known_codes: Box<[(ErrorCode, u32)]>,
-    /// Tests only: the task of retirement is held while this is set, a body it puts back out
-    /// of the list.
+    /// Tests only: while this is set, the task of retirement is held with a body it is about
+    /// to put back out of the list.
     #[cfg(test)]
     hold_put_back: AtomicBool,
     /// Tests only: the task of retirement is held now, a body out of the list.
@@ -888,8 +889,9 @@ impl GraphRuntime {
     /// the announcements again (`round_again`) and, when no occupied participant is behind the
     /// last installation, goes round again instead of ending. That turn frees every body up to
     /// that installation, or finds a participant behind — one that took a place meanwhile —
-    /// wakes it and ends: the task never waits, and turns again only as many times as
-    /// installations come while it runs.
+    /// wakes it and ends: the task never waits, and past that turn goes round again only for
+    /// a body that came to the list while it ran — from an installation, or put back by
+    /// another task of retirement.
     fn retire_now(&self, shared: &Shared) {
         loop {
             lower_posted::<Hardware>(&self.retire_posted);
@@ -1144,9 +1146,9 @@ pub(crate) struct GraphCache {
 // single order, and the reads after the later one see the writes before the earlier one. So
 // either the rest finds the body listed — and raises the flag, or finds it raised by a task
 // still to lower it — or the task reads the announcement. The flag is raised and lowered by
-// exchanges only: every exchange reads the one before it, so the task that lowers the flag
-// acquires what was written before every exchange that found it raised — the body an
-// installation listed, an announcement.
+// exchanges only, but for a post refused (`post_retirement`): every exchange reads the one
+// before it, so the task that lowers the flag acquires what was written before every
+// exchange that found it raised — the body an installation listed, an announcement.
 
 /// A participant at rest announces that its cache is clean of the installations up to `now`:
 /// written only when it moves. Whether it moved.
