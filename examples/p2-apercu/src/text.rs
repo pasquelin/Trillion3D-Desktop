@@ -77,6 +77,8 @@ pub(crate) enum Style {
     Block,
     /// 10 points, digits proportional: the sentence under the title of a line.
     Caption,
+    /// 11 points, monospace, semibold: the keys on the button of a shortcut.
+    Shortcut,
 }
 
 /// The weights of the chart; none beyond semibold.
@@ -162,7 +164,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
 }
 
 /// The looks of the styles, in the order of their places.
-const STYLES: [Look; 13] = [
+const STYLES: [Look; 14] = [
     Look {
         tabular: true,
         direct: true,
@@ -206,6 +208,10 @@ const STYLES: [Look; 13] = [
         ..look(Style::Block, 10.0, Weight::Semibold)
     },
     look(Style::Caption, 10.0, Weight::Regular),
+    Look {
+        family: Family::Mono,
+        ..look(Style::Shortcut, 11.0, Weight::Semibold)
+    },
 ];
 
 /// Default (setting): the monospace fonts tried in order: the monospace of the system, then the

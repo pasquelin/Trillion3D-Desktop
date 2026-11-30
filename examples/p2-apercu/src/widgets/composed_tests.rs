@@ -2589,25 +2589,9 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         capture.event_against(Event::Key(Key::Letter('d'), COMMAND), rect, &held),
         CaptureIntent::Captured(Key::Letter('d'), COMMAND)
     );
-    // Drawn as every shortcut is: the keys held, then the key, its letter in capitals.
-    let mut other = canvas(400, 60);
+    // Drawn without allocating.
     let mut canvas = canvas(400, 60);
-    let row = Rect::new(0, 0, 400, 40);
     let shift_k = COMMAND.with_shift(true);
-    let end = draw_combination(
-        &mut canvas,
-        (&text, &look),
-        (0, row),
-        (Key::Letter('k'), shift_k),
-        &KEY_WORDS,
-    );
-    // Command, then Option, then Shift, then the key.
-    let same = draw_keys(&mut other, (&text, &look), (0, row), &["⌘", "⇧", "K"]);
-    assert_eq!(end, same);
-    assert!(
-        canvas.bytes() == other.bytes(),
-        "drawn as the keys of a shortcut"
-    );
     let words = (Some((Key::Up, shift_k)), &KEY_WORDS);
     let prompt = ("Appuyez sur une combinaison", "Aucune");
     capture.draw_with_help(&mut canvas, (&text, &look), rect, words, prompt);

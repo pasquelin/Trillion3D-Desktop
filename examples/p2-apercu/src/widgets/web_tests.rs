@@ -534,24 +534,51 @@ fn an_empty_place_of_a_shortcut_says_so_at_rest() {
         keys: &[],
     };
     let rect = Rect::new(0, 0, 160, look.control);
-    let words_room = Rect::new(look.field_padding, 2, 100, look.control - 4);
-    let draw = |help: &str| {
+    let middle = Rect::new(50, 4, 60, look.control - 8);
+    let draw = |capture: &KeyCapture, shortcut: Option<(Key, Mods)>, help: &str| {
         let mut canvas = canvas(160, look.control as u32);
-        canvas.fill(0, 0, 160, look.control, look.panel);
-        KeyCapture::default().draw_with_help(
+        canvas.fill(0, 0, 160, look.control, look.chassis);
+        capture.draw_with_help(
             &mut canvas,
             (&text, &look),
             rect,
-            (None, &words),
+            (shortcut, &words),
             ("Appuyez…", help),
         );
         canvas
     };
-    assert!(!drawn(&draw(""), words_room, look.surface));
+    // A quiet button (the panel's ground, no edge), its words in the middle.
+    let rest = KeyCapture::default();
+    let empty = draw(&rest, None, "");
+    assert_eq!(empty.pixel(80, look.control / 2), Some(look.panel));
+    assert_eq!(empty.pixel(80, 0), Some(look.panel), "no edge");
+    assert!(!drawn(&empty, middle, look.panel));
+    let none = draw(&rest, None, "Aucune");
     assert!(
-        drawn(&draw("Aucune"), words_room, look.surface),
-        "its help, muted"
+        drawn(&none, middle, look.panel),
+        "« Aucune », in its middle"
     );
+    assert!(
+        !drawn(&none, Rect::new(4, 4, 30, look.control - 8), look.panel),
+        "nothing at its start"
+    );
+    // Its keys in the order of the system: Option, Shift, Command, then the key.
+    let mut label = Small::new();
+    super::capture::shortcut_words(
+        &mut label,
+        (Key::Letter('k'), COMMAND.with_shift(true).with_alt(true)),
+        &words,
+    );
+    assert_eq!(label.as_str(), "⌥⇧⌘K");
+    assert_eq!(look.shortcut_style, crate::text::Style::Shortcut);
+    // Waiting for a combination: the accent.
+    let mut waiting = KeyCapture::default();
+    let at = (80.0, 10.0);
+    waiting.event(Event::Down(at, NONE), rect);
+    waiting.event(Event::Up(at, NONE), rect);
+    assert!(waiting.is_waiting());
+    let lit = draw(&waiting, None, "Aucune");
+    assert_eq!(lit.pixel(80, 0), Some(look.accent));
 }
 
 #[test]

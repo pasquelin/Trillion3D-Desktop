@@ -1,10 +1,10 @@
-//! The capture of a shortcut: a field that shows the keys of a shortcut; a click on it waits for
-//! the next combination (its edge in the accent, a sentence that says so): the first key that is
-//! not a modifier ends it, a key alone too, Escape as any other; a press away or the focus lost
-//! leave it as it was. A combination another command holds is not taken: the host is told which.
-//! The keys are drawn as every shortcut is: Command, Option, Shift, then the key.
+//! The capture of a shortcut: a button that shows the keys of a shortcut; a click on it waits for
+//! the next combination (in the accent, a sentence that says so): the first key that is not a
+//! modifier ends it, a key alone too, Escape as any other; a press away or the focus lost leave
+//! it as it was. A combination another command holds is not taken: the host is told which. The
+//! keys are written as the system writes a shortcut: Option, Shift, Command, then the key.
 
-use super::{ButtonState, Event, Intent, Key, Look, Mods, Rect, Small, draw_keys, paint};
+use super::{ButtonState, Event, Intent, Key, Look, Mods, Rect, Small, paint};
 use crate::canvas::Canvas;
 use crate::text::{Cut, Text};
 
@@ -97,9 +97,10 @@ impl KeyCapture {
         }
     }
 
-    /// Draws the field at `rect`: the keys of `shortcut` named by `words`, or `prompt` while it
-    /// waits; empty at rest (its combination taken by another command, or never given), `help`
-    /// muted, which says there is none and invites to give one.
+    /// Draws the button at `rect`, as the web editor's button of a shortcut: a quiet button (the
+    /// panel's ground, darker under the pointer), in the accent while it waits; in its middle, in
+    /// monospace, the keys of `shortcut` named by `words`, or `prompt` while it waits, or `help`
+    /// when it has none (its combination taken by another command, or never given), which says so.
     pub(crate) fn draw_with_help(
         &self,
         canvas: &mut Canvas,
@@ -108,22 +109,72 @@ impl KeyCapture {
         (shortcut, words): (Option<(Key, Mods)>, &KeyWords<'_>),
         (prompt, help): (&str, &str),
     ) {
-        let edge = self.waiting.then_some(look.accent);
-        paint::field_frame(canvas, look, rect, self.button.disabled, edge);
-        let x = rect.x + look.field_padding;
-        let muted = if self.waiting {
+        let disabled = self.button.disabled;
+        let (ground, ink) = match (self.waiting, self.button.lit()) {
+            (true, _) => (look.accent, look.accent_content),
+            (false, true) => (look.quiet_hover, look.text),
+            (false, false) => (look.panel, look.text),
+        };
+        paint::rounded(
+            canvas,
+            rect,
+            look.radius_small,
+            Some(look.faded(ground, disabled)),
+            None,
+        );
+        let mut keys = Small::new();
+        let words = if self.waiting {
             prompt
-        } else if let Some((key, mods)) = shortcut {
-            draw_combination(canvas, (text, look), (x, rect), (key, mods), words);
-            return;
+        } else if let Some(combination) = shortcut {
+            shortcut_words(&mut keys, combination, words);
+            keys.as_str()
         } else {
             help
         };
-        let style = look.field_style;
-        let top = text.centred(style, rect.y, rect.h);
-        let room = (rect.w - 2 * look.field_padding).max(0);
-        let ink = look.faded(look.muted, self.button.disabled);
-        text.draw_within(canvas, (x, top), style, ink, muted, room, Cut::End);
+        let style = look.shortcut_style;
+        let room = (rect.w - 2 * look.button_padding).max(0);
+        let fitted = text.fit_cut(style, words, room, Cut::End);
+        let left = rect.x + (rect.w - fitted.width()) / 2;
+        text.draw_fitted(
+            canvas,
+            (left, text.centred(style, rect.y, rect.h)),
+            style,
+            look.faded(ink, disabled),
+            fitted,
+        );
+    }
+}
+
+/// Writes into `out` the combination `key` with `mods`, named by `words`, as the system writes a
+/// shortcut: Option, Shift, Command, then the key, its letter in capitals, nothing between them.
+pub(crate) fn shortcut_words(out: &mut Small, (key, mods): (Key, Mods), words: &KeyWords<'_>) {
+    use std::fmt::Write as _;
+    let [shift, command, option] = words.mods;
+    let held = [
+        (mods.alt, option),
+        (mods.shift, shift),
+        (mods.command, command),
+    ];
+    // A combination fits the stack; one that would not is left cut rather than failing.
+    for (on, word) in held {
+        if on {
+            let _ = out.write_str(word);
+        }
+    }
+    match key {
+        Key::Letter(typed) => {
+            for upper in typed.to_uppercase() {
+                let _ = out.write_char(upper);
+            }
+        }
+        other => {
+            let name = words
+                .keys
+                .iter()
+                .find(|(named, _)| *named == other)
+                .map_or("", |(_, name)| name);
+            let _ = out.write_str(name);
+        }
     }
 }
 
@@ -142,52 +193,4 @@ fn single_key(typed: &str) -> Option<(Key, Mods)> {
     };
     let mods = Mods::NONE.with_shift(letter != character);
     Some((Key::Letter(letter), mods))
-}
-
-/// Draws the combination `key` with `mods`, named by `words`, from `x` in the middle of `row`:
-/// the keys held, then the key; gives the width drawn.
-pub(crate) fn draw_combination(
-    canvas: &mut Canvas,
-    (text, look): (&Text, &Look),
-    (x, row): (i64, Rect),
-    (key, mods): (Key, Mods),
-    words: &KeyWords<'_>,
-) -> i64 {
-    let mut letter = Small::new();
-    let name = match key {
-        Key::Letter(typed) => {
-            use std::fmt::Write as _;
-            // One letter fits the stack; a failure leaves it unnamed rather than cut.
-            if typed
-                .to_uppercase()
-                .try_for_each(|upper| letter.write_char(upper))
-                .is_err()
-            {
-                letter = Small::new();
-            }
-            letter.as_str()
-        }
-        other => words
-            .keys
-            .iter()
-            .find(|(named, _)| *named == other)
-            .map_or("", |(_, name)| name),
-    };
-    // Command (Control elsewhere), then Option (Alt), then Shift, then the key.
-    let [shift, command, option] = words.mods;
-    let held = [
-        (mods.command, command),
-        (mods.alt, option),
-        (mods.shift, shift),
-    ];
-    let mut names = [""; 4];
-    let mut count = 0;
-    for (on, word) in held {
-        if on {
-            names[count] = word;
-            count += 1;
-        }
-    }
-    names[count] = name;
-    draw_keys(canvas, (text, look), (x, row), &names[..=count])
 }

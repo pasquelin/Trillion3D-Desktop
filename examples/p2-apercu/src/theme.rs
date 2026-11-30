@@ -276,6 +276,9 @@ pub(crate) const SETTING_CONTROL_MOST: f64 = 320.0;
 pub(crate) const SETTING_FIELD: f64 = 150.0;
 pub(crate) const SETTING_SLIDER: (f64, f64) = (160.0, 40.0);
 pub(crate) const SHORTCUT_BUTTON: f64 = 160.0;
+/// A quiet button (`btn`, the shortcut of a setting): its ground the panel's; under the pointer,
+/// black at this share over it (7 %).
+pub(crate) const QUIET_HOVER_SHARE: u8 = 18;
 /// The space between the edge of a search of a panel and its words, its lens before them
 /// (`SearchField`: the lens at 8, `start-2`; the words at 28, `ps-7`).
 pub(crate) const SEARCH_INSET: f64 = 28.0;

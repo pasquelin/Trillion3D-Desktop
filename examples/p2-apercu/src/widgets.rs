@@ -50,7 +50,7 @@
 //! | `Dialog` | confirm, alert, prompt: the content of a window of its own | `size`, `in_window`; `event_window` → `DialogIntent`; `draw_window`; `buttons` where they are |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
-//! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed | `event` → `CaptureIntent`; `draw_combination` |
+//! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` |
 //! | `Chip`, `Link`, `draw_tag`, `draw_keys` | a filter, a link, a tag, the keys of a shortcut | `ButtonState` for the first two |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw`; its list: `surface`, `event_surface`, `draw_surface`; its picker, in a window of its own: `picker`, `event_picker`, `draw_picker`, `close_picker` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
@@ -140,7 +140,7 @@ mod window;
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
-pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, draw_combination};
+pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
 pub(crate) use category::{Catalog, ShelfIntent, ShelfPart, Shelves};
 pub(crate) use chip::{Chip, Link, draw_keys, draw_tag};
 pub(crate) use choice::{Answer, RadioList, Segmented};
@@ -684,6 +684,10 @@ pub(crate) struct Look {
     pub(crate) tag_style: Style,
     /// The style of a key of a shortcut.
     pub(crate) key_style: Style,
+    /// The style of the keys on the button of a shortcut.
+    pub(crate) shortcut_style: Style,
+    /// A quiet button under the pointer (its ground at rest the panel's).
+    pub(crate) quiet_hover: Pixel,
     /// The danger under the pointer.
     pub(crate) danger_hover: Pixel,
     /// The widest the legend of a page runs before it wraps.
@@ -866,6 +870,8 @@ impl Look {
             chip_style: Style::Row,
             tag_style: Style::Label,
             key_style: Style::Readout,
+            shortcut_style: Style::Shortcut,
+            quiet_hover: crate::canvas::mix(theme::PANEL, rgb(0, 0, 0), theme::QUIET_HOVER_SHARE),
             danger_hover: DANGER_HOVER,
             legend_width: px(512.0),
             dialog_width: px(420.0),
