@@ -12,11 +12,11 @@
 //! What a send pays: per node listed, at most three spans handed, the one leaving and then the
 //! fresh one, cut in two around what the one leaving just sent; per span, one indirect call
 //! and one comparison (the bytes taken against the span); and, when the span leaving left
-//! whole, a `min` and a `max` for that cut, so that no byte leaves twice in one send. A span
-//! the image does not hold whole leaves in pieces: its start only moves on, no mark widens it
-//! (marks go to the fresh span), and its place is put last in the list, so that it never holds
-//! back the spans after it. So the end of a range rewritten at every image leaves too, and no
-//! byte leaves twice unless it was marked again.
+//! whole, a `min`, a `max` and a test of each piece for no byte, for that cut, so that no
+//! byte leaves twice in one send. A span the image does not hold whole leaves in pieces: its
+//! start only moves on, no mark widens it (marks go to the fresh span), and its place is put
+//! last in the list, so that it never holds back the spans after it. So the end of a range
+//! rewritten at every image leaves too, and no byte leaves twice unless it was marked again.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact; and 72 bytes per range for its send, its two nodes each holding two
@@ -83,9 +83,9 @@ impl Span {
     }
 
     /// The pieces of this fresh span around `gone`, which just left whole: the one before it,
-    /// as the span leaving, and the one after it, as the fresh span. A `min` and a `max`; a
-    /// piece with no byte is put back to its empty state, never left reversed (a reversed
-    /// span leaving would read as not listed).
+    /// as the span leaving, and the one after it, as the fresh span. A `min`, a `max` and a
+    /// test of each piece: a piece with no byte is put back to its empty state, never left
+    /// reversed (a reversed span leaving would read as not listed).
     fn around(self, gone: Span) -> (Span, Span) {
         let before = Span {
             start: self.start,
