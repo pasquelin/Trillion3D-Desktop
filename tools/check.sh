@@ -184,10 +184,10 @@ web_target() {
 
 # The libraries of the crates of the foundation compiled for the phone targets; then the crates
 # of the engine that carry code of Apple's phone and tablet systems (the Metal layer among
-# them), with their tests, compiled and analysed for iOS. Each selection is followed by the test that
-# shows it refuses a call of one system left unguarded. Both run even when one fails: the part
-# of iOS needs neither the Android kit nor the Android target. The step fails at the end if one
-# failed.
+# them), with their tests, compiled and analysed for iOS. Each selection is followed by the
+# test that shows it refuses a call of one system left unguarded. Both run even when one
+# fails: the part of iOS needs neither the Android kit nor the Android target. The step fails
+# at the end if one failed.
 mobile_targets() {
     local failed=""
     { cargo xtask call dev.target.check --arg selection socle \

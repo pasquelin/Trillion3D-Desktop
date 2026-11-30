@@ -926,9 +926,10 @@ mod tests {
         Ok(())
     }
 
-    /// The marks of code compiled for iOS and iPadOS and never for macOS alone, whitespace
-    /// left out: a condition on the system or the vendor, in a source or a manifest, and the
-    /// name of the target, in a manifest table `[target.<target>.…]`.
+    /// The marks of code compiled for iOS and iPadOS, whitespace left out: a condition on the
+    /// system, or on the vendor (true on macOS as well), in a source or a manifest, and the name
+    /// of an iOS target, meant for a manifest table `[target.<target>.…]` but sought in the
+    /// sources too. Read in the whole text, comments and strings included.
     const APPLE_MOBILE_MARKS: &[&str] =
         &["target_os=\"ios\"", "target_vendor=\"apple\"", "-apple-ios"];
 
@@ -1009,7 +1010,8 @@ mod tests {
         );
         assert!(
             guard.unmarked.is_empty(),
-            "crates of APPLE_MOBILE_CRATES without code of iOS and iPadOS: {:?}",
+            "crates of APPLE_MOBILE_CRATES without code of iOS and iPadOS, or not crates of the \
+             engine (renamed, removed, or a tool): {:?}",
             guard.unmarked
         );
         Ok(())
@@ -1063,11 +1065,6 @@ mod tests {
             )?;
             directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source)?;
         }
-        tool_process::capture(
-            tool_process::cargo()
-                .args(["generate-lockfile", "--offline"])
-                .current_dir(directory.path()),
-        )?;
         let guard = apple_mobile_guard(directory.path(), &["bare", "gone"])?;
         let mut unlisted = guard.unlisted.clone();
         unlisted.sort_unstable();
