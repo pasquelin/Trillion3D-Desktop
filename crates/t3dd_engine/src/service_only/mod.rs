@@ -807,8 +807,17 @@ impl ServiceOnlyLoop {
     /// again. A sleep is counted once the loop woke to work; a return of the park with nothing
     /// to do (the mark of a wake a lot served already, a wake of the journal, whose drain is
     /// posted on the way back to sleep, or the due of a drain tried again) parks again,
-    /// uncounted.
+    /// uncounted. On its way out the loop disarms the wake of the journal, as a lot does: a
+    /// loop that left rests no more, and a record written before a next loop rests wakes
+    /// nothing.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
+        self.run_lots(done);
+        t3dd_journal::disarm_idle_wake();
+    }
+
+    /// The lots and the rests of `run_until`, until `done` holds: it may hold at a return of
+    /// the park with nothing to do, the wake still armed.
+    fn run_lots(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {
             self.lot();

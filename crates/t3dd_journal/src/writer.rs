@@ -469,12 +469,13 @@ pub fn hold_idle_waker(holder: &'static str) -> Result<IdleWakerHold, JournalErr
         .iter()
         .find(|(_, name)| **name == holder)
         .map_or_else(|| IDLE_WAKER_HOLDERS.push(holder), |(rank, _)| rank);
-    // Acquire: this hold comes after the release of the last one, its generation moved on and
-    // its waker out of the place. Acquire on failure: the rank read comes with its name.
+    // AcqRel: the acquire puts this hold after the release of the last one, its generation
+    // moved on and its waker out of the place; the release publishes the name of this holder,
+    // pushed above, with its rank. Acquire on failure: the rank read comes with its name.
     match IDLE_WAKER_HELD.compare_exchange(
         HOLD_FREE,
         rank.saturating_add(1),
-        Ordering::Acquire,
+        Ordering::AcqRel,
         Ordering::Acquire,
     ) {
         Ok(_) => {}
@@ -497,7 +498,9 @@ pub fn hold_idle_waker(holder: &'static str) -> Result<IdleWakerHold, JournalErr
 
 impl IdleWakerHold {
     /// Gives the journal the waker of the loop of the host, made from the loop's wake handle,
-    /// once the loop exists. A waker found in the place is dropped.
+    /// once the loop exists: once per hold, before its loop first rests. A waker found in the
+    /// place is dropped; given again while a writer holds the waker out, it would make that
+    /// writer find the place empty and lose the wake of that rest.
     pub fn set_waker(&self, waker: Waker) {
         place_waker(&IDLE_WAKE, self.generation, waker);
     }

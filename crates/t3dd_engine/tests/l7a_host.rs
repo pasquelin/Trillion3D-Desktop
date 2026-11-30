@@ -9,6 +9,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
@@ -28,8 +29,8 @@ use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
 use self::common::{
-    Project, RecordAtRest, RestCounts, Served, a_record_wakes_the_loop_at_rest, alone,
-    counts_at_rest, text, wait_for, wait_for_line, wait_for_value,
+    Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
+    counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
 };
 
 /// The values of `set` the registry of `host` resolved.
@@ -711,6 +712,63 @@ fn a_host_launched_after_another_is_woken_by_the_journal() {
     // or by the one still on its way, and no lot run.
     let after = counts_at_rest(&next.state, "the rest of the next host after the record");
     assert_woken_by_the_journal_alone(before, after, record);
+    drop(next.end());
+}
+
+/// A record from a thread of its own: its ring is new and empty, so that the record takes the
+/// wake of the journal when it is armed.
+fn write_from_a_new_ring() {
+    let writer = std::thread::spawn(|| {
+        t3dd_journal::journal!(info, "test.next", "a record of a new ring");
+    });
+    assert!(writer.join().is_ok(), "the writer ends");
+}
+
+#[test]
+fn a_loop_that_ends_at_rest_leaves_the_wake_disarmed() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let arguments = ["--set", "memory.pressure.poll_interval_ms=0"];
+    let mut first = project.launch(&arguments, &[]);
+    let state = Arc::clone(first.state());
+    let done = Arc::new(AtomicBool::new(false));
+    // The loop runs on this thread, which lives on once the loop ends: the end of a thread that
+    // wrote a record takes the armed wake of the journal, and would hide one left armed.
+    let loop_thread = std::thread::current();
+    let ending = {
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let rested = look_for(|| RestLook::of(&state).at_rest().then_some(())).is_some();
+            // The end asked, then a return of the park with nothing to do, as the system may
+            // give one: the loop leaves from its rest, without a lot.
+            done.store(true, Ordering::Release);
+            loop_thread.unpark();
+            rested
+        })
+    };
+    first
+        .service_loop()
+        .run_until(&|_| done.load(Ordering::Acquire));
+    assert!(
+        matches!(ending.join(), Ok(true)),
+        "the first host came to rest"
+    );
+    assert!(
+        !t3dd_journal::idle_wake_armed(),
+        "a loop that ended at rest leaves the wake of the journal armed"
+    );
+    drop(first);
+    // The next host of the process, not served yet: a record written before its first rest
+    // wakes nothing and counts nothing.
+    let next = project.launch(&arguments, &[]);
+    write_from_a_new_ring();
+    assert_eq!(
+        next.state().journal_wakes(),
+        0,
+        "a record written before the first rest of the next host woke it"
+    );
+    let next = Served::start(next);
+    let _rested = counts_at_rest(&next.state, "the first rest of the next host");
     drop(next.end());
 }
 
