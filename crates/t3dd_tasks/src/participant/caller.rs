@@ -7,10 +7,11 @@
 //! its birth, and the mark leaves with it: every code of the application a worker runs is a
 //! task (of the reserve, of a graph, a step of a job, a drain of a lane, a timer, a priming
 //! task), but for the sink of the performance hint, which it serves outside a task, framed by a
-//! second mark only when something waits for the sink. An attached thread that runs tasks notes
-//! its place in its thread at its attach and takes it off when it leaves: a task it runs is
-//! told by the mark `running` that place carries already — save the two it runs without one, a
-//! timer it keeps and a priming task it plays, each framed by a count of its own thread.
+//! second mark only when something waits for the sink. The destructors it runs at rest (the
+//! bodies of graphs replaced) carry the mark of its tasks. An attached thread that runs tasks
+//! notes its place in its thread at its attach and takes it off when it leaves: a task it runs
+//! is told by the mark `running` that place carries already — save the two it runs without one,
+//! a timer it keeps and a priming task it plays, each framed by a count of its own thread.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;

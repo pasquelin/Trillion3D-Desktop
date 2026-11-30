@@ -1009,11 +1009,21 @@ fn hold(
     band: Band,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
+    hold_with(scheduler, band, TaskTraits::default(), release)
+}
+
+/// `hold`, for a task of `traits`.
+fn hold_with(
+    scheduler: &Scheduler,
+    band: Band,
+    traits: TaskTraits,
+    release: &Arc<AtomicBool>,
+) -> Result<TaskHandle, TaskError> {
     let started = Arc::new(AtomicBool::new(false));
     let (running, held) = (Arc::clone(&started), Arc::clone(release));
     let handle = scheduler.spawn_boxed(
         band,
-        TaskTraits::default(),
+        traits,
         Box::new(move |_| {
             running.store(true, Ordering::Release);
             let since = Instant::now();
@@ -1800,20 +1810,7 @@ fn thread_count_constant_under_load() {
             family: None,
         };
         // The one place of blocking task taken, held, by a worker of service.
-        let started = Arc::new(AtomicBool::new(false));
-        let (running, held) = (Arc::clone(&started), Arc::clone(&release));
-        let mut posted = vec![scheduler.spawn_boxed(
-            Band::Service,
-            blocking,
-            Box::new(move |_| {
-                running.store(true, Ordering::Release);
-                let since = Instant::now();
-                while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
-                    std::thread::yield_now();
-                }
-            }),
-        )?];
-        assert!(until(|| started.load(Ordering::Acquire)));
+        let mut posted = vec![hold_with(&scheduler, Band::Service, blocking, &release)?];
         // Every other worker held.
         for band in [Band::Frame, Band::Frame, Band::Service] {
             posted.push(hold(&scheduler, band, &release)?);

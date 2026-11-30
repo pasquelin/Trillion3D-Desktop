@@ -3214,11 +3214,11 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
 }
 
 /// Lets a held task go when dropped.
-struct LetGo(Arc<AtomicU64>);
+struct LetGo(Arc<AtomicBool>);
 
 impl Drop for LetGo {
     fn drop(&mut self) {
-        self.0.store(1, Ordering::Release);
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -3314,7 +3314,10 @@ fn urgent_first() {
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let mut harness = Harness::new(&config, &one_level(4));
         let order = &WORKER_ORDER;
-        let (started, release) = (counter(), counter());
+        let (started, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
         let (running, held) = (Arc::clone(&started), Arc::clone(&release));
         // A test that fails lets the holder go too.
         let let_go = LetGo(Arc::clone(&release));
@@ -3329,9 +3332,9 @@ fn urgent_first() {
                 {
                     note_run(&WORKER_ORDER, "refused");
                 }
-                running.store(1, Ordering::Release);
+                running.store(true, Ordering::Release);
                 let since = Instant::now();
-                while held.load(Ordering::Acquire) == 0 && since.elapsed() < LIMIT {
+                while !held.load(Ordering::Acquire) && since.elapsed() < LIMIT {
                     std::thread::yield_now();
                 }
             }),
@@ -3339,7 +3342,7 @@ fn urgent_first() {
         let Ok(holder) = holder else {
             panic!("the holder was refused");
         };
-        assert!(until(|| started.load(Ordering::Acquire) == 1));
+        assert!(comes(&started));
         let post = |band, name| match harness.scheduler.spawn_boxed(
             band,
             t3dd_tasks::TaskTraits::default(),
