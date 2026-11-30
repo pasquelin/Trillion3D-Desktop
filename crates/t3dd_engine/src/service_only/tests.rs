@@ -222,9 +222,9 @@ fn the_retry_due_never_plays_a_lot() {
     });
     assert!(served, "the loop comes to rest");
     assert_eq!(service_loop.next_due(), None, "nothing is due");
+    // Past from here on: the clock of the loop never goes back.
     let due = service_loop.now();
     service_loop.drain_retry_due = Some(due);
-    assert!(service_loop.now() >= due, "the due is past");
     // The proof: the loop runs a lot only when `has_work` holds.
     assert!(
         !service_loop.has_work(),

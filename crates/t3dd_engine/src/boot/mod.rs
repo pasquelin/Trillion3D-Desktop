@@ -1,6 +1,6 @@
-//! The start of a host (docs/design/core.md §3.7), in this
-//! order: the hold of the waker of the journal, before anything of the process is touched (one
-//! host runs at a time in a process); the clocks before any thread, the seed of the tables, the facts of the machine read
+//! The start of a host (docs/design/core.md §3.7), in this order: the hold of the waker of the
+//! journal, before anything of the process is touched (one host runs at a time in a process);
+//! the clocks before any thread, the seed of the tables, the facts of the machine read
 //! once and replaced by the facts given; the registry of settings built with every set; the
 //! files read through the storage, then the command line; the registry frozen; its catalogue
 //! and its search; the values of layer 0 (memory, journal, names), so that the arenas of the

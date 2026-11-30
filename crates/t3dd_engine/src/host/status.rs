@@ -85,9 +85,8 @@ mod set {
             lots: state.lots.load(Ordering::Acquire),
             changed_lots: state.changed_lots.load(Ordering::Acquire),
             sleeps: state.sleeps.load(Ordering::Acquire),
-            // Relaxed, both: counts, ordering nothing.
-            journal_wakes: state.journal_wakes.load(Ordering::Relaxed),
-            drains_posted: state.drains_posted.load(Ordering::Relaxed),
+            journal_wakes: state.journal_wakes(),
+            drains_posted: state.drains_posted(),
             wakes: state.wakes.load(Ordering::Acquire),
             serving: state.serving.load(Ordering::Acquire),
             unclaimed_envelopes,

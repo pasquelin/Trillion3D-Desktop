@@ -149,9 +149,9 @@ pub fn journal_drain_on_its_way() -> bool {
     DRAIN_POSTED.load(Ordering::Relaxed)
 }
 
-/// Forgets a drain posted by a host of the process before this one: queued to a scheduler
-/// that stopped, it never runs. At worst, with another host still running, two drains are
-/// posted, and the second returns at once.
+/// Forgets a drain posted by the host of the process before this one: queued to a scheduler
+/// that stopped, it never runs. At worst, that scheduler outlived its host and still runs it:
+/// two drains run, and `t3dd_journal::drain` lets one work at a time.
 pub(crate) fn forget_posted_drain() {
     DRAIN_POSTED.store(false, Ordering::Release);
 }
@@ -287,7 +287,8 @@ enum DrainPost {
     Posted,
     /// The scheduler refused it while it runs: a shelf of the service or the reserve is full.
     Refused,
-    /// The scheduler refused it because it stops: its stop drains the journal.
+    /// The scheduler refused it because it stops: the stop of the host drains the journal when
+    /// the host holds its file, and the first lot of a next host posts the drain otherwise.
     Stopping,
 }
 
@@ -431,7 +432,7 @@ impl ServiceOnlyLoop {
         self.serve_scheduler();
         // Refused here, it is posted again where the loop decides to sleep, which also sets or
         // clears the due of a drain tried again.
-        let _posted = self.post_journal_drain();
+        self.post_journal_drain();
         // Release: who reads this count (in acquire) reads with it the sleep that came before
         // this lot.
         self.state.lots.fetch_add(1, Ordering::Release);
@@ -626,7 +627,7 @@ impl ServiceOnlyLoop {
             return match refused {
                 // A full shelf of the service, or a full reserve: the workers empty it.
                 TaskError::QueueFull | TaskError::PoolFull => DrainPost::Refused,
-                // The scheduler stops: its stop drains the journal.
+                // The scheduler stops, the host with it: nothing to try again (`Stopping`).
                 TaskError::Stopping => DrainPost::Stopping,
                 // No other refusal comes from the post of a task of fixed payload that does
                 // not block; the error is open to more: any other is tried again at the due
@@ -803,10 +804,10 @@ impl ServiceOnlyLoop {
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
     /// thread parks until a wake, its next due, or the due of a drain of the journal tried
-    /// again. A sleep is
-    /// counted once the loop woke to work; a return of the park with nothing to do (the mark
-    /// of a wake a lot served already, a wake of the journal, whose drain is posted on the way
-    /// back to sleep, or the due of a drain tried again) parks again, uncounted.
+    /// again. A sleep is counted once the loop woke to work; a return of the park with nothing
+    /// to do (the mark of a wake a lot served already, a wake of the journal, whose drain is
+    /// posted on the way back to sleep, or the due of a drain tried again) parks again,
+    /// uncounted.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {

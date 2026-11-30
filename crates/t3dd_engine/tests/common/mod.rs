@@ -15,7 +15,7 @@ use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink, Subject
 use t3dd_settings::SettingSetDecl;
 
 /// The looks a test gives a fact before it fails: past them, the fact never comes.
-pub const LOOKS: usize = 1 << 26;
+const LOOKS: usize = 1 << 26;
 
 /// Waits for `fact`, the thread yielding between two looks; fails past `LOOKS` looks.
 pub fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
@@ -24,14 +24,23 @@ pub fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
 
 /// Waits for the value `look` gives, the thread yielding between two looks; fails past
 /// `LOOKS` looks.
-pub fn wait_for_value<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+pub fn wait_for_value<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
+    match look_for(look) {
+        Some(value) => value,
+        None => panic!("{what} does not come"),
+    }
+}
+
+/// The value `look` gives, the thread yielding between two looks; `None` past `LOOKS` looks,
+/// for a caller that says more of the fact that never came.
+pub fn look_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
     for _ in 0..LOOKS {
         if let Some(value) = look() {
-            return value;
+            return Some(value);
         }
         std::thread::yield_now();
     }
-    panic!("{what} does not come");
+    None
 }
 
 /// Waits for `line` in the file of the journal `file`, `step` run before each look: what moves
@@ -337,11 +346,12 @@ pub fn a_record_wakes_the_loop_at_rest(
 ) -> (RestCounts, RecordAtRest) {
     let before = counts_at_rest(state, what);
     let record = RecordAtRest::write();
-    for _ in 0..LOOKS {
-        if state.journal_wakes() > before.journal_wakes {
-            return (before, record);
-        }
-        std::thread::yield_now();
+    let woken = look_for(|| {
+        let woken = state.journal_wakes() > before.journal_wakes;
+        woken.then_some(())
+    });
+    if woken.is_some() {
+        return (before, record);
     }
     let look = RestLook::of(state);
     let case = if record.in_history() {

@@ -17,21 +17,14 @@ use t3dd_reflect::value_as;
 use t3dd_tasks::{Band, TaskContext, TaskError, TaskKind, TaskPayload};
 
 use self::common::{
-    LOOKS, Project, RECORD_AT_REST, RecordAtRest, RestLook, Served,
-    a_record_wakes_the_loop_at_rest, alone, counts_at_rest, text, wait_for, wait_for_line,
-    wait_for_value,
+    Project, RECORD_AT_REST, RecordAtRest, RestLook, Served, a_record_wakes_the_loop_at_rest,
+    alone, counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
 };
 
 /// Waits for `record` in the history, failing as a loss, with what `state` shows, when it does
 /// not come.
 fn wait_in_history(record: RecordAtRest, state: &HostState, what: &str) {
-    if (0..LOOKS).any(|_| {
-        let found = record.in_history();
-        if !found {
-            std::thread::yield_now();
-        }
-        found
-    }) {
+    if look_for(|| record.in_history().then_some(())).is_some() {
         return;
     }
     panic!(

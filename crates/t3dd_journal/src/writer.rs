@@ -434,9 +434,10 @@ const HOLD_FREE: usize = 0;
 /// one hold lives at a time in the process.
 static IDLE_WAKER_HELD: AtomicUsize = AtomicUsize::new(HOLD_FREE);
 
-/// The names of the holders of the process, each once: read without a lock by a refusal, which
-/// names the holder. A name is added the first time a hold is asked for it, off any frame: a
-/// process asks for a few, the kinds and profiles of its hosts.
+/// The names of the holders of the process: read without a lock by a refusal, which names the
+/// holder. A name is added the first time a hold is asked for it, refused or not, off any frame
+/// (twice when two first asks of one name race: the first found serves): a process asks for a
+/// few, the kinds and profiles of its hosts.
 static IDLE_WAKER_HOLDERS: boxcar::Vec<&'static str> = boxcar::Vec::new();
 
 /// Fixed (format): the name said of a holder whose name cannot be read, which does not happen:
