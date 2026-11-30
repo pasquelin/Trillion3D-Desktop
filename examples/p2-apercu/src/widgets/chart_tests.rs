@@ -302,7 +302,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     );
     assert_eq!(play(&mut field, &click(reset)), vec![]);
     // The swatch opens the picker; a drag to the top right of its square gives a full color of
-    // its hue, one step of undo at the release; Escape closes it.
+    // its hue, shown as it goes; Escape puts back the color of before it opened, no step of undo.
     let swatch = (20.0, 20.0);
     assert_eq!(play(&mut field, &click(swatch)), vec![ColorIntent::Opened]);
     assert!(field.is_open());
@@ -311,9 +311,8 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
     let intents = in_picker(&mut field, &drag(middle, corner, NONE));
     assert_eq!(intents.len(), 3, "{intents:?}");
-    assert!(matches!(intents[1], ColorIntent::Changed(_)), "{intents:?}");
-    let ColorIntent::Committed(picked) = intents[2] else {
-        panic!("{intents:?}");
+    let ColorIntent::Changed(picked) = intents[2] else {
+        panic!("shown as it goes, final only when the picker closes: {intents:?}");
     };
     // Near the top right of the square: about the most value and the most saturation.
     let most = picked[0].max(picked[1]).max(picked[2]);
@@ -321,15 +320,32 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
     assert_eq!(
         in_picker(&mut field, &[Event::Key(Key::Escape, NONE)]),
-        vec![ColorIntent::Closed]
+        vec![ColorIntent::Cancelled(default)]
     );
-    // Opened again, a press in the window that opened it closes it.
+    assert_eq!(field.color(), default);
+    // Opened again, two drags, then a press in the window that opened it: one step of undo for
+    // the whole, with the color reached.
+    play(&mut field, &click(swatch));
+    in_picker(&mut field, &drag(middle, corner, NONE));
+    let intents = in_picker(&mut field, &drag(corner, middle, NONE));
+    assert!(
+        intents
+            .iter()
+            .all(|intent| matches!(intent, ColorIntent::Changed(_))),
+        "{intents:?}"
+    );
+    let reached = field.color();
+    assert_eq!(
+        play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
+        vec![ColorIntent::Committed(reached)]
+    );
+    assert!(!field.is_open());
+    // Opened and closed with nothing changed: no step.
     play(&mut field, &click(swatch));
     assert_eq!(
         play(&mut field, &[Event::Down((700.0, 500.0), NONE)]),
         vec![ColorIntent::Closed]
     );
-    assert!(!field.is_open());
 }
 
 #[test]
@@ -359,8 +375,13 @@ fn a_channel_typed_in_the_picker_changes_the_color() {
             last = intent;
         }
     }
-    assert_eq!(last, ColorIntent::Committed(rgb(200, 0, 0)));
+    assert_eq!(last, ColorIntent::Changed(rgb(200, 0, 0)));
     assert!(field.is_open(), "the picker stays open");
+    assert_eq!(
+        field.event_surface(Event::FocusLost, (&text, &look), size),
+        ColorIntent::Committed(rgb(200, 0, 0)),
+        "final when the picker closes"
+    );
 }
 
 /// Draws the controls of the chart in their states at `scale` on `canvas` from `x`.

@@ -431,7 +431,7 @@ fn a_color_opens_its_picker_in_a_surface_that_takes_the_keys_and_draws_nothing_i
     let [
         ColorIntent::Changed(_),
         ColorIntent::Changed(_),
-        ColorIntent::Committed(picked),
+        ColorIntent::Changed(picked),
     ] = intents[..]
     else {
         panic!("{intents:?}");
@@ -439,14 +439,17 @@ fn a_color_opens_its_picker_in_a_surface_that_takes_the_keys_and_draws_nothing_i
     let most = picked[0].max(picked[1]).max(picked[2]);
     let least = picked[0].min(picked[1]).min(picked[2]);
     assert!(most >= 240 && least <= 32, "a full color: {picked:?}");
-    for closing in [
-        Event::Key(Key::Escape, NONE),
-        Event::Down((300.0, 300.0), NONE),
+    // Escape in its window puts back the color it opened with; then, nothing changed, a press
+    // away closes it with no step.
+    let before = crate::canvas::rgb(40, 80, 160);
+    for (closing, meant) in [
+        (
+            Event::Key(Key::Escape, NONE),
+            ColorIntent::Cancelled(before),
+        ),
+        (Event::Down((300.0, 300.0), NONE), ColorIntent::Closed),
     ] {
-        assert_eq!(
-            field.event_field(closing, rect, &look, &text),
-            ColorIntent::Closed
-        );
+        assert_eq!(field.event_field(closing, rect, &look, &text), meant);
         assert!(field.surface(&look, rect).is_none());
         for event in click(center(swatch)) {
             field.event_field(event, rect, &look, &text);
