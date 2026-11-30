@@ -1,13 +1,17 @@
 //! What the tests of the facade share: the wait for a fact, bounded by a count of looks, never by a
 //! delay; the folder of a test, removed at its end, with its project and the three folders of the
 //! user (configuration, data, cache) given as facts, so that nothing of the person running the
-//! tests is read or written.
+//! tests is read or written; one test at a time; the loop of a host served on a thread of its
+//! own; the rest of that loop, and a record of the journal written at rest.
 
+use core::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use t3dd_base::{HostKind, HostProfile};
-use t3dd_engine::{HostLaunch, RunningHost, start};
+use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
+use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
+use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
 
 /// The looks a test gives a fact before it fails: past them, the fact never comes.
@@ -140,4 +144,208 @@ impl Drop for Project {
 /// A path as text, quoted as JSON: a value of `--fact` or `--set` read as a text.
 pub fn text(path: &Path) -> String {
     serde_json::Value::from(path.display().to_string()).to_string()
+}
+
+/// The hosts share the globals of the foundation: one test at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The guard of the test that runs.
+pub fn alone() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The loop of a host served on a thread of its own, until it ends: stopped and joined when
+/// dropped, a test that fails included, so that the host and its hold of the waker of the
+/// journal are let go.
+pub struct Served {
+    /// The state of the host, as its loop counts it.
+    pub state: Arc<HostState>,
+    /// The waker of its loop.
+    pub waker: Arc<LoopWaker>,
+    done: Arc<AtomicBool>,
+    serving: Option<std::thread::JoinHandle<RunningHost>>,
+}
+
+impl Served {
+    /// Runs the loop of `host` on a thread of its own.
+    pub fn start(mut host: RunningHost) -> Self {
+        let state = Arc::clone(host.state());
+        let waker = Arc::clone(host.service_loop_waker());
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let serving = std::thread::spawn(move || {
+            host.service_loop()
+                .run_until(&|_| stop.load(Ordering::Acquire));
+            host
+        });
+        Self {
+            state,
+            waker,
+            done,
+            serving: Some(serving),
+        }
+    }
+
+    /// Ends the loop, once, and joins its thread.
+    pub fn stop(&mut self) -> Option<std::thread::Result<RunningHost>> {
+        self.done.store(true, Ordering::Release);
+        self.waker.wake();
+        self.serving.take().map(std::thread::JoinHandle::join)
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ended = self.stop();
+    }
+}
+
+/// The counts of a loop at rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestCounts {
+    /// The lots run.
+    pub lots: u64,
+    /// The sleeps counted.
+    pub sleeps: u64,
+    /// The wakes given by the journal.
+    pub journal_wakes: u64,
+    /// The drains of the journal posted.
+    pub drains_posted: u64,
+}
+
+/// What one look at a loop and at the journal reads: the four facts of a rest, and the counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestLook {
+    /// The loop is parked, or about to be, nothing to do.
+    pub asleep: bool,
+    /// The wake of the journal is armed: no wake of this rest is on its way.
+    pub armed: bool,
+    /// A drain of the journal is posted and not ended.
+    pub drain_on_its_way: bool,
+    /// A ring of the journal is marked as holding records.
+    pub ring_marked: bool,
+    /// The counts of the loop.
+    pub counts: RestCounts,
+}
+
+impl RestLook {
+    /// Looks at the loop of `state` and at the journal.
+    pub fn of(state: &HostState) -> Self {
+        let armed = t3dd_journal::idle_wake_armed();
+        // The arming read, then the rest: an arming of the loop seen here comes with what the
+        // loop did before it.
+        fence(Ordering::Acquire);
+        Self {
+            armed,
+            asleep: state.asleep(),
+            drain_on_its_way: t3dd_engine::journal_drain_on_its_way(),
+            ring_marked: t3dd_journal::any_ring_pending(),
+            counts: RestCounts {
+                lots: state.lots(),
+                sleeps: state.sleeps(),
+                journal_wakes: state.journal_wakes(),
+                drains_posted: state.drains_posted(),
+            },
+        }
+    }
+
+    /// Whether the loop rests: asleep and armed, so that no wake of this rest is on its way,
+    /// no drain on its way, no ring marked.
+    pub fn at_rest(&self) -> bool {
+        self.asleep && self.armed && !self.drain_on_its_way && !self.ring_marked
+    }
+}
+
+/// Waits for the loop of `state` at rest, and reads its counts there: two looks in a row that
+/// find it at rest and read the same facts and the same counts, so that no lot, no wake and no
+/// drain went on while they were read.
+pub fn counts_at_rest(state: &HostState, what: &str) -> RestCounts {
+    wait_for_value(what, || {
+        let first = RestLook::of(state);
+        (first.at_rest() && RestLook::of(state) == first).then_some(first.counts)
+    })
+}
+
+/// The channel of the records the tests write at rest.
+const AT_REST: &str = "test.rest";
+
+/// The records written at rest by the tests of the process, each at a step of its own, which
+/// names it in the history.
+static RECORDS_AT_REST: AtomicU64 = AtomicU64::new(0);
+
+/// A record written at rest, and where to find it in the history.
+#[derive(Clone, Copy, Debug)]
+pub struct RecordAtRest {
+    /// The newest number of the history before it was written.
+    after: u64,
+    /// Its step, its own.
+    tick: TickIndex,
+}
+
+/// Counts what a read of the history gives.
+struct Found(usize);
+
+impl JournalSink for Found {
+    fn record(&mut self, _entry: &JournalEntry<'_>) {
+        self.0 += 1;
+    }
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+impl RecordAtRest {
+    /// Writes a record on the channel of the records at rest, at the level of the errors, kept
+    /// whatever the level of the channels, at a step of its own.
+    pub fn write() -> Self {
+        let after = t3dd_journal::newest_sequence();
+        let tick = TickIndex(RECORDS_AT_REST.fetch_add(1, Ordering::Relaxed));
+        let subject = RawHandle::new(0, NonZeroU32::MIN);
+        t3dd_journal::journal!(
+            error,
+            "test.rest",
+            subject = subject,
+            tick = tick,
+            "a record written while the loop rests"
+        );
+        Self { after, tick }
+    }
+
+    /// Whether the record reached the history.
+    pub fn in_history(self) -> bool {
+        let filter = JournalFilter {
+            channel: Some(AT_REST),
+            subject: Some(SubjectFilter::Tick(self.tick)),
+            ..JournalFilter::ALL
+        };
+        let mut found = Found(0);
+        t3dd_journal::read_after(self.after, &filter, &mut found);
+        found.0 > 0
+    }
+}
+
+/// Writes a record while the loop of `state` rests, and waits for the wake of the journal it
+/// gives. Fails when the wake does not come, saying whether the rest was taken wrongly (the
+/// record is in the history: a drain on its way took it, and no wake was due) or the record is
+/// lost (not in the history), with what the loop and the journal show then. Returns the counts
+/// of the rest before, and the record.
+pub fn a_record_wakes_the_loop_at_rest(
+    state: &HostState,
+    what: &str,
+) -> (RestCounts, RecordAtRest) {
+    let before = counts_at_rest(state, what);
+    let record = RecordAtRest::write();
+    for _ in 0..LOOKS {
+        if state.journal_wakes() > before.journal_wakes {
+            return (before, record);
+        }
+        std::thread::yield_now();
+    }
+    let look = RestLook::of(state);
+    let case = if record.in_history() {
+        "a rest taken wrongly: the record is in the history, drained without a wake"
+    } else {
+        "a loss: the record is not in the history"
+    };
+    panic!(
+        "{what}: the wake of the journal does not come; {case}; then {look:?}, before {before:?}"
+    );
 }
