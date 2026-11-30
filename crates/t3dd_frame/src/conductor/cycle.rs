@@ -26,6 +26,7 @@ use super::lot::{
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
+use super::request::{ImageRequestHandle, ImageRequests};
 use super::service::{ServiceBundle, ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
@@ -173,6 +174,9 @@ struct StageEntry {
     every_step: bool,
     /// The steps it skipped: slots taken back for a track that found no other.
     skipped: u64,
+    /// Whether the system asked it for an image since its last one left: its next image leaves
+    /// with `redraw` set, even without a new step.
+    system_asked: bool,
 }
 
 /// Where the lockstep cycle is (§3.16): the steps of an image, then the image, then
@@ -260,6 +264,8 @@ pub struct ConductorStatus {
     pub births_refused: u64,
     /// The graphs of steps a lot of service bound that the scheduler refused to install.
     pub step_graphs_refused: u64,
+    /// The cycles that found images asked by the system, and called the stages asked.
+    pub system_image_requests: u64,
 }
 
 /// What a track at home may play at a cycle: the one rule of the
@@ -392,6 +398,8 @@ pub struct FrameConductor {
     /// `MainServiceLoad::reloaded` when that lot leaves. Room for every reload of every track,
     /// reserved when a track is added.
     reloaded: Vec<SettingsEntry>,
+    /// The images the system asks for, by stage: read once per cycle.
+    image_requests: Arc<ImageRequests>,
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
 }
@@ -620,6 +628,7 @@ impl FrameConductor {
             costs_owed: 0,
             clock_fresh: 0,
             reloaded: Vec::with_capacity(reloads_for(settings.tracks_initial)),
+            image_requests: Arc::new(ImageRequests::new(wake.clone())),
             rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
@@ -650,6 +659,13 @@ impl FrameConductor {
     /// The handle that wakes the conductor: for the commands, the journal, the sources.
     pub fn wake_handle(&self) -> WakeHandle {
         self.waiter.wake_handle()
+    }
+
+    /// The handle that asks the conductor for images of its stages, for the modules that ask on
+    /// behalf of the system: the window, the presentation, the graphics card. Taken at their
+    /// installation, off the frame.
+    pub fn image_requests(&self) -> ImageRequestHandle {
+        ImageRequestHandle::new(Arc::clone(&self.image_requests))
     }
 
     /// The request that stops `run`.
@@ -1284,8 +1300,8 @@ impl FrameConductor {
     }
 
     /// Adds an output stage named `name`: the copies of the settings of its scope are made
-    /// now (`output_born`) by the settings service the conductor holds, if any; its mailbox
-    /// and list of returns are reserved. Off the steady state.
+    /// now (`output_born`) by the settings service the conductor holds, if any; its mailbox,
+    /// its list of returns and its flag of image requests are reserved. Off the steady state.
     ///
     /// # Errors
     ///
@@ -1331,7 +1347,9 @@ impl FrameConductor {
             spare_taken: Vec::new(),
             every_step,
             skipped: 0,
+            system_asked: false,
         });
+        self.image_requests.reserve(usize::from(raw));
         self.master = self.find_phase_master();
         self.order_stages();
         // The rings grow now, off the frame, to their effective count.
@@ -1817,6 +1835,10 @@ impl FrameConductor {
             self.beat_image = None;
         }
         self.deliver_route(now);
+        if self.image_requests.raised() {
+            // The system asked for images: one atomic read per cycle while it asks nothing.
+            self.serve_image_requests();
+        }
         // The master's image first: it takes what is published before the lots of the cycle
         // take their slots, so that a lot never continues the slot it was about to read; it loses
         // nothing, a lot of this cycle has published nothing yet.
@@ -1839,6 +1861,22 @@ impl FrameConductor {
         }
         report.deadline = self.deadline(now, paced);
         Ok(report)
+    }
+
+    /// Serves the images the system asked for, before any stage is asked for its image: the
+    /// summary lowered, then each stage asked called once, and marked, so that its next image
+    /// leaves with `redraw` set, even without a new step, and wakes no track.
+    fn serve_image_requests(&mut self) {
+        let every = self.image_requests.take();
+        self.status.system_image_requests += 1;
+        for (place, stage) in self.stages.iter_mut().enumerate() {
+            // Its flag is taken in every case: a request for every stage answers its own.
+            let flagged = self.image_requests.take_stage(place);
+            if flagged || every {
+                stage.stage.system_image_requested();
+                stage.system_asked = true;
+            }
+        }
     }
 
     /// Gives the conductor the costs of the propagation of the placement measured on this
@@ -3330,9 +3368,9 @@ impl FrameConductor {
         }
     }
 
-    /// For each stage at home, its image if one is due with something new to show; while a
-    /// track in lockstep plays, the phase master's image once the steps of the image are all
-    /// back. `pass` says which stages: the master alone, before the lots of the cycle, or every
+    /// For each stage at home, its image if one is due with something new to show or asked by
+    /// the system; while a track in lockstep plays, the phase master's image once the steps of
+    /// the image are all back. `pass` says which stages: the master alone, before the lots of the cycle, or every
     /// stage still at home, after them.
     fn launch_images(
         &mut self,
@@ -3431,9 +3469,11 @@ impl FrameConductor {
             } else {
                 stage.stage.image_due(now)
             };
-            let Some(request) = request else {
+            let Some(mut request) = request else {
                 continue;
             };
+            // Asked by the system: drawn even without news, and said so to its image.
+            request.redraw |= stage.system_asked;
             let news = request.redraw
                 || awake
                 || image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty())
@@ -3524,6 +3564,8 @@ impl FrameConductor {
                 let image = FrameIndex(stage.next_image);
                 stage.launched = Some(now);
                 stage.retry_at = None;
+                // One image answers every request of the system that came before it left.
+                stage.system_asked = false;
                 stage.left_over_half = over_half;
                 stage.next_image += 1;
                 stage.images += 1;
@@ -3546,6 +3588,11 @@ impl FrameConductor {
             }
             Err(refused) => {
                 stage.refused += 1;
+                if stage.system_asked {
+                    // The stage took the request as answered: it is asked again at the next
+                    // cycle, which the retry below wakes.
+                    self.image_requests.ask_again(usize::from(output.0));
+                }
                 let own = stage.stage.rate().map(period_of);
                 stage.retry_at = Some(retry_at(now, own, period));
                 self.status.run_refused[LotKind::Image.rank()] += 1;
