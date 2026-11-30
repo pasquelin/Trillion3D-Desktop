@@ -149,6 +149,8 @@ const WARM_ROUNDS: u32 = 1;
 const COUNTED_ROUNDS: u32 = 64;
 /// The bytes of the range of a round that the region of its send does not hold whole.
 const LARGE_RANGE_BYTES: u64 = 1_024;
+/// The bytes of the small range marked after it.
+const SHORT_RANGE_BYTES: u64 = 128;
 /// The objects a round destroys.
 const DESTROYED: u32 = 8;
 /// Service points that release what a round destroyed once the GPU reached it: the requests of
@@ -169,6 +171,11 @@ struct Setup {
     listed_budget: u64,
     /// The bytes of a block.
     block_bytes: u64,
+}
+
+/// The length of `bytes`, as a send counts it.
+fn length_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 /// One round: everything made, used, destroyed and released, under a critical pressure every
@@ -321,32 +328,32 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     ranges
         .send(&mut |_, bytes| {
             sent += bytes.len();
-            Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+            Ok(length_of(bytes))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
-    // A range the region does not hold whole: it leaves in pieces, the small range after it
-    // first, then its rest.
+    // A range the region does not hold whole: it leaves in pieces, its first piece, then,
+    // once a full region put the small range last, its rest and the small range.
     let large = ranges
         .take_range(LARGE_RANGE_BYTES, 16)
         .unwrap_or_else(|| panic!("a large range"));
     let short = ranges
-        .take_range(128, 16)
+        .take_range(SHORT_RANGE_BYTES, 16)
         .unwrap_or_else(|| panic!("a small range"));
     let mut pieces = 0;
     let mut left = LARGE_RANGE_BYTES / 2;
     ranges
         .send(&mut |_, bytes| {
-            let taken = left.min(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            let taken = left.min(length_of(bytes));
             left -= taken;
             pieces += 1;
             Ok(taken)
         })
         .unwrap_or_else(|error| panic!("a lack of room is no refusal: {error}"));
-    assert_eq!(ranges.pending_bytes(), LARGE_RANGE_BYTES / 2 + 128);
+    assert_eq!(ranges.pending_bytes(), LARGE_RANGE_BYTES / 2 + SHORT_RANGE_BYTES);
     // The region full, said by the callback: no byte taken, never a refusal.
     assert_eq!(
         ranges.send(&mut |_, bytes| Err(GpuError::UploadFull {
-            asked: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            asked: length_of(bytes),
             left: 0,
         })),
         Ok(())
@@ -354,7 +361,7 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     ranges
         .send(&mut |_, bytes| {
             pieces += 1;
-            Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+            Ok(length_of(bytes))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
     assert_eq!((pieces, ranges.pending_bytes()), (3, 0));
