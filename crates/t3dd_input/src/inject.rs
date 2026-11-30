@@ -18,7 +18,7 @@ use crate::ring::InputShared;
 
 /// One event to inject.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct InjectedEvent<'a> {
+pub(crate) struct InjectedEvent<'a> {
     /// What it is: a key, a button, an axis, a relative motion, a wheel, a touch or a text.
     pub kind: InputKind,
     /// The element: the key, the button, the axis, or the place of the finger; unread for a
@@ -63,14 +63,11 @@ impl InjectedEvent<'static> {
 
 /// The number of an injection: its order among every injection of the module.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub struct InjectionId(pub u64);
+pub(crate) struct InjectionId(pub(crate) u64);
 
 /// Why an injection was refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum InputError {
-    /// The injection queue is full (`input.ring_full`): retry after the next step, or inject
-    /// fewer events per call.
-    RingFull,
+pub(crate) enum InputError {
     /// The element is past what a device slot holds, or past the places of the fingers
     /// (`input.unknown_code`).
     UnknownCode,
@@ -91,7 +88,6 @@ pub enum InputError {
 impl HasErrorCode for InputError {
     fn code(&self) -> ErrorCode {
         match self {
-            Self::RingFull => codes::RING_FULL,
             Self::UnknownCode => codes::UNKNOWN_CODE,
             Self::UnknownDevice => codes::UNKNOWN_DEVICE,
             Self::KindNotInjectable => codes::KIND_NOT_INJECTABLE,
@@ -104,7 +100,7 @@ impl HasErrorCode for InputError {
 
 /// The door of the injection: shared by every thread that serves a command. It holds the
 /// injected devices, opened with it (`InputRings::open_injection`).
-pub struct InjectionPort {
+pub(crate) struct InjectionPort {
     shared: Arc<InputShared>,
     devices: Box<[InputDeviceId]>,
 }
@@ -139,7 +135,8 @@ impl InjectionPort {
     }
 
     /// The injected devices, in the order they were opened: `injected-0` first.
-    pub fn devices(&self) -> &[InputDeviceId] {
+    #[cfg(test)]
+    pub(crate) fn devices(&self) -> &[InputDeviceId] {
         &self.devices
     }
 
@@ -228,19 +225,18 @@ impl InjectionPort {
         })
     }
 
-    /// Checks `event`, writes it into the injection queue, then advances the slot of its
-    /// injected device (a touch and a text advance none: the board keeps neither). One record
-    /// per call: a text of at most `TEXT_PIECE_BYTES`, cut by the command. Never waits, never
+    /// For the tests: checks `event`, then writes it, as the command does for each of its
+    /// events. One record per call: a text of at most `TEXT_PIECE_BYTES`. Never waits, never
     /// allocates, takes no lock.
     ///
     /// # Errors
     ///
-    /// `UnknownDevice`, `KindNotInjectable`, `MissingArgument`, `TextTooLong`, `UnknownCode`
-    /// (nothing written); `InputError::RingFull` (nothing written).
-    pub fn push(&self, event: &InjectedEvent<'_>) -> Result<InjectionId, InputError> {
-        let checked = self.check(event)?;
+    /// What `check` refuses, or a full queue: nothing written.
+    #[cfg(test)]
+    pub(crate) fn push(&self, event: &InjectedEvent<'_>) -> Result<InjectionId, PushRefusal> {
+        let checked = self.check(event).map_err(PushRefusal::Refused)?;
         self.write(&checked, || {})
-            .map_err(|QueueFull| InputError::RingFull)
+            .map_err(|QueueFull| PushRefusal::QueueFull)
     }
 
     /// Writes `checked`, which `check` made, without checking it again: its record into the
@@ -300,6 +296,16 @@ pub(crate) struct CheckedInjection<'a> {
 /// The injection queue was full: the event checked was not written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct QueueFull;
+
+/// Why a push of the tests wrote nothing: its check refused it, or the queue was full.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PushRefusal {
+    /// What `InjectionPort::check` refused.
+    Refused(InputError),
+    /// The injection queue was full.
+    QueueFull,
+}
 
 /// Whether an injected key or button is pressed.
 fn pressed(event: &InjectedEvent<'_>) -> bool {

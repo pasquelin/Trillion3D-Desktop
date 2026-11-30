@@ -15,7 +15,7 @@ use crate::record::{InputKind, NO_WINDOW, PAIR, TouchPhase, text_pieces};
 #[t3dd_command::command_args]
 #[reflect(name = "input.simulated_event", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SimulatedEvent {
+pub(crate) struct SimulatedEvent {
     /// What it is.
     #[reflect(pattern = "^(key|button|axis|relative|wheel|touch|text|attach|detach)$")]
     pub kind: String,
@@ -47,7 +47,7 @@ pub struct SimulatedEvent {
 #[t3dd_command::command_args]
 #[reflect(name = "input.simulate_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SimulateArgs {
+pub(crate) struct SimulateArgs {
     /// The events, in their order: at most `input.inject.max_events`, a text counting one
     /// event per piece.
     pub events: Vec<SimulatedEvent>,
@@ -57,7 +57,7 @@ pub struct SimulateArgs {
 #[t3dd_command::command_result]
 #[reflect(name = "input.simulate_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SimulateResult {
+pub(crate) struct SimulateResult {
     /// The number of each injection that passed, in the order of the events.
     pub injections: Vec<u64>,
     /// The events that passed: all of them, or those before the queue filled.
@@ -68,11 +68,6 @@ pub struct SimulateResult {
 /// its message, never in an argument, which a message cuts.
 fn refused(error: InputError, at: usize) -> CommandError {
     let message = match error {
-        InputError::RingFull => t3dd_base::message!(
-            "the event {at} of the call is refused: the injection queue is full, retry after the next step",
-            at = at;
-            hint_command = "input.status"
-        ),
         InputError::UnknownCode => t3dd_base::message!(
             "the event {at} of the call is refused: its element is past what a device slot holds",
             at = at;
@@ -93,7 +88,7 @@ fn refused(error: InputError, at: usize) -> CommandError {
             at = at
         ),
         InputError::TextTooLong => t3dd_base::message!(
-            "the event {at} of the call is refused: this text needs more pieces than input.inject.max_events, cut it into several calls; or a piece pushed alone is longer than TEXT_PIECE_BYTES bytes",
+            "the event {at} of the call is refused: this text needs more pieces than input.inject.max_events, cut it into several calls; or a piece given alone to the door of the injection is longer than TEXT_PIECE_BYTES bytes",
             at = at
         ),
         InputError::DeviceTableFull => t3dd_base::message!(

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use t3dd_base::{HasErrorCode, Nanos, RawHandle};
 use t3dd_collections::intern;
 
-use super::{InjectedEvent, InjectionPort, InputError};
+use super::{InjectedEvent, InjectionPort, InputError, PushRefusal};
 use crate::board::BoardShape;
 use crate::codes;
 use crate::devices::{DeviceKind, InputDeviceId, InputPath};
@@ -114,7 +114,11 @@ fn injection_refuses_without_writing() -> Outcome {
         // A finger past the places of a ring.
         (touch, InputError::UnknownCode),
     ] {
-        assert_eq!(port.push(&event), Err(refusal), "{event:?}");
+        assert_eq!(
+            port.push(&event),
+            Err(PushRefusal::Refused(refusal)),
+            "{event:?}"
+        );
     }
     assert!(shared.injection.is_empty());
     // The queue full: refused, and the slot is not written.
@@ -122,7 +126,7 @@ fn injection_refuses_without_writing() -> Outcome {
         port.push(&key(code, true, 1))
             .map_err(|error| format!("{error:?}"))?;
     }
-    assert_eq!(port.push(&key(2, true, 1)), Err(InputError::RingFull));
+    assert_eq!(port.push(&key(2, true, 1)), Err(PushRefusal::QueueFull));
     assert!(shared.board.is_held(slot, 1));
     assert!(!shared.board.is_held(slot, 2));
     // No injection in flight once each call returned, refused or not.
@@ -171,12 +175,11 @@ fn unknown_device_refused_by_name() -> Outcome {
             device: Some(device),
             ..key(3, true, 2)
         };
-        let refused = port.push(&event);
-        assert_eq!(refused, Err(InputError::UnknownDevice));
         assert_eq!(
-            refused.err().map(|error| error.code()),
-            Some(codes::UNKNOWN_DEVICE)
+            port.push(&event),
+            Err(PushRefusal::Refused(InputError::UnknownDevice))
         );
+        assert_eq!(InputError::UnknownDevice.code(), codes::UNKNOWN_DEVICE);
     }
     let shared = Arc::clone(rings.shared());
     assert!(!shared.board.is_held(keyboard.slot(), 3));

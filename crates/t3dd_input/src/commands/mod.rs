@@ -10,12 +10,7 @@ pub(crate) mod status;
 
 use t3dd_command::CommandError;
 
-pub use inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 pub(crate) use set::SET;
-pub use set::{DeviceGetArgs, DeviceListArgs, StateGetArgs};
-pub use status::{
-    DeviceDetail, DeviceEntry, DeviceList, DeviceStateEntry, InputStatus, ProducerEntry, StateList,
-};
 pub(crate) use status::{INPUT_RESOURCES, InputState};
 
 /// Fixed (format): the longest identifier of a device given in an argument, the text of its
@@ -77,7 +72,7 @@ mod set {
     #[t3dd_command::command_args]
     #[reflect(name = "input.device_list_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct DeviceListArgs {
+    pub(crate) struct DeviceListArgs {
         /// Only the devices of this kind; every one when absent.
         #[reflect(pattern = "^(keyboard|mouse|gamepad|touch|injected)$")]
         pub kind: Option<String>,
@@ -114,7 +109,7 @@ mod set {
     #[t3dd_command::command_args]
     #[reflect(name = "input.device_get_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct DeviceGetArgs {
+    pub(crate) struct DeviceGetArgs {
         /// The device, as `input.device.list` writes it.
         #[reflect(length(1..=crate::commands::DEVICE_ARG_MAX_BYTES))]
         pub id: String,
@@ -150,7 +145,7 @@ mod set {
     #[t3dd_command::command_args]
     #[reflect(name = "input.state_get_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct StateGetArgs {
+    pub(crate) struct StateGetArgs {
         /// Only this device; every attached device when absent.
         #[reflect(length(1..=crate::commands::DEVICE_ARG_MAX_BYTES))]
         pub device: Option<String>,
@@ -239,9 +234,10 @@ mod set {
 mod tests {
     use t3dd_reflect::{Reflected, desc_of};
 
+    use super::inject::SimulatedEvent;
     use super::inject::phase_of;
+    use super::set::DeviceListArgs;
     use super::status::{device_kind_name, kind_name};
-    use super::{DeviceListArgs, SimulatedEvent};
     use crate::devices::DeviceKind;
     use crate::record::{InputKind, TouchPhase};
 

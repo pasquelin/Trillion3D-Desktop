@@ -68,7 +68,7 @@ impl core::fmt::Debug for InputState {
 #[t3dd_command::command_result]
 #[reflect(name = "input.producer_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ProducerEntry {
+pub(crate) struct ProducerEntry {
     /// `window`, `game_controller`, `pads`, `raw`, `injection`, or `platform-<n>` for the
     /// producer `n` of the kit of a console.
     #[reflect(trusted)]
@@ -106,7 +106,7 @@ pub struct ProducerEntry {
 #[t3dd_command::command_result]
 #[reflect(name = "input.status_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct InputStatus {
+pub(crate) struct InputStatus {
     /// Each producer, in the order of equal times.
     pub producers: Vec<ProducerEntry>,
     /// The devices present now.
@@ -119,7 +119,7 @@ pub struct InputStatus {
 #[t3dd_command::command_result]
 #[reflect(name = "input.device_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeviceEntry {
+pub(crate) struct DeviceEntry {
     /// Its identifier, as the commands take it.
     #[reflect(trusted)]
     pub id: String,
@@ -142,7 +142,7 @@ pub struct DeviceEntry {
 #[t3dd_command::command_result]
 #[reflect(name = "input.device_list", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeviceList {
+pub(crate) struct DeviceList {
     /// The devices, in the order of their slots.
     pub devices: Vec<DeviceEntry>,
 }
@@ -151,7 +151,7 @@ pub struct DeviceList {
 #[t3dd_command::command_result]
 #[reflect(name = "input.device_state", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeviceStateEntry {
+pub(crate) struct DeviceStateEntry {
     /// Its identifier.
     #[reflect(trusted)]
     pub id: String,
@@ -170,7 +170,7 @@ pub struct DeviceStateEntry {
 #[t3dd_command::command_result]
 #[reflect(name = "input.device_detail", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeviceDetail {
+pub(crate) struct DeviceDetail {
     /// What the device is.
     pub device: DeviceEntry,
     /// What it holds now.
@@ -181,7 +181,7 @@ pub struct DeviceDetail {
 #[t3dd_command::command_result]
 #[reflect(name = "input.state_list", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct StateList {
+pub(crate) struct StateList {
     /// The state of each device asked, in the order of their slots.
     pub devices: Vec<DeviceStateEntry>,
 }

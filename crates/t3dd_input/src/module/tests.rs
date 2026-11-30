@@ -26,9 +26,9 @@ use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
-use crate::commands::{
-    DeviceDetail, DeviceList, INPUT_RESOURCES, InputStatus, SimulateResult, StateList,
-};
+use crate::commands::INPUT_RESOURCES;
+use crate::commands::inject::SimulateResult;
+use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
 use crate::devices::{DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};

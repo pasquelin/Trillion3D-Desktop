@@ -5,10 +5,10 @@
 //! Every input arrives here, dated, without a wait nor an allocation: each producer (the
 //! window system's events, the handlers of GameController, the thread of the gamepads, the
 //! thread of the raw input) writes 64-byte records (`InputRecord`) into its own ring
-//! (`ProducerRing`), and the injection by command (`InjectionPort`) into a bounded queue of
-//! several writers. Beside the rings, the board (`InputStateBoard`) keeps per device the
-//! monotonic sums of the motions, the last values of the axes and the held buttons, read
-//! without consuming and without a lock; the table of the devices (`DeviceTable`) follows
+//! (`ProducerRing`), and the injection by command, through a door inside the crate, into a
+//! bounded queue of several writers. Beside the rings, the board (`InputStateBoard`) keeps per
+//! device the monotonic sums of the motions, the last values of the axes and the held buttons,
+//! read without consuming and without a lock; the table of the devices (`DeviceTable`) follows
 //! them as they are attached and detached. The boundary of each step is the one reader of
 //! the rings (`InputRings`).
 //!
@@ -17,11 +17,11 @@
 //! module `window`; switched off, nothing of it exists.
 
 pub mod board;
-pub mod commands;
+pub(crate) mod commands;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 pub mod devices;
-pub mod inject;
+pub(crate) mod inject;
 pub mod module;
 pub mod producer;
 pub mod record;
@@ -35,7 +35,6 @@ pub use devices::{
     DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, DeviceView,
     InputDeviceId, InputPath,
 };
-pub use inject::{InjectedEvent, InjectionId, InjectionPort, InputError};
 pub use module::{InputModule, MODULE, WINDOW_RING};
 pub use producer::{InputProducer, InputProducerMaker, ProducerKind};
 pub use record::{
@@ -72,7 +71,7 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// The text needs more pieces than `input.inject.max_events`: cut it into several
-        /// calls; or a piece pushed alone by `InjectionPort::push` is longer than
+        /// calls; or a piece given alone to the door of the injection is longer than
         /// `TEXT_PIECE_BYTES` bytes.
         pub TEXT_TOO_LONG = "input.text_too_long"
     );
