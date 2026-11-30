@@ -26,6 +26,7 @@ pub mod release;
 pub mod running_refusal;
 pub mod service_lot;
 pub mod settings;
+pub mod start_failures;
 pub mod threads;
 pub mod told;
 pub mod trim_panics;
