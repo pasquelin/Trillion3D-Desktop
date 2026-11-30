@@ -64,32 +64,45 @@ pub struct SimulateResult {
     pub accepted: u32,
 }
 
-/// The refusal of `error`, about the event at `at` of a call.
+/// The refusal of `error`, about the event at `at` of a call: each reason is in the text of
+/// its message, never in an argument, which a message cuts.
 fn refused(error: InputError, at: usize) -> CommandError {
-    let what = match error {
-        InputError::RingFull => "the injection queue is full: retry after the next step",
-        InputError::UnknownCode => "its element is past what a device slot holds",
-        InputError::UnknownDevice => {
-            "its device no longer exists, or is not an injected device; input.device.list says which are"
-        }
-        InputError::KindNotInjectable => {
-            "an attach and a detach are not injected: the injected devices are opened by the module, input.inject.devices"
-        }
-        InputError::MissingArgument => "the kind touch needs phase; the kind text needs text",
-        InputError::TextTooLong => {
-            "this text needs more pieces than input.inject.max_events; cut it into several calls"
-        }
-        InputError::DeviceTableFull => "the table of the devices is full",
-    };
-    CommandError::new(
-        error.code(),
-        t3dd_base::message!(
-            "the event {at} of the call is refused: {what}",
-            at = at,
-            what = what;
+    let message = match error {
+        InputError::RingFull => t3dd_base::message!(
+            "the event {at} of the call is refused: the injection queue is full, retry after the next step",
+            at = at;
+            hint_command = "input.status"
+        ),
+        InputError::UnknownCode => t3dd_base::message!(
+            "the event {at} of the call is refused: its element is past what a device slot holds",
+            at = at;
             hint_command = "input.device.list"
         ),
-    )
+        InputError::UnknownDevice => t3dd_base::message!(
+            "the event {at} of the call is refused: its device no longer exists, or is not an injected device",
+            at = at;
+            hint_command = "input.device.list"
+        ),
+        InputError::KindNotInjectable => t3dd_base::message!(
+            "the event {at} of the call is refused: an attach and a detach are not injected, the module opens the injected devices (input.inject.devices)",
+            at = at;
+            hint_command = "input.device.list"
+        ),
+        InputError::MissingArgument => t3dd_base::message!(
+            "the event {at} of the call is refused: the kind touch needs phase, the kind text needs text",
+            at = at
+        ),
+        InputError::TextTooLong => t3dd_base::message!(
+            "the event {at} of the call is refused: this text needs more pieces than input.inject.max_events, cut it into several calls; or a piece pushed alone is longer than TEXT_PIECE_BYTES bytes",
+            at = at
+        ),
+        InputError::DeviceTableFull => t3dd_base::message!(
+            "the event {at} of the call is refused: the table of the devices is full",
+            at = at;
+            hint_command = "input.device.list"
+        ),
+    };
+    CommandError::new(error.code(), message)
 }
 
 /// The refusal of a call of more events than `input.inject.max_events`, a text counting one

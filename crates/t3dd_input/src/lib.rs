@@ -73,7 +73,8 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// The text needs more pieces than `input.inject.max_events`: cut it into several
-        /// calls.
+        /// calls; or a piece pushed alone by `InjectionPort::push` is longer than
+        /// `TEXT_PIECE_BYTES` bytes.
         pub TEXT_TOO_LONG = "input.text_too_long"
     );
     t3dd_base::error_code!(

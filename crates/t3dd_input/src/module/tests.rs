@@ -425,10 +425,16 @@ impl Gate {
 
     /// The code `name` called with `args` is refused with.
     pub(super) fn refusal(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<String> {
+        self.refused(world, name, args)
+            .map(|error| error.code.as_str().to_owned())
+    }
+
+    /// The refusal of `name` called with `args`.
+    fn refused(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<EngineError> {
         let envelope = self.run(world, name, args)?;
         envelope
             .error
-            .map(|error| error.0.code.as_str().to_owned())
+            .map(|error| error.0)
             .ok_or_else(|| format!("{name} is refused").into())
     }
 }
@@ -635,6 +641,14 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
             code.as_str(),
             "{call}"
         );
+    }
+    // A text too long says both its causes: the pieces of a call, the bytes of one piece.
+    let said = gate
+        .refused(ctx.world, "input.event.simulate", &long)?
+        .message
+        .to_string();
+    for cause in ["input.inject.max_events", "TEXT_PIECE_BYTES"] {
+        assert!(said.contains(cause), "{said}");
     }
     for (name, args) in [
         ("input.device.get", r#"{"id":"99v1"}"#),
