@@ -53,21 +53,24 @@ pub const fn upload_slice_alignment() -> u32 {
     UPLOAD_SLICE_ALIGNMENT as u32
 }
 
-/// Fixed (format): the bits of the word of a region that count its live slices, its low half.
+/// Fixed (structure): the bits of the word of a region that count its live slices, its low half,
+/// a word inside the crate that nothing writes outside it. Enough: a region whose count is full
+/// (`u32::MAX` live slices) refuses a slice rather than overflow into its state, and only slices
+/// forgotten without their end come near it.
 const LIVE_BITS: u32 = u32::BITS;
 
-/// Fixed (format): the count of the live slices of a region, in its word.
+/// Fixed (structure): the count of the live slices of a region, in its word.
 const LIVE_MASK: u64 = (1 << LIVE_BITS) - 1;
 
-/// Fixed (format), computed: the bits of the word of a region that hold its state, above its
+/// Fixed (structure), computed: the bits of the word of a region that hold its state, above its
 /// count: enough for its last state.
 const STATE_BITS: u32 = (RegionState::Reopening as u64).ilog2() + 1;
 
-/// Fixed (format): the state of a region, in its word.
+/// Fixed (structure): the state of a region, in its word.
 const STATE_MASK: u64 = ((1 << STATE_BITS) - 1) << LIVE_BITS;
 
-/// Fixed (format): where the generation of a region starts in its word, above its state; it takes
-/// the bits left, and wraps.
+/// Fixed (structure): where the generation of a region starts in its word, above its state; it
+/// takes the bits left, and wraps.
 const GENERATION_SHIFT: u32 = LIVE_BITS + STATE_BITS;
 
 /// The state of a region, in its word.
@@ -90,11 +93,19 @@ enum RegionState {
 struct RegionWord(u64);
 
 impl RegionWord {
-    /// The word of a region never opened.
-    const CLOSED: Self = Self(0);
+    /// The word of a region never opened: closed, of the first generation, no slice alive.
+    const CLOSED: Self = Self((RegionState::Closed as u64) << LIVE_BITS);
 
+    /// Its state. The bits of the state hold one value no state takes, which no word is ever
+    /// given ([`RegionWord::CLOSED`], [`RegionWord::reopening`] and [`RegionWord::opened`] write
+    /// a state, a count moves only the count): a build with debug assertions stops on it; any
+    /// other reads it as closed.
     fn state(self) -> RegionState {
         let state = (self.0 & STATE_MASK) >> LIVE_BITS;
+        debug_assert!(
+            state <= RegionState::Reopening as u64,
+            "a region word of no state: {state}"
+        );
         if state == RegionState::Open as u64 {
             RegionState::Open
         } else if state == RegionState::Reopening as u64 {
