@@ -573,6 +573,56 @@ fn a_field_that_proposes_copies_and_cuts_and_a_drag_from_it_never_chooses() {
 }
 
 #[test]
+fn a_bar_with_no_room_puts_no_tool_on_its_neighbour_and_draws_its_sizes_as_they_are_now() {
+    let (text, look) = (text(1.0), Look::chart(1.0));
+    let orders = ["Nom", "Date", "Taille"];
+    let words = BarWords {
+        search: "Chercher",
+        views: ("Icônes", "Liste"),
+        sizes: ("Plus petites", "Plus grandes"),
+    };
+    let (_, _, greatest) = look.tile;
+    let view = BarView {
+        grid: true,
+        tile: 96,
+        orders: &orders,
+        order: 0,
+    };
+    let narrow = (Rect::new(40, 0, 0, look.control), BarLay::Inline);
+    assert_eq!(
+        BrowserBar::part_rect((&text, &look), narrow, &view, super::BarPart::More),
+        None,
+        "nothing of « ⋯ » past the start of the bar"
+    );
+    // The side set to the greatest from elsewhere: « larger » is drawn unplayable at once.
+    let wide = (Rect::new(0, 0, 900, look.control), BarLay::Inline);
+    let largest = BarView {
+        tile: greatest,
+        ..view
+    };
+    let drawn = |bar: &mut BrowserBar| {
+        let mut canvas = canvas(900, look.control as u32);
+        bar.draw(&mut canvas, (&text, &look), wide, (&largest, &words));
+        canvas.bytes().to_vec()
+    };
+    let mut told = BrowserBar::new(64);
+    told.event_bar(
+        Event::Move((1.0, 1.0), NONE),
+        (&text, &look),
+        wide,
+        (&largest, &words),
+    );
+    let mut fresh = BrowserBar::new(64);
+    fresh.event_bar(
+        Event::Move((1.0, 1.0), NONE),
+        (&text, &look),
+        wide,
+        (&view, &words),
+    );
+    assert!(drawn(&mut fresh) == drawn(&mut told), "drawn as it is now");
+}
+
+#[test]
 fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let (side, least) = (look.control, look.header_search.1);
