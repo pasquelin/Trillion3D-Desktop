@@ -91,6 +91,27 @@ fn round(
     let sampler = device
         .create_sampler(&SamplerDesc::default())
         .unwrap_or_else(|error| panic!("a sampler: {error}"));
+    // Each path the round counts is taken: a size the rule of the device moves would leave
+    // one out loudly, never in silence. Reading an entry allocates nothing.
+    let placement = |object| device.resource(object).and_then(|entry| entry.placement);
+    assert_eq!(
+        placement(DeviceObject::Buffer(own)),
+        None,
+        "an allocation of its own"
+    );
+    assert!(
+        placement(DeviceObject::Buffer(small)).is_some(),
+        "in a block"
+    );
+    assert!(
+        placement(DeviceObject::Texture(texture)).is_some(),
+        "in a block"
+    );
+    assert_eq!(
+        placement(DeviceObject::Buffer(placed)).map(|at| at.heap),
+        Some(heap),
+        "in the heap of its owner"
+    );
     let realization: &ReferenceDevice = device
         .realization()
         .downcast_ref()

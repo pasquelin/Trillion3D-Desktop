@@ -27,6 +27,7 @@ use crate::model::handles::{BindIndex, SamplerIndex};
 use crate::queue::QueueMap;
 use crate::reference::open::ReferenceDevice;
 use crate::reference::retire::{CaseContent, ReferenceObjects};
+use crate::retire::widen;
 use crate::settings::memory::{ObjectOptions, ObjectSizes};
 
 /// The number of the next device of the reference backend, in the process: what tells the
@@ -99,7 +100,7 @@ impl ReferenceRing {
     /// The ring of a device sized by `sizes`: one region per image in flight, its bytes
     /// reserved now, never touched before a slice is written.
     fn new(sizes: &ObjectSizes, align: u32) -> Self {
-        let regions = usize::try_from(sizes.images_in_flight).unwrap_or(usize::MAX);
+        let regions = widen(sizes.images_in_flight);
         let bytes = sizes
             .upload_bytes_per_image
             .saturating_mul(u64::from(sizes.images_in_flight));
@@ -118,7 +119,7 @@ impl ReferenceRing {
 
     /// The word and the position of `region`, or `gpu.out_of_bounds`.
     fn region(&self, region: u32) -> Result<(&AtomicU64, &AtomicU64), GpuError> {
-        let index = usize::try_from(region).unwrap_or(usize::MAX);
+        let index = widen(region);
         match (self.words.get(index), self.positions.get(index)) {
             (Some(word), Some(position)) => Ok((word, position)),
             _ => Err(GpuError::OutOfBounds {

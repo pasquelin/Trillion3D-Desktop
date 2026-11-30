@@ -36,10 +36,10 @@ use crate::queue::{QueueRole, QueueService};
 use crate::reference::{
     ALL_LINKS, CaseContent, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
-use crate::retire::ObjectSlots;
+use crate::retire::{ObjectSlots, widen};
 use crate::settings::base::{GpuPathSettings, GpuQueueSettings, PathSettingValues, QueueChoice};
 use crate::settings::memory::{
-    GpuHandleSettings, GpuHeapSettings, GpuTableSettings, RETIRE_CAPACITY_LOWEST,
+    GpuHandleSettings, GpuHeapSettings, GpuTableSettings, PERMILLE, RETIRE_CAPACITY_LOWEST,
 };
 use crate::system::GpuSystem;
 
@@ -296,6 +296,23 @@ fn test_name() -> NameId {
     intern("test").unwrap_or_else(|_| panic!("a name"))
 }
 
+/// The bytes of a buffer that takes an allocation of its own on `device`: twice its
+/// threshold, read from the device rather than from its rule.
+fn own_bytes(device: &GpuDevice) -> u64 {
+    device.objects.dedicated_min_bytes() * 2
+}
+
+/// A texture that takes an allocation of its own on `device`: the smallest square side whose
+/// texels reach its threshold.
+fn own_texture(device: &GpuDevice) -> TextureDesc {
+    let threshold = device.objects.dedicated_min_bytes();
+    let mut desc = texture_desc(1);
+    while desc.packed_bytes() < threshold {
+        desc = texture_desc(desc.width * 2);
+    }
+    desc
+}
+
 /// Sends every span `ranges` marked to `seen`, none refused.
 fn send_all(ranges: &mut RangeBuffer, seen: &mut dyn FnMut(u64, &[u8])) {
     ranges
@@ -354,7 +371,7 @@ fn retired_resource_outlives_every_queue() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a small buffer: {error}"));
     let own = device
-        .create_buffer(&buffer_desc(8 << 20), None)
+        .create_buffer(&buffer_desc(own_bytes(&device)), None)
         .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
     let submitted = submit_everywhere(&device);
     for buffer in [small, own] {
@@ -551,7 +568,7 @@ fn small_resources_share_a_block_and_large_ones_have_their_own() {
         .create_texture(&texture_desc(32), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let large = device
-        .create_buffer(&buffer_desc(8 << 20), None)
+        .create_buffer(&buffer_desc(own_bytes(&device)), None)
         .unwrap_or_else(|error| panic!("a large buffer: {error}"));
     let placement = |object| device.resource(object).and_then(|entry| entry.placement);
     let (Some(first), Some(second)) = (
@@ -573,6 +590,10 @@ fn a_range_given_back_is_taken_before_a_new_block() {
     let device = device(&DeviceOptions::default());
     let block = device.objects.sizes.block_bytes;
     let quarter = block / 4;
+    assert!(
+        quarter < device.objects.dedicated_min_bytes(),
+        "a quarter lives in a block"
+    );
     let make = || {
         device
             .create_buffer(&buffer_desc(quarter), None)
@@ -616,7 +637,10 @@ fn memory_pressure_trims() {
         .used_bytes
         .unwrap_or_else(|| panic!("the reference backend says what it allocated"));
     // Between the two thresholds: a warning.
-    realization.set_budget(used * 1_000 / 900);
+    // Between the two thresholds: the budget whose share in use is their middle.
+    let thresholds = DeviceOptions::default().objects.memory;
+    let middle = (thresholds.warning_permille + thresholds.critical_permille) / 2;
+    realization.set_budget(used * PERMILLE / u64::from(middle));
     let report = device.serve_objects();
     assert_eq!(report.budget.pressure, Some(MemoryPressure::Warning));
     assert_eq!(report.trim, TrimReport::default());
@@ -697,7 +721,7 @@ fn budget_unread_is_said_unread() {
     // Footprints padded by the API: the engine counts them, never the descriptions.
     let device = probe_device(PROBE_ALIGN, true, &Arc::default());
     assert_eq!(device.memory_status().used_bytes, None);
-    let own_desc = buffer_desc((8 << 20) + 1);
+    let own_desc = buffer_desc(own_bytes(&device) + 1);
     let own_bytes = device
         .backend_ref()
         .footprint(ResourceDesc::Buffer(&own_desc))
@@ -857,10 +881,7 @@ fn waiting_resource_returns_even_when_the_queue_is_full() {
     }
     // The views fill the second queue; the buffer waits on its view in the last place.
     assert_eq!(device.serve_objects().released, 0);
-    assert_eq!(
-        device.objects.aside.len(),
-        usize::try_from(capacity - 1).unwrap_or(usize::MAX)
-    );
+    assert_eq!(device.objects.aside.len(), widen(capacity - 1));
     assert_eq!(device.waiting_on_views(), 1);
     // No place left, though the first queue is empty: refused at once.
     assert_eq!(
@@ -898,7 +919,7 @@ fn trim_under_a_full_queue_keeps_the_block_and_counts_nothing() {
     assert_eq!(device.memory_report().blocks, 1);
     // Every place of the queue of retirements taken, by the views of a texture of its own.
     let texture = device
-        .create_texture(&texture_desc(1_024), None)
+        .create_texture(&own_texture(&device), None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let capacity = device.objects.sizes.retire_capacity;
     for _ in 0..capacity {
@@ -958,7 +979,7 @@ fn a_view_destroyed_twice_never_reaches_the_next_owner() {
         Some(CaseContent::Object { .. })
     ));
     assert_eq!(device.destroy(DeviceObject::View(next)), Ok(()));
-    assert_eq!(held.len(), usize::try_from(slots - 1).unwrap_or(usize::MAX));
+    assert_eq!(held.len(), widen(slots - 1));
 }
 
 #[test]
@@ -1239,6 +1260,16 @@ fn a_full_region_refuses_and_keeps_its_position() {
     );
     assert!(!called, "a refused chunk is never lent");
     assert_eq!(ring.refused(), 1);
+    // The position kept: what is left is taken where the refused chunk would have started,
+    // and a byte more is refused again.
+    let last = device
+        .take_upload_chunk(1, align, &mut no_write)
+        .unwrap_or_else(|error| panic!("the rest of the region: {error}"));
+    assert_eq!(last.offset, first.offset + (whole - align));
+    assert_eq!(
+        device.take_upload_chunk(1, 1, &mut no_write),
+        Err(GpuError::UploadFull { asked: 1, left: 0 })
+    );
     assert_eq!(
         device.take_upload_chunk(0, 1, &mut no_write),
         Err(GpuError::UsageMismatch {
@@ -1254,7 +1285,8 @@ const WRITERS: u32 = 4;
 fn upload_slices_never_overlap_on_every_backend() {
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
-    // Slices of a multiple of the alignment, so that they tile the region exactly.
+    // Slices of a multiple of the alignment; the last one takes what is left, so that they
+    // tile the region exactly whatever its size.
     let chunk = upload_align(&device) * 4_096;
     let whole = ring.region_bytes();
     let main = device.queues().native(QueueRole::Main);
@@ -1289,9 +1321,12 @@ fn upload_slices_never_overlap_on_every_backend() {
                 scope.spawn(move || {
                     let mark = u8::try_from(writer).unwrap_or(u8::MAX);
                     let mut mine = Vec::new();
-                    loop {
+                    let mut asked = chunk;
+                    // At most every slice of the region and the rest: a ring that does not
+                    // move fails here, never loops.
+                    for _ in 0..=whole / chunk + 1 {
                         let mut length = 0;
-                        let made = device.take_upload_chunk(1, chunk, &mut |slice| {
+                        let made = device.take_upload_chunk(1, asked, &mut |slice| {
                             length = slice.len();
                             slice.fill(MaybeUninit::new(mark));
                         });
@@ -1300,10 +1335,12 @@ fn upload_slices_never_overlap_on_every_backend() {
                                 assert_eq!(u64::try_from(length).ok(), Some(made.bytes));
                                 mine.push((made.offset, made.bytes));
                             }
-                            Err(GpuError::UploadFull { .. }) => break mine,
+                            Err(GpuError::UploadFull { left: 0, .. }) => return mine,
+                            Err(GpuError::UploadFull { left, .. }) => asked = left.min(chunk),
                             Err(error) => panic!("a chunk: {error}"),
                         }
                     }
+                    panic!("the region never filled")
                 })
             })
             .collect();
