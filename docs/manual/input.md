@@ -25,6 +25,9 @@ The module is written; some of what this page describes waits for other parts of
 - **There is no window yet.** The keyboard, the mouse and the touches of the window system
   arrive with the module `window`, and so does the loss of the focus of the process: until
   then, only the injected input exists, and the process keeps the focus.
+- **No gamepad is read yet.** The producers of the gamepads, and the raw input of the system,
+  come later: until then, a gamepad plugged in is not seen; its buttons and axes can be played
+  on an injected device.
 
 ## Choosing the module
 
@@ -35,7 +38,7 @@ nothing: no ring, no thread, nothing in the world, and its service points cost n
 
 The module `window` requires it: the window writes the events of the system into the ring
 `input` offers it. A tool without a window still has the module: it injects input by
-command and reads the gamepads.
+command, and will read the gamepads once their producers come.
 
 ## Reading the input from a terminal
 
