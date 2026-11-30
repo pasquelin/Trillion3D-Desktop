@@ -513,11 +513,7 @@ impl DedicatedThread {
 
     /// A watch of the same thread, which one may keep apart from this handle.
     pub fn watch(&self) -> ThreadWatch {
-        ThreadWatch {
-            shared: Arc::downgrade(&self.shared),
-            place: self.place,
-            name: self.name,
-        }
+        ThreadWatch::of(&self.shared, self.place, self.name)
     }
 }
 
@@ -534,6 +530,15 @@ pub struct ThreadWatch {
 }
 
 impl ThreadWatch {
+    /// The watch of the thread enlisted as `place` under `name`.
+    fn of(shared: &Arc<Shared>, place: Enlisted, name: &'static str) -> Self {
+        Self {
+            shared: Arc::downgrade(shared),
+            place,
+            name,
+        }
+    }
+
     /// The name of the thread, as its spec gives it.
     pub fn name(&self) -> &'static str {
         self.name
@@ -590,11 +595,7 @@ pub(crate) fn close_owned_threads(
                 shared.threads.ask_stop(enlisted);
                 *asked = asked.saturating_add(1);
             }
-            still_running.push(ThreadWatch {
-                shared: Arc::downgrade(shared),
-                place: enlisted,
-                name,
-            });
+            still_running.push(ThreadWatch::of(shared, enlisted, name));
         });
 }
 

@@ -959,13 +959,9 @@ fn claim(
 /// only: one walk of the places of the jobs in steps.
 pub(crate) fn drop_left(shared: &Shared) {
     let table = &shared.jobs;
-    let total = u32::try_from(table.places.len()).unwrap_or(u32::MAX);
-    for place in table.command_places..total {
-        if let Some(held) = table.place(place)
-            && let Some(work) = held.work.pop()
-        {
-            drop(work);
-        }
+    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
+    for held in table.places.iter().skip(commands) {
+        drop(held.work.pop());
     }
 }
 

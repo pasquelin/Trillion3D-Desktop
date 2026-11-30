@@ -208,8 +208,8 @@ mod tests {
     use std::time::Instant;
 
     use t3dd_base::{ModuleName, NanoDuration, Nanos};
-    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
+    use crate::participant::given_machine;
     use crate::{
         Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler,
         SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
@@ -278,18 +278,6 @@ mod tests {
         }
     }
 
-    fn machine() -> CpuTopology {
-        let description = TopologyDescription::of_levels(
-            vec![LevelDescription::cores("Performance", 4)],
-            128,
-            16_384,
-        );
-        match CpuTopology::from_description(&description) {
-            Ok(topology) => topology,
-            Err(error) => panic!("a test topology: {error}"),
-        }
-    }
-
     /// Each opening of the opener lands in the state of the scheduler that gave it — what it
     /// opens, the scheduler lists, and what one arms, the other disarms — refuses as the
     /// scheduler refuses, and is refused once the scheduler stopped.
@@ -299,8 +287,8 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
-        let scheduler = Scheduler::start(&config, &machine())?;
-        let opener = scheduler.task_opener().clone();
+        let scheduler = Scheduler::start(&config, &given_machine(&[("Performance", 4)])?)?;
+        let opener = scheduler.task_opener();
 
         let lane = opener.open_lane(LaneSpec {
             name: "test.opener.lane",
