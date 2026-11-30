@@ -1,4 +1,4 @@
-//! The module `input`: what makes the input a feature a project chooses (DEC-101). It declares
+//! The module `input`: what makes the input a feature a project chooses (§3.3). It declares
 //! its settings, its commands and its codes, and the ring of the window it offers to the
 //! module `window`; its preparation, off the frame, reserves the board, the table of the
 //! devices, the rings and the injection queue, opens the injected devices and the ring of the

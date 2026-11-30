@@ -12,7 +12,7 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/presentation.md"
-# A module a project chooses (docs/design/presentation.md §3.3, DEC-101): a dedicated server, or
+# A module a project chooses (docs/design/presentation.md §3.3): a dedicated server, or
 # a game of demonstration without input, takes it out.
 kind = "module"
 # t3dd_base is public: the handle of a device and the instants of the records are its types.
@@ -42,7 +42,7 @@ conformance = []
 # producer writes keep alone (t3dd_alloc), the stop request of a producer's thread
 # (t3dd_tasks), the settings `input.*` (t3dd_settings, t3dd_reflect), the contract of the
 # modules the module `input` fulfils (t3dd_module), its commands (t3dd_command) and the world
-# their state lives in (t3dd_ecs). Gilrs comes with the lot that uses it.
+# their state lives in (t3dd_ecs). Gilrs comes with the producer of the gamepads that uses it.
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
