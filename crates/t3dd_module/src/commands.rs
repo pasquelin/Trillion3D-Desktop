@@ -46,7 +46,7 @@ fn invocation_of(cause: ChangeCause) -> u64 {
 }
 
 /// The first eight bytes of the hash of `text`: how a name travels in an event.
-fn name_head(text: &str) -> u64 {
+pub(crate) fn name_head(text: &str) -> u64 {
     let hash = ContentHash::of(text.as_bytes());
     let mut head = [0_u8; size_of::<u64>()];
     head.copy_from_slice(&hash.0[..size_of::<u64>()]);
@@ -98,14 +98,10 @@ pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleC
     );
 }
 
-/// Says the module at `place` waits, blocked, missing `capability`: `module.blocked`, with the
-/// head of the hash of the name of the capability.
-pub(crate) fn say_blocked(registry: &Registry, place: usize, capability: &str) {
-    emit_words(
-        registry,
-        BLOCKED.name,
-        &[place_word(place), name_head(capability)],
-    );
+/// Says the module at `place` waits, blocked, missing the capability the head of whose name
+/// is `head`: `module.blocked`.
+pub(crate) fn say_blocked(registry: &Registry, place: usize, head: u64) {
+    emit_words(registry, BLOCKED.name, &[place_word(place), head]);
 }
 
 /// Says the module at `place`, blocked, was prepared again: `module.unblocked`.
@@ -148,28 +144,42 @@ pub(crate) fn say_stop_cancelled(
     );
 }
 
-/// What `module.status` reads on `board`.
-fn status_of(board: &ModuleBoard) -> HostStatus {
+/// The code the head of whose hash is `head`, among the codes the registry knows: those of the
+/// domain `module`, then those each command declares it answers. A walk of lists, at a command
+/// only; `None` for 0 or a code none of them holds.
+fn code_named(registry: &Registry, head: u64) -> Option<&'static str> {
+    if head == 0 {
+        return None;
+    }
+    let declared = registry
+        .decls()
+        .flat_map(|decl| decl.errors.iter().copied());
+    crate::codes::ALL
+        .iter()
+        .copied()
+        .chain(declared)
+        .map(|code| code.as_str())
+        .find(|code| name_head(code) == head)
+}
+
+/// What `module.status` reads on `board`, the codes named from `registry`.
+pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus {
     use core::sync::atomic::Ordering::Acquire;
     let counts = &board.counts;
     let wanted = board.wanted_generation();
     let in_force = board.generation_in_force();
     let recipe = counts.recipe_generation.load(Acquire);
-    let refused = counts.refused_generation.load(Acquire);
-    let code = *counts
-        .refused_code
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (refused, refused_head) = counts.refusal();
     let blocked = board
         .entries
         .iter()
-        .filter_map(|entry| match board.state_of(entry.name.0) {
-            Some(crate::state::ModuleState::Blocked { capability }) => Some(BlockedEntry {
+        .filter_map(|entry| {
+            let by = entry.blocked_by()?;
+            Some(BlockedEntry {
                 module: entry.name.0.to_owned(),
-                capability: capability.to_owned(),
-                capability_head: name_head(capability),
-            }),
-            _ => None,
+                capability: by.capability.unwrap_or_default().to_owned(),
+                capability_head: by.head,
+            })
         })
         .collect();
     HostStatus {
@@ -178,9 +188,10 @@ fn status_of(board: &ModuleBoard) -> HostStatus {
         in_flight: recipe > in_force && recipe > refused,
         recipe_generation: recipe,
         refused_generation: refused,
-        refused_code: code
-            .map(|code| code.as_str().to_owned())
-            .unwrap_or_default(),
+        refused_code: code_named(registry, refused_head)
+            .unwrap_or_default()
+            .to_owned(),
+        refused_code_head: refused_head,
         authority_waited: board
             .authority_waited()
             .map(|mode| format!("{mode:?}").to_lowercase())
@@ -698,7 +709,8 @@ mod set {
         /// The module.
         #[reflect(trusted)]
         pub module: String,
-        /// The capability it misses.
+        /// The capability it misses; empty when it is unknown, the table of names having
+        /// refused its name: its head and the journal still say it.
         #[reflect(trusted)]
         pub capability: String,
         /// The head of the hash of the name of the capability: the second word of
@@ -719,11 +731,14 @@ mod set {
         pub in_flight: bool,
         /// The generation of the last recipe built.
         pub recipe_generation: u64,
-        /// The generation of the last graphs refused, 0 for none, and the code of the refusal.
+        /// The generation of the last graphs refused, 0 for none; the code of the refusal, empty
+        /// when none of the codes the registry knows has its hash; and the head of that hash.
         pub refused_generation: u64,
         /// See `refused_generation`.
         #[reflect(trusted)]
         pub refused_code: String,
+        /// See `refused_generation`.
+        pub refused_code_head: u64,
         /// The mode of authority the main world waits for, empty for none, and whether its last
         /// compilation was refused.
         #[reflect(trusted)]
@@ -759,7 +774,8 @@ mod set {
         example(args = "{}"),
     )]
     fn module_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<HostStatus, CommandError> {
-        Ok(super::status_of(board_of(ctx.registry())?))
+        let registry = ctx.registry();
+        Ok(super::status_of(board_of(registry)?, registry))
     }
 
     /// The words of an event of the domain: the place of the module, its subject, then the

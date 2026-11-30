@@ -282,13 +282,7 @@ impl ModuleHost {
     /// kept for `module.status`; the graphs in force stay.
     pub fn graphs_refused(&mut self, generation: u64, code: ErrorCode) {
         let counts = &self.board.counts;
-        counts
-            .refused_generation
-            .store(generation, Ordering::Release);
-        *counts
-            .refused_code
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
+        counts.write_refusal(generation, crate::commands::name_head(code.as_str()));
         if self.board.authority_waited().is_some() {
             counts.authority_refused.store(true, Ordering::Release);
         }
@@ -1116,10 +1110,14 @@ impl ModuleHost {
                 module.phase = Phase::Prepared(prepared);
                 module.offered.clear();
                 module.offered.extend(offered);
-                if core::mem::take(&mut module.was_blocked)
-                    && let Some(commands) = &self.commands
-                {
-                    crate::commands::say_unblocked(commands, place);
+                if core::mem::take(&mut module.was_blocked) {
+                    if let Some(entry) = self.board.entries.get(place) {
+                        entry.clear_blocked();
+                        entry.set_byte(StateByte::Starting);
+                    }
+                    if let Some(commands) = &self.commands {
+                        crate::commands::say_unblocked(commands, place);
+                    }
                 }
                 Ok(())
             }
@@ -1129,7 +1127,7 @@ impl ModuleHost {
                 module.was_blocked = true;
                 let mut invocation = 0;
                 if let Some(entry) = self.board.entries.get(place) {
-                    entry.set_blocked(blocked.capability);
+                    entry.set_blocked(blocked.name, blocked.head);
                     invocation = entry.start_invocation();
                 }
                 let reason = blocked.reason.to_string();
@@ -1143,7 +1141,7 @@ impl ModuleHost {
                     invocation
                 );
                 if let Some(commands) = &self.commands {
-                    crate::commands::say_blocked(commands, place, blocked.capability);
+                    crate::commands::say_blocked(commands, place, blocked.head);
                 }
                 Ok(())
             }

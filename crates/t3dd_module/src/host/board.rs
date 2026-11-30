@@ -11,10 +11,9 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroUsize;
-use std::sync::{Mutex, PoisonError};
 
-use t3dd_base::{EngineError, ErrorCode, KnownModule, ModuleName};
-use t3dd_collections::{BoundedQueue, RingReader};
+use t3dd_base::{EngineError, KnownModule, ModuleName};
+use t3dd_collections::{BoundedQueue, NameId, RingReader};
 use t3dd_ecs::AuthorityCheck;
 
 use super::history::ModuleChange;
@@ -132,9 +131,21 @@ pub(crate) struct BoardEntry {
     /// as it posts again the preparation of a module blocked; and at the end of a life and the
     /// beginning of the next, so that no life is served for the one before.
     service: AtomicBool,
-    /// What it misses while it waits blocked: read by the commands only when its state says
-    /// blocked, off the frame.
-    blocked_by: Mutex<&'static str>,
+    /// What it misses while it waits blocked, without a lock: the number of the interned name
+    /// of the capability, plus one — 0 for none, or for a name the table of names refused —,
+    /// and the head of the hash of that name, which its preparation computed. Written by node
+    /// S3, read by the commands.
+    blocked_name: AtomicU64,
+    blocked_head: AtomicU64,
+}
+
+/// What a module waiting blocked misses, as the commands read it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct BlockedBy {
+    /// The name of the capability; `None` when the table of names refused it.
+    pub(crate) capability: Option<&'static str>,
+    /// The head of the hash of that name: the second word of `module.blocked`.
+    pub(crate) head: u64,
 }
 
 impl BoardEntry {
@@ -165,31 +176,50 @@ impl BoardEntry {
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
             service: AtomicBool::new(false),
-            blocked_by: Mutex::new(""),
+            blocked_name: AtomicU64::new(0),
+            blocked_head: AtomicU64::new(0),
         }
     }
 
-    /// Sets it blocked by `capability`.
-    pub(crate) fn set_blocked(&self, capability: &'static str) {
-        *self
-            .blocked_by
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = capability;
+    /// Sets it blocked by the capability interned as `name` — `None` when the table of names
+    /// refused it —, the head of whose hash is `head`: two atomic stores, then its state.
+    pub(crate) fn set_blocked(&self, name: Option<NameId>, head: u64) {
+        let word = name.map_or(0, |name| u64::from(name.raw()).saturating_add(1));
+        self.blocked_head.store(head, Ordering::Release);
+        self.blocked_name.store(word, Ordering::Release);
         self.set_byte(StateByte::Blocked);
     }
 
-    /// Its state, with what it misses when it is blocked.
+    /// Forgets what it missed: at its unblocking, or at the end of its life.
+    pub(crate) fn clear_blocked(&self) {
+        self.blocked_name.store(0, Ordering::Release);
+        self.blocked_head.store(0, Ordering::Release);
+    }
+
+    /// What it misses, when its state says blocked: three atomic loads, no lock.
+    pub(crate) fn blocked_by(&self) -> Option<BlockedBy> {
+        if self.byte() != StateByte::Blocked {
+            return None;
+        }
+        let word = self.blocked_name.load(Ordering::Acquire);
+        let capability = word
+            .checked_sub(1)
+            .and_then(|raw| u32::try_from(raw).ok())
+            .and_then(NameId::from_raw)
+            .map(NameId::text);
+        Some(BlockedBy {
+            capability,
+            head: self.blocked_head.load(Ordering::Acquire),
+        })
+    }
+
+    /// Its state, with what it misses when it is blocked: empty when the name is unknown.
     fn state(&self) -> ModuleState {
-        let byte = self.byte();
-        let capability = if byte == StateByte::Blocked {
-            *self
-                .blocked_by
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        } else {
-            ""
-        };
-        byte.state(capability)
+        let capability = self
+            .blocked_by()
+            .and_then(|by| by.capability)
+            .unwrap_or_default();
+        self.byte().state(capability)
     }
 
     /// Whether its service was asked: one atomic load.
@@ -225,6 +255,7 @@ impl BoardEntry {
         self.alive.store(0, Ordering::Release);
         fence(Ordering::SeqCst);
         self.service.store(false, Ordering::Release);
+        self.clear_blocked();
         self.facts.empty();
     }
 
@@ -356,14 +387,60 @@ pub(crate) struct HostCounts {
     pub(crate) overran: AtomicU64,
     /// The threads of stopped modules still watched.
     pub(crate) waiting_threads: AtomicU32,
-    /// The generation of the last recipe built, and of the last graphs refused, with its code.
+    /// The generation of the last recipe built.
     pub(crate) recipe_generation: AtomicU64,
-    pub(crate) refused_generation: AtomicU64,
-    pub(crate) refused_code: Mutex<Option<ErrorCode>>,
+    /// The last graphs refused: their generation, 0 for none, and the head of the hash of the
+    /// code of the refusal, a pair kept without a lock by a word of sequence, odd while the
+    /// one writer — the host, at a refusal — writes it (`write_refusal`, `refusal`).
+    refused_sequence: AtomicU64,
+    refused_generation: AtomicU64,
+    refused_head: AtomicU64,
     /// The mode of authority the main world waits for, as a byte (`authority_byte`); 0: none.
     pub(crate) authority_waited: AtomicU8,
     /// Whether the last compilation the facade made while a mode was waited was refused.
     pub(crate) authority_refused: AtomicBool,
+}
+
+/// Fixed (structure): the bit of the word of sequence of the last refusal that says it is being
+/// written; the writer adds it as it begins and as it ends.
+const WRITING_BIT: u64 = 1;
+
+impl HostCounts {
+    /// Writes the last refusal: the graphs of `generation`, refused with the code the head of
+    /// whose hash is `head`. Four atomic stores and a fence, at a refusal only; the host is the
+    /// one writer (`ModuleHost::graphs_refused`, which takes it mutably).
+    pub(crate) fn write_refusal(&self, generation: u64, head: u64) {
+        let begun = self
+            .refused_sequence
+            .load(Ordering::Relaxed)
+            .wrapping_add(WRITING_BIT);
+        self.refused_sequence.store(begun, Ordering::Relaxed);
+        // Paired with the fence of `refusal`: a reader that sees a word of the pair being
+        // written sees the sequence odd, or changed, and reads again.
+        fence(Ordering::Release);
+        self.refused_head.store(head, Ordering::Relaxed);
+        self.refused_generation.store(generation, Ordering::Relaxed);
+        self.refused_sequence
+            .store(begun.wrapping_add(WRITING_BIT), Ordering::Release);
+    }
+
+    /// The last refusal: its generation, 0 for none, and the head of the hash of its code,
+    /// always a pair written together. A few atomic loads, read again only while the one
+    /// writer is between its stores; never a lock.
+    pub(crate) fn refusal(&self) -> (u64, u64) {
+        loop {
+            let before = self.refused_sequence.load(Ordering::Acquire);
+            if before & WRITING_BIT == 0 {
+                let head = self.refused_head.load(Ordering::Relaxed);
+                let generation = self.refused_generation.load(Ordering::Relaxed);
+                fence(Ordering::Acquire);
+                if self.refused_sequence.load(Ordering::Relaxed) == before {
+                    return (generation, head);
+                }
+            }
+            core::hint::spin_loop();
+        }
+    }
 }
 
 /// Fixed (structure): the modes of authority, each at the place its byte names, less one.
@@ -808,4 +885,157 @@ pub struct Switch {
     pub dry_run: bool,
     /// The invocation that asks, 0 for none.
     pub invocation: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::num::NonZeroUsize;
+
+    use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, SessionSeed};
+    use t3dd_collections::SequencedRing;
+    use t3dd_command::{
+        Capabilities, CommandSettingsValues, HostFacts, RegistryBuilder, ShippedOutput,
+    };
+
+    use super::{BoardEntry, DeclaredNames, ModuleBoard};
+    use crate::commands::{name_head, status_of};
+    use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
+    use crate::declarations::ModuleDeclarations;
+    use crate::fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint};
+    use crate::prepare::PrepareContext;
+
+    /// A module that is never prepared: the board alone is under test.
+    struct Unprepared;
+
+    impl ModuleDefinition for Unprepared {
+        fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+            Ok(ModuleDeclarations::new())
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut PrepareContext<'_>,
+        ) -> Result<Box<dyn PreparedModule>, EngineError> {
+            Err(EngineError::new(
+                crate::codes::STEP_FAILED,
+                t3dd_base::message!("never prepared"),
+            ))
+        }
+    }
+
+    static UNPREPARED: Unprepared = Unprepared;
+
+    static PRESENT: PresentModule = PresentModule {
+        name: ModuleName("waiting_part"),
+        extra_domains: &[],
+        requires: &[],
+        hosts: HostSet::of(&[HostKind::Game]),
+        switch_needs_admin: false,
+        needs: &[],
+        initial_state: InitialState {
+            development: true,
+            shipped: true,
+        },
+        module: &UNPREPARED,
+        reloadable: false,
+        fingerprint: LoadFingerprint {
+            toolchain: [0; FINGERPRINT_PART_BYTES],
+            build_options: [0; FINGERPRINT_PART_BYTES],
+            api_catalog: [0; FINGERPRINT_PART_BYTES],
+        },
+    };
+
+    /// Fixed (structure): the writes of the test, enough for the reader to cross many of them.
+    const WRITES: u64 = 200_000;
+
+    /// One thread writes, in a loop, what a blocked module misses and the last refusal of the
+    /// graphs, without a lock or an allocation; another reads `module.status` meanwhile: no
+    /// read gives a name or a code never written, nor a code with the generation of another
+    /// refusal.
+    #[test]
+    fn blocked_capability_and_last_refusal_read_while_they_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let history = SequencedRing::new(NonZeroUsize::MIN);
+        let entry = BoardEntry::new(
+            &PRESENT,
+            0,
+            (Vec::new(), Vec::new()),
+            DeclaredNames::default(),
+            Vec::new(),
+        );
+        let board = ModuleBoard::new(&[], vec![entry], history.reader());
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+        let facts = HostFacts {
+            kind: HostKind::Game,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: true,
+            session_seed: SessionSeed(0x5e),
+            steps_per_second: 120,
+            project_fingerprint: 0x5e7,
+        };
+        let registry = RegistryBuilder::new(&[], &settings, facts).freeze()?;
+        let capabilities = [
+            (
+                "capability.first",
+                t3dd_collections::intern("capability.first")?,
+            ),
+            (
+                "capability.second",
+                t3dd_collections::intern("capability.second")?,
+            ),
+        ];
+        let refusals = [
+            (3_u64, crate::codes::GRAPHS_REFUSED.as_str()),
+            (8_u64, crate::codes::PANICKED.as_str()),
+        ];
+        let written = AtomicBool::new(false);
+        let mut reads = 0_u64;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let Some(entry) = board.entries.first() else {
+                    return 1;
+                };
+                let counted = allocation_counter::measure(|| {
+                    for turn in 0..WRITES {
+                        let at = usize::from(turn % 2 == 1);
+                        let (name, id) = capabilities[at];
+                        entry.set_blocked(Some(id), name_head(name));
+                        let (generation, code) = refusals[at];
+                        board.counts.write_refusal(generation, name_head(code));
+                    }
+                });
+                written.store(true, Ordering::Release);
+                counted.count_total
+            });
+            while !written.load(Ordering::Acquire) {
+                let status = status_of(&board, &registry);
+                for blocked in &status.blocked {
+                    let name = capabilities
+                        .iter()
+                        .any(|(name, _)| blocked.capability == *name);
+                    let head = capabilities
+                        .iter()
+                        .any(|(name, _)| blocked.capability_head == name_head(name));
+                    assert!(name && head, "a capability never written: {blocked:?}");
+                }
+                let pair = (
+                    status.refused_generation,
+                    status.refused_code.as_str(),
+                    status.refused_code_head,
+                );
+                let together = pair == (0, "", 0)
+                    || refusals
+                        .iter()
+                        .any(|&(generation, code)| pair == (generation, code, name_head(code)));
+                assert!(together, "a refusal never written together: {pair:?}");
+                reads += 1;
+            }
+            assert_eq!(writer.join().ok(), Some(0), "the writer allocates nothing");
+        });
+        assert!(reads > 0, "the status was read while it changed");
+        Ok(())
+    }
 }
