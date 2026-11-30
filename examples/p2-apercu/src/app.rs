@@ -338,6 +338,8 @@ struct Running {
     over_shelves: bool,
     /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
     over_documents: Option<Hit>,
+    /// The line of a vector the pointer was over, by its place.
+    over_vector: Option<u8>,
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
@@ -2246,27 +2248,15 @@ impl Running {
     }
 
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
-    /// commands: a field of the position moves its actor while it changes (no step of undo),
-    /// then once more when it is final (one step), or puts it back when the edit is undone; a
-    /// search keeps its words. Whether a control took it.
+    /// commands: a line of the transform moves its actor ([`Self::give_vector`]); a search keeps
+    /// its words. Whether a control took it.
     fn give_focused(&mut self, event: widgets::Event<'_>) -> bool {
         let Some(focus) = self.focus else {
             return false;
         };
         let rect = self.ui.rect_of(focus).unwrap_or_default().control();
         let intent = match focus {
-            Hit::Field(axis) => {
-                let colour = [
-                    crate::theme::AXIS_X,
-                    crate::theme::AXIS_Y,
-                    crate::theme::AXIS_Z,
-                ][usize::from(axis).min(2)];
-                let spec = panels::position_spec(colour);
-                let Some(field) = self.inputs.fields.get_mut(usize::from(axis)) else {
-                    return false;
-                };
-                field.event(event, rect, &spec, &self.inputs.look, &self.text)
-            }
+            Hit::Vector(place) => return self.give_vector(place, event),
             Hit::Search(index) => {
                 let Some(field) = self.inputs.searches.get_mut(usize::from(index)) else {
                     return false;
@@ -2471,61 +2461,133 @@ impl Running {
         };
         self.layer_stale = true;
         self.woken = true;
-        match (focus, intent) {
-            (Hit::Field(axis), Intent::Changed(value)) => {
-                let Some(entity) = self.session.editor.chosen else {
-                    return true;
-                };
-                let from = self.gesture.map_or_else(
-                    || {
-                        self.session
-                            .swarm
-                            .read(entity)
-                            .map(|values| values.position.at)
-                    },
-                    |(_, from, _)| Some(from),
-                );
-                let Some(from) = from else {
-                    return true;
-                };
-                let mut to = self.gesture.map_or(from, |(_, _, now)| now);
-                set_axis(&mut to, axis, value);
-                self.gesture = Some((entity, from, to));
-                self.call(Action::Place(entity, to), Source::Mouse);
+        if let (Hit::Search(index), Intent::Edited | Intent::Reverted) = (focus, intent) {
+            let words = self
+                .inputs
+                .searches
+                .get(usize::from(index))
+                .map_or_else(String::new, |field| field.text().to_owned());
+            self.filter(index, words);
+        }
+        true
+    }
+
+    /// Gives `event` to the line of the vector of place `place` and turns what it meant into
+    /// commands. The position of an actor the engine moves follows its values: put there while
+    /// they change (no step of undo), moved once when they are final, or put back to their
+    /// defaults (one step each), put back when the edit is undone; an axis held or let go is kept
+    /// for the actor, a way of editing no undo takes back. A vector the engine does not move only
+    /// unfolds: a press elsewhere than on its name is not given to it. Whether it took the event:
+    /// a key or a text only while a value is typed (else it is a shortcut).
+    fn give_vector(&mut self, place: u8, event: widgets::Event<'_>) -> bool {
+        use widgets::VectorIntent;
+        let Some(block) = self.ui.rect_of(Hit::Vector(place)) else {
+            return false;
+        };
+        let look = self.inputs.look;
+        let line = panels::vector_line(&look, block);
+        let live = place == panels::VECTOR_POSITION && self.inputs.position_live;
+        if !live
+            && let widgets::Event::Down(point, _) = event
+            && !line.label.contains(point)
+        {
+            return true;
+        }
+        let Some(field) = self.inputs.vectors.get_mut(usize::from(place)) else {
+            return false;
+        };
+        let spec =
+            widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
+        let lit = field.lit();
+        let typing = field.editing().is_some();
+        let intent = field.event_line(event, &line, &spec, (&look, &self.text));
+        let taken = typing
+            || field.editing().is_some()
+            || !matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_));
+        let [x, y, z] = field.values().map(|value| value as f32);
+        if intent != VectorIntent::None
+            || field.lit() != lit
+            || !matches!(event, widgets::Event::Move(..))
+        {
+            self.layer_stale = true;
+            self.woken = true;
+        }
+        let Some(entity) = self.session.editor.chosen.filter(|_| live) else {
+            return taken;
+        };
+        let to = Vec3::new(x, y, z);
+        let at = self
+            .session
+            .swarm
+            .read(entity)
+            .map(|values| values.position.at);
+        match intent {
+            VectorIntent::Axis(_, Intent::Changed(_)) => {
+                if let Some(from) = self.gesture.map(|(_, from, _)| from).or(at) {
+                    self.gesture = Some((entity, from, to));
+                    self.call(Action::Place(entity, to), Source::Mouse);
+                }
             }
-            (Hit::Field(axis), Intent::Committed(value)) => {
-                let Some(entity) = self.session.editor.chosen else {
-                    return true;
-                };
-                let (from, now) = match self.gesture.take() {
-                    Some((_, from, now)) => (from, now),
-                    None => match self.session.swarm.read(entity) {
-                        Some(values) => (values.position.at, values.position.at),
-                        None => return true,
-                    },
-                };
-                let mut to = now;
-                set_axis(&mut to, axis, value);
-                if to != from {
+            VectorIntent::Axis(_, Intent::Committed(_)) => {
+                let from = self.gesture.take().map(|(_, from, _)| from).or(at);
+                if let Some(from) = from.filter(|from| *from != to) {
                     self.call(Action::Move(entity, from, to), Source::Key);
                 }
             }
-            (Hit::Field(_), Intent::Cancelled(_)) => {
+            VectorIntent::Axis(_, Intent::Cancelled(_)) => {
                 if let Some((entity, from, _)) = self.gesture.take() {
                     self.call(Action::Place(entity, from), Source::Key);
                 }
             }
-            (Hit::Search(index), Intent::Edited | Intent::Reverted) => {
-                let words = self
-                    .inputs
-                    .searches
-                    .get(usize::from(index))
-                    .map_or_else(String::new, |field| field.text().to_owned());
-                self.filter(index, words);
+            VectorIntent::Reset => {
+                if let Some(from) = at.filter(|from| *from != to) {
+                    self.call(Action::Move(entity, from, to), Source::Button);
+                }
+            }
+            VectorIntent::Held(axis, held) => {
+                let kept = &mut self.inputs.held_axes;
+                let index = kept
+                    .iter()
+                    .position(|(known, _)| *known == entity)
+                    .unwrap_or_else(|| {
+                        kept.push((entity, [false; 3]));
+                        kept.len() - 1
+                    });
+                if let Some(axis) = kept.get_mut(index).and_then(|(_, axes)| axes.get_mut(axis)) {
+                    *axis = held;
+                }
             }
             _ => {}
         }
-        true
+        taken
+    }
+
+    /// The middle of the part `part` of the line of the position, where it is drawn. For the
+    /// self-test.
+    fn position_part(&self, part: crate::selftest::LinePart) -> Option<(f64, f64)> {
+        use crate::selftest::LinePart;
+        let look = &self.inputs.look;
+        let block = self.ui.rect_of(Hit::Vector(panels::VECTOR_POSITION))?;
+        let line = panels::vector_line(look, block);
+        let last = look.line_actions - 1;
+        let rect = match part {
+            LinePart::Name => line.label,
+            LinePart::Reset => line.action(look, last),
+            LinePart::Hold(axis) => line
+                .below(look, i64::try_from(axis).ok()? + 1)
+                .action(look, last - 1),
+        };
+        Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
+    }
+
+    /// Whether the axis `axis` of the position of `entity` is held: nothing moves it.
+    fn axis_held(&self, entity: EntityHandle, axis: usize) -> bool {
+        self.inputs
+            .held_axes
+            .iter()
+            .find(|(known, _)| *known == entity)
+            .and_then(|(_, held)| held.get(axis).copied())
+            .unwrap_or(false)
     }
 
     /// Calls the command that keeps `words` in the search of place `index`.
@@ -2585,6 +2647,12 @@ impl Running {
             };
             self.take_documents(ask);
         }
+        // A line of a vector being edited keeps its edit.
+        if let Some(place) = self.over_vector.take()
+            && self.focus != Some(Hit::Vector(place))
+        {
+            self.give_vector(place, lost);
+        }
         if let Some(bar) = self.over_tools.take() {
             let state = (self.session.editor.moving, self.language);
             let setup = (&self.text, &self.inputs.look);
@@ -2632,10 +2700,18 @@ impl Running {
                 .map_or(Cursor::Default, widgets::AssetField::cursor),
             Hit::Model => inputs.model.cursor(),
             Hit::Edge(edge) => self.edge_cursor(edge),
-            Hit::Field(place) => inputs
-                .fields
-                .get(usize::from(place))
-                .map_or(Cursor::Default, widgets::NumberField::cursor),
+            Hit::Vector(place) => {
+                let line = self
+                    .ui
+                    .rect_of(hit)
+                    .map(|block| panels::vector_line(&inputs.look, block));
+                match (inputs.vectors.get(usize::from(place)), line, self.cursor) {
+                    (Some(field), Some(line), Some(at)) => {
+                        field.cursor_line(&inputs.look, &line, (at.0 as f32, at.1 as f32))
+                    }
+                    _ => Cursor::Default,
+                }
+            }
             Hit::Search(place) => inputs
                 .searches
                 .get(usize::from(place))
@@ -3010,6 +3086,7 @@ impl App {
             over_tools: None,
             over_browser: false,
             over_documents: None,
+            over_vector: None,
             tool_tip: None,
             folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
@@ -3351,7 +3428,10 @@ impl App {
                 }),
                 Some(at),
             ) => {
-                if let Some(point) = running.axis_point((axis, from, grab), at) {
+                // A held axis does not follow its handle.
+                if !running.axis_held(entity, axis)
+                    && let Some(point) = running.axis_point((axis, from, grab), at)
+                {
                     running.call(Action::Place(entity, point), Source::Mouse);
                 }
             }
@@ -3405,6 +3485,21 @@ impl App {
                     running.take_documents(ask);
                 }
                 running.over_documents = documents;
+                // A line of a vector lights its button under the pointer, and lets it go when the
+                // pointer leaves (a move away, which ends no edit).
+                let vector = match running.ui.at(at) {
+                    Some(Hit::Vector(place)) => Some(place),
+                    _ => None,
+                };
+                let left = running.over_vector.filter(|place| Some(*place) != vector);
+                for place in [left, vector].into_iter().flatten() {
+                    let mods = mods_of(running.modifiers);
+                    running.give_vector(
+                        place,
+                        widgets::Event::Move((at.0 as f32, at.1 as f32), mods),
+                    );
+                }
+                running.over_vector = vector;
                 // A bar of tools lights its item under the pointer, and lets it go when the
                 // pointer leaves.
                 let tools = match running.ui.at(at) {
@@ -3518,7 +3613,7 @@ impl App {
                     running.focus = None;
                 }
                 if let Some(
-                    hit @ (Hit::Field(_)
+                    hit @ (Hit::Vector(_)
                     | Hit::Search(_)
                     | Hit::Colour(_)
                     | Hit::Shelves
@@ -3594,6 +3689,7 @@ impl App {
                     // the next boundary, the world does not hold them yet.
                     let to = running
                         .cursor
+                        .filter(|_| !running.axis_held(entity, axis))
                         .and_then(|at| running.axis_point((axis, from, grab), at));
                     if let Some(to) = to.filter(|to| *to != from) {
                         running.call(Action::Move(entity, from, to), Source::Mouse);
@@ -4321,7 +4417,13 @@ impl App {
                 running.menu_event(&event);
                 Ok(())
             }
-            Gesture::Field(axis, words) => self.type_into(Hit::Field(axis), words, true),
+            Gesture::Field(axis, words) => self.type_into_axis(usize::from(axis), words),
+            Gesture::PositionLine(part) => {
+                self.point_at(Target::PositionLine(part))?;
+                self.left_button(ElementState::Pressed);
+                self.left_button(ElementState::Released);
+                Ok(())
+            }
             Gesture::Colour(words) => self.type_into(Hit::Colour(0), words, true),
             Gesture::Search(index, words) => self.type_into(Hit::Search(index), words, true),
             Gesture::Form(place, words) => self.type_into_form(place, words),
@@ -4621,6 +4723,9 @@ impl App {
                 .first_inert()
                 .map(|rect| rect.middle())
                 .ok_or("no control the engine has not yet drawn")?,
+            Target::PositionLine(part) => running
+                .position_part(part)
+                .ok_or("no line of the position drawn")?,
             // Off the middle, where the box of the scene and its axes are: on the floor.
             Target::Away => {
                 let view = running.zones.view;
@@ -4650,6 +4755,30 @@ impl App {
             .map(|rect| rect.middle())
             .ok_or_else(|| format!("no control {hit:?} drawn"))?;
         self.type_at(hit, point, words, replace)
+    }
+
+    /// Clicks the value of the axis `axis` of the position of the actor chosen, chooses all its
+    /// words, types `words`, then presses Enter: as a person would.
+    fn type_into_axis(&mut self, axis: usize, words: &str) -> Result<(), String> {
+        let hit = Hit::Vector(panels::VECTOR_POSITION);
+        let point = self
+            .running
+            .as_ref()
+            .and_then(|running| {
+                let look = &running.inputs.look;
+                let line = panels::vector_line(look, running.ui.rect_of(hit)?);
+                let field = running
+                    .inputs
+                    .vectors
+                    .get(usize::from(panels::VECTOR_POSITION))?;
+                let value = field.axis_in_line(look, &line, axis);
+                Some((
+                    (value.x + value.w / 2) as f64,
+                    (value.y + value.h / 2) as f64,
+                ))
+            })
+            .ok_or("no position drawn")?;
+        self.type_at(hit, point, words, true)
     }
 
     /// Clicks the first line of the form of place `place` at its control, types `words`, then
@@ -5023,7 +5152,16 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
         Hit::Search(_) => (Label::Search, None, None),
-        Hit::Field(_) => (Label::FieldPosition, None, None),
+        Hit::Vector(place) => (
+            match place {
+                panels::VECTOR_POSITION => Label::FieldPosition,
+                panels::VECTOR_ROTATION => Label::FieldRotation,
+                panels::VECTOR_SCALE => Label::FieldScale,
+                _ => Label::FieldVelocity,
+            },
+            None,
+            None,
+        ),
         Hit::Colour(_) => (Label::FieldColour, None, None),
         _ => return None,
     })
@@ -5034,7 +5172,7 @@ fn play(running: &mut Running, hit: Hit) {
     match hit {
         Hit::Act(action) => running.call(action, Source::Button),
         Hit::Edge(_)
-        | Hit::Field(_)
+        | Hit::Vector(_)
         | Hit::Search(_)
         | Hit::Colour(_)
         | Hit::Shelves
@@ -5398,16 +5536,6 @@ fn colour_field<'a>(
             Some((inputs.colours.get_mut(usize::from(place))?, title))
         }
         PickerOwner::Settings(index) => config?.colour_field(index),
-    }
-}
-
-/// Puts `value` on the axis `axis` of `point`.
-fn set_axis(point: &mut Vec3, axis: u8, value: f64) {
-    let value = value as f32;
-    match axis {
-        0 => point.x = value,
-        1 => point.y = value,
-        _ => point.z = value,
     }
 }
 

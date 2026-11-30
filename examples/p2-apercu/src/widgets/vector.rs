@@ -171,9 +171,10 @@ impl VectorField {
         self.moved(axis) && !self.held[axis]
     }
 
-    /// Whether the button of the defaults of the line plays: an axis it can put back moved.
+    /// Whether the button of the defaults of the line plays: an axis moved, held or not (a held
+    /// axis stays where it is when it plays).
     fn differs(&self) -> bool {
-        (0..AXES).any(|axis| self.resettable(axis))
+        (0..AXES).any(|axis| self.moved(axis))
     }
 
     /// Gives each part the state the field and its held axes make: an axis held or a field
@@ -300,6 +301,27 @@ impl VectorField {
             .zip(&self.fields)
             .find(|(rect, _)| rect.contains(point))
             .map_or(Cursor::Default, |(_, field)| field.cursor())
+    }
+
+    /// Where the value of `axis` lies in the line `line`: in the line folded, on the line of the
+    /// axis unfolded.
+    pub(crate) fn axis_in_line(&self, look: &Look, line: &PropertyLine, axis: usize) -> Rect {
+        self.line_parts(look, line).fields[axis.min(AXES - 1)]
+    }
+
+    /// Which of its buttons show as under the pointer, a bit each: what its caller draws again
+    /// when it changes.
+    pub(crate) fn lit(&self) -> u16 {
+        let holds = self.holds.unwrap_or_default();
+        [
+            self.fold.lit(),
+            self.lock.is_some_and(|lock| lock.lit()),
+            self.reset.lit(),
+        ]
+        .into_iter()
+        .chain(holds.iter().map(ButtonState::lit))
+        .chain(self.resets.iter().map(ResetButton::lit))
+        .fold(0, |bits, lit| bits << 1 | u16::from(lit))
     }
 
     /// The values shown.

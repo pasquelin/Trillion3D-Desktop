@@ -136,6 +136,8 @@ pub(crate) enum Gesture {
     DragAxis,
     /// Clicks the field of the position on this axis, types these words, presses Enter.
     Field(u8, &'static str),
+    /// Clicks this part of the line of the position of the actor chosen.
+    PositionLine(LinePart),
     /// Clicks the search of this place, chooses all its words, types these instead.
     Search(u8, &'static str),
     /// Clicks the value of the field of the colour of the actor chosen, types this colour
@@ -216,6 +218,17 @@ pub(crate) enum Gesture {
     DragEdge(Edge, f64, f64),
 }
 
+/// A part of the line of a vector.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LinePart {
+    /// Its name, which unfolds it into a line per axis, or folds it back.
+    Name,
+    /// The button at its end that puts back its defaults.
+    Reset,
+    /// The padlock of the line of this axis, once unfolded.
+    Hold(usize),
+}
+
 /// A place the mouse is moved to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Target {
@@ -229,6 +242,8 @@ pub(crate) enum Target {
     Over(Hit),
     /// The middle of the first control the engine has not yet.
     Inert,
+    /// The middle of this part of the line of the position of the actor chosen.
+    PositionLine(LinePart),
 }
 
 /// What the loop of events saw as it presented an image.
@@ -700,6 +715,25 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // The line of the position: moved, its reset puts it back to the origin in one step
+            // of undo; unfolded, the padlock of X holds X (typed in, it does not move), and lets
+            // it go.
+            step(Gesture::Field(0, "2"), Expect::ViewChanged),
+            step(
+                Gesture::PositionLine(LinePart::Reset),
+                Expect::Played("preview.entity.move"),
+            ),
+            step(command(KeyCode::KeyZ), Expect::ViewChanged),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
+            step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
+            step(
+                Gesture::Point(Target::PositionLine(LinePart::Hold(0))),
+                Expect::Pointer(Cursor::Pointer),
+            ),
+            step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
+            step(Gesture::Field(0, "3"), Expect::ViewBack),
+            step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
+            step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
             step(Gesture::Search(1, "Light"), Expect::Rows(2)),
             step(Gesture::Search(1, ""), Expect::Rows(entities as usize)),
             // The window of settings: opened by Cmd+, and by the gear of the header, closed by

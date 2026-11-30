@@ -117,8 +117,9 @@ pub(crate) enum Hit {
     RootFold,
     /// Drags the edge of a zone to resize it.
     Edge(Edge),
-    /// The field of the position of the actor chosen on this axis.
-    Field(u8),
+    /// A line of a vector of the actor chosen, by its place in [`Inputs::vectors`]: its name that
+    /// unfolds it, its values, its buttons, and the lines of its axes once unfolded.
+    Vector(u8),
     /// The search of a panel, by its place in [`SEARCHES`].
     Search(u8),
     /// The field of a colour of the properties, by its place in [`Inputs::colours`].
@@ -324,18 +325,23 @@ impl Ui {
     }
 }
 
-/// The controls of the window that take the keys (`widgets`): the fields of the position of the
+/// The controls of the window that take the keys (`widgets`): the lines of the transform of the
 /// actor chosen and the searches of the panels, and their look.
 pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
-    pub(crate) fields: [widgets::NumberField; 3],
     pub(crate) searches: [widgets::TextField; crate::session::SEARCH_COUNT],
     /// The colour of the actor chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
-    /// The vectors of the actor chosen the engine cannot change yet: its position when it has no
-    /// shape, its rotation, its scale, its velocity.
+    /// The vectors of the actor chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
+    /// position, its rotation, its scale, its velocity. Only the position of an actor with a
+    /// shape is moved by the engine; the others wait for it.
     pub(crate) vectors: [widgets::VectorField; 4],
+    /// Whether the position shown is one the engine moves (the actor chosen has a shape).
+    pub(crate) position_live: bool,
+    /// The axes of the position held, by actor: a way of editing, kept for the session, taken
+    /// back by no undo.
+    pub(crate) held_axes: Vec<(EntityHandle, [bool; 3])>,
     /// The panel of things to place.
     pub(crate) shelves: widgets::Shelves,
     /// The fields of a file of the panels (the sky of the scene, the files of the game mode), by
@@ -389,7 +395,6 @@ impl Inputs {
         let look = widgets::Look::chart(1.0);
         Self {
             look,
-            fields: std::array::from_fn(|_| widgets::NumberField::new(0.0)),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
@@ -398,7 +403,9 @@ impl Inputs {
                 field.disabled = place == 1;
                 field
             }),
-            vectors: std::array::from_fn(|_| widgets::VectorField::new([0.0; 3], false)),
+            vectors: std::array::from_fn(crate::panels::vector_field),
+            position_live: false,
+            held_axes: Vec::new(),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
             browser: widgets::BrowserBar::new(SEARCH_BYTES),
             files_grid: false,
@@ -693,30 +700,6 @@ impl Paint<'_> {
                 &self.inputs.look,
                 rect.control(),
                 placeholder,
-            );
-        }
-    }
-
-    /// The field of the position of the actor chosen on `axis` at `rect` (§4.3): it takes a drag,
-    /// a click and the keys.
-    pub(crate) fn position(
-        &mut self,
-        rect: Rect,
-        axis: u8,
-        value: f64,
-        spec: &widgets::NumberSpec,
-    ) {
-        self.note(rect, Hit::Field(axis));
-        if let Some(field) = self.inputs.fields.get_mut(usize::from(axis)) {
-            if !field.is_editing() {
-                field.set(value);
-            }
-            field.draw(
-                self.canvas,
-                self.text,
-                &self.inputs.look,
-                spec,
-                rect.control(),
             );
         }
     }

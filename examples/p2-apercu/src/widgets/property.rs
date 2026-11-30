@@ -32,8 +32,7 @@ impl PropertyLine {
     pub(crate) fn at(look: &Look, row: Rect) -> Self {
         let (share, most) = look.label_share;
         let label = (row.w * share / 1000).min(most);
-        let bleed = (look.control - look.glyph_row) / 2;
-        let end = row.right() + bleed;
+        let end = row.right() + Self::bleed(look);
         let actions_x = (end - look.line_actions * look.control).max(row.x + label + look.gap);
         let control_x = row.x + label + look.gap;
         Self {
@@ -46,6 +45,11 @@ impl PropertyLine {
             ),
             actions: Rect::new(actions_x, row.y, (end - actions_x).max(0), row.h),
         }
+    }
+
+    /// How far the column of the actions reaches past the end of a row, in pixels.
+    pub(crate) fn bleed(look: &Look) -> i64 {
+        (look.control - look.glyph_row) / 2
     }
 
     /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
@@ -174,6 +178,11 @@ impl ResetButton {
     /// What the pointer looks like over it.
     pub(crate) fn cursor(&self) -> Cursor {
         self.state.cursor()
+    }
+
+    /// Whether it shows as under the pointer.
+    pub(crate) fn lit(&self) -> bool {
+        self.state.lit()
     }
 
     /// Draws the button filling `rect`, played only while `differs` (faded otherwise, as a line of

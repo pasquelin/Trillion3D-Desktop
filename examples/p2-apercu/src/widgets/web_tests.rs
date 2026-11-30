@@ -243,11 +243,22 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
         VectorIntent::Reset
     );
     assert_eq!(vector.values(), [1.0, 1.0, 4.0], "the reset leaves Z held");
+    // As the web's: the reset of the line plays while an axis differs, held or not; the held
+    // axis stays where it is. That of the held axis itself does not play.
     assert_eq!(
         vector.cursor_line(&look, &line, center(line.action(&look, 1))),
-        Cursor::NotAllowed,
-        "only the held axis differs: nothing to put back"
+        Cursor::Pointer,
     );
+    assert_eq!(
+        press(
+            &mut vector,
+            &line,
+            (&look, &text),
+            center(line.action(&look, 1))
+        ),
+        VectorIntent::Reset
+    );
+    assert_eq!(vector.values(), [1.0, 1.0, 4.0], "Z held is not put back");
 }
 
 #[test]

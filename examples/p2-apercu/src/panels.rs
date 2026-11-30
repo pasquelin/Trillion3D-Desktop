@@ -1616,13 +1616,16 @@ pub(crate) fn details(
                 }
             }
             1 => {
-                if kind.has_shape() {
-                    lines.position(paint, at);
-                } else {
-                    lines.vector(paint, (Label::FieldPosition, 0), three(at, 1.0), 2);
-                }
-                lines.vector(paint, (Label::FieldRotation, 1), [0.0; 3], 0);
-                lines.vector(paint, (Label::FieldScale, 2), three(half, 2.0), 2);
+                // Only the position of an actor with a shape is moved by the engine.
+                let live = kind.has_shape();
+                hold_axes_of(paint, entity, live);
+                let decimals = theme::POSITION_DECIMALS;
+                let position = (Label::FieldPosition, VECTOR_POSITION);
+                lines.transform(paint, position, three(at, 1.0), (decimals, live));
+                let rotation = (Label::FieldRotation, VECTOR_ROTATION);
+                lines.transform(paint, rotation, [0.0; 3], (0, false));
+                let scale = (Label::FieldScale, VECTOR_SCALE);
+                lines.transform(paint, scale, three(half, 2.0), (decimals, false));
             }
             2 => {
                 if kind.has_shape() {
@@ -1632,17 +1635,73 @@ pub(crate) fn details(
                 }
             }
             _ => {
-                lines.vector(paint, (Label::FieldVelocity, 3), three(step, 1.0), 3);
+                let velocity = (Label::FieldVelocity, VECTOR_VELOCITY);
+                lines.vector(paint, velocity, three(step, 1.0), 3);
             }
         }
     }
     texts.scroll.end_seen = true;
 }
 
-/// The fields of a position: a step of one centimetre a point dragged (ten with Shift), two
-/// decimals, the band of `axis`.
-pub(crate) fn position_spec(axis: Pixel) -> crate::widgets::NumberSpec {
-    crate::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS).axis(axis)
+/// The places of the vectors of the actor chosen in [`crate::ui::Inputs::vectors`].
+pub(crate) const VECTOR_POSITION: u8 = 0;
+pub(crate) const VECTOR_ROTATION: u8 = 1;
+pub(crate) const VECTOR_SCALE: u8 = 2;
+const VECTOR_VELOCITY: usize = 3;
+
+/// Fixed (format): the transform that leaves an actor as it is: where its parent is, not
+/// turned, at its size.
+const STILL_PLACE: [f64; 3] = [0.0; 3];
+const STILL_SCALE: [f64; 3] = [1.0; 3];
+
+/// The vector of place `place` of [`crate::ui::Inputs::vectors`]: a line of the transform puts
+/// back the transform that leaves the actor as it is and unfolds into a line per axis, each with
+/// its padlock; the scale alone keeps its proportions on demand. The velocity is a row of three.
+pub(crate) fn vector_field(place: usize) -> crate::widgets::VectorField {
+    use crate::widgets::VectorField;
+    let line = |still: [f64; 3], link: bool| {
+        VectorField::new(still, link)
+            .with_defaults(still)
+            .with_holds()
+    };
+    if place == usize::from(VECTOR_SCALE) {
+        line(STILL_SCALE, true)
+    } else if place < VECTOR_VELOCITY {
+        line(STILL_PLACE, false)
+    } else {
+        VectorField::new(STILL_PLACE, false)
+    }
+}
+
+/// The first line of the vector noted at `block` (as [`Lines::transform`] notes it): its row
+/// is the block less the reach of its column of actions past it, a control high.
+pub(crate) fn vector_line(
+    look: &crate::widgets::Look,
+    block: Rect,
+) -> crate::widgets::PropertyLine {
+    let reach = crate::widgets::PropertyLine::bleed(look);
+    let row = crate::widgets::Rect::new(block.x, block.y, block.width - reach, look.control);
+    crate::widgets::PropertyLine::at(look, row)
+}
+
+/// Gives the position the axes held of `entity`, and says whether the engine moves it (`live`).
+fn hold_axes_of(paint: &mut Paint<'_>, entity: Option<EntityHandle>, live: bool) {
+    let inputs = &mut *paint.inputs;
+    inputs.position_live = live;
+    let held = entity
+        .and_then(|entity| {
+            inputs
+                .held_axes
+                .iter()
+                .find(|(known, _)| *known == entity)
+                .map(|(_, held)| *held)
+        })
+        .unwrap_or_default();
+    if let Some(position) = inputs.vectors.get_mut(usize::from(VECTOR_POSITION)) {
+        for (axis, held) in held.into_iter().enumerate() {
+            position.set_held(axis, held);
+        }
+    }
 }
 
 /// Whether `words` holds `searched`, letters of any case alike; an empty search holds in all.
@@ -1878,33 +1937,65 @@ impl Lines<'_> {
         }
     }
 
-    /// The line of the position of the actor chosen: three fields that take a drag, a click and
-    /// the keys (§4.3), each with the band of its axis.
-    fn position(&mut self, paint: &mut Paint<'_>, at: t3dd_math::Vec3) {
-        let Some(row) = self.next(paint, Label::FieldPosition) else {
+    /// A line of the transform of the actor chosen (§4.3): the vector of place `place` in
+    /// [`crate::ui::Inputs::vectors`] named `name`, showing `values` with `decimals`; its name
+    /// unfolds it into a line per axis under it, its buttons put back its defaults (and hold an
+    /// axis, unfolded). When the engine does not move it (not `live`), only its name plays; the
+    /// rest does nothing and its tooltip says why.
+    fn transform(
+        &mut self,
+        paint: &mut Paint<'_>,
+        (name, place): (Label, u8),
+        values: [f64; 3],
+        (decimals, live): (usize, bool),
+    ) {
+        let look = paint.inputs.look;
+        let Some(height) = paint
+            .inputs
+            .vectors
+            .get(usize::from(place))
+            .map(|field| field.height(&look, self.control))
+        else {
             return;
         };
-        let width = (row.width - 2 * self.gap) / 3;
-        for (axis, (value, colour)) in [
-            (at.x, theme::AXIS_X),
-            (at.y, theme::AXIS_Y),
-            (at.z, theme::AXIS_Z),
-        ]
-        .into_iter()
-        .enumerate()
+        if self.y + height > self.area.bottom()
+            || !(self.title_holds || holds(paint.word(name), self.filter))
         {
-            let x = row.x + i64::try_from(axis).unwrap_or_default() * (width + self.gap);
-            let spec = position_spec(colour);
-            paint.position(
-                Rect::new(x, row.y, width, row.height),
-                u8::try_from(axis).unwrap_or_default(),
-                f64::from(value),
-                &spec,
-            );
+            return;
+        }
+        let row = Rect::new(
+            self.area.x + self.inset,
+            self.y,
+            self.area.width - 2 * self.inset,
+            self.control,
+        );
+        self.y += height + self.gap;
+        // A line scrolled above the top of the panel is passed, not drawn.
+        if row.y < self.area.y {
+            return;
+        }
+        let reach = crate::widgets::PropertyLine::bleed(&look);
+        let block = Rect::new(row.x, row.y, row.width + reach, height);
+        let line = vector_line(&look, block);
+        paint.note(block, Hit::Vector(place));
+        if !live {
+            let control = line.control.x;
+            paint.note_inert(Rect::new(
+                control,
+                block.y,
+                block.right() - control,
+                block.height,
+            ));
+        }
+        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
+        let words = paint.word(name);
+        if let Some(field) = paint.inputs.vectors.get_mut(usize::from(place)) {
+            field.set(values);
+            field.draw_line(paint.canvas, (paint.text, &look), (words, &spec), &line);
         }
     }
 
-    /// A line of three values, one per axis (§4.3): the component of a vector, its place `place`
+    /// A row of three values, one per axis (§4.3): the component of a vector, its place `place`
     /// in [`crate::ui::Inputs::vectors`], showing `values` with `decimals`; the engine cannot
     /// change it yet, so it does nothing and its tooltip says why.
     fn vector(
@@ -2429,6 +2520,53 @@ fn empty(paint: &mut Paint<'_>, area: Rect, icon: Icon, phrase: Label) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lines_of_the_transform_put_back_their_defaults_and_only_the_scale_keeps_its_proportions()
+    {
+        use crate::widgets::{Cursor, Look, PropertyLine};
+        let look = Look::chart(1.0);
+        let row = Rect::new(10, 20, 436, look.control);
+        // The block a line notes reaches past its row by its column of actions: the line read
+        // back from it is the line drawn.
+        let block = Rect::new(
+            row.x,
+            row.y,
+            row.width + PropertyLine::bleed(&look),
+            look.control,
+        );
+        let line = vector_line(&look, block);
+        assert_eq!(line, PropertyLine::at(&look, row.control()));
+        let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
+        let middle = |rect: crate::widgets::Rect| {
+            ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
+        };
+        for place in [VECTOR_POSITION, VECTOR_ROTATION, VECTOR_SCALE] {
+            let mut field = vector_field(usize::from(place));
+            let scale = place == VECTOR_SCALE;
+            // The link of the proportions, on the scale only.
+            let over_link = field.cursor_line(&look, &line, middle(link));
+            assert_eq!(over_link == Cursor::Pointer, scale, "place {place}");
+            // At the transform that leaves the actor as it is, the reset cannot play; moved, it
+            // can.
+            assert_eq!(
+                field.cursor_line(&look, &line, middle(reset)),
+                Cursor::NotAllowed
+            );
+            field.set([2.0, 3.0, 4.0]);
+            assert_eq!(
+                field.cursor_line(&look, &line, middle(reset)),
+                Cursor::Pointer
+            );
+        }
+        // The velocity is a row of three values: no buttons of a line.
+        let velocity = vector_field(VECTOR_VELOCITY);
+        assert_eq!(
+            velocity.cursor_line(&look, &line, middle(reset)),
+            Cursor::NotAllowed,
+            "no defaults to put back"
+        );
+    }
 
     #[test]
     fn the_folds_of_the_opening_are_those_of_their_panels() {
