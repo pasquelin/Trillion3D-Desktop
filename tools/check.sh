@@ -9,9 +9,10 @@
 #     machine has;
 #   - `web-target` and `mobile-targets` run only when named: they compile for targets the
 #     tooling does not install; only the CI installs them (DEC-142, DEC-211).
-#     `mobile-targets` also needs the C compiler and the archiver of the Android kit,
-#     named by CC_aarch64_linux_android and AR_aarch64_linux_android, which the CI sets;
-#     without them it says so, naming both, before it compiles anything;
+#     `mobile-targets` also needs, for the foundation, the C compiler and the archiver of
+#     the Android kit, named by CC_aarch64_linux_android and AR_aarch64_linux_android, which
+#     the CI sets; without them its part of the foundation says so, naming both, before it
+#     compiles anything, and its part of iOS runs all the same;
 #   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
 #     of Tracy, which the tooling does not install;
 #   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
@@ -181,11 +182,24 @@ web_target() {
         && run_ignored_test xtask features::tests::web_target_refuses_what_fails_on_the_web
 }
 
-# The crates of the foundation compiled for the phone targets; then the test that shows the
-# compilation refuses a call of one system left unguarded.
+# The crates of the foundation compiled for the phone targets; then the crates beyond the
+# foundation that carry code of Apple's phone and tablet systems (the Metal layer among them),
+# with their tests, compiled and analysed for iOS. Each selection is followed by the test that
+# shows it refuses a call of one system left unguarded. Both run even when one fails: the part
+# of iOS needs neither the Android kit nor the Android target. The step fails at the end if one
+# failed.
 mobile_targets() {
-    cargo xtask call dev.target.check --arg selection socle \
-        && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call
+    local failed=""
+    { cargo xtask call dev.target.check --arg selection socle \
+        && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call; } \
+        || failed="$failed socle"
+    { cargo xtask call dev.target.check --arg selection apple_mobile \
+        && run_ignored_test xtask features::tests::apple_mobile_target_refuses_an_unguarded_system_call; } \
+        || failed="$failed apple_mobile"
+    if [ -n "$failed" ]; then
+        printf 'mobile-targets failed for the selections:%s\n' "$failed" >&2
+        return 1
+    fi
 }
 
 # The features of the example under which a capture by Tracy's tool, started once the run
@@ -335,8 +349,8 @@ step() {
             shown="cargo xtask call dev.target.check (web); dev.ignored_test.run, test features::tests::web_target_refuses_what_fails_on_the_web of xtask"
             set -- web_target ;;
         mobile-targets)
-            description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI)"
-            shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask"
+            description="the crates of the foundation compiled for an iOS and an Android target; the crates beyond it with code of Apple's phones and tablets (the Metal layer among them), with their tests, compiled and analysed for iOS (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI, for the foundation only)"
+            shown="cargo xtask call dev.target.check (socle); dev.ignored_test.run, test features::tests::phone_targets_refuse_an_unguarded_system_call of xtask; cargo xtask call dev.target.check (apple_mobile); dev.ignored_test.run, test features::tests::apple_mobile_target_refuses_an_unguarded_system_call of xtask"
             set -- mobile_targets ;;
         profiler-capture)
             description="a capture by tracy-capture started after the start of a run that records on demand receives zones (tracy-capture and tracy-csvexport on the PATH)"
