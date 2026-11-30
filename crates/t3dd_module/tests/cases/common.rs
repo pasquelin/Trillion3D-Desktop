@@ -1266,12 +1266,14 @@ pub fn install_launch(
     }
 }
 
-/// Drops `host`, the scheduler of its jobs stopped before: whether its board went with it,
-/// nothing left holding it.
+/// Drops `host`: whether its board goes with it, nothing left holding it. What a worker or a
+/// thread lets go after the fact the test waited for — the box of a job that gave its outcome, a
+/// graph the scheduler retires, the body of a thread that said it ended — is waited for, within
+/// the bound of a wait: only a hold that stays fails.
 pub fn closed(host: ModuleHost) -> bool {
     let board = Arc::downgrade(&host.board());
     drop(host);
-    board.upgrade().is_none()
+    until(|| board.upgrade().is_none())
 }
 
 /// The track of the tests.
