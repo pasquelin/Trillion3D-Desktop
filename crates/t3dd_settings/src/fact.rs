@@ -191,10 +191,14 @@ impl FactSet {
 
     /// The facts of the family `pattern` (`gpu.*`), in the order of their names: the names of a
     /// family are next to one another in the set, and its range is found by a binary search, so
-    /// that reading a family costs its members, not every fact. A name that is not a family
-    /// gives the fact of that name, when the set holds it.
+    /// that reading a family costs its members, not every fact. A name that is not a family —
+    /// one that does not end in `.*`, as `name_matches` reads it — gives the fact of that name,
+    /// when the set holds it.
     pub fn members(&self, pattern: &'static str) -> FactMembers<'_> {
-        let (prefix, exact) = match pattern.strip_suffix('*') {
+        let family = pattern
+            .strip_suffix('*')
+            .filter(|prefix| prefix.ends_with('.'));
+        let (prefix, exact) = match family {
             Some(prefix) => (prefix, false),
             None => (pattern, true),
         };
@@ -755,7 +759,8 @@ mod tests {
     }
 
     /// The members of a family are its range in the set, in order, and nothing around it: a
-    /// name that only shares the beginning, the name of the family itself, the facts after.
+    /// name that only shares the beginning, the name of the family itself, the facts after. A
+    /// pattern that ends in `*` without the dot before it is a name, as for `name_matches`.
     #[test]
     fn family_members_are_its_range() {
         let facts = FactSet::new()
@@ -769,5 +774,10 @@ mod tests {
         let exact: Vec<&str> = facts.members("os").map(|(name, _)| name).collect();
         assert_eq!(exact, ["os"]);
         assert_eq!(facts.members("audio.*").count(), 0);
+        let unnamed = FactSet::new()
+            .with("gpu.memory", FactValue::Unsigned(2))
+            .with("gpux.memory", FactValue::Unsigned(4));
+        assert_eq!(unnamed.members("gpu*").count(), 0);
+        assert!(!name_matches("gpu*", "gpu.memory"));
     }
 }
