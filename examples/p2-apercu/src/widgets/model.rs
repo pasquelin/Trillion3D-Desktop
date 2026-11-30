@@ -5,7 +5,9 @@
 //! chosen, Enter takes the one lit, Escape or a press outside closes; only the lines in view are
 //! drawn.
 
-use super::combo::{holds, searches};
+use std::cell::Ref;
+
+use super::combo::{Finds, holds};
 use super::empty::Align;
 use super::scroll::{Rows, Scroller};
 use super::surface::{Closes, Side, Surface, SurfaceKeys};
@@ -51,6 +53,8 @@ pub(crate) struct ModelChoice {
     lit: Option<usize>,
     /// The place of the lines of the list and its bar.
     scroll: Scroller,
+    /// The models found by the search.
+    finds: Finds,
 }
 
 impl ModelChoice {
@@ -62,6 +66,7 @@ impl ModelChoice {
             search: TextField::new(FieldKind::Search, "", capacity),
             lit: None,
             scroll: Scroller::default(),
+            finds: Finds::default(),
         }
     }
 
@@ -70,24 +75,24 @@ impl ModelChoice {
         self.open
     }
 
-    /// Whether the model at `index` holds the search.
-    fn found<M: Models + ?Sized>(&self, models: &M, index: usize) -> bool {
-        !self.searching() || holds(models.model(index).title, self.search.text())
-    }
-
-    /// Whether a search is on: without one, every model is found and none is read to know it.
-    fn searching(&self) -> bool {
-        searches(self.search.text())
+    /// The models of `models` found by the search, by their index among all, searched again only
+    /// when the words or the models change, never at each image; `None` without a search, when
+    /// every model is found and none is read to know it.
+    fn kept<M: Models + ?Sized>(&self, models: &M) -> Option<Ref<'_, Vec<usize>>> {
+        let query = self.search.text();
+        let source = (
+            std::ptr::from_ref(models).cast::<()>().addr(),
+            models.count(),
+        );
+        self.finds.kept(source, query, |index| {
+            holds(models.model(index).title, query)
+        })
     }
 
     /// The count of models found.
     fn found_count<M: Models + ?Sized>(&self, models: &M) -> usize {
-        if !self.searching() {
-            return models.count();
-        }
-        (0..models.count())
-            .filter(|index| self.found(models, *index))
-            .count()
+        self.kept(models)
+            .map_or_else(|| models.count(), |kept| kept.len())
     }
 
     /// The surface of a list of `found` lines under the control at `rect`: as tall as its search
@@ -147,18 +152,22 @@ impl ModelChoice {
 
     /// The model at `place` among those found, by its index among all.
     fn nth_found<M: Models + ?Sized>(&self, models: &M, place: usize) -> Option<usize> {
-        (0..models.count())
-            .filter(|index| self.found(models, *index))
-            .nth(place)
+        match self.kept(models) {
+            Some(kept) => kept.get(place).copied(),
+            None => (place < models.count()).then_some(place),
+        }
     }
 
     /// The model that can be chosen after (`forward`) or before the one lit, among those found;
     /// the first or the last when none is lit. Gives it and its place among those found.
     fn step<M: Models + ?Sized>(&self, models: &M, forward: bool) -> Option<(usize, usize)> {
-        let mut choosable = (0..models.count())
-            .filter(|index| self.found(models, *index))
-            .enumerate()
-            .map(|(place, index)| (index, place))
+        let kept = self.kept(models);
+        let count = kept
+            .as_ref()
+            .map_or_else(|| models.count(), |kept| kept.len());
+        let index = |place: usize| kept.as_ref().map_or(place, |kept| kept[place]);
+        let mut choosable = (0..count)
+            .map(|place| (index(place), place))
             .filter(|(index, _)| models.refusal(*index).is_none());
         let lit = self.lit;
         if forward {
@@ -312,6 +321,10 @@ impl ModelChoice {
                     .filter(|index| models.refusal(*index).is_none())
                     .or(self.lit);
             }
+            // Tab, or a press in the margin of the frame, would validate the search and leave
+            // the typing nowhere while the list stays open: the search keeps the keys.
+            Event::Key(Key::Tab, _) => return ModelIntent::None,
+            Event::Down(point, _) if !search.contains(point) => return ModelIntent::None,
             _ => {}
         }
         if self.search.event(event, search, look, text) == Intent::Edited {
@@ -389,13 +402,16 @@ impl ModelChoice {
         (search, view): (Rect, Rect),
         placeholder: &str,
     ) {
-        let found = self.found_count(models);
         self.search.draw(canvas, text, look, search, placeholder);
+        let kept = self.kept(models);
+        let found = kept
+            .as_ref()
+            .map_or_else(|| models.count(), |kept| kept.len());
         let rows = self.rows(look, view, found);
-        let seen = rows.seen();
-        let found = (0..models.count()).filter(|index| self.found(models, *index));
         let before = paint::clip(canvas, view);
-        for (place, index) in found.enumerate().skip(seen.start).take(seen.len()) {
+        // Only the lines in view are read: the models found before them are stepped over.
+        for place in rows.seen() {
+            let index = kept.as_ref().map_or(place, |kept| kept[place]);
             let line = rows.place(place);
             let refusal = models.refusal(index);
             let spec = match refusal {

@@ -2210,6 +2210,47 @@ fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_al
     choice.draw_surface(&mut canvas, (&text, &look), &none, "", (2, 2));
 }
 
+#[test]
+fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press_in_its_margin() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, line) = model_places(&look);
+    let models = studio(5_000);
+    let mut choice = ModelChoice::new(64);
+    choice.event_field(
+        Event::Key(Key::Down, NONE),
+        (&text, &look),
+        (rect, &models),
+        (0, 0),
+    );
+    let size = model_size(&choice, &look, rect, &models);
+    let in_list = |choice: &mut ModelChoice, event| {
+        choice.event_surface(event, (&text, &look), &models, size)
+    };
+    // « a » holds two names of five: the search, then far down the lines found.
+    in_list(&mut choice, Event::Text("a"));
+    let rows = (200 * look.tile_row) as f32;
+    in_list(&mut choice, Event::Wheel(line(0), rows));
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    models.reads.set(0);
+    choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+    let in_view = usize::try_from(look.flyout_height / look.tile_row + 3).unwrap_or(0);
+    assert!(
+        models.reads.get() <= in_view,
+        "{} read: the models found before the view are not read again",
+        models.reads.get()
+    );
+    // Tab, then a press in the margin of the frame: what is typed still searches.
+    for event in [Event::Key(Key::Tab, NONE), Event::Down((1.0, 1.0), NONE)] {
+        in_list(&mut choice, event);
+        assert!(choice.is_open());
+    }
+    in_list(&mut choice, Event::Text("zzz"));
+    assert!(
+        model_size(&choice, &look, rect, &models).1 < size.1,
+        "nothing holds « azzz »: the list shrinks"
+    );
+}
+
 /// Twelve pages of a window of settings, the second holding two pages under it.
 fn pages(open: bool) -> [NavPage<'static>; 12] {
     let page = |label, depth, fold| NavPage {

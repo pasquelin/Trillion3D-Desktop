@@ -41,31 +41,36 @@ impl Finds {
     /// The lines of `all` that hold `query`, from the table, searched again first if the words or
     /// the lines changed.
     pub(super) fn of<'a>(&'a self, all: &'a [&'a str], query: &'a str) -> Found<'a> {
+        let source = (all.as_ptr().addr(), all.len());
+        let kept = self.kept(source, query, |at| holds(all[at], query));
+        Found { all, query, kept }
+    }
+
+    /// The indices of the lines found among the `count` lines of a source lying at `at`, `found`
+    /// saying whether the line at an index holds `query`: from the table, searched again first if
+    /// the words or the source changed; `None` without a search, when every line is found and
+    /// none need be read to know it.
+    pub(super) fn kept(
+        &self,
+        (at, count): (usize, usize),
+        query: &str,
+        found: impl Fn(usize) -> bool,
+    ) -> Option<Ref<'_, Vec<usize>>> {
         if !searches(query) {
-            return Found {
-                all,
-                query,
-                kept: None,
-            };
+            return None;
         }
-        let searched = (all.as_ptr().addr(), all.len(), digest(query));
+        let searched = (at, count, digest(query));
         let held = self.table.borrow().1 == Some(searched);
         if !held && let Ok(mut table) = self.table.try_borrow_mut() {
             let (kept, of) = &mut *table;
             kept.clear();
-            kept.extend(
-                all.iter()
-                    .enumerate()
-                    .filter(|(_, name)| holds(name, query))
-                    .map(|(at, _)| at),
-            );
+            kept.extend((0..count).filter(|index| found(*index)));
             *of = Some(searched);
         }
-        let kept = Ref::filter_map(self.table.borrow(), |(kept, of)| {
+        Ref::filter_map(self.table.borrow(), |(kept, of)| {
             (*of == Some(searched)).then_some(kept)
         })
-        .ok();
-        Found { all, query, kept }
+        .ok()
     }
 }
 
