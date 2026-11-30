@@ -377,6 +377,27 @@ impl ModuleHost {
             .collect()
     }
 
+    /// The keys of `module.*.initial_state`, one per module present, each with the state its
+    /// manifest gives for the profile of the launch `profile` (`initial-state`): what the facade
+    /// gives the registry of the settings at its freeze, as the keys of the families.
+    pub fn initial_state_keys(&self, profile: t3dd_base::HostProfile) -> Vec<DeclaredKey> {
+        self.modules
+            .iter()
+            .filter_map(|module| {
+                let key = t3dd_base::NameKey::new(module.present.name.0).ok()?;
+                let on = module.present.initial_state.for_profile(profile);
+                Some(DeclaredKey::with_default(
+                    key,
+                    t3dd_settings::KeyDefault {
+                        value: crate::settings::InitialChoice::of(on).value(),
+                        module: module.present.name,
+                        text: crate::settings::INITIAL_STATE_ORIGIN,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// Writes into `into` the capabilities the modules installed give: those each declares,
     /// less those its installation withheld for this life. What the facade adds to the
     /// capabilities of the kind of host, at an installation or a stop only.

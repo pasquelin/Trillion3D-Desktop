@@ -59,5 +59,5 @@ pub use opener::{ModuleOpener, ServiceRequester};
 pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use service::{ModuleServiceNode, ModuleTrimNode};
-pub use settings::ModuleStateSettings;
+pub use settings::{INITIAL_STATE_ORIGIN, InitialChoice, ModuleStateSettings};
 pub use state::ModuleState;

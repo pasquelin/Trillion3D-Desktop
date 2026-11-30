@@ -12,8 +12,8 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NameKey};
 use t3dd_frame::family::{FamilyCadence, SystemFamily};
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    InitialChoice, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
@@ -316,5 +316,48 @@ fn a_stop_wait_on_an_unknown_setting_is_refused() -> Outcome {
     };
     assert_eq!(error.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);
     assert!(error.to_string().contains("tuned"), "{error}");
+    Ok(())
+}
+
+/// A module on in development and off in a shipped game, by its manifest.
+static P_LINKED: PresentModule = PresentModule {
+    initial_state: t3dd_module::InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..present("linked", &[], &TUNED)
+};
+
+/// Each module present gives the key of `module.*.initial_state` its state for the profile of
+/// the launch, from its manifest, with that origin: the headless host takes the state of
+/// development.
+#[test]
+fn initial_state_keys_follow_the_manifest() -> Outcome {
+    let host = ModuleHost::declare(&[&P_LINKED], DIRECTORY, values(), MonotonicClock::start())?;
+    let state = |profile| -> Outcome<(String, Option<t3dd_settings::SettingValue>, &str)> {
+        let keys = host.initial_state_keys(profile);
+        let [key] = keys.as_slice() else {
+            return Err("one key per module present".into());
+        };
+        let default = key.default.as_ref().ok_or("the key carries its default")?;
+        assert_eq!(default.module, ModuleName("linked"));
+        Ok((
+            key.key.as_str().to_owned(),
+            Some(default.value.clone()),
+            default.text,
+        ))
+    };
+    let on = Some(InitialChoice::On.value());
+    let off = Some(InitialChoice::Off.value());
+    for (profile, expected) in [
+        (HostProfile::Development, &on),
+        (HostProfile::Headless, &on),
+        (HostProfile::ShippedGame, &off),
+    ] {
+        let (key, value, origin) = state(profile)?;
+        assert_eq!(key, "linked");
+        assert_eq!(&value, expected, "{profile:?}");
+        assert_eq!(origin, t3dd_module::INITIAL_STATE_ORIGIN);
+    }
     Ok(())
 }
