@@ -168,7 +168,7 @@ impl DeviceDescription {
         Some(Self {
             kind: DeviceKind::from_number(bytes[0])?,
             path: InputPath::from_number(bytes[1])?,
-            producer: ProducerKind::from_number(bytes[2])?,
+            producer: ProducerKind::from_number(bytes[2]),
             name: NameId::from_raw(u32::from_le_bytes(name))?,
         })
     }

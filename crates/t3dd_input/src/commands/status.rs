@@ -269,9 +269,10 @@ impl InputState {
             OsTimestamp::Auto => "auto",
             OsTimestamp::Reception => "reception",
         };
-        let producers = (0..self.shared.producer_count())
-            .filter_map(|number| u8::try_from(number).ok())
-            .filter_map(ProducerKind::from_number)
+        // At most one producer per number of a byte: the counts are kept for no more.
+        let producers = (0..=u8::MAX)
+            .take(self.shared.producer_count())
+            .map(ProducerKind::from_number)
             .map(|kind| {
                 let counts = self.shared.producer_status(kind);
                 ProducerEntry {

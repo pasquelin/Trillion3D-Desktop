@@ -290,8 +290,11 @@ impl Kit {
         rings: &mut InputRings,
         context: &PrepareContext<'_>,
     ) -> Result<(), EngineError> {
-        let ring = ProducerKind::platform(n)
-            .and_then(|kind| rings.open_producer(kind))
+        let Some(kind @ ProducerKind::Platform(index)) = ProducerKind::platform(n) else {
+            return Err(open_twice("the ring of a producer of the kit"));
+        };
+        let ring = rings
+            .open_producer(kind)
             .ok_or_else(|| open_twice("the ring of a producer of the kit"))?;
         let lent = LentRing::new(ring);
         let spec = DedicatedSpec {
@@ -301,10 +304,9 @@ impl Kit {
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
-        let index = u32::try_from(n).unwrap_or(u32::MAX);
         context
             .opener()
-            .spawn_dedicated_indexed(spec, index, lent.body(maker.make()))
+            .spawn_dedicated_indexed(spec, u32::from(index), lent.body(maker.make()))
             .map_err(|error| refusal(error.code(), "the thread of a producer of the kit"))?;
         self._lent.push(lent);
         Ok(())

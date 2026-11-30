@@ -69,15 +69,17 @@ impl ProducerKind {
         }
     }
 
-    /// The producer of its number.
-    pub(crate) const fn from_number(number: u8) -> Option<Self> {
+    /// The producer of its number: every number past those of the engine is a producer of
+    /// the kit of a console, `5 + n` being `Platform(n)`.
+    pub(crate) const fn from_number(number: u8) -> Self {
         match number {
-            WINDOW_NUMBER => Some(Self::Window),
-            GAME_CONTROLLER_NUMBER => Some(Self::GameController),
-            PADS_NUMBER => Some(Self::Pads),
-            RAW_NUMBER => Some(Self::Raw),
-            INJECTION_NUMBER => Some(Self::Injection),
-            n => Some(Self::Platform(n - ENGINE_PRODUCERS as u8)),
+            WINDOW_NUMBER => Self::Window,
+            GAME_CONTROLLER_NUMBER => Self::GameController,
+            PADS_NUMBER => Self::Pads,
+            RAW_NUMBER => Self::Raw,
+            INJECTION_NUMBER => Self::Injection,
+            // Past the five numbers matched above: at least `ENGINE_PRODUCERS`.
+            n => Self::Platform(n - ENGINE_PRODUCERS as u8),
         }
     }
 

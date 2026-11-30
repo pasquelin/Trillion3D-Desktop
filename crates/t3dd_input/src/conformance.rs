@@ -668,7 +668,7 @@ mod tests {
         );
         let last = ProducerKind::platform(crate::producer::PLATFORM_PRODUCERS_MOST - 1)
             .ok_or("the last producer of a kit")?;
-        assert_eq!(ProducerKind::from_number(last.number()), Some(last));
+        assert_eq!(ProducerKind::from_number(last.number()), last);
         Ok(())
     }
 
