@@ -57,8 +57,10 @@ pub trait InputProducer: Send {
     /// Writes into `out` until `stop` says so (`DedicatedContext::should_stop`, the stop
     /// request of its dedicated thread); never waits on the engine, only on the system. It
     /// writes the board only through `out`, and asks it which kinds are served natively
-    /// (`ProducerRing::served_natively`). While `out.accepts_presses()` is false (the process
-    /// has not the focus), it writes no press, axis, motion, wheel, touch nor text; a release
-    /// always.
+    /// (`ProducerRing::served_natively`). It reads `out.accepts_presses()`: when it sees it
+    /// fall, it calls `out.focus_lost(NO_WINDOW, …)` itself, once per loss, as it does not know
+    /// which window lost the focus; while it stays false, it writes no press, axis, motion,
+    /// wheel, touch nor text, and its releases pass. It never writes the word: only the main
+    /// thread does, through the ring of the window.
     fn run(&mut self, out: &mut ProducerRing, stop: &DedicatedContext);
 }

@@ -6,8 +6,10 @@
 //! (`ProducerHarness`); the suite runs the producer on a dedicated thread of the scheduler,
 //! as the module does, and checks, from the
 //! ring and the board only: a device attached is in the table, on this producer; each press
-//! and release comes in its order, and the slot holds what the records say; while the
-//! process has not the focus, no press is written and a release is; a ring that fills never
+//! and release comes in its order, and the slot holds what the records say; when the focus of
+//! the process falls (the suite drops it through the ring of the window, the one writer of
+//! its bit), the producer releases what it held and rests its axes, and while it is down, no
+//! press, axis nor motion is written and a release is; a ring that fills never
 //! makes the producer wait, its overflow is counted, and the next boundary leaves no key
 //! down; a device detached releases what it held, then frees its slot; the producer returns
 //! when the scheduler asks its thread to stop. No check depends on a delay: the suite waits
@@ -20,10 +22,10 @@ use std::sync::Arc;
 use t3dd_base::Nanos;
 use t3dd_tasks::{CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, Scheduler};
 
-use crate::board::BoardShape;
+use crate::board::{AxisSnapshot, BoardShape, MotionSum};
 use crate::devices::DeviceState;
 use crate::producer::{InputProducer, ProducerKind};
-use crate::record::{InputKind, InputRecord};
+use crate::record::{InputKind, InputRecord, PAIR, RecordFlags};
 use crate::ring::{FocusRules, InputRings, InputShared, ProducerRing, RingSizes, StampRules};
 use crate::settings::Background;
 
@@ -36,6 +38,10 @@ pub enum HarnessStep {
     Press(u16),
     /// A button or a key of the device is released.
     Release(u16),
+    /// An absolute axis of the device takes a value.
+    Axis(u16, f32),
+    /// The device moves, relatively.
+    Motion([f64; PAIR]),
     /// The device leaves: the producer detaches it.
     Detach,
 }
@@ -96,7 +102,8 @@ fn failed(check: &'static str, seen: impl core::fmt::Debug) -> ConformanceFailur
     }
 }
 
-/// Plays the suite on the realisation of `harness`.
+/// Plays the suite on the realisation of `harness`: a producer on a thread of its own. The
+/// producer of the window has none; it is tried by the suite of the window.
 ///
 /// # Errors
 ///
@@ -106,6 +113,12 @@ pub fn check_producer(
     setup: ConformanceSetup,
     scheduler: &Scheduler,
 ) -> Result<ConformanceReport, ConformanceFailure> {
+    if setup.producer == ProducerKind::Window {
+        return Err(failed(
+            "the producer runs on a thread of its own, not the window's",
+            setup.producer,
+        ));
+    }
     let sizes = RingSizes {
         records: setup.ring_records,
         touch_points: setup.touch_points,
@@ -179,6 +192,9 @@ fn look(patience: NonZeroU32, mut done: impl FnMut() -> bool) -> bool {
 /// releases several keys.
 const KEPT_AT_DETACH: usize = 2;
 
+/// Fixed (structure): a value of an axis away from its rest, for the trial of the focus.
+const AXIS_AWAY: f32 = 0.5;
+
 /// A count of records as the counters keep it.
 fn count(records: usize) -> u64 {
     u64::try_from(records).unwrap_or(u64::MAX)
@@ -225,26 +241,66 @@ fn trial(
     if fronts != [(codes[0], Some(true)), (codes[0], Some(false))] {
         return Err(failed("a press then a release, in their order", fronts));
     }
-    // The process loses the focus, with `input.background = ignore`: a press is not written
-    // until the focus comes back, a release always is; then presses are written again.
-    play(harness, &mut played, HarnessStep::Press(codes[0]));
+    // The focus of the process falls, with `input.background = ignore`, two keys held and an
+    // axis away from rest: at the first step it takes after, the producer releases the keys
+    // and rests the axis; while the focus is down, no press, axis nor motion is written, a
+    // release always is; then presses are written again.
+    let held = [codes[0], codes[1]];
+    for code in held {
+        play(harness, &mut played, HarnessStep::Press(code));
+        written += 1;
+    }
+    play(harness, &mut played, HarnessStep::Axis(0, AXIS_AWAY));
     written += 1;
     settle(harness, shared, setup, played, written)?;
     drain_into(rings, &mut seen, report);
     if focus.set_process_focus(false) {
         return Err(failed("a loss of focus stops the presses", setup.producer));
     }
-    play(harness, &mut played, HarnessStep::Press(codes[1]));
-    play(harness, &mut played, HarnessStep::Release(codes[0]));
-    written += 1;
+    play(harness, &mut played, HarnessStep::Press(codes[2]));
+    for _ in held {
+        written += 1;
+    }
     // What was written is read before it is counted: a press written is named.
     taken(harness, setup, played)?;
     drain_into(rings, &mut seen, report);
-    let fronts = fronts_of(&seen);
-    if fronts != [(codes[0], Some(false))] {
+    if seen.iter().any(|record| record.pressed() != Some(false)) {
         return Err(failed(
             "a press while the process has not the focus is not written, a release is",
-            fronts,
+            fronts_of(&seen),
+        ));
+    }
+    let released: Vec<(u16, bool)> = seen
+        .iter()
+        .map(|record| (record.code, record.flags.contains(RecordFlags::SYNTHETIC)))
+        .collect();
+    let mut axes = AxisSnapshot::new(setup.shape.axes);
+    shared.board.read_axes(slot, &mut axes, 0);
+    let still_held = codes
+        .iter()
+        .filter(|code| shared.board.is_held(slot, **code))
+        .count();
+    if released != held.map(|code| (code, true)) || still_held != 0 || axes.values()[0] != 0.0 {
+        return Err(failed(
+            "the producer releases what it held and rests its axes when the focus falls",
+            (released, still_held, axes.values()[0]),
+        ));
+    }
+    settle(harness, shared, setup, played, written)?;
+    let moved = shared.board.motion_sum(slot, MotionSum::RelativeX);
+    play(harness, &mut played, HarnessStep::Axis(0, AXIS_AWAY));
+    play(harness, &mut played, HarnessStep::Motion([1.0, 0.0]));
+    play(harness, &mut played, HarnessStep::Release(codes[0]));
+    written += 1;
+    taken(harness, setup, played)?;
+    drain_into(rings, &mut seen, report);
+    shared.board.read_axes(slot, &mut axes, 0);
+    let unmoved = shared.board.motion_sum(slot, MotionSum::RelativeX) == moved;
+    // The release is written, and dropped by the boundary as changing nothing.
+    if !seen.is_empty() || axes.values()[0] != 0.0 || !unmoved {
+        return Err(failed(
+            "an axis or a motion while the process has not the focus is not written",
+            (fronts_of(&seen), axes.values()[0], unmoved),
         ));
     }
     settle(harness, shared, setup, played, written)?;
@@ -417,6 +473,8 @@ mod tests {
         SwapRelease,
         /// Presses are written while the process has not the focus.
         IgnoreFocus,
+        /// Nothing is released when the focus falls.
+        KeepHeld,
     }
 
     /// A producer of trial: it plays the steps of its queue, as a device would.
@@ -425,6 +483,7 @@ mod tests {
         taken: Arc<AtomicU64>,
         device: Option<InputDeviceId>,
         clock: u64,
+        focused: bool,
         fault: Fault,
     }
 
@@ -437,6 +496,13 @@ mod tests {
                 };
                 self.clock += 1;
                 let time = EventTime::received(Nanos(self.clock));
+                // The word read at each step: when it falls, a loss of focus, once.
+                let accepts = out.accepts_presses();
+                if self.focused && !accepts && self.fault != Fault::KeepHeld {
+                    out.focus_lost(NO_WINDOW, time);
+                }
+                self.focused = accepts;
+                let writes = accepts || self.fault == Fault::IgnoreFocus;
                 match (step, self.device) {
                     (HarnessStep::Attach, _) => {
                         let Ok(name) = intern("trial pad") else {
@@ -446,10 +512,14 @@ mod tests {
                             .attach(DeviceKind::Gamepad, InputPath::Gilrs, name, NO_WINDOW, time)
                             .ok();
                     }
-                    (HarnessStep::Press(code), Some(device)) => {
-                        if out.accepts_presses() || self.fault == Fault::IgnoreFocus {
-                            out.front(device, NO_WINDOW, InputKind::Button, code, true, time);
-                        }
+                    (HarnessStep::Press(code), Some(device)) if writes => {
+                        out.front(device, NO_WINDOW, InputKind::Button, code, true, time);
+                    }
+                    (HarnessStep::Axis(axis, value), Some(device)) if writes => {
+                        out.axis(device, NO_WINDOW, axis, value, time);
+                    }
+                    (HarnessStep::Motion(delta), Some(device)) if writes => {
+                        out.motion(device, NO_WINDOW, InputKind::Relative, delta, time);
                     }
                     (HarnessStep::Release(code), Some(device)) => {
                         let down = self.fault == Fault::SwapRelease;
@@ -478,6 +548,7 @@ mod tests {
                 taken: Arc::clone(&self.taken),
                 device: None,
                 clock: 0,
+                focused: true,
                 fault: self.fault,
             })
         }
@@ -546,6 +617,31 @@ mod tests {
             .err()
             .ok_or("a release written as a press passes")?;
         assert_eq!(failure.check, "a press then a release, in their order");
+        // The producer of the window has no thread of its own: refused, by name.
+        let mut window = setup()?;
+        window.producer = ProducerKind::Window;
+        let failure = check_producer(&mut harness(Fault::None)?, window, &scheduler)
+            .err()
+            .ok_or("a producer of the window passes")?;
+        assert_eq!(
+            failure.check,
+            "the producer runs on a thread of its own, not the window's"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn producer_releases_when_focus_falls() -> Result<(), Box<dyn std::error::Error>> {
+        let scheduler = scheduler()?;
+        // The producer that keeps the rule passes `input_conformance`; one that keeps its
+        // keys held and its axes away when the focus falls is caught, by name.
+        let failure = check_producer(&mut harness(Fault::KeepHeld)?, setup()?, &scheduler)
+            .err()
+            .ok_or("a producer that releases nothing when the focus falls passes")?;
+        assert_eq!(
+            failure.check,
+            "the producer releases what it held and rests its axes when the focus falls"
+        );
         Ok(())
     }
 
