@@ -1,12 +1,9 @@
-//! A dialog of the editor (a question to confirm or cancel), a window of the system of its own
-//! (DEC-275): the editor's head (`window_head`) with its title, the system's buttons of the window
-//! in it; under it the message, wrapped as a legend; at the bottom right the button that cancels
-//! and the default one (in danger when the action destroys). Enter plays the default, Escape
-//! cancels. One writing for every dialog: [`DialogWindow::open`] with its words, over the window
-//! that asks. While it is open, it alone takes the input (`docs/specs/editeur.md` §17.3).
-//!
-//! It is made of the components (a button, a legend): what it lays out is the window around them.
-//! Who asked hears the answer: the window of settings, or the window of the modules.
+//! The host of a dialog of the editor (a question to confirm or cancel): a window of the system of
+//! its own, over the window that asks; what it holds (the editor's head with its title, the
+//! message, the buttons; Enter plays the default but never what loses work, Escape cancels) is the
+//! component of a dialog, drawn into it. One writing for every dialog: [`DialogWindow::open`] with
+//! its words. While it is open, it alone takes the input (`docs/specs/editeur.md` §17.3). Who
+//! asked hears the answer: the window of settings, or the window of the modules.
 
 use t3dd_metal_bridge::MainThreadMarker;
 use winit::event_loop::ActiveEventLoop;
@@ -15,11 +12,7 @@ use winit::window::Window;
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
 use crate::text::Text;
-use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, DialogIntent, DialogWords, Event, Intent, Key, Look,
-    Rect,
-};
-use crate::window_head;
+use crate::widgets::{Button, Dialog, DialogIntent, DialogKind, DialogWords, Event, Look};
 
 /// A question: its title and its message (written when it is asked, names in them), the words
 /// of its two buttons, whether its default destroys.
@@ -53,6 +46,13 @@ impl Question {
             cancel: self.cancel,
         }
     }
+
+    /// What it asks, as the component of a dialog reads it.
+    fn kind(&self) -> DialogKind {
+        DialogKind::Confirm {
+            danger: self.danger,
+        }
+    }
 }
 
 /// A dialog open in its window.
@@ -60,91 +60,72 @@ impl Question {
 pub(crate) struct DialogWindow {
     pub(crate) pane: Pane,
     question: Question,
-    /// The default, the one that cancels.
-    buttons: [ButtonState; 2],
+    /// The component of the dialog, the content of the window.
+    dialog: Dialog,
 }
 
+/// The bytes the field of a dialog holds: a question has none.
+const NO_FIELD: usize = 0;
+
 impl DialogWindow {
-    /// Opens the dialog of `words` centred over `over`, at the density of `look`. Off the
-    /// images: it makes a window and its surface.
+    /// Opens the dialog of `question` centred over `over`, at the density of `look`, its window
+    /// the size the component asks. Off the images: it makes a window and its surface.
     pub(crate) fn open(
         (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         (over, main): (&Window, MainThreadMarker),
         (text, look): (&Text, &Look),
         question: Question,
     ) -> Result<Self, String> {
-        let (width, height) = Self::size(text, look, &question.words());
+        let words = question.words();
+        let kind = question.kind();
+        let (width, height) = Dialog::size(kind, (text, look), &words);
+        let dialog = Dialog::in_window(kind, (text, look), (&words, NO_FIELD));
         let scale = over.scale_factor();
-        let kind = PaneKind::Dialog { title: "" };
         let size = (width as f64 / scale, height as f64 / scale);
-        let pane = Pane::open((event_loop, gpu), kind, Place::Centred(over), size, main)?;
+        let pane = Pane::open(
+            (event_loop, gpu),
+            PaneKind::Dialog { title: "" },
+            Place::Centred(over),
+            size,
+            main,
+        )?;
         pane.window.set_title(&question.title);
         Ok(Self {
             pane,
             question,
-            buttons: [ButtonState::default(); 2],
+            dialog,
         })
     }
 
-    /// Its size in pixels: the width of a dialog of the style, the height of its head, its
-    /// message and its buttons.
-    fn size(text: &Text, look: &Look, words: &DialogWords<'_>) -> (i64, i64) {
-        let width = look.dialog_width;
-        let inner = width - 2 * look.dialog_padding;
-        let message = widgets::legend_height(text, look, inner, words.message);
-        let height = window_head::height(look.scale)
-            + message
-            + look.gap
-            + look.control
-            + 2 * look.dialog_padding;
-        (width, height)
-    }
-
-    /// Its buttons in its window `bounds`: the default at the end, the one that cancels before
-    /// it.
-    fn button_rects(&self, (text, look): (&Text, &Look), bounds: Rect) -> [Rect; 2] {
-        let y = bounds.bottom() - look.dialog_padding - look.control;
-        let confirm = Button::width(text, look, self.question.confirm);
-        let confirm = Rect::new(
-            bounds.right() - look.dialog_padding - confirm,
-            y,
-            confirm,
-            look.control,
-        );
-        let cancel = Button::width(text, look, self.question.cancel);
-        let cancel = Rect::new(confirm.x - look.gap - cancel, y, cancel, look.control);
-        [confirm, cancel]
+    /// The size of its content, in pixels.
+    fn size(&self) -> (i64, i64) {
+        let bounds = self.pane.bounds();
+        (bounds.w, bounds.h)
     }
 
     /// Takes `event`, in the pixels of its window: what was answered.
     pub(crate) fn event(&mut self, event: Event<'_>, (text, look): (&Text, &Look)) -> DialogIntent {
         self.pane.stale = true;
-        match event {
-            Event::Key(Key::Enter, _) => return DialogIntent::Confirmed,
-            Event::Key(Key::Escape, _) => return DialogIntent::Cancelled,
-            _ => {}
-        }
-        if !event.is_pointer() {
-            return DialogIntent::None;
-        }
-        let rects = self.button_rects((text, look), self.pane.bounds());
-        for (index, (state, rect)) in self.buttons.iter_mut().zip(rects).enumerate() {
-            if state.event(event, rect) == Intent::Pressed {
-                return if index == 0 {
-                    DialogIntent::Confirmed
-                } else {
-                    DialogIntent::Cancelled
-                };
-            }
-        }
-        DialogIntent::None
+        let size = self.size();
+        self.dialog
+            .event_window(event, (text, look), &self.question.words(), size)
     }
 
     /// The middle of its button `index` (0 the default, 1 the one that cancels), in the pixels
-    /// of its window: where the self-test presses it.
+    /// of its window, where the component lays them (at the bottom, at the end, the default
+    /// last): where the self-test presses them.
     pub(crate) fn button_middle(&self, (text, look): (&Text, &Look), index: usize) -> (f32, f32) {
-        let rect = self.button_rects((text, look), self.pane.bounds())[index.min(1)];
-        ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
+        let (width, height) = self.size();
+        let y = height - look.dialog_padding - look.control / 2;
+        let confirm = Button::width(text, look, self.question.confirm);
+        let confirm_x = width - look.dialog_padding - confirm;
+        let x = if index == 0 {
+            confirm_x + confirm / 2
+        } else {
+            let cancel = Button::width(text, look, self.question.cancel);
+            confirm_x - look.gap - cancel + cancel / 2
+        };
+        (x as f32, y as f32)
     }
 
     /// Draws it into its window and presents it, when it changed.
@@ -155,54 +136,10 @@ impl DialogWindow {
         main: MainThreadMarker,
     ) -> Result<(), String> {
         self.pane.begin(gpu, main)?;
-        let bounds = self.pane.bounds();
-        let [confirm, cancel] = self.button_rects((text, look), bounds);
-        let canvas = &mut self.pane.canvas;
-        canvas.fill(bounds.x, bounds.y, bounds.w, bounds.h, look.chassis);
-        let head = Rect::new(
-            bounds.x,
-            bounds.y,
-            bounds.w,
-            window_head::height(look.scale),
-        );
-        window_head::draw(
-            canvas,
-            text,
-            (head, look.scale),
-            (look.chassis, look.text),
-            (&self.question.title, bounds.w),
-        );
-        widgets::draw_legend(
-            canvas,
-            text,
-            look,
-            (
-                (bounds.x + look.dialog_padding, head.bottom()),
-                bounds.w - 2 * look.dialog_padding,
-            ),
-            &self.question.message,
-        );
-        let kind = if self.question.danger {
-            ButtonKind::Danger
-        } else {
-            ButtonKind::Primary
-        };
-        Button::draw(
-            canvas,
-            text,
-            look,
-            confirm,
-            (self.question.confirm, kind),
-            &self.buttons[0],
-        );
-        Button::draw(
-            canvas,
-            text,
-            look,
-            cancel,
-            (self.question.cancel, ButtonKind::Neutral),
-            &self.buttons[1],
-        );
+        let size = self.size();
+        let words = self.question.words();
+        self.dialog
+            .draw_window(&mut self.pane.canvas, (text, look), &words, size);
         self.pane.present(gpu)
     }
 }

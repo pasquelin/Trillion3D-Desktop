@@ -27,13 +27,13 @@ use crate::labels::{self, Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
 use crate::text::{Cut, Style, Text};
+use crate::widgets::WindowHead;
 use crate::widgets::{
     self, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
     DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods, NavIntent,
     NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead,
     SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
-use crate::window_head;
 
 /// The value of the frame that says where the values of the window go: the whole project, or the
 /// scene open alone.
@@ -830,9 +830,9 @@ impl Config {
 
     /// Where its parts lie.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
-        // The head of the window, the editor's (`window_head`): its title, and the choices of
+        // The head of the window, the editor's (`WindowHead`): its title, and the choices of
         // where the values go at its end; the content under it.
-        let head_height = window_head::height(look.scale).min(self.room.h);
+        let head_height = WindowHead::height(look).min(self.room.h);
         let head = Rect::new(self.room.x, self.room.y, self.room.w, head_height);
         let inside = Rect::new(
             self.room.x,
@@ -1450,15 +1450,16 @@ impl Config {
             self.room.h,
             look.chassis,
         );
-        let room = layout
+        // The head keeps the room of the choices of where the values go at its end.
+        let mut head = WindowHead::WINDOW;
+        head.tools = layout
             .scopes
-            .map_or(layout.head.w, |rects| rects[0].x - look.gap - layout.head.x);
-        window_head::draw(
+            .map_or(0, |rects| layout.head.right() - look.gap / 2 - rects[0].x);
+        head.draw(
             canvas,
-            text,
-            (layout.head, look.scale),
-            (look.chassis, look.text),
-            (Label::SetTitle.text(self.language), room),
+            (text, look),
+            layout.head.w,
+            Label::SetTitle.text(self.language),
         );
         if let Some(rects) = layout.scopes {
             for (index, rect) in rects.into_iter().enumerate() {
@@ -2130,9 +2131,15 @@ mod tests {
         let Some(rects) = layout.scopes else {
             panic!("the world has the choice of where its values go");
         };
+        // After the start of the title, which the system's buttons push on this system.
+        let title_start = if crate::widgets::SYSTEM_BUTTONS {
+            look.window_start.0
+        } else {
+            look.window_start.1
+        };
         for rect in rects {
             assert!(rect.y >= layout.head.y && rect.bottom() <= layout.head.bottom());
-            assert!(rect.x > layout.head.x + window_head::start(look.scale));
+            assert!(rect.x > layout.head.x + title_start);
         }
         assert_eq!(world.scope(), 0);
         let intent = click(&mut world, middle(rects[1]), (&text, &look), &session);

@@ -2,7 +2,7 @@
 //! settings, and the surfaces without a frame that a control opens (to come: a list, a picker).
 //! Each is a window of the system with its own surface, presented through the one device of
 //! [`Gpu`]: the system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
-//! editor's head (`window_head`), not the system's bar of title; what it holds is drawn by the
+//! editor's head (`WindowHead`), not the system's bar of title; what it holds is drawn by the
 //! same components as the main window, into its own canvas, and presented through the same bridge
 //! to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a place and a size.
 //!
@@ -43,9 +43,9 @@ pub(crate) enum PaneKind {
 
 /// A window of the editor as the main window is made: the system's bar of title not drawn, its
 /// buttons kept over the content, which takes the whole window; the head is the editor's
-/// (`window_head`), and pulling it moves the window.
+/// (`WindowHead`), and pulling it moves the window.
 fn head_of_ours(attributes: WindowAttributes) -> WindowAttributes {
-    let ours = crate::window_head::SYSTEM_BUTTONS;
+    let ours = widgets::SYSTEM_BUTTONS;
     attributes
         .with_titlebar_transparent(ours)
         .with_title_hidden(ours)

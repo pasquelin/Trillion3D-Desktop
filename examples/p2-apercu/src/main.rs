@@ -76,9 +76,6 @@ mod ui;
 mod viewbar;
 #[cfg(target_os = "macos")]
 mod widgets;
-// The head of every window of the editor.
-#[cfg(target_os = "macos")]
-mod window_head;
 
 use std::process::ExitCode;
 

@@ -13,7 +13,7 @@ use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
 use crate::widgets::ToolHost;
-use crate::window_head;
+use crate::widgets::WindowHead;
 
 /// A row of a menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -178,16 +178,11 @@ pub(crate) struct FrameState<'a> {
 /// quit, the menus) is not drawn again.
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, rail: i64, state: &FrameState<'_>) {
     paint.fill(rect, theme::CHASSIS);
-    let row = Rect::new(rect.x, rect.y, rect.width, window_head::height(paint.scale));
+    let look = paint.inputs.look;
+    let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
     // The head of the window, the same as every window of the editor: the brand for its title.
     let brand = paint.word(Label::Brand);
-    window_head::draw(
-        paint.canvas,
-        paint.text,
-        (row.control(), paint.scale),
-        (theme::CHASSIS, theme::TEXT),
-        (brand, row.width / 4),
-    );
+    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, brand);
     // From the end, in a cell as wide as the rail: the settings; then the scene, the project,
     // the readout. The full screen is the window's own (its green button on macOS, its frame
     // elsewhere): not drawn again here, it stays a command of the menu Fenêtre.

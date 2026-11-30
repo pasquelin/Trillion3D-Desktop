@@ -1,6 +1,6 @@
 //! The windows of the editor besides the main one and the settings (DEC-275): the modules of the
 //! engine (Edit › Modules…), a new document (File › New…) and the licences (Help › Licences). Each
-//! is a window of the system of its own ([`Pane::open`]), with the editor's head (`window_head`)
+//! is a window of the system of its own ([`Pane::open`]), with the editor's head (`WindowHead`)
 //! and the system's buttons of the window in it; it opens centred over the main window, asked
 //! again it comes to the front, never a second one; its button of the system and Escape close it.
 //! What it holds is made of the components alone: the legends, a search, the lines of a module
@@ -26,12 +26,12 @@ use crate::sample_data::{
 use crate::session::WindowKind;
 use crate::text::{Cut, Style, Text};
 use crate::theme;
+use crate::widgets::WindowHead;
 use crate::widgets::{
     self, Button, ButtonKind, ButtonState, Cells, Column, EmptyState, Event, FieldKind, Intent,
     Key, Look, NavList, Order, Rect, ScrollBar, SettingLine, Table, TableIntent, TextField,
     TileIntent, TileLay, TileSpec, Tiles, Toggle,
 };
-use crate::window_head;
 
 /// The room of the words of a search and of a name, in bytes.
 const FIELD_BYTES: usize = 64;
@@ -349,7 +349,7 @@ impl EditorWindow {
     fn layout(&self, text: &Text, look: &Look) -> Layout {
         let language = self.language;
         let bounds = self.pane.bounds();
-        let head = Rect::new(0, 0, bounds.w, window_head::height(look.scale));
+        let head = Rect::new(0, 0, bounds.w, WindowHead::height(look));
         let pad = look.dialog_padding;
         let body = Rect::new(
             pad,
@@ -714,12 +714,11 @@ impl EditorWindow {
         };
         let canvas = &mut self.pane.canvas;
         canvas.fill(bounds.x, bounds.y, bounds.w, bounds.h, look.chassis);
-        window_head::draw(
+        WindowHead::WINDOW.draw(
             canvas,
-            text,
-            (layout.head, look.scale),
-            (look.chassis, look.text),
-            (title(self.kind).text(language), layout.head.w),
+            (text, look),
+            layout.head.w,
+            title(self.kind).text(language),
         );
         match &mut self.content {
             Content::Modules {

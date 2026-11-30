@@ -1821,7 +1821,7 @@ impl App {
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // On macOS the header is the bar of the title of the window: its buttons at its start,
         // its title hidden, the content under it (winit says so without `unsafe`).
-        let title_bar = crate::window_head::SYSTEM_BUTTONS;
+        let title_bar = widgets::SYSTEM_BUTTONS;
         let attributes = Window::default_attributes()
             .with_title(TITLE.text(language))
             .with_inner_size(LogicalSize::new(
