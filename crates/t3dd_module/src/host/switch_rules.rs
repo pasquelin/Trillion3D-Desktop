@@ -172,10 +172,13 @@ pub(crate) struct Effects {
     pub(crate) wanted: Vec<usize>,
     /// The acts to do, in order; each, once done, is told back.
     pub(crate) acts: Vec<Act>,
-    /// The modules whose published state changed.
+    /// The modules whose published state changed, in the order the entry touched them: each is
+    /// published in its own word, so no reader depends on that order.
     pub(crate) changed: Vec<usize>,
-    /// The modules touched by the entry, whose published state is looked at, by flag.
+    /// The modules touched by the entry, whose published state is looked at: by flag, and in
+    /// the order of their first touch, so that the end of an entry looks at them alone.
     touched: Vec<bool>,
+    touched_list: Vec<usize>,
 }
 
 impl Effects {
@@ -192,17 +195,24 @@ impl Effects {
             acts: Vec::with_capacity(modules),
             changed: Vec::with_capacity(modules),
             touched: vec![false; modules],
+            // Each module enters once at most, at its first touch.
+            touched_list: Vec::with_capacity(modules),
         }
     }
 
-    /// Empties them, keeping their room.
+    /// Empties them, keeping their room: the flags of the modules touched alone are lowered.
     pub(crate) fn clear(&mut self) {
         self.answers.clear();
         self.failed_starts.clear();
         self.wanted.clear();
         self.acts.clear();
         self.changed.clear();
-        self.touched.fill(false);
+        for &module in &self.touched_list {
+            if let Some(flag) = self.touched.get_mut(module) {
+                *flag = false;
+            }
+        }
+        self.touched_list.clear();
     }
 }
 
@@ -345,6 +355,12 @@ pub(crate) struct SwitchRules {
     /// The links looked at by the walks of the requirements, for the test that bounds them.
     #[cfg(test)]
     links_looked: u64,
+    /// The modules looked at by the searches of the stops due, for the test that bounds them.
+    #[cfg(test)]
+    stop_looks: core::cell::Cell<u64>,
+    /// The modules looked at by the ends of the entries, for the test that bounds them.
+    #[cfg(test)]
+    settle_looks: u64,
 }
 
 impl SwitchRules {
@@ -402,6 +418,10 @@ impl SwitchRules {
             host_stopped: false,
             #[cfg(test)]
             links_looked: 0,
+            #[cfg(test)]
+            stop_looks: core::cell::Cell::new(0),
+            #[cfg(test)]
+            settle_looks: 0,
         }
     }
 
@@ -532,10 +552,16 @@ impl SwitchRules {
         });
     }
 
-    /// The next stop due, in the reverse order of the sort: a module not asked, running,
-    /// prepared or blocked, with no end imposed on it in flight.
-    pub(crate) fn next_stop(&self) -> Option<usize> {
+    /// The next stop due below the rank `below`, in the reverse order of the sort: a module not
+    /// asked, running, prepared or blocked, with no end imposed on it in flight. A pass starts
+    /// at the top and passes the rank of the module it has just ended: a stop, or an end
+    /// without having run, withdraws and poses no demand, so it makes no module of a higher
+    /// rank due — each module is looked at once a pass.
+    pub(crate) fn next_stop(&self, below: usize) -> Option<usize> {
+        let below = below.min(self.modules.len());
         let due = |at: usize| {
+            #[cfg(test)]
+            self.stop_looks.set(self.stop_looks.get().saturating_add(1));
             self.modules.get(at).is_some_and(|it| {
                 !it.asked
                     && it.ending.is_none()
@@ -548,8 +574,8 @@ impl SwitchRules {
         fault!(
             self,
             StopsInStartOrder,
-            (0..self.modules.len()).find(|&at| due(at)),
-            (0..self.modules.len()).rev().find(|&at| due(at))
+            (0..below).find(|&at| due(at)),
+            (0..below).rev().find(|&at| due(at))
         )
     }
 
@@ -1473,17 +1499,22 @@ impl SwitchRules {
 
     /// The published state of the module at `module` is looked at, at the end of the entry.
     fn touch(&self, module: usize, out: &mut Effects) {
-        if let Some(flag) = out.touched.get_mut(module) {
+        if let Some(flag) = out.touched.get_mut(module)
+            && !*flag
+        {
             *flag = true;
+            out.touched_list.push(module);
         }
     }
 
-    /// The end of an entry: each module touched whose published state changed is said
-    /// changed; the invariant D is checked.
+    /// The end of an entry: each module touched — those alone — whose published state changed
+    /// is said changed; the invariant D is checked.
     fn settle(&mut self, out: &mut Effects) {
-        for module in 0..self.modules.len() {
-            if !out.touched.get(module).copied().unwrap_or(false) {
-                continue;
+        for at in 0..out.touched_list.len() {
+            let module = out.touched_list[at];
+            #[cfg(test)]
+            {
+                self.settle_looks = self.settle_looks.saturating_add(1);
             }
             let now = self.published(module);
             if let Some(last) = self.published.get_mut(module)
@@ -1832,6 +1863,64 @@ mod tests {
         }
     }
 
+    /// Fixed (test): the modules of the tests that bound the cost of an entry and of a pass.
+    const MANY: usize = 256;
+
+    /// An event looks at the modules it touches only: 256 modules without links, launched
+    /// whole — asked by the host, posted, prepared, installed, each —: the ends of the entries
+    /// look at four modules a module at most, never at the 256 each time.
+    #[test]
+    fn an_event_looks_at_the_modules_it_touches_only() {
+        let links = vec![(Vec::new(), Vec::new()); MANY];
+        let mut rules = SwitchRules::new(&links, &[false; MANY], 1, BOUND, CODES);
+        let mut out = Effects::with_room(1, MANY);
+        for module in 0..MANY {
+            for event in [
+                HostEvent::AskedByHost(module),
+                HostEvent::PreparationPosted(module),
+                HostEvent::Prepared(module),
+                HostEvent::Installed(module),
+            ] {
+                rules.event(event, &mut out);
+            }
+        }
+        assert!((0..MANY).all(|module| rules.published(module) == StateByte::On));
+        let most = u64::try_from(4 * MANY).unwrap_or(u64::MAX);
+        assert!(
+            rules.settle_looks <= most,
+            "{} modules looked at, {most} at most",
+            rules.settle_looks
+        );
+    }
+
+    /// The stops due of a pass look at each module once: 256 modules, each requiring the one
+    /// before it, all running; the cascade on the first withdraws them all; the loop of a pass
+    /// asks the next stop below the module it has just stopped, each stop told back.
+    #[test]
+    fn the_due_stops_of_a_pass_look_at_each_module_once() {
+        let (mut rules, mut out) = chain_of(MANY);
+        rules.apply(0, 1, word_for(255, SwitchKind::Enable), &mut out);
+        for module in 0..MANY {
+            run(&mut rules, &mut out, module);
+        }
+        rules.apply(1, 2, word_for(0, SwitchKind::DisableCascade), &mut out);
+        rules.stop_looks.set(0);
+        let mut below = MANY;
+        let mut stopped = 0;
+        while let Some(module) = rules.next_stop(below) {
+            below = module;
+            stopped += 1;
+            rules.event(HostEvent::Stopped(module), &mut out);
+        }
+        assert_eq!(stopped, MANY);
+        let most = u64::try_from(2 * MANY).unwrap_or(u64::MAX);
+        assert!(
+            rules.stop_looks.get() <= most,
+            "{} modules looked at, {most} at most",
+            rules.stop_looks.get()
+        );
+    }
+
     /// A failure never rewrites the end of a module asked off: A runs, B requires it; B asked
     /// on (10) prepares, the cascade on A (11) withdraws both; A panics before its stop: B is
     /// still shown stopping, no switch-on of it is said failed, and the outcome of its
@@ -1918,7 +2007,7 @@ mod tests {
         rules.event(HostEvent::Installed(0), &mut out);
         rules.apply(0, 2, word(SwitchKind::Disable), &mut out);
         assert!(out.answers.is_empty(), "the switch-off waits on the stop");
-        assert_eq!(rules.next_stop(), Some(0), "the stop is due, and put off");
+        assert_eq!(rules.next_stop(1), Some(0), "the stop is due, and put off");
         rules.event(HostEvent::ModuleDropped(0), &mut out);
         let answered: Vec<(u64, SwitchDecision, bool)> = out
             .answers

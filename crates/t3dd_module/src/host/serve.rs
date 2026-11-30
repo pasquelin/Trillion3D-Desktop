@@ -575,7 +575,10 @@ impl ModuleHost {
         share: &mut Share,
         report: &mut ServeReport,
     ) -> bool {
-        while let Some(place) = self.rules.next_stop() {
+        // A cursor that goes down from the top: an end makes no module of a higher rank due.
+        let mut below = self.modules.len();
+        while let Some(place) = self.rules.next_stop(below) {
+            below = place;
             let cause = self.rules.cause_of_change(place);
             if matches!(self.modules[place].phase, Phase::On(_)) {
                 let began = share.unit_start(&self.clock);

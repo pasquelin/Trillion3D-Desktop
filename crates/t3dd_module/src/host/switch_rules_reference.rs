@@ -858,7 +858,9 @@ impl TestHost {
             }
         }
         let mut budget = 1;
-        while let Some(module) = self.rules.next_stop() {
+        let mut below = self.held.len();
+        while let Some(module) = self.rules.next_stop(below) {
+            below = module;
             match self.held[module].phase {
                 RulePhase::On => {
                     if budget == 0 {
@@ -964,7 +966,7 @@ impl TestHost {
         !self.closed
             && (!self.queue.is_empty()
                 || self.panic.iter().any(|&marked| marked)
-                || self.rules.next_stop().is_some()
+                || self.rules.next_stop(self.held.len()).is_some()
                 || self.rules.next_start(0).is_some()
                 || self.service.iter().any(|&asked| asked))
     }
