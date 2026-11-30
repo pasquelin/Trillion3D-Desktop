@@ -209,6 +209,7 @@ pub(crate) fn attach(
             places: "the attached threads (`task.attached_participants_max`)",
         });
     };
+    shared.graphs.place_taken(place);
     let slot = &shared.slots[place];
     let inbox_slots = usize::try_from(lock(&shared.creation).inbox_slots)
         .ok()

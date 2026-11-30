@@ -280,6 +280,7 @@ pub(crate) fn spawn_worker(
             if family == Family::Service {
                 slot.state.resting.store(true, Ordering::Release);
             }
+            shared.graphs.place_taken(place);
             slot.state.occupant.store(occupant as u8, Ordering::Release);
         },
         shared.priming.published(),

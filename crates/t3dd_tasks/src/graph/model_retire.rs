@@ -25,7 +25,7 @@ use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use loom::thread;
 
-use super::table::{announce, lower_posted, raise_posted, rest_posts, round_again};
+use super::table::{announce, announce_taken, lower_posted, raise_posted, rest_posts, round_again};
 use crate::atomics::{Explored, checker};
 
 /// The participants of the play.
@@ -276,4 +276,104 @@ fn retire_lowered_at_every_turn_is_found() {
             ..ENGINE
         });
     });
+}
+
+/// The bit of the word of borrows of a cell held by an installation, as `atomic_refcell` keeps
+/// it: the shared borrows count below it.
+const CELL_HELD: u64 = 1 << 63;
+
+/// A place taken, its cell borrowed, then a graph replaced and its task: what the newcomer W
+/// and the installation share.
+struct PlaceTaken {
+    /// The last installation.
+    epoch: AtomicU64,
+    /// The announcement of the place: `u64::MAX`, said by the participant that left it.
+    announced: AtomicU64,
+    /// The place is occupied.
+    occupied: AtomicBool,
+    /// The borrows of the cell of the slot.
+    borrows: AtomicU64,
+    /// The number of the graph installed in the slot.
+    installed: AtomicU64,
+    /// Whether W announces the last installation when it takes the place.
+    announces: bool,
+}
+
+impl PlaceTaken {
+    /// W takes the place, borrows the cell and keeps the graph it reads there, if any.
+    fn newcomer(&self) -> Option<u64> {
+        if self.announces {
+            announce_taken::<Explored>(&self.announced, &self.epoch);
+        }
+        self.occupied.store(true, Ordering::Release);
+        if self.borrows.fetch_add(1, Ordering::Acquire) & CELL_HELD != 0 {
+            self.borrows.fetch_sub(1, Ordering::Release);
+            return None;
+        }
+        let graph = self.installed.load(Ordering::Relaxed);
+        self.borrows.fetch_sub(1, Ordering::Release);
+        Some(graph)
+    }
+
+    /// The installation, tried once, replaces graph 1, which takes the next number; then the
+    /// first turn of the task of retirement. Whether graph 1 was freed.
+    fn replace_and_retire(&self) -> bool {
+        if self
+            .borrows
+            .compare_exchange(0, CELL_HELD, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        self.installed.store(2, Ordering::Relaxed);
+        self.borrows.store(0, Ordering::Release);
+        let retired = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let clean = if self.occupied.load(Ordering::Acquire) {
+            self.announced.load(Ordering::Acquire)
+        } else {
+            u64::MAX
+        };
+        retired <= clean
+    }
+}
+
+/// Plays a place taken again while a graph it may read is replaced: W on a thread of its own,
+/// the installation and the task on the main thread, so that the task needs no place of its
+/// own. No body W keeps may be freed.
+fn play_place_taken(announces: bool) {
+    let shared = Arc::new(PlaceTaken {
+        epoch: AtomicU64::new(0),
+        announced: AtomicU64::new(u64::MAX),
+        occupied: AtomicBool::new(false),
+        borrows: AtomicU64::new(0),
+        installed: AtomicU64::new(1),
+        announces,
+    });
+    let newcomer = {
+        let shared = Arc::clone(&shared);
+        thread::spawn(move || shared.newcomer())
+    };
+    let freed = shared.replace_and_retire();
+    let Ok(kept) = newcomer.join() else {
+        panic!("the newcomer failed");
+    };
+    assert!(
+        !(freed && kept == Some(1)),
+        "a participant holds the last reference of a body freed"
+    );
+}
+
+/// A participant that takes a place announces the last installation before it reads a graph:
+/// the task never frees a graph it may hold.
+#[test]
+fn retire_never_frees_what_a_place_taken_holds() {
+    checker().check(|| play_place_taken(true));
+}
+
+/// The fault of before: the place keeps the announcement of the participant that left it, and
+/// the task frees the graph the newcomer read.
+#[test]
+#[should_panic(expected = "a participant holds the last reference of a body freed")]
+fn retire_with_a_place_taken_without_its_announcement_is_found() {
+    checker().check(|| play_place_taken(false));
 }

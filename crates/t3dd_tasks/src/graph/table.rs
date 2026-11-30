@@ -876,6 +876,15 @@ impl GraphRuntime {
         }
     }
 
+    /// A participant takes place `place`: its announcement is the last installation, written
+    /// before it reads any body (`announce_taken`), so that no body it may hold is freed before
+    /// its rest. Called once the place is seen free, before the participant reads a graph.
+    pub(crate) fn place_taken(&self, place: usize) {
+        if let Some(announced) = self.announced.get(place) {
+            announce_taken::<Hardware>(announced, &self.install_epoch);
+        }
+    }
+
     /// The task of retirement, `task.graph.retire`: frees the bodies every occupied participant
     /// has said its cache is clean of; the others wait for the next rest. A body is out of the
     /// list while it is looked at, and a participant that announces its cache clean then finds
@@ -1159,6 +1168,18 @@ pub(crate) fn announce<A: Atomics>(announced: &A::U64, now: u64) -> bool {
     }
 }
 
+/// A participant that takes a place announces the last installation `epoch`, not what the
+/// place held: the announcement of a participant gone is `u64::MAX`, which would let a task
+/// free a body the newcomer reads before its first rest. Any body it may read is retired by an
+/// installation that comes after this reading, so with a greater number; a body of a number at
+/// most this one left its cell before, and the newcomer cannot read it. No fence: the
+/// installation that replaces a body the newcomer read takes the cell after the newcomer let it
+/// go, and the task comes after that installation.
+#[inline]
+pub(crate) fn announce_taken<A: Atomics>(announced: &A::U64, epoch: &A::U64) {
+    announced.store(epoch.load(Ordering::Acquire), Ordering::Release);
+}
+
 /// A rest whose announcement moved: whether it posts the task of retirement — after a strong
 /// fence, bodies listed (`listed`), and the flag raised by it.
 #[inline]
@@ -1219,13 +1240,15 @@ mod tests {
 
     use super::{GraphSlot, locate, segment_size};
     use crate::fixed::{TaskKind, TaskPayload};
+    use core::ops::Range;
+
     use crate::graph::{
-        ExclusiveOutcome, ExclusiveTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind, NodeSpec,
-        RunInput, TaskFault, VersionBase,
+        ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSpec, MOST_GRAPHS, NodeKind,
+        NodeSpec, PlanInput, RunInput, RunOutcome, TaskFault, VersionBase, WorkPlan,
     };
     use crate::participant::{
-        AttachedRole, AttachedThread, Count, Scheduler, SchedulerConfig, TaskContext, TaskError,
-        given_machine, until,
+        AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
+        TaskError, given_machine, until,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
@@ -1483,5 +1506,121 @@ mod tests {
         );
         assert!(freed, "a retirement on a full reserve is never freed");
         assert_eq!(overflowed, 0);
+    }
+
+    /// A parallel node of eight blocks that does nothing: its batches are tasks another
+    /// participant may take.
+    struct Blocks;
+
+    impl FrameTask for Blocks {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 8,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+    }
+
+    /// Installs in `slot` a graph of a parallel node of eight blocks.
+    fn install_blocks(scheduler: &Scheduler, slot: GraphSlot) {
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
+                "blocks",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Parallel(Box::new(Blocks)),
+            )],
+        )) else {
+            panic!("not compiled");
+        };
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("not bound");
+        };
+        assert!(scheduler.install_graph(slot, bound).is_ok());
+    }
+
+    /// A participant W that takes again a place left — whose announcement said `u64::MAX` —
+    /// and runs a batch of a graph before its first rest holds that graph in its cache: once
+    /// the graph is replaced, the task of retirement keeps it until W rests, so that the last
+    /// reference is never W's. W and the other participant C hand over by a barrier.
+    #[test]
+    fn a_place_taken_again_never_holds_the_last_reference() {
+        let scheduler = threadless(|_| {});
+        let attach = |name| match scheduler
+            .attach_current_thread(AttachedRole::Participant(name), CoreOccupancy::Sleeping)
+        {
+            Ok(attached) => attached,
+            Err(error) => panic!("not attached: {error}"),
+        };
+        // W leaves its place, whose announcement says so, then takes it again.
+        let left = attach("test.w").id();
+        let mut w = attach("test.w");
+        assert_eq!(w.id(), left);
+        let (Ok(slot), Ok(empty)) = (
+            scheduler.reserve_graph_slot(),
+            scheduler.reserve_graph_slot(),
+        ) else {
+            panic!("no slots");
+        };
+        install_blocks(&scheduler, slot);
+        let graphs = &scheduler.shared.graphs;
+        let rest = |attached: &mut AttachedThread| {
+            assert_eq!(
+                attached.run_graph(empty, Band::Frame, VersionBase(0)).err(),
+                Some(GraphError::UnknownGraph)
+            );
+        };
+        let turn = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                let mut c = attach("test.c");
+                let Ok(ticket) = c.run_graph(slot, Band::Frame, VersionBase(0)) else {
+                    panic!("refused");
+                };
+                turn.wait();
+                // W ran a batch; the run ends here.
+                turn.wait();
+                assert!(matches!(
+                    c.wait(ticket),
+                    Ok(RunWait::Finished(RunOutcome::Done))
+                ));
+                turn.wait();
+                // The graph replaced: C rests, then plays the task of retirement.
+                turn.wait();
+                rest(&mut c);
+                let _ = c.pump(NanoDuration(u64::MAX));
+                turn.wait();
+                // W rested: the task it posted runs.
+                turn.wait();
+                let _ = c.pump(NanoDuration(u64::MAX));
+                turn.wait();
+            });
+            turn.wait();
+            // A batch of the run, without a rest: the graph in W's cache.
+            assert_eq!(w.pump(NanoDuration(0)).ran, 1);
+            turn.wait();
+            turn.wait();
+            install_blocks(&scheduler, slot);
+            turn.wait();
+            turn.wait();
+            // Read now, said once every hand-over is done: a failure never leaves C waiting.
+            let kept = graphs.retired.len();
+            rest(&mut w);
+            turn.wait();
+            turn.wait();
+            assert!(other.join().is_ok());
+            assert_eq!(
+                kept, 1,
+                "a body was freed while a participant that took a place again may hold it"
+            );
+        });
+        assert!(
+            graphs.retired.is_empty(),
+            "W rested and the body is never freed"
+        );
     }
 }
