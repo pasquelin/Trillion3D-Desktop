@@ -1618,11 +1618,18 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     Ok(())
 }
 
+/// Fixed (format): the command whose dry run is tried.
+const REREAD: &str = "gpu.adapter.reread";
+
+/// A call of `gpu.adapter.reread`, without arguments.
+fn reread_request() -> CallRequest<'static> {
+    CallRequest::json(REREAD, "{}")
+}
+
 /// The answers of a call of `gpu.adapter.reread` through `gate` and of its dry run, on `world`.
 fn reread_and_dry_run(gate: &mut Gate, world: &mut World) -> Outcome<(Envelope, Envelope)> {
-    let request = || CallRequest::json("gpu.adapter.reread", "{}");
-    let called = gate.call(world, request())?;
-    let dry = gate.call(world, request().dry_run())?;
+    let called = gate.call(world, reread_request())?;
+    let dry = gate.call(world, reread_request().dry_run())?;
     Ok((called, dry))
 }
 
@@ -1640,12 +1647,9 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = Gate::new(&registry)?;
-    let planned = gate.call(
-        ctx.world,
-        CallRequest::json("gpu.adapter.reread", "{}").dry_run(),
-    )?;
+    let planned = gate.call(ctx.world, reread_request().dry_run())?;
     let served = serve_point(&mut host, &mut ctx).served;
-    let called: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+    let called: RereadResult = gate.result(ctx.world, REREAD, "{}")?;
     assert_eq!(called.reread, 1);
     assert_eq!(served, 0);
     assert_eq!(planned.status, Status::Done, "{:?}", planned.error);
