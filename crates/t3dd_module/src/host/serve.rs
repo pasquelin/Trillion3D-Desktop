@@ -1603,9 +1603,9 @@ impl ModuleHost {
     }
 
     /// Installs the module at `place`, prepared, in the world of `ctx`: what it registers is
-    /// kept; it is told of each of its sets with every field marked — the values the registry
-    /// of `settings` holds for the track of the world, the copy of the world when it is not
-    /// lent —, and of the facts it reads that changed since its preparation was posted; its
+    /// kept; it is told of each of its sets with every field marked — the common values the
+    /// registry of `settings` holds, the copy of the world when it is not lent —, and of the
+    /// facts it reads that changed since its preparation was posted; its
     /// flag set present, it is switched on in the registry of the settings.
     fn install_one(
         &mut self,
@@ -1685,12 +1685,12 @@ impl ModuleHost {
         let sets = self.modules[place].declarations.setting_sets().len();
         for set_at in 0..sets {
             let set = self.modules[place].declarations.setting_sets()[set_at];
-            // The values the registry holds for the track of the world: a pass may have changed
-            // them since the world copied them, and no pass tells them again. The copy of the
-            // world only when the registry is not lent, or does not hold the set.
+            // The values the registry holds, common to every world, as every other notice says
+            // them: a pass may have changed them since the world copied them, and no pass tells
+            // them again. The copy of the world only when the registry is not lent, or does not
+            // hold the set.
             let copy;
-            let values = match registry.and_then(|registry| registry.current(set, Some(ctx.track)))
-            {
+            let values = match registry.and_then(|registry| registry.current(set, None)) {
                 Some(values) => values,
                 None => {
                     let Ok(Some(held)) = copy_of(ctx, set) else {
