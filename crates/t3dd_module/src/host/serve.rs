@@ -1584,10 +1584,13 @@ impl ModuleHost {
         }
     }
 
-    /// Drops every value prepared and not installed: the modules go back off.
+    /// Drops every value prepared and not installed: the modules go back off. A module blocked
+    /// at the launch has its switch-on cancelled: what it kept drops, its life ends.
     fn drop_prepared(&mut self) {
         for place in 0..self.modules.len() {
-            if matches!(self.modules[place].phase, Phase::Prepared(_)) {
+            if matches!(self.modules[place].phase, Phase::Blocked(_)) {
+                self.fail_start(place, ChangeCause::HostStart, codes::START_CANCELLED, None);
+            } else if matches!(self.modules[place].phase, Phase::Prepared(_)) {
                 drop_caught(core::mem::replace(
                     &mut self.modules[place].phase,
                     Phase::Off,

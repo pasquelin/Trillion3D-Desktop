@@ -15,6 +15,7 @@ pub mod in_flight;
 pub mod install_common;
 pub mod install_values;
 pub mod launch;
+pub mod launch_blocked;
 pub mod lease_wait;
 pub mod offers;
 pub mod opener;
