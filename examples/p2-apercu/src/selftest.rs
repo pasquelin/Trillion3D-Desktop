@@ -130,6 +130,8 @@ pub(crate) enum Gesture {
     MenuRow(usize),
     /// Clicks this row of the menus of the system: the event the system gives for it.
     SystemMenu(Row),
+    /// The button of the system that closes the window of settings, as the system reports it.
+    CloseSettingsBySystem,
     /// Applies this value to the setting of this name (none: its default), as OK in the window
     /// of settings does.
     Setting(&'static str, Option<&'static str>),
@@ -401,6 +403,14 @@ impl SelfTest {
             // Escape.
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(key(KeyCode::Escape), Expect::Settings(false)),
+            // A window of the system: asked twice, the one window comes to the front; its
+            // button of the system closes it as Cancel.
+            step(command(KeyCode::Comma), Expect::Settings(true)),
+            step(
+                Gesture::Click(Action::Settings(true)),
+                Expect::Played("preview.settings.open"),
+            ),
+            step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
             step(
                 Gesture::Click(Action::Settings(true)),
                 Expect::Settings(true),

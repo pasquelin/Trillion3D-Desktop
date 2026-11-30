@@ -36,6 +36,7 @@ use crate::editor::{self, Sizes, Zones};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
+use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::{self, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -296,6 +297,8 @@ struct Running {
     tooltip: widgets::Tooltip,
     /// The window of settings, while it is open, and the page it opens on.
     config: Option<Config>,
+    /// The window of the system the settings are drawn in, while they are open (DEC-275).
+    settings_pane: Option<Pane>,
     config_page: Option<PageId>,
     origin: Instant,
     hovered_since: Option<Instant>,
@@ -310,7 +313,6 @@ struct Running {
     opening_language: Language,
     /// What the tooltip of the window of settings is over, if anything.
     tooltip_target: Option<u64>,
-    title_bar: bool,
     zoom: f64,
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
@@ -416,14 +418,14 @@ impl Running {
         if let Some(asked) = editor.asked_world.take() {
             self.make_world(asked);
         }
-        self.follow_settings();
+        self.follow_settings(event_loop);
         self.system_menu
             .follow(&self.session.editor, self.session.swarm.paused());
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
     /// shows in it the values the commands just wrote.
-    fn follow_settings(&mut self) {
+    fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
         let open = self.session.editor.settings_open;
         if open != self.config.is_some() {
             // The tooltip of what was under the mouse does not outlive the window opening or
@@ -434,22 +436,96 @@ impl Running {
             self.tooltip.hover(None, now);
         }
         match (&mut self.config, open) {
-            (None, true) => {
-                let bounds = self.bounds();
-                self.inputs.look = widgets::Look::chart(self.scale());
-                let page = self.config_page.take();
-                self.config = Some(Config::open(
-                    &self.session,
-                    (self.language, &self.inputs.look, &self.text),
-                    bounds,
-                    page,
-                ));
+            (None, true) => match self.open_settings_pane(event_loop) {
+                Ok(pane) => {
+                    let bounds = pane.bounds();
+                    self.settings_pane = Some(pane);
+                    self.inputs.look = widgets::Look::chart(self.scale());
+                    let page = self.config_page.take();
+                    self.config = Some(Config::open(
+                        &self.session,
+                        (self.language, &self.inputs.look, &self.text),
+                        bounds,
+                        page,
+                    ));
+                }
+                Err(message) => {
+                    eprintln!("p2-apercu: {message}");
+                    self.session.editor.settings_open = false;
+                }
+            },
+            (Some(_), false) => {
+                self.config = None;
+                self.settings_pane = None;
             }
-            (Some(_), false) => self.config = None,
-            (Some(config), true) => config.sync(&self.session),
+            (Some(config), true) => {
+                config.sync(&self.session);
+                if let Some(pane) = self.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+            }
             (None, false) => {}
         }
+        if std::mem::take(&mut self.session.editor.settings_front)
+            && let Some(pane) = self.settings_pane.as_ref()
+        {
+            pane.window.focus_window();
+        }
         self.follow_language();
+    }
+
+    /// The window of the system of the settings: its frame and its title the system's, its
+    /// content the size of the style's window, centred over the editor.
+    fn open_settings_pane(&self, event_loop: &ActiveEventLoop) -> Result<Pane, String> {
+        let kind = PaneKind::Window {
+            title: Label::SetTitle.text(self.language),
+            least: crate::theme::SETTINGS_WINDOW_LEAST,
+        };
+        let size = crate::theme::SETTINGS_WINDOW;
+        let zoom = self.zoom;
+        Pane::open(
+            event_loop,
+            kind,
+            Place::Centred(&self.window),
+            (size.0 * zoom, size.1 * zoom),
+            main_marker()?,
+        )
+    }
+
+    /// The system's button closed the window of settings: Cancel, what waits is dropped with the
+    /// window, nothing is asked.
+    fn close_settings_by_system(&mut self) {
+        self.call(Action::Settings(false), Source::Button);
+    }
+
+    /// The content of the window of settings, in its own pixels.
+    fn settings_bounds(&self) -> widgets::Rect {
+        self.settings_pane
+            .as_ref()
+            .map_or_else(|| self.bounds(), Pane::bounds)
+    }
+
+    /// Draws the window of settings into its own window, if it is open and what it shows
+    /// changed; then presents it.
+    fn draw_settings(&mut self) -> Result<(), String> {
+        let (Some(pane), Some(config)) = (self.settings_pane.as_mut(), self.config.as_mut()) else {
+            return Ok(());
+        };
+        pane.begin(main_marker()?)?;
+        let bounds = pane.bounds();
+        config.resize(bounds, &self.text, &self.inputs.look);
+        config.draw(&mut pane.canvas, (&self.text, &self.inputs.look), bounds);
+        if let Some((anchor, tip)) = config.tip() {
+            self.tooltip.draw(
+                &mut pane.canvas,
+                &self.text,
+                &self.inputs.look,
+                (anchor, widgets::Placement::Bottom),
+                &tip,
+                bounds,
+            );
+        }
+        pane.present()
     }
 
     /// The language the line of the language of the window of settings asks: the one the editor
@@ -480,7 +556,11 @@ impl Running {
             Ok(menu) => self.system_menu = menu,
             Err(message) => eprintln!("p2-apercu: {message}"),
         }
-        let bounds = self.bounds();
+        let bounds = self.settings_bounds();
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.window.set_title(Label::SetTitle.text(asked));
+            pane.stale = true;
+        }
         if let Some(config) = self.config.as_ref() {
             self.config = Some(config.in_language(
                 &self.session,
@@ -546,7 +626,10 @@ impl Running {
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
     /// took it (an open window takes every event: it is modal).
     fn give_settings(&mut self, event: widgets::Event<'_>) -> bool {
-        let bounds = self.bounds();
+        let bounds = self.settings_bounds();
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+        }
         let Some(config) = self.config.as_mut() else {
             return false;
         };
@@ -1076,7 +1159,6 @@ impl Running {
             project: &self.project.name,
             scene: panels::SCENE_NAME,
             counts: &texts.counts,
-            title_bar: self.title_bar,
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -1206,7 +1288,7 @@ impl App {
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // On macOS the header is the bar of the title of the window: its buttons at its start,
         // its title hidden, the content under it (winit says so without `unsafe`).
-        let title_bar = cfg!(target_os = "macos");
+        let title_bar = crate::window_head::SYSTEM_BUTTONS;
         let attributes = Window::default_attributes()
             .with_title(TITLE.text(language))
             .with_inner_size(LogicalSize::new(
@@ -1304,7 +1386,6 @@ impl App {
             language,
             opening_language: language,
             tooltip_target: None,
-            title_bar,
             zoom: self.options.zoom,
             system_menu,
             woken: true,
@@ -1321,6 +1402,7 @@ impl App {
             modifiers: ModifiersState::empty(),
             occluded: false,
             config: None,
+            settings_pane: None,
             config_page: self.options.settings,
             proxy: self.proxy.clone(),
         })
@@ -1432,7 +1514,10 @@ impl App {
         running
             .tooltip
             .event(widgets::Event::Tick(now_ms), &running.inputs.look);
-        if running.config.is_none()
+        if running
+            .settings_pane
+            .as_ref()
+            .is_none_or(|pane| pane.cursor.is_none())
             && let Some(hit) = running.ui.hovered
             && let (Some(anchor), Some((name, shortcut, explains))) =
                 (running.ui.rect_of(hit), running.tip_of(hit))
@@ -1458,24 +1543,6 @@ impl App {
                 &tip,
                 bounds.control(),
             );
-        }
-        if let Some(config) = running.config.as_mut() {
-            let bounds = Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height));
-            config.draw(
-                &mut running.frame,
-                (&running.text, &running.inputs.look),
-                bounds.control(),
-            );
-            if let Some((anchor, tip)) = config.tip() {
-                running.tooltip.draw(
-                    &mut running.frame,
-                    &running.text,
-                    &running.inputs.look,
-                    (anchor, widgets::Placement::Bottom),
-                    &tip,
-                    bounds.control(),
-                );
-            }
         }
         running.composed += 1;
         let fingerprint = self
@@ -1533,7 +1600,7 @@ impl App {
                         tool_moves: running.session.editor.moving,
                         chosen: running.session.editor.chosen.map(swarm::number),
                         rows: running.ui.rows(),
-                        settings: running.config.is_some(),
+                        settings: running.config.is_some() && running.settings_pane.is_some(),
                         language: running.language,
                         opening_language: running.opening_language,
                     });
@@ -1558,7 +1625,12 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        if running.config.is_some() {
+        let to_settings = running.config.is_some()
+            && running
+                .settings_pane
+                .as_ref()
+                .is_some_and(|pane| pane.focused);
+        if to_settings {
             let mods = mods_of(running.modifiers);
             match control_key(logical, mods) {
                 Some(key) => {
@@ -1620,13 +1692,6 @@ impl App {
             return;
         };
         running.cursor = cursor;
-        if running.config.is_some() {
-            if let Some(at) = cursor {
-                let mods = mods_of(running.modifiers);
-                running.give_settings(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
-            }
-            return;
-        }
         if running.context.is_some() {
             if let Some(at) = cursor {
                 let mods = mods_of(running.modifiers);
@@ -1704,19 +1769,6 @@ impl App {
             ));
             return;
         }
-        if running.config.is_some() {
-            let down = match delta {
-                MouseScrollDelta::LineDelta(_, lines) => {
-                    -lines * running.inputs.look.control as f32
-                }
-                MouseScrollDelta::PixelDelta(position) => {
-                    -(position.y * running.window.scale_factor()) as f32
-                }
-            };
-            let at = (cursor.0 as f32, cursor.1 as f32);
-            running.give_settings(widgets::Event::Wheel(at, down));
-            return;
-        }
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, lines) => lines,
             MouseScrollDelta::PixelDelta(position) => {
@@ -1743,17 +1795,6 @@ impl App {
             return;
         };
         running.woken = true;
-        if running.config.is_some() {
-            if let Some(at) = running.cursor {
-                let point = (at.0 as f32, at.1 as f32);
-                let mods = mods_of(running.modifiers);
-                running.give_settings(match state {
-                    ElementState::Pressed => widgets::Event::Down(point, mods),
-                    ElementState::Released => widgets::Event::Up(point, mods),
-                });
-            }
-            return;
-        }
         if running.context.is_some() {
             if let Some(at) = running.cursor {
                 let point = (at.0 as f32, at.1 as f32);
@@ -1900,6 +1941,117 @@ impl App {
         ));
     }
 
+    /// An event of the window of settings, a window of the system of its own: the pointer, the
+    /// buttons, the wheel and the keys go to its content; its button that closes is Cancel; it
+    /// draws when it changed.
+    fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            running.woken = true;
+        }
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .settings_pane
+            .as_ref()
+            .and_then(|pane| pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            // Closed by the system's button: Cancel, what waits is dropped.
+            WindowEvent::CloseRequested => running.close_settings_by_system(),
+            WindowEvent::Focused(focused) => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.focused = focused;
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        physical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.focused = true;
+                }
+                self.key(&logical_key, physical_key, text.as_deref());
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.cursor = Some(point);
+                }
+                running.give_settings(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.cursor = None;
+                    pane.stale = true;
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_settings(match state {
+                        ElementState::Pressed => widgets::Event::Down(point, mods),
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    });
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(point) = at {
+                    let scale = running
+                        .settings_pane
+                        .as_ref()
+                        .map_or(1.0, |pane| pane.window.scale_factor());
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            -lines * running.inputs.look.control as f32
+                        }
+                        MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
+                    };
+                    running.give_settings(widgets::Event::Wheel(point, down));
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                self.draw_settings_or_fail(event_loop);
+            }
+            WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
+            _ => {}
+        }
+    }
+
+    /// Draws the window of settings; a failure ends the preview.
+    fn draw_settings_or_fail(&mut self, event_loop: &ActiveEventLoop) {
+        let result = self.running.as_mut().map_or(Ok(()), Running::draw_settings);
+        if let Err(message) = result {
+            self.fail(event_loop, message);
+        }
+    }
+
     /// Draws at once, and ends the preview on a failure.
     fn draw_or_fail(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(message) = self.draw(event_loop) {
@@ -2010,6 +2162,14 @@ impl App {
                 if let Some(test) = self.self_test.as_mut() {
                     test.clicked_entity(swarm::number(entity));
                 }
+                Ok(())
+            }
+            Gesture::CloseSettingsBySystem => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                if running.settings_pane.is_none() {
+                    return Err("no window of settings to close".into());
+                }
+                running.close_settings_by_system();
                 Ok(())
             }
             Gesture::Setting(name, value) => {
@@ -2238,11 +2398,28 @@ impl App {
             self.failure = Some(message);
         }
         if let Some(path) = &self.options.snapshot {
-            match snapshot::write(&running.frame, path) {
-                Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
-                Err(message) => {
-                    eprintln!("p2-apercu: {message}");
-                    self.failure.get_or_insert(message);
+            // The main window in the file named; the window of settings, if open, in its own
+            // file beside it (« -settings » after the name).
+            let settings = running.settings_pane.as_ref().map(|pane| {
+                let stem = path
+                    .file_stem()
+                    .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+                let extension = path
+                    .extension()
+                    .map_or_else(String::new, |ext| ext.to_string_lossy().into_owned());
+                (
+                    &pane.canvas,
+                    path.with_file_name(format!("{stem}-settings.{extension}")),
+                )
+            });
+            let shots = std::iter::once((&running.frame, path.clone())).chain(settings);
+            for (canvas, path) in shots {
+                match snapshot::write(canvas, &path) {
+                    Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
+                    Err(message) => {
+                        eprintln!("p2-apercu: {message}");
+                        self.failure.get_or_insert(message);
+                    }
                 }
             }
         }
@@ -2373,7 +2550,16 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let settings = self
+            .running
+            .as_ref()
+            .and_then(|running| running.settings_pane.as_ref())
+            .is_some_and(|pane| pane.id() == id);
+        if settings {
+            self.settings_event(event_loop, event);
+            return;
+        }
         // The self-test plays the mouse and the keys itself: those of a person at the machine
         // meanwhile would change what it checks.
         let by_hand = matches!(
@@ -2450,6 +2636,16 @@ impl ApplicationHandler<Wake> for App {
                     running.occluded = occluded;
                 }
             }
+            // The main window took the keys: the window of settings no longer has them.
+            WindowEvent::Focused(true) => {
+                if let Some(pane) = self
+                    .running
+                    .as_mut()
+                    .and_then(|running| running.settings_pane.as_mut())
+                {
+                    pane.focused = false;
+                }
+            }
             _ => {}
         }
     }
@@ -2474,6 +2670,10 @@ impl ApplicationHandler<Wake> for App {
         let Some(running) = &self.running else {
             return;
         };
+        // The window of settings draws only when what it shows changed.
+        if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
+            pane.window.request_redraw();
+        }
         let live = running.live_reason().is_some() || testing;
         if wants_image(running.woken, live, running.composes(testing)) {
             event_loop.set_control_flow(ControlFlow::Poll);

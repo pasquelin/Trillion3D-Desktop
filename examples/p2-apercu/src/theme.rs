@@ -153,6 +153,10 @@ pub(crate) const SCALE_STEP: f64 = 0.1;
 /// The least size of the window, in points (§1.3): the self-test, which tries smaller sizes, goes
 /// under it.
 pub(crate) const WINDOW_LEAST: (f64, f64) = (1280.0, 720.0);
+/// The window of settings (§4.12, `WindowSize` of the editor of the style): the size it opens at,
+/// and the least the system lets it be resized to, in points.
+pub(crate) const SETTINGS_WINDOW: (f64, f64) = (760.0, 540.0);
+pub(crate) const SETTINGS_WINDOW_LEAST: (f64, f64) = (560.0, 420.0);
 /// A switch: its width and its height.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;

@@ -741,7 +741,10 @@ pub mod preview {
     /// Open the window of settings.
     #[command(name = "preview.settings.open", effect = control, example(args = "{}"))]
     fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.settings_open = true;
+        let editor = &mut session(ctx)?.editor;
+        // Asked again while open, the window comes to the front: never a second one.
+        editor.settings_front = editor.settings_open;
+        editor.settings_open = true;
         Ok(NoResult::default())
     }
     #[plan]

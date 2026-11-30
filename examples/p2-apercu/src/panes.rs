@@ -1,0 +1,196 @@
+//! The windows of the system the editor opens over its main window (DEC-275): the window of
+//! settings, a dialog, and the surfaces without a frame that a control opens (a list, a menu of
+//! the right button, a picker, a tooltip). Each is a window of the system with its own surface:
+//! the system draws its frame, its bar of title, its shadow, moves it and ranks it; what it holds
+//! is drawn by the same components as the main window, into its own canvas, and presented through
+//! the same bridge to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a
+//! place and a size.
+//!
+//! A pane draws only when what it shows changed ([`Pane::stale`]); at rest it asks nothing.
+
+use raw_window_handle::HasWindowHandle;
+use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event_loop::ActiveEventLoop;
+use winit::platform::macos::WindowAttributesExtMacOS;
+use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+
+use crate::canvas::{Canvas, pixel_count};
+use crate::presenter::{self, Presenter, Shown};
+use crate::widgets;
+
+/// The sort of a window of the system.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PaneKind {
+    /// A window with the frame of the system, its title, resizable down to its least size in
+    /// points (the window of settings, a window of the editor).
+    Window {
+        title: &'static str,
+        least: (f64, f64),
+    },
+    /// A dialog: the frame of the system, its title, of a fixed size, over the window that opens
+    /// it.
+    Dialog { title: &'static str },
+    /// A surface without a frame put at its place on the screen (a list, a menu, a picker, a
+    /// tooltip), over the windows; it takes the keys when `takes_keys`, else the window that opened
+    /// it keeps them (a tooltip, a notification).
+    Surface { takes_keys: bool },
+}
+
+/// A window of the editor as the main window is made: the system's bar of title not drawn, its
+/// buttons kept over the content, which takes the whole window; the head is the editor's
+/// (`window_head`), and pulling it moves the window.
+fn head_of_ours(attributes: WindowAttributes) -> WindowAttributes {
+    let ours = crate::window_head::SYSTEM_BUTTONS;
+    attributes
+        .with_titlebar_transparent(ours)
+        .with_title_hidden(ours)
+        .with_fullsize_content_view(ours)
+}
+
+/// Where a pane opens: centred over a window, or at a point of a window's content, in pixels.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Place<'w> {
+    Centred(&'w Window),
+    At(&'w Window, (i64, i64)),
+}
+
+/// A window of the system and what draws into it.
+pub(crate) struct Pane {
+    pub(crate) window: Window,
+    presenter: Presenter,
+    /// What it shows, composed on the processor at the size of its surface.
+    pub(crate) canvas: Canvas,
+    /// What it shows changed: it is drawn again at the next image it is asked.
+    pub(crate) stale: bool,
+    /// Where the pointer is over it, in pixels, if it is.
+    pub(crate) cursor: Option<(f64, f64)>,
+    /// Whether it has the keys.
+    pub(crate) focused: bool,
+}
+
+impl std::fmt::Debug for Pane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pane")
+            .field("id", &self.window.id())
+            .field("stale", &self.stale)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pane {
+    /// Opens a window of `kind` at `place`, `size` points large (the size of the content, in
+    /// points of the window it opens over). Off the images: it makes a window, a device and a
+    /// surface.
+    pub(crate) fn open(
+        event_loop: &ActiveEventLoop,
+        kind: PaneKind,
+        place: Place<'_>,
+        size: (f64, f64),
+        main: MainThreadMarker,
+    ) -> Result<Self, String> {
+        let over = match place {
+            Place::Centred(window) | Place::At(window, _) => window,
+        };
+        let scale = over.scale_factor();
+        let physical = PhysicalSize::new(
+            (size.0 * scale).round().max(1.0) as u32,
+            (size.1 * scale).round().max(1.0) as u32,
+        );
+        let origin = over
+            .inner_position()
+            .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
+        let inner = over.inner_size();
+        let at = match place {
+            Place::Centred(_) => PhysicalPosition::new(
+                origin.x + (i64::from(inner.width) - i64::from(physical.width)) as i32 / 2,
+                origin.y + (i64::from(inner.height) - i64::from(physical.height)) as i32 / 2,
+            ),
+            Place::At(_, (x, y)) => PhysicalPosition::new(
+                origin.x + i32::try_from(x).unwrap_or_default(),
+                origin.y + i32::try_from(y).unwrap_or_default(),
+            ),
+        };
+        let attributes = Window::default_attributes()
+            .with_inner_size(physical)
+            .with_position(at);
+        let attributes = match kind {
+            PaneKind::Window { title, least } => head_of_ours(attributes)
+                .with_title(title)
+                .with_resizable(true)
+                .with_min_inner_size(LogicalSize::new(least.0, least.1)),
+            PaneKind::Dialog { title } => head_of_ours(attributes)
+                .with_title(title)
+                .with_resizable(false),
+            PaneKind::Surface { takes_keys } => attributes
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_active(takes_keys),
+        };
+        let window = event_loop
+            .create_window(attributes)
+            .map_err(|error| format!("a window of the system: {error}"))?;
+        if matches!(kind, PaneKind::Surface { takes_keys: false }) {
+            // What only shows (a tooltip) lets the pointer through to what is under it.
+            let _ = window.set_cursor_hittest(false);
+        }
+        let adapter = presenter::choose_adapter()?;
+        let opened = presenter::open_device(&adapter)?;
+        let size = window.inner_size();
+        let extent = LayerExtent {
+            width: size.width.max(1),
+            height: size.height.max(1),
+        };
+        let handle = window
+            .window_handle()
+            .map_err(|error| format!("the handle of a window of the system: {error}"))?;
+        let pixels = pixel_count(extent.width, extent.height);
+        let presenter = Presenter::new(opened, &handle, extent, pixels, main)?;
+        let focused = !matches!(kind, PaneKind::Surface { takes_keys: false });
+        Ok(Self {
+            window,
+            presenter,
+            canvas: Canvas::with_capacity(pixels),
+            stale: true,
+            cursor: None,
+            focused,
+        })
+    }
+
+    /// Its identity among the windows of the loop.
+    pub(crate) fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    /// The whole of its content, in pixels.
+    pub(crate) fn bounds(&self) -> widgets::Rect {
+        let size = self.window.inner_size();
+        widgets::Rect::new(0, 0, i64::from(size.width), i64::from(size.height))
+    }
+
+    /// Readies its canvas at the size of the window (its surface follows a change of size); the
+    /// caller draws into it, then calls [`Self::present`]. Off the image when the size changed.
+    pub(crate) fn begin(&mut self, main: MainThreadMarker) -> Result<(), String> {
+        let size = self.window.inner_size();
+        let extent = LayerExtent {
+            width: size.width.max(1),
+            height: size.height.max(1),
+        };
+        if extent != self.presenter.extent() {
+            self.presenter.resize(extent, main)?;
+        }
+        let extent = self.presenter.extent();
+        self.canvas.resize(extent.width, extent.height);
+        Ok(())
+    }
+
+    /// Presents what its canvas holds; it is no longer stale once presented.
+    pub(crate) fn present(&mut self) -> Result<(), String> {
+        match self.presenter.present(self.canvas.bytes())? {
+            Shown::Presented => self.stale = false,
+            Shown::NoImage | Shown::InFlight => {}
+        }
+        Ok(())
+    }
+}

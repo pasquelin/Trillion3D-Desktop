@@ -29,18 +29,15 @@ use crate::session::Session;
 use crate::text::{Cut, Style, Text};
 use crate::widgets::{
     self, Button, ButtonKind, ButtonState, Chip, ColorField, ColorIntent, Dialog, DialogIntent,
-    DialogKind, DialogWords, EmptyState, Event, FieldKind, FloatingWindow, Intent, Key, Look,
-    NavIntent, NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar,
-    SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
-    WindowIntent,
+    DialogKind, DialogWords, EmptyState, Event, FieldKind, Intent, Key, Look, NavIntent, NavList,
+    NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar, SectionHead, SectionSpec,
+    Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
+use crate::window_head;
 
 /// The value of the frame that says where the values of the window go: the whole project, or the
 /// scene open alone.
 const SCOPE: &str = "settings.scope";
-
-/// The size the window opens at, in points: the editor of the style's.
-const SIZE: (f64, f64) = (760.0, 540.0);
 
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
@@ -198,13 +195,18 @@ struct Layout {
     footer: Rect,
     /// Cancel, Apply, OK.
     buttons: [Rect; 3],
-    /// The choices of where the values are written, in the bar of title, when the page has them.
+    /// The choices of where the values are written, at the end of the head, when the page has
+    /// them.
     scopes: Option<[Rect; 2]>,
+    /// The head of the window.
+    head: Rect,
 }
 
 /// The window of settings, kept by the editor while it is open.
 pub(crate) struct Config {
-    window: FloatingWindow,
+    /// The whole of its window of the system, in pixels: the system draws its frame and its bar
+    /// of title, so it is all content.
+    room: Rect,
     language: Language,
     search: TextField,
     nav: NavList,
@@ -337,14 +339,6 @@ impl Config {
         bounds: Rect,
         page: Option<PageId>,
     ) -> Self {
-        let size = |points: f64| (points * look.scale).round() as i64;
-        let (width, height) = (size(SIZE.0).min(bounds.w), size(SIZE.1).min(bounds.h));
-        let window = FloatingWindow::new(Rect::new(
-            bounds.x + (bounds.w - width) / 2,
-            bounds.y + (bounds.h - height) / 2,
-            width,
-            height,
-        ));
         let mut pages = Vec::new();
         for decl in &PAGES {
             pages.push(Page {
@@ -368,7 +362,7 @@ impl Config {
             }
         }
         let mut config = Self {
-            window,
+            room: bounds,
             language,
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
             nav: NavList::default(),
@@ -764,15 +758,6 @@ impl Config {
     /// Makes the list of what the page area shows: the page chosen, or what the search finds.
     fn show(&mut self, text: &Text, look: &Look) {
         self.items.clear();
-        // The bar of title keeps room for the choices of where the values go, when they show.
-        self.window.tools = if self.scoped() {
-            self.scope_words
-                .iter()
-                .map(|(words, _)| Chip::width(text, look, words) + look.gap / 2)
-                .sum()
-        } else {
-            0
-        };
         if self.searching() {
             let words = self.search.text().trim().to_lowercase();
             for (index, row) in self.rows.iter().enumerate() {
@@ -834,7 +819,16 @@ impl Config {
 
     /// Where its parts lie.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
-        let inside = self.window.content(look);
+        // The head of the window, the editor's (`window_head`): its title, and the choices of
+        // where the values go at its end; the content under it.
+        let head_height = window_head::height(look.scale).min(self.room.h);
+        let head = Rect::new(self.room.x, self.room.y, self.room.w, head_height);
+        let inside = Rect::new(
+            self.room.x,
+            head.bottom(),
+            self.room.w,
+            self.room.h - head_height,
+        );
         let (nav_width, inset) = look.nav;
         let nav = Rect::new(inside.x, inside.y, nav_width.min(inside.w / 2), inside.h);
         let search = Rect::new(
@@ -854,6 +848,9 @@ impl Config {
         let left = nav.right() + across;
         let width = (inside.right() - across - left).max(0);
         let title_height = text.line_height(Style::Title);
+        let scopes = self
+            .scoped()
+            .then(|| self.scope_rects(text, look, (head.right() - across, head.y, head.h)));
         let title = Rect::new(left, inside.y + down, width, title_height);
         let legend = self.pages.get(self.page).map_or("", |page| page.about);
         let legend = if self.searching() { "" } else { legend };
@@ -888,7 +885,8 @@ impl Config {
             view,
             footer,
             buttons,
-            scopes: self.scoped().then(|| self.scope_rects(text, look)),
+            scopes,
+            head,
         }
     }
 
@@ -898,13 +896,17 @@ impl Config {
         self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
     }
 
-    /// The two choices of where the values are written, at the end of the bar of title, before
-    /// its button that closes.
-    fn scope_rects(&self, text: &Text, look: &Look) -> [Rect; 2] {
-        let room = self.window.tools_rect(look);
+    /// The two choices of where the values are written, ending at `right` in the head of the
+    /// window, `top` and `tall`.
+    fn scope_rects(
+        &self,
+        text: &Text,
+        look: &Look,
+        (right, top, tall): (i64, i64, i64),
+    ) -> [Rect; 2] {
         let height = look.control_inline;
-        let y = room.y + (room.h - height) / 2;
-        let mut right = room.right();
+        let y = top + (tall - height) / 2;
+        let mut right = right;
         let mut rects = [Rect::default(); 2];
         for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
             let width = Chip::width(text, look, words);
@@ -935,10 +937,18 @@ impl Config {
         bounds: Rect,
     ) -> Self {
         let mut config = Self::open(session, (language, look, text), bounds, self.page_id());
-        config.window = self.window;
         config.scope = self.scope;
         config.show(text, look);
         config
+    }
+
+    /// Its window of the system is now `bounds` large: the page is laid out again. Nothing when
+    /// the size did not change.
+    pub(crate) fn resize(&mut self, bounds: Rect, text: &Text, look: &Look) {
+        if bounds != self.room {
+            self.room = bounds;
+            self.show(text, look);
+        }
     }
 
     /// What the pointer is over that has a tooltip, by its identity, if any.
@@ -1122,11 +1132,6 @@ impl Config {
                     return ConfigIntent::Calls(vec![call], false);
                 }
             }
-        }
-        match self.window.event(event, look, bounds) {
-            WindowIntent::Close => return self.close((text, look), bounds),
-            WindowIntent::Moved => return ConfigIntent::None,
-            WindowIntent::None => {}
         }
         if let Event::Down(point, _) = event {
             let focus = if layout.search.contains(point) {
@@ -1427,8 +1432,25 @@ impl Config {
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look), bounds: Rect) {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
-        self.window
-            .draw(canvas, text, look, Label::SetTitle.text(self.language));
+        // The ground of the window (§4.12) and its head, the editor's: the system draws its frame
+        // and its buttons of the window, in the head.
+        canvas.fill(
+            self.room.x,
+            self.room.y,
+            self.room.w,
+            self.room.h,
+            look.chassis,
+        );
+        let room = layout
+            .scopes
+            .map_or(layout.head.w, |rects| rects[0].x - look.gap - layout.head.x);
+        window_head::draw(
+            canvas,
+            text,
+            (layout.head, look.scale),
+            (look.chassis, look.text),
+            (Label::SetTitle.text(self.language), room),
+        );
         if let Some(rects) = layout.scopes {
             for (index, rect) in rects.into_iter().enumerate() {
                 Chip::draw(
@@ -1962,23 +1984,23 @@ mod tests {
         // A page with no choice of where its values go: none in the bar.
         let general = open(PageId::General);
         assert!(general.layout(&text, &look).scopes.is_none());
-        // The page of the world has it, in the bar of title, the whole project first.
+        // The page of the world has it, in the head of the window, the whole project first.
         let mut world = open(PageId::World);
-        let Some(rects) = world.layout(&text, &look).scopes else {
+        let layout = world.layout(&text, &look);
+        let Some(rects) = layout.scopes else {
             panic!("the world has the choice of where its values go");
         };
-        let bar = world.window.rect();
         for rect in rects {
-            assert!(rect.y >= bar.y && rect.bottom() <= bar.y + look.title_bar);
+            assert!(rect.y >= layout.head.y && rect.bottom() <= layout.head.bottom());
+            assert!(rect.x > layout.head.x + window_head::start(look.scale));
         }
         assert_eq!(world.scope(), 0);
-        let at = world.window.rect();
-        let _ = click(&mut world, middle(rects[1]), (&text, &look), &session);
+        let intent = click(&mut world, middle(rects[1]), (&text, &look), &session);
         assert_eq!(world.scope(), 1, "this scene only");
-        assert_eq!(
-            world.window.rect(),
-            at,
-            "a press on a choice does not move the window"
+        assert!(
+            matches!(&intent, ConfigIntent::Calls(calls, false)
+                if calls == &[(SCOPE.to_owned(), Some("1".to_owned()))]),
+            "the choice is written by its command: {intent:?}"
         );
         // Its tooltip says what it does.
         let mods = Mods::default();
@@ -2018,7 +2040,7 @@ mod tests {
         );
         // The same window in another language: same place, same page, same choice, its words.
         let english = world.in_language(&session, (Language::English, &look, &text), bounds);
-        assert_eq!(english.window.rect(), world.window.rect());
+        assert_eq!(english.room, world.room);
         assert_eq!(english.page_id(), Some(PageId::World));
         assert_eq!(english.scope(), 1);
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
@@ -2064,20 +2086,20 @@ mod tests {
         // A group chosen: its page, which has the choice of where the values go, empty for now.
         config.choose(rendering + 1, &text, &look);
         assert_eq!(config.items, vec![Item::Empty]);
-        assert!(config.layout(&text, &look).scopes.is_some());
+        let layout = config.layout(&text, &look);
         assert!(
-            config.window.tools > 0,
-            "the bar keeps room for the choices"
+            layout
+                .scopes
+                .is_some_and(|rects| rects.iter().all(|rect| rect.y >= layout.head.y
+                    && rect.bottom() <= layout.head.bottom()
+                    && rect.right() <= layout.head.right())),
+            "the head keeps room for the choices"
         );
         // Folded by its chevron: the fifteen pages again.
         assert!(config.nav_intent(NavIntent::Fold(5, false), &text, &look));
         assert_eq!(config.nav_pages.len(), PAGES.len());
-        // The window opens at the size of the style.
-        let size = |points: f64| (points * look.scale).round() as i64;
-        assert_eq!(
-            (config.window.rect().w, config.window.rect().h),
-            (size(760.0), size(540.0))
-        );
+        // Its content is the whole of its window of the system.
+        assert_eq!(config.room, Rect::new(0, 0, 3000, 2000));
     }
 
     #[test]

@@ -120,6 +120,8 @@ pub(crate) struct Editor {
     pub(crate) filters: [String; 4],
     /// Whether the window of settings is open.
     pub(crate) settings_open: bool,
+    /// The window of settings was asked again while open: it is brought to the front.
+    pub(crate) settings_front: bool,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -152,6 +154,7 @@ impl Editor {
             grid_step: GRID_STEP,
             filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
             settings_open: false,
+            settings_front: false,
         }
     }
 

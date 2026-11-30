@@ -37,6 +37,9 @@ mod input;
 mod labels;
 #[cfg(target_os = "macos")]
 mod panels;
+// The windows of the system the editor opens over its main window.
+#[cfg(target_os = "macos")]
+mod panes;
 #[cfg(target_os = "macos")]
 mod presenter;
 #[cfg(target_os = "macos")]
@@ -65,6 +68,9 @@ mod ui;
 mod viewbar;
 #[cfg(target_os = "macos")]
 mod widgets;
+// The head of every window of the editor.
+#[cfg(target_os = "macos")]
+mod window_head;
 
 use std::process::ExitCode;
 
