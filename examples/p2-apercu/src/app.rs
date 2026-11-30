@@ -2632,6 +2632,9 @@ impl App {
                             running.inputs.documents.shown(),
                             running.inputs.documents.count(),
                         ),
+                        capture: test
+                            .watched_capture()
+                            .and_then(|action| running.config.as_ref()?.capture_seen(action)),
                     });
                 }
                 Some(Shown::NoImage) => test.missed(),
@@ -3617,6 +3620,33 @@ impl App {
                 let setup = (&running.text, &running.inputs.look);
                 if !config.press(name, setup, &running.session) {
                     return Err(format!("no line {name} shown whole"));
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::Shortcut(action, combination) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press_shortcut(action, setup, &running.session) {
+                    return Err(format!("no shortcut of {action:?} shown whole"));
+                }
+                if let Some((key, mods)) = combination {
+                    running.give_settings(widgets::Event::Key(key, mods));
+                }
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.stale = true;
+                }
+                Ok(())
+            }
+            Gesture::ReplaceShortcut => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let config = running.config.as_mut().ok_or("no window of settings")?;
+                let setup = (&running.text, &running.inputs.look);
+                if !config.press_replace(setup, &running.session) {
+                    return Err("no warning of a shortcut held shown".to_owned());
                 }
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.stale = true;

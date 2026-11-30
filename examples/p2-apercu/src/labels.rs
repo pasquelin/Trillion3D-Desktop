@@ -696,6 +696,9 @@ pub(crate) enum Label {
     TilesLarger,
     // The name a new collection of the content browser is given.
     CollectionNew,
+    // The warning of a combination of keys another command holds, and its button.
+    ShortcutTaken,
+    ShortcutReplace,
 }
 
 impl Label {
@@ -1236,6 +1239,8 @@ impl Label {
             L::TilesSmaller => ["Réduire les vignettes", "Smaller thumbnails", "Kleinere Miniaturen", "Reducir las miniaturas", "छोटे थंबनेल", "Perkecil gambar mini", "Riduci le miniature", "サムネイルを小さく", "더 작은 섬네일", "Miniaturas menores", "Уменьшить миниатюры", "Küçük resimleri küçült", "Giảm cỡ ảnh thu nhỏ", "减小缩略图", "تصغير المصغّرات"],
             L::TilesLarger => ["Agrandir les vignettes", "Larger thumbnails", "Größere Miniaturen", "Agrandar las miniaturas", "बड़े थंबनेल", "Perbesar gambar mini", "Ingrandisci le miniature", "サムネイルを大きく", "더 큰 섬네일", "Miniaturas maiores", "Увеличить миниатюры", "Küçük resimleri büyüt", "Tăng cỡ ảnh thu nhỏ", "增大缩略图", "تكبير المصغّرات"],
             L::CollectionNew => ["Nouvelle collection", "New collection", "Neue Sammlung", "Nueva colección", "नया कलेक्शन", "Koleksi baru", "Nuova collezione", "新規コレクション", "새 컬렉션", "Nova coleção", "Новая коллекция", "Yeni koleksiyon", "Bộ sưu tập mới", "新建集合", "مجموعة جديدة"],
+            L::ShortcutTaken => ["Déjà employé par « {} »", "Already used by “{}”", "Bereits belegt durch „{}“", "Ya lo usa «{}»", "पहले से “{}” द्वारा उपयोग में", "Sudah dipakai oleh “{}”", "Già usata da «{}»", "「{}」で使用中", "“{}”에서 이미 사용 중", "Já usado por “{}”", "Уже занято: «{}»", "Zaten “{}” kullanıyor", "Đã được “{}” dùng", "已被“{}”使用", "مستخدم بالفعل في «{}»"],
+            L::ShortcutReplace => ["Remplacer", "Replace", "Ersetzen", "Reemplazar", "बदलें", "Ganti", "Sostituisci", "置き換え", "바꾸기", "Substituir", "Заменить", "Değiştir", "Thay thế", "替换", "استبدال"],
         }
     }
 }
@@ -1283,7 +1288,12 @@ mod tests {
             }
         }
         // A label with a number keeps its place for it in every language.
-        for label in [Label::Items, Label::ActorsSelected, Label::RefusedMost] {
+        for label in [
+            Label::Items,
+            Label::ActorsSelected,
+            Label::RefusedMost,
+            Label::ShortcutTaken,
+        ] {
             let holes = label.text(Language::French).matches("{}").count();
             for (language, _) in LANGUAGES {
                 assert_eq!(

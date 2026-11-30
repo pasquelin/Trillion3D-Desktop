@@ -32,6 +32,7 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
 use crate::command::Action;
+use crate::config::CaptureSeen;
 use crate::editor_windows::Part;
 use crate::labels::Language;
 use crate::panels::{
@@ -44,6 +45,7 @@ use crate::surfaces::Owner;
 use crate::ui::Hit;
 use crate::ui::Look;
 use crate::view_tools::{self, Bar};
+use crate::widgets::{Key, Mods};
 
 /// The rounds of sizes.
 const ROUNDS: usize = 3;
@@ -78,6 +80,24 @@ const WHEEL_LINES: f32 = 2.0;
 
 /// The row of the tree the test clicks: the box of the scene, under the floor.
 const TREE_ROW: usize = 1;
+
+/// The shortcut of the undo, and the one of the pause of the world, as their captures show them.
+const UNDO_KEYS: Option<(Key, Mods)> = Some((
+    Key::Letter('z'),
+    Mods {
+        shift: false,
+        command: true,
+        alt: false,
+    },
+));
+const PAUSE_KEYS: (Key, Mods) = (
+    Key::Letter('p'),
+    Mods {
+        shift: false,
+        command: false,
+        alt: false,
+    },
+);
 
 /// The boxes of the swarm the key + makes.
 const SWARM: u64 = crate::swarm::BASE_ENTITIES;
@@ -183,6 +203,11 @@ pub(crate) enum Gesture {
     OpenRecent(usize),
     /// Clicks the button of a new document of the welcome.
     HomeNew,
+    /// Presses the capture of the shortcut of this action in the window of settings, then this
+    /// combination, if one is given.
+    Shortcut(Action, Option<(Key, Mods)>),
+    /// Presses the button that replaces of the warning of a combination held.
+    ReplaceShortcut,
 }
 
 /// A place the mouse is moved to.
@@ -261,6 +286,8 @@ pub(crate) struct Seen {
     pub(crate) recent: Option<String>,
     /// The document shown in the centre (none: the welcome), and how many are open.
     pub(crate) document: (Option<usize>, usize),
+    /// What the capture of the shortcut [`SelfTest::watched_capture`] names shows.
+    pub(crate) capture: Option<CaptureSeen>,
 }
 
 /// What a step waits for once its order is given.
@@ -333,6 +360,8 @@ enum Expect {
     Collections(usize),
     /// Images where the panel of things to place shows this category (none: all of them).
     Category(Option<usize>),
+    /// Images where the capture of the shortcut of this action shows this.
+    Capture(Action, CaptureSeen),
     /// The preview asked to quit.
     Quit,
 }
@@ -590,6 +619,38 @@ impl SelfTest {
             step(
                 Gesture::SystemMenu(Row::Act(Action::Settings(true))),
                 Expect::Settings(true),
+            ),
+            // The capture of a shortcut: Escape is taken as a key; a combination another command
+            // holds (Escape, P) shows its warning and is kept only by its button that replaces,
+            // the other command losing it; Escape closes the warning keeping nothing; a press away
+            // leaves a capture as it was.
+            step(
+                Gesture::Shortcut(Action::Undo, None),
+                Expect::Capture(Action::Undo, CaptureSeen::Waiting),
+            ),
+            step(
+                key(KeyCode::Escape),
+                Expect::Capture(Action::Undo, CaptureSeen::Conflict),
+            ),
+            step(
+                key(KeyCode::Escape),
+                Expect::Capture(Action::Undo, CaptureSeen::Shows(UNDO_KEYS)),
+            ),
+            step(
+                Gesture::Shortcut(Action::Undo, Some(PAUSE_KEYS)),
+                Expect::Capture(Action::Undo, CaptureSeen::Conflict),
+            ),
+            step(
+                Gesture::ReplaceShortcut,
+                Expect::Capture(Action::Undo, CaptureSeen::Shows(Some(PAUSE_KEYS))),
+            ),
+            step(
+                Gesture::Shortcut(Action::TogglePause, None),
+                Expect::Capture(Action::TogglePause, CaptureSeen::Waiting),
+            ),
+            step(
+                Gesture::PressAway,
+                Expect::Capture(Action::TogglePause, CaptureSeen::Shows(None)),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
             // The windows of the editor: each a window of the system, opened by its row of the
@@ -945,6 +1006,14 @@ impl SelfTest {
         }
     }
 
+    /// The action whose capture of a shortcut the step under way watches, if it watches one.
+    pub(crate) fn watched_capture(&self) -> Option<Action> {
+        match self.current()?.expect {
+            Expect::Capture(action, _) => Some(action),
+            _ => None,
+        }
+    }
+
     /// The preview is closing: the step that waits for it is done; any other fails.
     pub(crate) fn done(&self) -> bool {
         self.step >= self.steps.len()
@@ -1128,6 +1197,7 @@ impl SelfTest {
             Expect::Picking(open) => seen.picking == open,
             Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Document(shown, count) => seen.document == (shown, count),
+            Expect::Capture(_, shows) => seen.capture == Some(shows),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1252,6 +1322,7 @@ mod tests {
             picking: false,
             recent: None,
             document: (Some(crate::documents::SCENE), 1),
+            capture: None,
         }
     }
 
