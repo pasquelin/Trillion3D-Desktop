@@ -300,6 +300,53 @@ fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates
 }
 
 #[test]
+fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_end() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let line = PropertyLine::at(&look, Rect::new(0, 0, 420, look.control));
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true).with_defaults([0.0, 0.0, 1.0]);
+    let mut play = |vector: &mut VectorField, point| {
+        click(point)
+            .into_iter()
+            .map(|event| vector.event_line(event, &line, &spec, (&look, &text)))
+            .find(|intent| *intent != VectorIntent::None)
+            .unwrap_or(VectorIntent::None)
+    };
+    let (link, reset) = (center(line.action(&look, 0)), center(line.action(&look, 1)));
+    // The values take the control, the link and the button of the defaults the column at the end.
+    let mut canvas = canvas(460, look.control as u32);
+    canvas.fill(0, 0, 460, look.control, look.panel);
+    vector.draw_line(&mut canvas, (&text, &look), &spec, &line);
+    assert_ne!(
+        canvas.pixel(line.control.x + look.edge, look.control / 2),
+        Some(look.panel),
+        "the first value starts the control"
+    );
+    assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::Pointer);
+    assert_eq!(vector.cursor_line(&look, &line, link), Cursor::Pointer);
+    assert_eq!(play(&mut vector, link), VectorIntent::Locked(true));
+    assert_eq!(play(&mut vector, reset), VectorIntent::Reset);
+    assert_eq!(vector.values(), [0.0, 0.0, 1.0]);
+    // Nothing differs now: the button is not played.
+    assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::NotAllowed);
+    assert_eq!(play(&mut vector, reset), VectorIntent::None);
+    let mut after = super::test_kit::canvas(460, look.control as u32);
+    after.fill(0, 0, 460, look.control, look.panel);
+    vector.draw_line(&mut after, (&text, &look), &spec, &line);
+    let button = line.action(&look, 1);
+    let seen = |canvas: &Canvas| {
+        (button.x..button.right())
+            .flat_map(|x| (button.y..button.bottom()).map(move |y| (x, y)))
+            .map(|(x, y)| canvas.pixel(x, y))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        seen(&canvas) != seen(&after),
+        "the button fades when nothing differs"
+    );
+}
+
+#[test]
 fn a_vector_shows_an_axis_whose_values_differ_and_cannot_be_played_whole() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.01, 2);
