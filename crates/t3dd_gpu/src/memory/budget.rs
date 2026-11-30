@@ -2,8 +2,10 @@
 //! point by one indirect call (the system's figure: the recommended working set under Metal,
 //! the budget of the memory segment under Direct3D 12, the budget extension under Vulkan where
 //! it is read) and kept in two atomics; the pressure is classed by two thresholds; a change of
-//! either is told back to the module, which republishes the fact `gpu.memory.budget_bytes`
-//! and emits `gpu.memory.pressure_changed`. Nothing is read in a frame.
+//! either is returned in `ServiceReport::budget` by the service point that saw it. Nothing
+//! republishes the fact `gpu.memory.budget_bytes` nor emits `gpu.memory.pressure_changed` yet:
+//! both come with the service point of the module, which serves the objects. Nothing is read
+//! in a frame.
 //!
 //! The bytes in use are the system's when it says them; while it does not (some APIs, until
 //! their reading is written), they stay unread, never a zero, and the pressure is classed on
