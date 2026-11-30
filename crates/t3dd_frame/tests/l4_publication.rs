@@ -343,7 +343,8 @@ fn copy_saturation_is_the_first_count_without_gain() {
     let probe = FramePublishProbeSettings::default();
     let gain = probe.min_gain_permille;
     // The throughputs of the part D of the measure: rising to five threads, flat to seven,
-    // falling at eleven and twelve.
+    // falling at eleven and twelve. The declared threshold comes from this measure: under it,
+    // the measure saturates at five.
     let measured = [10, 19, 27, 34, 40, 41, 41, 40, 39, 38, 30, 22];
     assert_eq!(copy_saturation_threads(&measured, gain), Some(5));
     // A gain just at the threshold counts; just under, it does not.
