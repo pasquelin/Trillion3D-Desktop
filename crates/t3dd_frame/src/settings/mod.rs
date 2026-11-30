@@ -21,6 +21,11 @@ pub use conductor::{
     FrameWaitSettings,
 };
 pub use idle::FrameIdleSettings;
+pub use publish::{
+    COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
+    FramePublishProbeSettings, FramePublishSettings, PUBLISH_SETS, PUBLISH_THREADS_MOST,
+    publish_threads,
+};
 pub use service::{
     FrameFamilyBudgets, FrameFamilySettings, FrameReloadSettings, FrameServiceSettings,
 };
