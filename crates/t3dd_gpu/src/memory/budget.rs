@@ -10,16 +10,27 @@
 //! what the engine itself took: the heaps it made and the resources of their own allocation,
 //! counted at their creation and at their release (one atomic add each, off the frame).
 
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::backend::objects::MemoryReading;
 use crate::device::GpuDevice;
-use crate::settings::memory::GpuMemorySettings;
+use crate::settings::memory::{GpuMemorySettings, PERMILLE};
 
-/// Fixed (math): the thousandths of a whole, the unit of the thresholds.
-const PERMILLE: u128 = 1_000;
 /// Fixed (format): the bytes in use while the system has not said them.
 const UNREAD: u64 = u64::MAX;
+
+/// The two thresholds of `settings` in one word: the warning in its low 32 bits, the critical
+/// one in its high 32 bits, so that they are written and read as one.
+fn thresholds_of(settings: &GpuMemorySettings) -> u64 {
+    u64::from(settings.warning_permille) | u64::from(settings.critical_permille) << u32::BITS
+}
+
+/// The warning and the critical thresholds of a word of `thresholds_of`.
+fn thresholds_in(word: u64) -> (u32, u32) {
+    let low = u64::from(u32::MAX);
+    let part = |bits: u64| u32::try_from(bits & low).unwrap_or(u32::MAX);
+    (part(word), part(word >> u32::BITS))
+}
 
 /// How close the memory in use is to the budget.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -49,7 +60,7 @@ impl MemoryPressure {
 
     /// The pressure of `used` bytes under `budget`, against the two thresholds in thousandths.
     fn of(used: u64, budget: u64, warning: u32, critical: u32) -> Self {
-        let used = u128::from(used) * PERMILLE;
+        let used = u128::from(used) * u128::from(PERMILLE);
         let at = |threshold: u32| used >= u128::from(budget) * u128::from(threshold);
         if at(critical) {
             Self::Critical
@@ -94,9 +105,17 @@ pub(crate) struct MemoryBudget {
     /// The bytes the engine took itself.
     taken: AtomicU64,
     pressure: AtomicU8,
-    warning: AtomicU32,
-    critical: AtomicU32,
+    /// The warning threshold in the low 32 bits, the critical one in the high: written and
+    /// read as one, so that a service point never classes on an old one and a new one.
+    thresholds: AtomicU64,
+    /// For the tests: what a change of the thresholds runs once its word is written, once.
+    #[cfg(test)]
+    after_thresholds: std::sync::Mutex<Option<Box<BudgetStep>>>,
 }
+
+/// For the tests: a step run once on the budget, in the middle of a change.
+#[cfg(test)]
+type BudgetStep = dyn FnOnce(&MemoryBudget) + Send;
 
 impl MemoryBudget {
     /// The budget of a device opened with `budget_bytes` listed, its thresholds `settings`.
@@ -106,8 +125,26 @@ impl MemoryBudget {
             used: AtomicU64::new(UNREAD),
             taken: AtomicU64::new(0),
             pressure: AtomicU8::new(MemoryPressure::Normal as u8),
-            warning: AtomicU32::new(settings.warning_permille),
-            critical: AtomicU32::new(settings.critical_permille),
+            thresholds: AtomicU64::new(thresholds_of(settings)),
+            #[cfg(test)]
+            after_thresholds: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Takes the two thresholds of `settings`, in one write.
+    fn set_thresholds(&self, settings: &GpuMemorySettings) {
+        self.thresholds
+            .store(thresholds_of(settings), Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            let step = self
+                .after_thresholds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(step) = step {
+                step(self);
+            }
         }
     }
 
@@ -136,13 +173,15 @@ impl MemoryBudget {
         let before = self.budget.swap(reading.budget_bytes, Ordering::Relaxed);
         self.used
             .store(reading.used_bytes.unwrap_or(UNREAD), Ordering::Relaxed);
+        // One load: the two thresholds of one change, never one of before and one of after.
+        let (warning, critical) = thresholds_in(self.thresholds.load(Ordering::Relaxed));
         let pressure = MemoryPressure::of(
             reading
                 .used_bytes
                 .unwrap_or_else(|| self.taken.load(Ordering::Relaxed)),
             reading.budget_bytes,
-            self.warning.load(Ordering::Relaxed),
-            self.critical.load(Ordering::Relaxed),
+            warning,
+            critical,
         );
         let previous = self.pressure.swap(pressure as u8, Ordering::Relaxed);
         BudgetChange {
@@ -166,15 +205,9 @@ impl GpuDevice {
     }
 
     /// Takes the thresholds of `settings` (`gpu.memory.*`, which take effect at once): the
-    /// pressure is classed against them from the next service point on.
+    /// pressure is classed against them from the next service point on, both together.
     pub fn set_memory_settings(&self, settings: &GpuMemorySettings) {
-        let budget = &self.objects.budget;
-        budget
-            .warning
-            .store(settings.warning_permille, Ordering::Relaxed);
-        budget
-            .critical
-            .store(settings.critical_permille, Ordering::Relaxed);
+        self.objects.budget.set_thresholds(settings);
     }
 }
 
@@ -203,5 +236,58 @@ mod tests {
         });
         assert_eq!(change.budget_bytes, Some(2_000));
         assert_eq!(change.pressure, None);
+    }
+
+    /// Fixed (test): the budget of the test of a change of the thresholds.
+    const BUDGET_BYTES: u64 = 1_000;
+    /// Fixed (test): what is in use, 920 thousandths of that budget.
+    const USED_BYTES: u64 = 920;
+    /// Fixed (test): the thresholds before the change, under which that use is critical.
+    const BEFORE: (u32, u32) = (800, 900);
+    /// Fixed (test): the thresholds after it, under which that use is normal; the warning of
+    /// before with the critical threshold of after would class it a warning.
+    const AFTER: (u32, u32) = (950, 980);
+
+    #[test]
+    fn the_two_thresholds_change_together() {
+        let settings = |(warning_permille, critical_permille)| GpuMemorySettings {
+            warning_permille,
+            critical_permille,
+        };
+        let (before, after) = (settings(BEFORE), settings(AFTER));
+        let of = |settings: &GpuMemorySettings| {
+            MemoryPressure::of(
+                USED_BYTES,
+                BUDGET_BYTES,
+                settings.warning_permille,
+                settings.critical_permille,
+            )
+        };
+        let either = [of(&before), of(&after)];
+        assert_eq!(either, [MemoryPressure::Critical, MemoryPressure::Normal]);
+        let budget = MemoryBudget::new(BUDGET_BYTES, &before);
+        let reading = MemoryReading {
+            budget_bytes: BUDGET_BYTES,
+            used_bytes: Some(USED_BYTES),
+        };
+        // A service point in the middle of the change classes on the pair of before or on that
+        // of after, never on one threshold of each.
+        let seen = std::sync::Arc::new(std::sync::OnceLock::new());
+        let told = std::sync::Arc::clone(&seen);
+        *budget
+            .after_thresholds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Box::new(move |budget: &MemoryBudget| {
+                budget.read(reading);
+                let _ = told.set(budget.pressure());
+            }));
+        budget.set_thresholds(&after);
+        let seen = *seen
+            .get()
+            .unwrap_or_else(|| panic!("a service point in the change"));
+        assert!(either.contains(&seen), "{seen:?} from neither pair");
+        budget.read(reading);
+        assert_eq!(budget.pressure(), of(&after));
     }
 }
