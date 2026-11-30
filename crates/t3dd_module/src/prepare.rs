@@ -33,6 +33,24 @@
 //!     let _ = send.send(context);
 //! }
 //! ```
+//!
+//! Nor can it keep a copy of the context:
+//!
+//! ```compile_fail,E0599
+//! // A preparation that clones its context.
+//! fn copy(context: &t3dd_module::PrepareContext<'_>) {
+//!     let _kept = t3dd_module::PrepareContext::clone(context);
+//! }
+//! ```
+//!
+//! Nor enlist through the handle it keeps, which reaches the scheduler only inside the crate:
+//!
+//! ```compile_fail,E0624
+//! // A module that reaches the opener of the scheduler beneath its handle.
+//! fn beneath(context: &t3dd_module::PrepareContext<'_>) {
+//!     let _tasks = context.opener().tasks();
+//! }
+//! ```
 
 use core::any::Any;
 use std::sync::Arc;

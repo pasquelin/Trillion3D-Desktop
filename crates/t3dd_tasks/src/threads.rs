@@ -509,6 +509,15 @@ impl ThreadRegistry {
 /// }
 /// ```
 ///
+/// Nor can the body keep a copy of it:
+///
+/// ```compile_fail,E0599
+/// // A body that clones its context.
+/// fn copy(context: &t3dd_tasks::DedicatedContext) {
+///     let _kept = t3dd_tasks::DedicatedContext::clone(context);
+/// }
+/// ```
+///
 /// Used inside its body, the same context compiles:
 ///
 /// ```no_run
