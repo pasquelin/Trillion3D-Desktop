@@ -400,10 +400,27 @@ impl ModuleHost {
             report.unfinished = true;
             self.board.wake();
         }
+        if self.settings_owed
+            && let Some(service) = settings
+        {
+            self.settle_modules_off(service.registry_mut());
+        }
         if threads_wait {
             self.sweep_threads();
         }
         report
+    }
+
+    /// Switches off, in the registry of the settings, every module not running: those that
+    /// went off where the registry was not lent. Off the steady state: after a panic or a stop
+    /// of the host only.
+    fn settle_modules_off(&mut self, registry: &mut SettingsRegistry) {
+        self.settings_owed = false;
+        for module in &self.modules {
+            if !matches!(module.phase, Phase::On(_)) {
+                registry.set_module_on(module.present.name, false);
+            }
+        }
     }
 
     /// Grows the room of the threads watched when `task.max_dedicated_threads` rose: at node
@@ -1303,6 +1320,8 @@ impl ModuleHost {
         let _ = self.modules[place].record.clear_left_over(ctx.world);
         self.ask(place, false);
         self.end_life(place, facts);
+        // Switched off in the registry of the settings by the end of this pass.
+        self.settings_owed = true;
         self.board.raise_wanted();
         self.record_change(place, RecordedState::Off, ChangeCause::Failure);
     }
@@ -1507,8 +1526,9 @@ impl ModuleHost {
             );
         }
         let mut left = self.modules[place].record.clear_left_over(ctx.world);
-        if let Some(service) = settings.as_deref() {
-            self.read_grace(service.registry());
+        match settings.as_deref() {
+            Some(service) => self.read_grace(service.registry()),
+            None => self.settings_owed = true,
         }
         let facts = settings
             .as_deref()

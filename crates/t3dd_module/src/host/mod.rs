@@ -171,6 +171,10 @@ pub struct ModuleHost {
     trim_cursor: usize,
     /// Whether the host was lent to a lot: the recipe of the launch is refused from then on.
     lent_once: bool,
+    /// Whether a module went off where the registry of the settings was not lent — a panic,
+    /// a stop of the host —: the next pass that has it switches every module not running off
+    /// there.
+    settings_owed: bool,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -311,6 +315,7 @@ impl ModuleHost {
             grace: waiting::millis(u64::from(grace)),
             trim_cursor: 0,
             lent_once: false,
+            settings_owed: false,
         })
     }
 
