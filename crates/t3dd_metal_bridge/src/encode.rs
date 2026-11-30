@@ -1972,12 +1972,10 @@ impl BridgeDevice {
     /// Submits `batches`, in their order, on their queue, with the waits of the submission (F18;
     /// P72 to P75): every batch of this device and of one queue, every wait towards a value
     /// already submitted on its queue (P74, `gpu.wait_not_submitted`); takes the queue's token,
-    /// refused while another holds it (`gpu.queue_busy`); under Metal 4, no more batches than the
-    /// array of the token has places (`gpu.invalid_description`), which every submission of
-    /// batches of this device meets: each batch open holds a place of its queue (its pool's,
-    /// which its parts hold even past their pool), a pool has one batch open at a time, and a
-    /// queue has as many places as its array, so the refusal only guards the array. Then: the
-    /// waits (Metal 4: the queue's; Metal 3: a command buffer of them, committed first and kept by
+    /// refused while another holds it (`gpu.queue_busy`). The array of the token holds every run
+    /// by construction, with no refusal of size: each batch open holds a place of its queue (its
+    /// pool's, which its parts hold even past their pool), a pool has one batch open at a time, and
+    /// a queue has as many places as its array. Then: the waits (Metal 4: the queue's; Metal 3: a command buffer of them, committed first and kept by
     /// the first batch); each batch ended; Metal 4:
     /// the batches committed by one call per run, a batch that presents cutting the runs (the
     /// batches before it; the wait for its drawable, its own call, the signal of the drawable and
@@ -2022,13 +2020,6 @@ impl BridgeDevice {
                 self.timelines().check_wait(wait)?;
             }
             let mut token = self.timelines().take_token(queue)?;
-            let metal4 = batches
-                .first()
-                .is_some_and(|batch| matches!(batch.parts.native.parts, Parts::Metal4 { .. }));
-            // One commit of Metal 4 takes every batch of a run: the array has room for them.
-            if metal4 && batches.len() > token.array().capacity() {
-                return Err(BridgeError::InvalidDescription);
-            }
             if !waits.is_empty()
                 && let Some(first) = batches.first_mut()
             {
@@ -2092,8 +2083,8 @@ const _: () = assert!(
 /// The array of the token, reserved at the opening at the bound of the pools of the queue, holds
 /// the run: no allocation. Each run is committed with the options of the parts of its first batch
 /// (§3.10), and each batch of it notes the place of those parts, whose mark the feedback of the
-/// commit returns. The caller holds the queue's token and checked that the batches fit in its
-/// array.
+/// commit returns. The caller holds the queue's token; the batches, each of a place of their
+/// queue, fit in its array.
 fn commit_metal4(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
     batches: &[NativeBatch],

@@ -4754,27 +4754,30 @@ mod tests {
     /// `submission_array_never_grows_in_an_image` (F18, §3.11): under Metal 4, the array of the
     /// token is reserved at the opening, at the bound of the pools of its queue, and its capacity
     /// changes neither through a thousand images nor through creations of pools, the token home or
-    /// held. Pools let go under their open batches, and replaced, never give more open batches
-    /// than places: the parts of each hold its place, so the creation past the places is refused
-    /// (`gpu.table_full`), and the submission of every batch open fits in the array, which stays
-    /// as it was.
+    /// held. Pools let go under their open batches, and replaced, give exactly as many open
+    /// batches as places left free, each of its own place: the parts of each hold its place, so
+    /// the creation past the places is refused (`gpu.table_full`); the submission of every batch
+    /// open, at once, fits in the array, which stays as it was.
     #[test]
     fn submission_array_never_grows_in_an_image() {
         /// The images of the test.
         const IMAGES: usize = 1000;
+        /// The places the test leaves free past the pools the reservoirs start with.
+        const FREE_PLACES: usize = 4;
         let Some(adapter) = metal4_adapter() else {
             return;
         };
-        // Three pools per queue: the two the reservoirs start with, and one more.
-        let bound = NonZeroUsize::new(3).must();
-        let three = OpenOptions {
+        let sizes = options(ApiPath::Metal4).pools;
+        let started = sizes.spare.get() + sizes.background.get();
+        let bound = NonZeroUsize::new(started + FREE_PLACES).must();
+        let bounded = OpenOptions {
             pools: PoolSizes {
                 max_per_queue: bound,
-                ..options(ApiPath::Metal4).pools
+                ..sizes
             },
             ..options(ApiPath::Metal4)
         };
-        let opened = open(adapter, &three).must();
+        let opened = open(adapter, &bounded).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
         let places = device.timelines().array_capacity(queue);
@@ -4806,14 +4809,26 @@ mod tests {
         );
         drop(created);
         let mut batches = Vec::with_capacity(places + 1);
+        let mut taken = Vec::with_capacity(places + 1);
         let refused = loop {
             match device.create_pool(queue) {
-                Ok(mut pool) => batches.push(device.open_batch(&mut pool, BatchKind::Frame).must()),
+                Ok(mut pool) => {
+                    taken.push(pool.place_index().must());
+                    batches.push(device.open_batch(&mut pool, BatchKind::Frame).must());
+                }
                 Err(refused) => break refused,
             }
             assert!(batches.len() <= places, "more open batches than places");
         };
         assert_eq!(refused, BridgeError::TableFull);
+        assert_eq!(
+            batches.len(),
+            FREE_PLACES,
+            "one open batch per place left free"
+        );
+        taken.sort_unstable();
+        taken.dedup();
+        assert_eq!(taken.len(), FREE_PLACES, "two open batches on one place");
         let mut spent = Vec::with_capacity(batches.len());
         let value = device.submit(&mut batches, &[], &mut spent).must();
         wait_done(&opened, queue, value);
