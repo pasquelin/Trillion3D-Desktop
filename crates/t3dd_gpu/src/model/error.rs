@@ -10,6 +10,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
 use crate::model::handles::{AdapterAsked, AdapterId};
+use crate::settings::base::BackendChoice;
 
 /// The codes of the domain `gpu` that the device and its adapters give.
 pub mod codes {
@@ -43,8 +44,9 @@ pub mod codes {
     );
     t3dd_base::error_code!(
         /// The realization `gpu.backend` names is not in this binary, or the binary holds no
-        /// realization for `auto`. What to do: `auto`, or a binary of that realization's
-        /// platform.
+        /// realization of its platform for `auto`. What to do: choose a realization the binary
+        /// holds, as the refusal lists them (`gpu.backend`), or a binary that holds the one
+        /// asked; `auto` takes only the realizations of the platform, never `reference`.
         pub BACKEND_ABSENT = "gpu.backend_absent"
     );
     t3dd_base::error_code!(
@@ -164,10 +166,13 @@ impl fmt::Display for GpuError {
             Self::NativeRefused { object } => {
                 write!(f, "{code}: the API refused to make {object}")
             }
-            Self::BackendAbsent { asked } => write!(
+            Self::BackendAbsent { asked } if *asked == BackendChoice::Auto.as_str() => write!(
                 f,
-                "{code}: the realization {asked} is not in this binary; choose auto, or a binary of its platform"
+                "{code}: no realization of its platform is in this binary, and auto takes only those"
             ),
+            Self::BackendAbsent { asked } => {
+                write!(f, "{code}: the realization {asked} is not in this binary")
+            }
             Self::NameRefused { what, error } => write!(
                 f,
                 "{code}: {what} could not be named ({}: {error})",

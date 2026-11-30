@@ -796,16 +796,38 @@ fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
         panic!("metal is absent");
     };
     assert!(error.to_string().contains("gpu.backend_absent"), "{error}");
-    let refused = REFERENCE_ONLY
-        .tried(BackendChoice::Metal)
-        .err()
-        .map(|error| error.message.to_string());
+    // Each refusal says what the binary holds and advises from it, never what just failed.
+    let refused = |module: &GpuModule, asked| module.tried(asked).err().map(|e| e.to_string());
+    let auto_empty = refused(&EMPTY, BackendChoice::Auto);
+    let auto_reference = refused(&REFERENCE_ONLY, BackendChoice::Auto);
     assert_eq!(
-        refused.as_deref(),
+        auto_empty.as_deref(),
         Some(
-            "the realization metal is not in this binary; choose auto, or a binary of its platform; this binary holds: reference"
+            "gpu.backend_absent: no realization of its platform is in this binary, and auto takes only those; this binary holds: none; choose a binary that holds the realization of its platform"
         )
     );
+    assert_eq!(
+        auto_reference.as_deref(),
+        Some(
+            "gpu.backend_absent: no realization of its platform is in this binary, and auto takes only those; this binary holds: reference; choose gpu.backend = reference, or a binary that holds the realization of its platform"
+        )
+    );
+    assert_eq!(
+        refused(&REFERENCE_ONLY, BackendChoice::Metal).as_deref(),
+        Some(
+            "gpu.backend_absent: the realization metal is not in this binary; this binary holds: reference; choose gpu.backend = reference, or a binary that holds metal"
+        )
+    );
+    // A binary that holds a realization of its platform advises `auto` for a named value.
+    assert_eq!(
+        refused(&OPENS, BackendChoice::Metal).as_deref(),
+        Some(
+            "gpu.backend_absent: the realization metal is not in this binary; this binary holds: vulkan; choose gpu.backend = auto or vulkan, or a binary that holds metal"
+        )
+    );
+    for text in [auto_empty, auto_reference].into_iter().flatten() {
+        assert!(!text.contains("gpu.backend = auto"), "{text}");
+    }
     // The one it holds opens, on its one adapter, which runs on the processor.
     let start = Start::on(vec![asking(BackendChoice::Reference), choosing("auto")]);
     let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;

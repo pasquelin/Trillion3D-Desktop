@@ -17,7 +17,7 @@ use t3dd_module::{
     FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_reflect::{Reflected, value_as};
+use t3dd_reflect::value_as;
 use t3dd_settings::fact_names::{GPU_ADAPTER_COUNT, HOST_PROFILE, OS_VERSION};
 use t3dd_settings::{DeclaredKey, FactSet, FactValue, SettingSetDecl, SettingSetValue};
 
@@ -102,30 +102,60 @@ impl GpuModule {
         Ok(tried)
     }
 
-    /// The refusal of `asked`, absent from this binary: it lists those the binary holds.
-    fn absent(&self, asked: BackendChoice) -> EngineError {
-        let error = GpuError::BackendAbsent {
-            asked: backend_name(asked),
-        };
-        let held: Vec<&str> = self
-            .platform
+    /// The names of the realizations the binary holds, those of the platform first.
+    fn held(&self) -> Vec<&'static str> {
+        self.platform
             .iter()
             .chain(&self.reference)
-            .map(|realization| backend_name(realization.backend))
-            .collect();
+            .map(|realization| realization.backend.as_str())
+            .collect()
+    }
+
+    /// The refusal of `asked`, absent from this binary: it lists those the binary holds, and
+    /// advises from them, never what just failed.
+    fn absent(&self, asked: BackendChoice) -> EngineError {
+        let error = GpuError::BackendAbsent {
+            asked: asked.as_str(),
+        };
+        let held = self.held();
         let held = if held.is_empty() {
             NONE_HELD.to_owned()
         } else {
-            held.join(", ")
+            held.join(HELD_SEPARATOR)
         };
         EngineError::new(
             error.code(),
             ErrorMessage::built(
                 &REFUSAL,
-                format!("{}; this binary holds: {held}", text_of(&error)),
+                format!(
+                    "{}; this binary holds: {held}; {}",
+                    text_of(&error),
+                    self.absent_advice(asked)
+                ),
                 Vec::new(),
             ),
         )
+    }
+
+    /// What the refusal of `asked` advises: the realizations the binary holds, `auto` first
+    /// only when a named value was asked and the binary holds a realization of its platform;
+    /// else, or besides, a binary that holds what was asked.
+    fn absent_advice(&self, asked: BackendChoice) -> String {
+        let wanted = match asked {
+            BackendChoice::Auto => PLATFORM_REALIZATION,
+            asked => asked.as_str(),
+        };
+        let auto = (asked != BackendChoice::Auto && !self.platform.is_empty())
+            .then_some(BackendChoice::Auto.as_str());
+        let options: Vec<&str> = auto.into_iter().chain(self.held()).collect();
+        if options.is_empty() {
+            format!("choose a binary that holds {wanted}")
+        } else {
+            format!(
+                "choose gpu.backend = {}, or a binary that holds {wanted}",
+                options.join(OPTION_SEPARATOR)
+            )
+        }
     }
 
     /// Opens the device of `values` on the first realization of `tried` that lists an adapter
@@ -160,7 +190,7 @@ impl GpuModule {
                         warn,
                         GPU_CHANNEL,
                         "the realization {} lists no adapter: {}",
-                        backend_name(realization.backend),
+                        realization.backend.as_str(),
                         error.to_string()
                     );
                     continue;
@@ -184,7 +214,7 @@ impl GpuModule {
                         device,
                         system,
                         by: OpenedBy {
-                            realization: backend_name(realization.backend),
+                            realization: realization.backend.as_str(),
                             fallback,
                             os_version,
                         },
@@ -214,13 +244,14 @@ impl GpuModule {
     }
 }
 
-/// The name `gpu.backend` gives `choice`: the one the reflection publishes.
-fn backend_name(choice: BackendChoice) -> &'static str {
-    <BackendChoice as Reflected>::TYPE_DESC.variants[choice as usize].name
-}
-
 /// Fixed (format): what the refusal of a realization absent says when the binary holds none.
 const NONE_HELD: &str = "none";
+/// Fixed (format): what joins the realizations the binary holds, in that refusal.
+const HELD_SEPARATOR: &str = ", ";
+/// Fixed (format): what joins the values of `gpu.backend` that refusal advises.
+const OPTION_SEPARATOR: &str = " or ";
+/// Fixed (format): what `auto` asks of a binary, as that refusal says it.
+const PLATFORM_REALIZATION: &str = "the realization of its platform";
 
 /// The template of a refusal of the layer told as an error of the engine: its text is the
 /// refusal's.
