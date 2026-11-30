@@ -1,0 +1,226 @@
+//! The commands `input.*` of the module, and the state they read. They are global: the
+//! devices belong to the process, not to a track. Accepted at the boundary of the main track,
+//! they run at node S2 of its service lot, on the state of the module in its world: a read
+//! takes the counts, the table and the board without a lock and without consuming, never on
+//! the path of an image; an injection writes into the queue the boundary reads, the path of a
+//! real input.
+
+pub(crate) mod inject;
+pub(crate) mod status;
+
+use t3dd_command::CommandError;
+
+pub use inject::{SimulateArgs, SimulateResult, SimulatedEvent};
+pub use set::{DeviceGetArgs, DeviceListArgs, SET, StateGetArgs};
+pub use status::{
+    DeviceDetail, DeviceEntry, DeviceList, DeviceStateEntry, INPUT_RESOURCES, InputState,
+    InputStatus, ProducerEntry, StateList,
+};
+
+/// The refusal of a device the table does not hold now.
+fn unknown_device(id: &str) -> CommandError {
+    CommandError::new(
+        crate::codes::UNKNOWN_DEVICE,
+        t3dd_base::message!(
+            "the device {id} no longer exists, or is not an injected device",
+            id = id;
+            hint_command = "input.device.list"
+        ),
+    )
+}
+
+#[t3dd_command::command_set(module = "input")]
+mod set {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+    };
+
+    use super::inject::{SimulateArgs, SimulateResult};
+    use super::status::{
+        DeviceDetail, DeviceList, InputState, InputStatus, StateList, device_kind_name,
+    };
+    use super::unknown_device;
+    use crate::codes::{RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE};
+    use crate::devices::DeviceKind;
+
+    /// The producers, their rings and their counts; the table of the devices.
+    ///
+    /// For each producer: whether its ring exists (it keeps what it holds even while no
+    /// writer writes in it), its free places, what it pushed and what did not fit, the source
+    /// of its time, the times refused and raised, the events refused for their device or
+    /// their element, the fingers past its places; then the devices present and those
+    /// refused for want of a slot.
+    #[command(
+        name = "input.status",
+        effect = observe,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn input_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<InputStatus, CommandError> {
+        ctx.with_module_state::<InputState, _>(InputState::status)
+    }
+
+    /// The arguments of `input.device.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "input.device_list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct DeviceListArgs {
+        /// Only the devices of this kind; every one when absent.
+        #[reflect(pattern = "^(keyboard|mouse|gamepad|touch|injected)$")]
+        pub kind: Option<String>,
+    }
+
+    /// The devices: identifier, kind, name, path and state.
+    ///
+    /// Every device of the table, attached, or detached until the boundary reads its detach,
+    /// in the order of the slots; the injected devices the module opened are among them.
+    #[command(
+        name = "input.device.list",
+        effect = observe,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+        example(args = "{\"kind\":\"injected\"}"),
+    )]
+    fn input_device_list(
+        args: &DeviceListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<DeviceList, CommandError> {
+        let kind = args.kind.as_deref().and_then(|asked| {
+            DeviceKind::ALL
+                .iter()
+                .copied()
+                .find(|kind| device_kind_name(*kind) == asked)
+        });
+        ctx.with_module_state::<InputState, _>(|state| DeviceList {
+            devices: state
+                .devices(kind)
+                .map(|view| InputState::entry(&view))
+                .collect(),
+        })
+    }
+
+    /// The arguments of `input.device.get`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "input.device_get_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct DeviceGetArgs {
+        /// The device, as `input.device.list` writes it.
+        #[reflect(length(1..=32))]
+        pub id: String,
+    }
+
+    /// One device: what it is, the buttons it holds, its axes and its sums.
+    ///
+    /// Read from the board without consuming anything: what the device holds now, the value
+    /// of each axis, the sums of its motions and of its wheel since it was attached, and the
+    /// instant of its newest event.
+    #[command(
+        name = "input.device.get",
+        effect = observe,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_DEVICE),
+        example(args = "{\"id\":\"0v1\"}"),
+    )]
+    fn input_device_get(
+        args: &DeviceGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<DeviceDetail, CommandError> {
+        ctx.with_module_state::<InputState, _>(|state| {
+            state.device(&args.id).map(|view| DeviceDetail {
+                device: InputState::entry(&view),
+                state: state.state_of(&view),
+            })
+        })?
+        .ok_or_else(|| unknown_device(&args.id))
+    }
+
+    /// The arguments of `input.state.get`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "input.state_get_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct StateGetArgs {
+        /// Only this device; every attached device when absent.
+        #[reflect(length(1..=32))]
+        pub device: Option<String>,
+    }
+
+    /// The current state of the devices: buttons held, axes, sums, and the newest instant.
+    ///
+    /// Of one device, or of every attached device, read from the board without consuming
+    /// anything.
+    #[command(
+        name = "input.state.get",
+        effect = observe,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_DEVICE),
+        example(args = "{}"),
+        example(args = "{\"device\":\"0v1\"}"),
+    )]
+    fn input_state_get(
+        args: &StateGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<StateList, CommandError> {
+        ctx.with_module_state::<InputState, _>(|state| match &args.device {
+            Some(id) => state
+                .device(id)
+                .map(|view| StateList {
+                    devices: vec![state.state_of(&view)],
+                })
+                .ok_or_else(|| unknown_device(id)),
+            None => Ok(StateList {
+                devices: state
+                    .devices(None)
+                    .filter(|view| view.state == crate::devices::DeviceState::Attached)
+                    .map(|view| state.state_of(&view))
+                    .collect(),
+            }),
+        })?
+    }
+
+    /// Inject input events: the same path as a real input, the same boundary, the same order.
+    ///
+    /// Each event goes into the queue the boundary reads, then advances the slot of its
+    /// injected device as a real device's: the next boundary hands it over in its order, by
+    /// its time. Every event is checked before any is written; a full queue refuses the events
+    /// that do not fit, and the answer says how many passed (warning `input.ring_full`).
+    #[command(
+        name = "input.event.simulate",
+        effect = control,
+        scope = global,
+        errors(RING_FULL, UNKNOWN_CODE),
+        example(args = "{\"events\":[{\"kind\":\"key\",\"code\":4,\"value\":[1.0,0.0]}]}"),
+    )]
+    fn input_event_simulate(
+        args: &SimulateArgs,
+        result: &mut SimulateResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let full =
+            ctx.with_module_state::<InputState, _>(|state| state.simulate(args, result))??;
+        if full {
+            ctx.site().warn(RING_FULL);
+        }
+        Ok(if result.accepted == 0 {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        })
+    }
+
+    /// What `input.event.simulate` would inject: the events checked, nothing written.
+    #[plan]
+    fn input_event_simulate_plan(
+        args: &SimulateArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let events = ctx.with_module_state::<InputState, _>(|state| state.check(args))??;
+        Ok(Plan {
+            summary: format!("{} events would be injected", events.len()),
+            ..Plan::default()
+        })
+    }
+}

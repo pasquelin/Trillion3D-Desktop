@@ -1,14 +1,19 @@
 //! The tests of the module `input`, run by the host of the modules as a game runs it: declared,
 //! prepared in the background on a scheduler, installed in a world, served, stopped.
 
+use core::any::{Any, TypeId};
+use core::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TrackId};
+use t3dd_base::{MonotonicClock, NanoDuration, SessionSeed, TickIndex, TrackId};
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
+    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
+    HistoryStore, HostFacts, MAIN_TRACK, PlayLimits, Registry, RegistryBuilder, ShippedOutput,
+    Status, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{
@@ -21,6 +26,9 @@ use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::*;
+use crate::commands::{
+    DeviceDetail, DeviceList, INPUT_RESOURCES, InputStatus, SimulateResult, StateList,
+};
 use crate::devices::{DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
@@ -234,6 +242,14 @@ impl RunningModule for Holding {
 static WITNESS: WindowWitness = WindowWitness;
 static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
 
+/// The types of the world of the tests: the state of the module, which the facade declares
+/// once the contract lets a module declare its resources.
+pub(super) fn input_types() -> TypeRegistry {
+    let mut types = TypeRegistry::new();
+    types.declare_resources(&INPUT_RESOURCES);
+    types
+}
+
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let scheduler = scheduler()?;
@@ -242,7 +258,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_INPUT, &P_WINDOW], DIRECTORY, values(), clock)?;
     prepare(&mut host, &scheduler, &commands, &[], true)?;
-    let mut world = new_world(TypeRegistry::new())?;
+    let mut world = new_world(input_types())?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
@@ -252,11 +268,262 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     // `Window`.
     assert_eq!(host.state_of("input"), Some(ModuleState::On));
     assert_eq!(host.state_of("window"), Some(ModuleState::On));
+    // The ring offered is open: `input.status` says so.
+    assert!(
+        ctx.world
+            .resource::<InputState>()?
+            .status()
+            .producers
+            .iter()
+            .any(|producer| producer.producer == "window" && producer.open)
+    );
     host.serve(&mut ctx, unbounded());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert_eq!(host.state_of("input"), Some(ModuleState::Off));
-    // Nothing stays: no thread of the module.
+    // Nothing stays: no state in the world, no thread of the module.
+    assert!(ctx.world.resource::<InputState>().is_err());
     assert_eq!(scheduler.thread_list().len(), threads);
+    scheduler.stop();
+    Ok(())
+}
+
+/// What the boundary of the main track of the tests reads: its table of reads.
+struct BoundaryWorld {
+    reads: BoundaryReads,
+}
+
+impl WorldRead for BoundaryWorld {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id != TypeId::of::<BoundaryReads>() {
+            return false;
+        }
+        f(&self.reads);
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for BoundaryWorld {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id != TypeId::of::<BoundaryReads>() {
+            return false;
+        }
+        f(&mut self.reads);
+        true
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Fixed (structure): the steps a second of the main track of the tests plays.
+const STEPS_PER_SECOND: u32 = 120;
+/// The duration of one of its steps, in nanoseconds.
+const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+
+/// The limits of the game actions of the tests.
+fn play_limits() -> Outcome<PlayLimits> {
+    Ok(PlayLimits::with_rules(
+        NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+    ))
+}
+
+/// The gate of the commands of the tests: a person who may call every class, the boundary of
+/// the main track, then node S2 on the world of the module, as a service lot runs them.
+pub(super) struct Gate {
+    registry: Arc<Registry>,
+    main: TrackCommands,
+    boundary: BoundaryWorld,
+    history: HistoryStore,
+    global: GlobalCommands,
+    source: CallSource,
+    tick: u64,
+}
+
+impl Gate {
+    /// The gate of `registry`.
+    pub(super) fn new(registry: &Arc<Registry>) -> Outcome<Self> {
+        let limits = play_limits()?;
+        let main = registry.open_track(MAIN_TRACK, &limits)?;
+        let boundary = BoundaryWorld {
+            reads: BoundaryReads::new(&main),
+        };
+        let mut source = CallSource::interface(1);
+        source.set_grants(Grants::interface().grant_all());
+        Ok(Self {
+            registry: Arc::clone(registry),
+            main,
+            boundary,
+            history: HistoryStore::new(HistoryBounds {
+                max_steps: 100,
+                max_bytes: 1 << 20,
+            }),
+            global: registry.open_global().ok_or("the state of node S2 opens")?,
+            source,
+            tick: 0,
+        })
+    }
+
+    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
+    pub(super) fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
+        let ticket = self
+            .registry
+            .call(&mut self.source, CallRequest::json(name, args));
+        let invocation = match ticket {
+            CallTicket::Ready(envelope) => return Ok(*envelope),
+            CallTicket::Queued(invocation) => invocation,
+        };
+        let limits = play_limits()?;
+        t3dd_command::apply_surface_writes(
+            &self.registry,
+            BoundaryInput {
+                world: &mut self.boundary,
+                steps: &mut self.history,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: BoundaryBudget::with_defaults(STEP_NS),
+                play_limits: limits,
+                commands: &mut self.main,
+                hook: None,
+            },
+        );
+        t3dd_command::apply_global_writes(
+            &self.registry,
+            self.global
+                .input(world, &mut self.history, TickIndex(self.tick), None, None),
+        );
+        self.tick += 1;
+        while let Some(envelope) = self.registry.take_outbound() {
+            if envelope.invocation == invocation {
+                return Ok(*envelope);
+            }
+        }
+        Err(format!("{name} answers after its service lot").into())
+    }
+
+    /// The result of `name` called with `args`, read as `T`.
+    pub(super) fn result<T: t3dd_reflect::Reflect + Clone>(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        args: &str,
+    ) -> Outcome<T> {
+        let envelope = self.run(world, name, args)?;
+        if envelope.status != Status::Done {
+            return Err(format!("{name}: {:?}", envelope.error).into());
+        }
+        envelope
+            .result_as::<T>()
+            .cloned()
+            .ok_or_else(|| format!("{name} answers its result").into())
+    }
+
+    /// The code `name` called with `args` is refused with.
+    pub(super) fn refusal(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<String> {
+        let envelope = self.run(world, name, args)?;
+        envelope
+            .error
+            .map(|error| error.0.code.as_str().to_owned())
+            .ok_or_else(|| format!("{name} is refused").into())
+    }
+}
+
+/// The host of `present` and the registry of its commands, the board of the host published
+/// with it, as the facade builds them, each preparation reading `settings`.
+pub(super) fn host_with_commands(
+    present: &'static PresentModule,
+    scheduler: &Scheduler,
+    settings: &[Box<dyn SettingSetValue>],
+) -> Outcome<(ModuleHost, Arc<Registry>)> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let values = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host_facts());
+    builder.add_set(&crate::commands::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let registry = Arc::new(builder.freeze()?);
+    prepare(&mut host, scheduler, &registry, settings, true)?;
+    Ok((host, registry))
+}
+
+#[test]
+fn the_commands_read_the_state_of_the_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(InputInjectSettings {
+        max_events: 2,
+        ..InputInjectSettings::default()
+    })];
+    let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
+    let mut world = new_world(input_types())?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut gate = Gate::new(&registry)?;
+    // Every producer, the ring of the window open.
+    let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
+    let open: Vec<&str> = status
+        .producers
+        .iter()
+        .filter(|producer| producer.open)
+        .map(|producer| producer.producer.as_str())
+        .collect();
+    assert_eq!(open, ["window"]);
+    // The injected device, and only it when the kind is asked.
+    let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
+    let injected: DeviceList =
+        gate.result(ctx.world, "input.device.list", r#"{"kind":"injected"}"#)?;
+    assert_eq!(listed, injected);
+    let none: DeviceList = gate.result(ctx.world, "input.device.list", r#"{"kind":"gamepad"}"#)?;
+    assert!(none.devices.is_empty());
+    let device = injected.devices.first().ok_or("an injected device")?;
+    assert_eq!(
+        (
+            device.kind.as_str(),
+            device.name.as_str(),
+            device.state.as_str()
+        ),
+        ("injected", "injected-0", "attached")
+    );
+    // A key and an axis injected: the slot holds them, read without consuming.
+    let injected_call = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]},{"kind":"axis","code":1,"value":[0.5,0.0]}]}"#;
+    let simulated: SimulateResult =
+        gate.result(ctx.world, "input.event.simulate", injected_call)?;
+    assert_eq!(simulated.accepted, 2);
+    let args = format!(r#"{{"id":"{}"}}"#, device.id);
+    let detail: DeviceDetail = gate.result(ctx.world, "input.device.get", &args)?;
+    assert_eq!(detail.device, *device);
+    assert_eq!(detail.state.held, [4]);
+    assert_eq!(detail.state.axes.get(1), Some(&0.5));
+    let states: StateList = gate.result(ctx.world, "input.state.get", "{}")?;
+    assert_eq!(states.devices, core::slice::from_ref(&detail.state));
+    let args = format!(r#"{{"device":"{}"}}"#, device.id);
+    let one: StateList = gate.result(ctx.world, "input.state.get", &args)?;
+    assert_eq!(one.devices, [detail.state]);
+    // More events than `input.inject.max_events`: refused, nothing written.
+    let three = r#"{"events":[{"kind":"key","code":5,"value":[1.0,0.0]},{"kind":"key","code":6,"value":[1.0,0.0]},{"kind":"key","code":7,"value":[1.0,0.0]}]}"#;
+    assert_eq!(
+        gate.refusal(ctx.world, "input.event.simulate", three)?,
+        t3dd_command::codes::LIMIT_EXCEEDED.as_str()
+    );
+    // An element past the slot: refused by its name, nothing written.
+    let past = r#"{"events":[{"kind":"key","code":6,"value":[1.0,0.0]},{"kind":"key","code":600,"value":[1.0,0.0]}]}"#;
+    assert_eq!(
+        gate.refusal(ctx.world, "input.event.simulate", past)?,
+        codes::UNKNOWN_CODE.as_str()
+    );
+    let states: StateList = gate.result(ctx.world, "input.state.get", "{}")?;
+    assert_eq!(
+        states.devices.first().map(|state| state.held.clone()),
+        Some(vec![4])
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
 }

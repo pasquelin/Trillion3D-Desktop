@@ -17,6 +17,7 @@
 //! module `window`; switched off, nothing of it exists.
 
 pub mod board;
+pub mod commands;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 pub mod devices;
@@ -28,6 +29,7 @@ pub mod ring;
 pub mod settings;
 
 pub use board::{AxisRead, AxisSnapshot, BoardShape, InputStateBoard, MOTION_SUM_SCALE, MotionSum};
+pub use commands::{INPUT_RESOURCES, InputState};
 pub use devices::{
     DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, DeviceView,
     InputDeviceId, InputPath,
@@ -64,7 +66,17 @@ pub mod codes {
         /// device, or raise `input.devices.max` (taken when the module starts again).
         pub DEVICE_TABLE_FULL = "input.device_table_full"
     );
+    t3dd_base::error_code!(
+        /// The device no longer exists, or is not an injected device: `input.device.list`
+        /// says which exist.
+        pub UNKNOWN_DEVICE = "input.unknown_device"
+    );
 
     /// Every code that this crate declares.
-    pub static ALL: &[&ErrorCode] = &[&RING_FULL, &UNKNOWN_CODE, &DEVICE_TABLE_FULL];
+    pub static ALL: &[&ErrorCode] = &[
+        &RING_FULL,
+        &UNKNOWN_CODE,
+        &DEVICE_TABLE_FULL,
+        &UNKNOWN_DEVICE,
+    ];
 }

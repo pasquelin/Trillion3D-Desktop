@@ -75,6 +75,19 @@ pub enum InputKind {
 }
 
 impl InputKind {
+    /// Every kind, in the order of their numbers.
+    pub const ALL: &[Self] = &[
+        Self::Key,
+        Self::Button,
+        Self::Axis,
+        Self::Relative,
+        Self::Wheel,
+        Self::Touch,
+        Self::Text,
+        Self::Attach,
+        Self::Detach,
+    ];
+
     /// The bit of this kind in a word of kinds (the kinds served natively, read by the other
     /// producer before it writes).
     pub const fn bit(self) -> u32 {

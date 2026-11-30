@@ -1,0 +1,335 @@
+//! What the commands `input.*` read: the state of the module, a resource of the world of the
+//! main track that its installation places and its stop takes out. It holds what the producers
+//! and the boundary share, which every read takes without a lock and without consuming: the
+//! counts of each producer, the table of the devices, the board.
+
+use std::sync::Arc;
+
+use t3dd_base::MonotonicClock;
+use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_reflect::Reflect;
+
+use crate::board::{AxisSnapshot, MotionSum, from_sum_steps};
+use crate::devices::{DeviceKind, DeviceState, DeviceView, InputDeviceId, InputPath};
+use crate::inject::InjectionPort;
+use crate::producer::ProducerKind;
+use crate::record::InputKind;
+use crate::ring::InputShared;
+use crate::settings::OsTimestamp;
+
+/// The name of the state of the module, as its installation registers it: its stable name.
+pub(crate) const STATE_RESOURCE: &str = <InputState as Resource>::DECL.desc.stable_name;
+
+/// The state of the module that its commands read, and the door they inject through. Changed
+/// only by the module, at node S3, when one of its settings changes.
+#[derive(Reflect, Resource)]
+#[reflect(name = "input.state")]
+pub struct InputState {
+    #[reflect(skip)]
+    pub(crate) shared: Arc<InputShared>,
+    #[reflect(skip)]
+    pub(crate) port: InjectionPort,
+    #[reflect(skip)]
+    pub(crate) clock: MonotonicClock,
+    /// `input.read_retries`, for the reads of the axes.
+    pub(crate) read_retries: u32,
+    /// `input.inject.max_events`.
+    pub(crate) max_events: u32,
+    /// `input.os_timestamp`.
+    #[reflect(skip)]
+    pub(crate) os_timestamp: OsTimestamp,
+}
+
+/// The resources of the module `input`, for the registry of the types of its world: its state.
+pub static INPUT_RESOURCES: ResourceSet = ResourceSet {
+    module: "input",
+    resources: &[InputState::DECL],
+    events: &[],
+};
+
+impl core::fmt::Debug for InputState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("InputState")
+            .field("read_retries", &self.read_retries)
+            .field("max_events", &self.max_events)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One producer, as `input.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "input.producer_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProducerEntry {
+    /// `window`, `game_controller`, `pads`, `raw` or `injection`.
+    #[reflect(trusted)]
+    pub producer: String,
+    /// Whether its ring exists: it keeps what it holds, even while no writer writes in it.
+    pub open: bool,
+    /// The free places of its ring.
+    pub free_slots: u64,
+    /// The records pushed.
+    pub pushed: u64,
+    /// The records that did not fit.
+    pub overflowed: u64,
+    /// The source of the time of its records, `input.os_timestamp`: `auto` (the system's time
+    /// where the path gives one) or `reception`.
+    #[reflect(trusted)]
+    pub time_source: String,
+    /// The times of the system refused, the receipt's taken.
+    pub stamp_rejected: u64,
+    /// The records dated earlier than the record before them, given its time.
+    pub time_raised: u64,
+    /// The events refused for a device no longer in its slot.
+    pub refused_device: u64,
+    /// The events refused for an element past what a device slot holds.
+    pub refused_element: u64,
+    /// The starts of a finger refused for want of a place.
+    pub touch_points_full: u64,
+    /// The moves and ends of a finger the ring does not follow.
+    pub touch_unknown_finger: u64,
+}
+
+/// What `input.status` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "input.status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputStatus {
+    /// Each producer, in the order of equal times.
+    pub producers: Vec<ProducerEntry>,
+    /// The devices present now.
+    pub devices_present: u32,
+    /// The devices refused because every slot was taken.
+    pub device_table_full: u64,
+}
+
+/// One device, as `input.device.list` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "input.device_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeviceEntry {
+    /// Its identifier, as the commands take it.
+    #[reflect(trusted)]
+    pub id: String,
+    /// `keyboard`, `mouse`, `gamepad`, `touch` or `injected`.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// Its name, as its system gives it.
+    #[reflect(untrusted)]
+    pub name: String,
+    /// The path it is read by: `window_events`, `raw_input`, `gilrs`, `xinput`,
+    /// `game_controller` or `injection`.
+    #[reflect(trusted)]
+    pub path: String,
+    /// `attached`, or `detached` until the boundary reads its detach.
+    #[reflect(trusted)]
+    pub state: String,
+}
+
+/// What `input.device.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "input.device_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeviceList {
+    /// The devices, in the order of their slots.
+    pub devices: Vec<DeviceEntry>,
+}
+
+/// The current state of a device: what it holds, its axes, its sums, its last time.
+#[t3dd_command::command_result]
+#[reflect(name = "input.device_state", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeviceStateEntry {
+    /// Its identifier.
+    #[reflect(trusted)]
+    pub id: String,
+    /// The codes of the buttons and keys it holds, lowest first.
+    pub held: Vec<u16>,
+    /// The value of each absolute axis.
+    pub axes: Vec<f32>,
+    /// The sums of its relative motions and of its wheel since it was attached: x, y, then the
+    /// wheel's x and y.
+    pub sums: Vec<f64>,
+    /// The instant of its newest event, in nanoseconds of the engine's clock.
+    pub newest_at_ns: u64,
+}
+
+/// What `input.device.get` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "input.device_detail", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeviceDetail {
+    /// What the device is.
+    pub device: DeviceEntry,
+    /// What it holds now.
+    pub state: DeviceStateEntry,
+}
+
+/// What `input.state.get` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "input.state_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StateList {
+    /// The state of each device asked, in the order of their slots.
+    pub devices: Vec<DeviceStateEntry>,
+}
+
+/// Fixed (format): the sums of a slot, in the order `input.device.get` writes them.
+const SUMS: [MotionSum; MotionSum::COUNT] = [
+    MotionSum::RelativeX,
+    MotionSum::RelativeY,
+    MotionSum::WheelX,
+    MotionSum::WheelY,
+];
+
+/// Fixed (format): the name of each producer, as the commands write it.
+pub(crate) fn producer_name(kind: ProducerKind) -> &'static str {
+    match kind {
+        ProducerKind::Window => "window",
+        ProducerKind::GameController => "game_controller",
+        ProducerKind::Pads => "pads",
+        ProducerKind::Raw => "raw",
+        ProducerKind::Injection => "injection",
+    }
+}
+
+/// Fixed (format): the name of each kind of device, as the commands write it.
+pub(crate) fn device_kind_name(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Keyboard => "keyboard",
+        DeviceKind::Mouse => "mouse",
+        DeviceKind::Gamepad => "gamepad",
+        DeviceKind::Touch => "touch",
+        DeviceKind::Injected => "injected",
+    }
+}
+
+/// Fixed (format): the name of each path, as the commands write it.
+fn path_name(path: InputPath) -> &'static str {
+    match path {
+        InputPath::WindowEvents => "window_events",
+        InputPath::RawInput => "raw_input",
+        InputPath::Gilrs => "gilrs",
+        InputPath::XInput => "xinput",
+        InputPath::GameController => "game_controller",
+        InputPath::Injection => "injection",
+    }
+}
+
+/// Fixed (format): the name of each state of a device, as the commands write it.
+fn state_name(state: DeviceState) -> &'static str {
+    match state {
+        DeviceState::Free => "free",
+        DeviceState::Claiming => "claiming",
+        DeviceState::Attached => "attached",
+        DeviceState::Detached => "detached",
+    }
+}
+
+/// Fixed (format): the name of each kind of record, as the commands take and write it.
+pub(crate) fn kind_name(kind: InputKind) -> &'static str {
+    match kind {
+        InputKind::Key => "key",
+        InputKind::Button => "button",
+        InputKind::Axis => "axis",
+        InputKind::Relative => "relative",
+        InputKind::Wheel => "wheel",
+        InputKind::Touch => "touch",
+        InputKind::Text => "text",
+        InputKind::Attach => "attach",
+        InputKind::Detach => "detach",
+    }
+}
+
+/// The identifier of `id`, as the commands write it.
+pub(crate) fn id_text(id: InputDeviceId) -> String {
+    id.raw().to_string()
+}
+
+impl InputState {
+    /// What `input.status` answers.
+    pub(crate) fn status(&self) -> InputStatus {
+        let time_source = match self.os_timestamp {
+            OsTimestamp::Auto => "auto",
+            OsTimestamp::Reception => "reception",
+        };
+        let producers = (0..ProducerKind::COUNT)
+            .filter_map(|number| u8::try_from(number).ok())
+            .filter_map(ProducerKind::from_number)
+            .map(|kind| {
+                let counts = self.shared.producer_status(kind);
+                ProducerEntry {
+                    producer: producer_name(kind).to_owned(),
+                    open: counts.open,
+                    free_slots: counts.free_slots,
+                    pushed: counts.pushed,
+                    overflowed: counts.overflowed,
+                    time_source: time_source.to_owned(),
+                    stamp_rejected: counts.stamp_rejected,
+                    time_raised: counts.time_raised,
+                    refused_device: counts.stale_device,
+                    refused_element: counts.unknown_code,
+                    touch_points_full: counts.touch_points_full,
+                    touch_unknown_finger: counts.touch_unknown_finger,
+                }
+            })
+            .collect();
+        InputStatus {
+            producers,
+            devices_present: self.shared.devices.present(),
+            device_table_full: self.shared.devices.full_refusals(),
+        }
+    }
+
+    /// The devices of the table, attached or detached, of `kind` when given.
+    pub(crate) fn devices(&self, kind: Option<DeviceKind>) -> impl Iterator<Item = DeviceView> {
+        let table = &self.shared.devices;
+        (0..table.capacity())
+            .filter_map(|slot| table.view_slot(slot))
+            .filter(move |view| kind.is_none_or(|kind| view.description.kind == kind))
+    }
+
+    /// The device of the text `id`: `None` when it names no device of the table now.
+    pub(crate) fn device(&self, id: &str) -> Option<DeviceView> {
+        let id = InputDeviceId::parse(id).ok()?;
+        self.shared.devices.view(id).ok()
+    }
+
+    /// What `input.device.list` says of `view`.
+    pub(crate) fn entry(view: &DeviceView) -> DeviceEntry {
+        DeviceEntry {
+            id: id_text(view.id),
+            kind: device_kind_name(view.description.kind).to_owned(),
+            name: view.description.name.text().to_owned(),
+            path: path_name(view.description.path).to_owned(),
+            state: state_name(view.state).to_owned(),
+        }
+    }
+
+    /// The current state of the device of `view`, read from the board without consuming.
+    pub(crate) fn state_of(&self, view: &DeviceView) -> DeviceStateEntry {
+        let board = &self.shared.board;
+        let slot = view.id.slot();
+        let mut held = Vec::new();
+        for word in 0..board.held_words_per_slot() {
+            let bits = board.held_bits(slot, word);
+            held.extend(
+                (0..u64::BITS)
+                    .filter(|bit| bits & (1 << bit) != 0)
+                    .filter_map(|bit| u16::try_from(word * u64::BITS as usize + bit as usize).ok()),
+            );
+        }
+        let mut axes = AxisSnapshot::new(board.shape().axes);
+        board.read_axes(slot, &mut axes, self.read_retries);
+        DeviceStateEntry {
+            id: id_text(view.id),
+            held,
+            axes: axes.values().to_vec(),
+            sums: SUMS
+                .iter()
+                .map(|&sum| from_sum_steps(board.motion_sum(slot, sum)))
+                .collect(),
+            newest_at_ns: board.newest_at(slot).0,
+        }
+    }
+}

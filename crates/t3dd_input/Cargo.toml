@@ -19,8 +19,9 @@ kind = "module"
 # t3dd_collections through the interned name of a device (`NameId`). t3dd_tasks through the
 # dedicated thread whose stop request a producer reads. t3dd_settings and t3dd_reflect through
 # the sets of settings `input.*`, each a reflected value. t3dd_module through the definition of
-# the module `input`.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_settings", "t3dd_reflect", "t3dd_module"]
+# the module `input`; t3dd_command through its commands and their results; t3dd_ecs through the
+# state its commands read, a resource of the world.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_command", "t3dd_ecs"]
 
 # The module "input" (docs/design/presentation.md §3.3). It owns the domain `input`. It lives
 # in the game and the editor, and in a tool, which injects and replays input without a window;
@@ -41,11 +42,14 @@ conformance = []
 # The rings and the queue of the input (t3dd_collections), the lines of cache the words a
 # producer writes keep alone (t3dd_alloc), the stop request of a producer's thread
 # (t3dd_tasks), the settings `input.*` (t3dd_settings, t3dd_reflect), the contract of the
-# modules the module `input` fulfils (t3dd_module). Gilrs comes with the lot that uses it.
+# modules the module `input` fulfils (t3dd_module), its commands (t3dd_command) and the world
+# their state lives in (t3dd_ecs). Gilrs comes with the lot that uses it.
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
@@ -53,12 +57,9 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 
 # For the tests only: counts the allocations of one thread, for the test that proves the path
 # of an input allocates nothing; a machine given rather than read, for the scheduler the
-# conformance suite starts its producer on; the registry of the commands and the world the
-# module is prepared with and installed in, as a game does.
+# conformance suite and the module start their threads on.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-t3dd_command = { path = "../t3dd_command" }
-t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]

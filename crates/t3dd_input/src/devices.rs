@@ -72,6 +72,15 @@ pub enum DeviceKind {
 }
 
 impl DeviceKind {
+    /// Every kind, in the order of their numbers.
+    pub const ALL: &[Self] = &[
+        Self::Keyboard,
+        Self::Mouse,
+        Self::Gamepad,
+        Self::Touch,
+        Self::Injected,
+    ];
+
     /// The kind of its number.
     pub const fn from_number(number: u8) -> Option<Self> {
         match number {

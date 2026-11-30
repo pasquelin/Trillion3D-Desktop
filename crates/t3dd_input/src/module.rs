@@ -14,15 +14,18 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, HasErrorCode};
 use t3dd_collections::intern;
+use t3dd_ecs::World;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, RunningModule,
-    ServiceContext, StartOutput, StopContext,
+    HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
+    RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{SettingSetDecl, SettingSetValue};
 
 use crate::board::BoardShape;
 use crate::codes;
+use crate::commands::status::STATE_RESOURCE;
+use crate::commands::{self, InputState};
 use crate::inject::InjectionPort;
 use crate::producer::ProducerKind;
 use crate::record::{AXIS_CODES, BUTTON_CODES};
@@ -178,6 +181,7 @@ impl ModuleDefinition for InputModule {
             declared.settings(set);
         }
         declared.error_codes(codes::ALL);
+        declared.commands(&commands::SET);
         declared.offers(WINDOW_RING);
         Ok(declared)
     }
@@ -197,7 +201,7 @@ impl ModuleDefinition for InputModule {
         let mut rings = InputRings::new(Arc::clone(&shared), sizes);
         let name = intern(&format!("{INJECTED_NAME}0"))
             .map_err(|error| refusal(error.code(), "the name of an injected device"))?;
-        let port = InjectionPort::open(shared, name)
+        let port = InjectionPort::open(Arc::clone(&shared), name)
             .map_err(|error| refusal(error.code(), "an injected device"))?;
         let window = rings.open_producer(ProducerKind::Window).ok_or_else(|| {
             refusal(
@@ -206,42 +210,66 @@ impl ModuleDefinition for InputModule {
             )
         })?;
         context.offer(WINDOW_RING, Box::new(window))?;
-        Ok(Box::new(Prepared { rings, port }))
+        let state = InputState {
+            shared,
+            port,
+            clock: context.clock(),
+            read_retries: values.base.read_retries,
+            max_events: values.inject.max_events,
+            os_timestamp: values.base.os_timestamp,
+        };
+        Ok(Box::new(Prepared { rings, state }))
     }
 }
 
-/// The module prepared: its rings and the door of the injection.
+/// The module prepared: its rings, and the state its commands read.
 struct Prepared {
     rings: InputRings,
-    port: InjectionPort,
+    state: InputState,
 }
 
 impl PreparedModule for Prepared {
     fn install(
         self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
+        ctx: &mut ServiceContext<'_>,
+        output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        let Self { rings, port } = *self;
-        Ok(Box::new(Running { rings, port }))
+        let Self { rings, state } = *self;
+        ctx.world.insert_resource(state).map_err(|error| {
+            EngineError::new(
+                error.code(),
+                t3dd_base::message!(
+                    "the state of the module input does not enter the world: {error}",
+                    error = error.to_string()
+                ),
+            )
+        })?;
+        output.resource(HeldResource {
+            name: STATE_RESOURCE,
+            remove: remove_state,
+        });
+        Ok(Box::new(Running { _rings: rings }))
     }
 }
 
-/// The module running: the reading side of its rings, and the door of the injection.
+/// Takes the state of the module out of `world`: whether it was there.
+fn remove_state(world: &mut World) -> bool {
+    matches!(world.remove_resource::<InputState>(), Ok(Some(_)))
+}
+
+/// The module running: the reading side of its rings, which the boundary of the steps reads.
 struct Running {
-    rings: InputRings,
-    port: InjectionPort,
+    _rings: InputRings,
 }
 
 impl RunningModule for Running {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        // The door goes first, then the rings: the ring of the window lent to the module
-        // `window` came back when that module stopped, before this one.
-        let Self { rings, port } = *self;
-        drop(port);
-        drop(rings);
+    fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
+        // The state and its door leave the world first; the rings drop with the module after:
+        // the ring of the window lent to the module `window` came back when that module
+        // stopped, before this one.
+        context.remove_resource(STATE_RESOURCE);
     }
 }
 
