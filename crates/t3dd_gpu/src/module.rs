@@ -183,13 +183,7 @@ impl GpuModule {
             let mut system = match made {
                 Ok(system) => system,
                 Err(error) => {
-                    journal!(
-                        warn,
-                        GPU_CHANNEL,
-                        "the realization {} lists no adapter: {}",
-                        realization.backend.as_str(),
-                        error.to_string()
-                    );
+                    say_lists_none(realization.backend, &error.to_string());
                     continue;
                 }
             };
@@ -242,11 +236,31 @@ impl GpuModule {
     }
 }
 
+/// Says in the journal of the module that `realization` lists no adapter, and why: `reason`.
+/// Off the frame, as a preparation skips it.
+fn say_lists_none(realization: BackendChoice, reason: &str) {
+    journal!(
+        warn,
+        GPU_CHANNEL,
+        "the realization {} lists no adapter: {}",
+        realization.as_str(),
+        reason
+    );
+}
+
+/// Fixed (format): why a realization whose backend was made lists no adapter.
+const NONE_LISTED: &str = "the system lists none";
+
 /// Says in the journal of the module why `realization` took none of the adapters of `system`:
-/// for each, at its rank as `gpu.adapter.choice` writes it, what it misses under the floor, or
-/// that it runs on the processor and `allow_software` refuses it, from the verdict
-/// `gpu.adapter.list` shows. Off the frame, as a preparation blocks.
+/// none listed, that the system lists none; else, for each, at its rank as
+/// `gpu.adapter.choice` writes it, what it misses under the floor, or that it runs on the
+/// processor and `allow_software` refuses it, from the verdict `gpu.adapter.list` shows. Off
+/// the frame, as a preparation blocks.
 fn say_unchosen(realization: BackendChoice, system: &GpuSystem, allow_software: bool) {
+    if system.adapters().is_empty() {
+        say_lists_none(realization, NONE_LISTED);
+        return;
+    }
     let realization = realization.as_str();
     for (rank, adapter) in system.adapters().iter().enumerate() {
         match adapter.floor {

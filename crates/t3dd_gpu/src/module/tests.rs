@@ -744,6 +744,38 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     Ok(())
 }
 
+/// A system that lists no adapter: its backend is made all the same.
+fn lists_nothing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(Vec::new())
+}
+
+/// Used by one test only: the line it counts in the journal, shared by every test of the
+/// binary running at once, is written by no other module.
+static LISTS_NONE: GpuModule = GpuModule::new(&[realization(lists_nothing)], None);
+
+#[test]
+fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
+    let values = Values::default();
+    // Its backend made, the realization lists nothing: the module is blocked, having listed
+    // nothing, and says so in its journal, as one whose backend is not made.
+    let before = t3dd_journal::newest_sequence();
+    let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, Kept::default())
+    else {
+        return Err("a realization that lists nothing blocks the module".into());
+    };
+    assert_eq!(
+        reason,
+        GpuError::NoUsableAdapter {
+            listed: 0,
+            below_floor: 0,
+            software_refused: 0,
+        }
+    );
+    let said = format!("the realization vulkan lists no adapter: {NONE_LISTED}");
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, &said)?, 1);
+    Ok(())
+}
+
 #[test]
 fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     let scheduler = scheduler()?;
