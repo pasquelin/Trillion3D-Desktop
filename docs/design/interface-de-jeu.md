@@ -2839,7 +2839,7 @@ pub struct InboxEntry { pub record: InputRecord, pub target: ElementId, pub kind
 pub struct HandDeclaration { pub changes_hand: bool, pub activates_on: ActivationSet, pub may_refuse_close: bool }  // per role
 pub enum PointerMoves { None, Over, Captured }               // Interaction.moves
 pub enum ViewInputOwner { Ui, Game }                          // Interaction.input_owner, View elements only
-pub struct UiEvent { pub at: Nanos, pub root: RootId, pub player: PlayerId, pub device: InputDeviceId, pub origin: InputOrigin, pub kind: UiEventKind }
+pub struct UiEvent { pub at: Nanos, pub root: RootId, pub player: PlayerId, pub device: AttachedDevice, pub origin: InputOrigin, pub kind: UiEventKind }
 pub struct ShortcutTable { /* chord -> command, per scope; conflicts refused at load */ }
 
 // t3dd_ui — images (§3.10): no file decoding here; the asset variant arrives in P4
@@ -2916,7 +2916,7 @@ impl TextService {
 pub struct AccessBridge { /* one AccessKit adapter per window; tree built only when a client connects */ }
 ```
 
-`WindowId`, `InputRecord`, `InputDeviceId`, `InputOrigin`, `WindowPart` viennent de `presentation.md`
+`WindowId`, `InputRecord`, `AttachedDevice`, `InputOrigin`, `WindowPart` viennent de `presentation.md`
 (demandes 1 et 27) ; `PlayerId`, `CommandRef`, `ArgsTemplate`, `TopicId`, `SessionId` de `commandes.md` ; `SettingId` de `reglages.md` ; `FieldPath`,
 `ComponentKey`, `EntityRef` de `ecs.md` ; `SceneDocument`, `DocumentId` de `scene.md` ; `Nanos` de
 `core.md` ; `BindIndex` de `gpu.md` ; `RectF`, `Vec2`, `Size`, `Edges` de `t3dd_math`. `ViewOutputId`
