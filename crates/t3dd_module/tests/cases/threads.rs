@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::common::{
-    Heard, Inert, Outcome, TRACK, ask, commands, head_of, history, prepared_host, present, result,
-    said_host, scheduler, serve, serve_with, settings_service, until, world,
+    Heard, Inert, Outcome, TRACK, ask, commands, head_of, history, prepared_host,
+    prepared_host_with, present, result, said_host, scheduler, serve, serve_with, settings_service,
+    until, values, world,
 };
 use super::opener::open_thread;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -20,9 +21,9 @@ use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
-    ModuleStateSettings, PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport,
-    ServiceContext, StartOutput, StopContext, codes,
+    ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleHostValues,
+    ModuleState, ModuleStateSettings, PrepareContext, PreparedModule, PresentModule, RunningModule,
+    ServeReport, ServiceContext, StartOutput, StopContext, codes,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
@@ -603,6 +604,66 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
     assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
     STALLS.release.store(true, Ordering::Release);
+    scheduler.stop();
+    Ok(())
+}
+
+static FIRST_SEEN: Lingers = Lingers::new();
+static FIRST: Lingering = Lingering {
+    seen: &FIRST_SEEN,
+    stop_wait: false,
+};
+static P_FIRST: PresentModule = present("first_stop", &[], &FIRST);
+static SECOND_SEEN: Lingers = Lingers::new();
+static SECOND: Lingering = Lingering {
+    seen: &SECOND_SEEN,
+    stop_wait: false,
+};
+static P_SECOND: PresentModule = present("second_stop", &[], &SECOND);
+
+/// A second stop, once the thread of the first ended, allocates nothing either: the watch of
+/// the thread that ended leaves the list before the watch of the new one comes, in a room
+/// reserved for one thread.
+#[test]
+fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let one_thread = ModuleHostValues {
+        max_dedicated_threads: 1,
+        ..values()
+    };
+    let mut host = prepared_host_with(
+        &[&P_FIRST, &P_SECOND],
+        true,
+        &scheduler,
+        &commands,
+        one_thread,
+    )?;
+    let mut service = service(LONG_GRACE_MS)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        &mut service,
+        "second_stop",
+        ModuleState::On
+    ));
+    ask(&host, "first_stop", false, 91)?;
+    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    FIRST_SEEN.release();
+    assert!(until(|| FIRST_SEEN.ended.load(Ordering::Relaxed) == 1));
+    ask(&host, "second_stop", false, 92)?;
+    let mut report = ServeReport::default();
+    let counted = allocation_counter::measure(|| {
+        report = serve_with(&mut host, &mut ctx, &mut service);
+    });
+    assert_eq!(report.stopped, 1, "{report:?}");
+    assert_eq!(counted.count_total, 0, "{counted:?}");
+    SECOND_SEEN.release();
     scheduler.stop();
     Ok(())
 }

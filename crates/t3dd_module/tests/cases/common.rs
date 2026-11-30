@@ -455,6 +455,20 @@ pub fn prepared_host(
     )
 }
 
+/// The host of `prepared_host`, running with `values`.
+pub fn prepared_host_with(
+    present: &[&'static PresentModule],
+    all_on: bool,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    values: ModuleHostValues,
+) -> Result<ModuleHost, EngineError> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(present, DIRECTORY, values, clock)?;
+    prepare_and_attach(&mut host, all_on, scheduler, commands, clock)?;
+    Ok(host)
+}
+
 /// The host of `prepared_host`, on the clock of the engine `clock`.
 pub fn prepared_host_on(
     present: &[&'static PresentModule],

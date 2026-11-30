@@ -1778,6 +1778,9 @@ impl ModuleHost {
     /// absent, from `facts` for the members of a family it gives. What was closed is given
     /// back.
     fn end_life(&mut self, place: usize, facts: Option<&FactSet>) -> OwnedReport {
+        // The threads of earlier stops that ended leave the list first, so that the watches of
+        // this one go in the room they held: an atomic load per watch, no allocation.
+        self.waiting.retain(|waiting| !waiting.watch.is_finished());
         let mut report = OwnedReport {
             still_running: core::mem::take(&mut self.still_running),
             ..OwnedReport::default()
@@ -1815,8 +1818,8 @@ impl ModuleHost {
                     deadline,
                 });
             }
-            self.count_waiting();
         }
+        self.count_waiting();
         self.still_running = core::mem::take(&mut report.still_running);
         // Its facts go absent: each fact it declared, each name its life published, and each
         // member `facts` holds of a family it declared, through its box.
