@@ -68,8 +68,31 @@ pub(crate) fn run_pooled(
         PooledTask::Fixed { kind, .. } => Some(kind.name),
         PooledTask::Boxed(_) => None,
     };
-    // A zone per task, named after its kind (§3.17): nothing without instrumentation. What
-    // it allocates is the scheduler's, outside every window of the probe.
+    let panicked = in_task_zone(name, move || {
+        let run = move || match task {
+            PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
+            PooledTask::Boxed(body) => body(&ctx),
+        };
+        if node.is_some() {
+            std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
+        } else {
+            run();
+            None
+        }
+    });
+    if let Some(waiter) = shared.pool.finish(slot) {
+        unpark_participant(shared, waiter);
+    }
+    panicked
+}
+
+/// Runs `run` as a task named `name` (`None`: a boxed task): under a zone `task.run` whose
+/// text is the name (§3.17), nothing without instrumentation, and in a window of the probe
+/// of allocation named after it (amendment 25 point 11). What the zone allocates is the
+/// scheduler's, outside every window of the probe. Inlined: no call through a pointer, and
+/// `run` stays on the stack.
+#[inline]
+pub(crate) fn in_task_zone<R>(name: Option<&'static str>, run: impl FnOnce() -> R) -> R {
     let zone = crate::probe::outside(|| {
         let zone = t3dd_profiling::cpu_zone!("task.run");
         if let Some(name) = name {
@@ -79,23 +102,11 @@ pub(crate) fn run_pooled(
     });
     #[cfg(feature = "allocation-probe")]
     let probed = crate::probe::open();
-    let run = move || match task {
-        PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
-        PooledTask::Boxed(body) => body(&ctx),
-    };
-    let panicked = if node.is_some() {
-        std::panic::catch_unwind(core::panic::AssertUnwindSafe(run)).err()
-    } else {
-        run();
-        None
-    };
+    let result = run();
     #[cfg(feature = "allocation-probe")]
     crate::probe::close(probed, name.unwrap_or("boxed"));
     crate::probe::outside(|| drop(zone));
-    if let Some(waiter) = shared.pool.finish(slot) {
-        unpark_participant(shared, waiter);
-    }
-    panicked
+    result
 }
 
 /// Shows the calling worker in the profiler by its family and its place (§3.17), at its
@@ -198,18 +209,21 @@ pub(crate) fn run_found(
         let scratch = arena.lend();
         crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
     } else if let Some(token) = found.task.as_token() {
-        // A token of L4 (amendment 21 point 4): a step of a job, a drain of a lane.
-        let scratch = arena.lend();
+        // A token (amendment 21 point 4): a step of a job, a drain of a lane, the
+        // retirement of the bodies replaced, which reads no arena.
         match token {
             Token::Job {
                 place: job,
                 generation,
             } => {
+                let scratch = arena.lend();
                 crate::job::run_step(shared, place, found.band, &scratch, job, generation);
             }
             Token::Lane { case, generation } => {
+                let scratch = arena.lend();
                 crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
             }
+            Token::Retire => crate::graph::run_retirement(shared),
         }
     }
     slot.state.running.store(0, Ordering::Release);
@@ -278,6 +292,7 @@ pub(crate) fn spawn_worker(
             if family == Family::Service {
                 slot.state.resting.store(true, Ordering::Release);
             }
+            shared.graphs.place_taken(place);
             slot.state.occupant.store(occupant as u8, Ordering::Release);
         },
         shared.priming.published(),
@@ -921,7 +936,7 @@ pub(super) mod tests {
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
     /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
-    pub(in crate::participant) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
+    pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
         let _ = until(|| {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
@@ -933,7 +948,7 @@ pub(super) mod tests {
     /// The one wait of the tests of the participants: until `done`, `POLL` between two
     /// looks — the test leaves the cores to what it waits for — at most `LIMIT`: whether it
     /// came.
-    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
+    pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {

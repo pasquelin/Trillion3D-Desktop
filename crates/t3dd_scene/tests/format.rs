@@ -2,7 +2,8 @@
 //! canonical round trip byte for byte, the canonical rewriting of any valid TOML, the
 //! errors with their line and column, the conflict marker, the floats to the bit, the
 //! comments in their place, a block read alone, TOML 1.0 at the writing, the golden files,
-//! the reserved keys, the tracks and their curves, the cell deltas, the thumbnail. The tests
+//! the reserved keys, the tracks and their curves, the cell deltas, the thumbnail, the file of
+//! an object that a rename or a move never changes. The tests
 //! of the syntax need no engine; those of the meaning (`engine`) read and write components.
 
 mod common;
@@ -1192,6 +1193,117 @@ fn shards_hold_their_objects_only_in_the_same_order() -> Outcome {
     let mut every: Vec<StableId> = tree.objects().iter().map(|object| object.id()).collect();
     every.sort();
     assert_eq!(all, every);
+    Ok(())
+}
+
+/// The session part of the identities of the shelves and their crates.
+const SHELF_SESSION: u64 = 0x1f2c_4a1b_7e3d_5f60;
+
+/// The rank of the first shelf.
+const SHELF_A: u64 = 0x01;
+
+/// The rank of the second shelf: in another file than the first, among four.
+const SHELF_B: u64 = 0x04;
+
+/// The rank of the crate that is renamed and moved: in a file of neither shelf, among four.
+const MOVED_CRATE: u64 = 0x0c;
+
+/// Two shelves and their crates, as an author leaves them: the crate `MOVED_CRATE` named
+/// `name` under the shelf `parent`, the first shelf under `shelf_a_parent` (`None`: a root).
+fn shelves(name: &str, parent: u64, shelf_a_parent: Option<u64>) -> String {
+    let object = |rank: u64, name: &str, parent: Option<u64>, order: &str| {
+        let parent = parent.map_or(String::new(), |parent| {
+            format!("parent = \"{SHELF_SESSION:016x}-{parent:016x}\"\n")
+        });
+        format!(
+            "\n[[object]]\nid = \"{SHELF_SESSION:016x}-{rank:016x}\"\nname = \"{name}\"\n{parent}order = \"{order}\"\n\n[object.\"test.crate@2\"]\nmass = 1.0\n"
+        )
+    };
+    let mut text = String::from(HEAD);
+    text.push_str(&object(SHELF_A, "Shelf A", shelf_a_parent, "a0"));
+    text.push_str(&object(SHELF_B, "Shelf B", None, "a1"));
+    for rank in (SHELF_A + 1..MOVED_CRATE).filter(|&rank| rank != SHELF_B) {
+        let shelf = if rank % 2 == 0 { SHELF_B } else { SHELF_A };
+        let order = format!("a{rank}");
+        text.push_str(&object(rank, &format!("Crate {rank}"), Some(shelf), &order));
+    }
+    text.push_str(&object(MOVED_CRATE, name, Some(parent), "z0"));
+    text
+}
+
+#[test]
+fn move_keeps_file() -> Outcome {
+    /// The count of shards of the test.
+    const SHARDS: usize = 4;
+    let shards_of = |text: &str| -> Result<Vec<String>, SceneError> {
+        let tree = tree_of(text)?;
+        let mut shards = vec![String::new(); SHARDS];
+        TreeWriter::new().write_shards(&tree, &mut shards)?;
+        Ok(shards)
+    };
+    let holding = |shards: &[String], object: &str| {
+        shards
+            .iter()
+            .position(|text| ids_in(text).contains(&object))
+    };
+    // Every object of a writing lies in the file its identity gives, and in no other.
+    let placed_by_identity = |shards: &[String]| -> Outcome {
+        let mut objects = 0;
+        for (shard, text) in shards.iter().enumerate() {
+            for object in ids_in(text) {
+                assert_eq!(
+                    usize::try_from(shard_of(id(object)?, u32::try_from(SHARDS)?))?,
+                    shard,
+                    "{object}"
+                );
+                objects += 1;
+            }
+        }
+        assert_eq!(objects, MOVED_CRATE, "each object once");
+        Ok(())
+    };
+    // The identities prove the rule only if the two shelves lie in two files, and the crate in
+    // a third: else a writer that puts a child in the file of its parent would pass.
+    let count = u32::try_from(SHARDS)?;
+    let shard = |rank: u64| shard_of(StableId::from_parts(SHELF_SESSION, rank), count);
+    assert_ne!(shard(SHELF_A), shard(SHELF_B));
+    assert_ne!(shard(MOVED_CRATE), shard(SHELF_A));
+    assert_ne!(shard(MOVED_CRATE), shard(SHELF_B));
+    let before = shards_of(&shelves("Crate", SHELF_A, None))?;
+    placed_by_identity(&before)?;
+    assert!(
+        before.iter().filter(|text| !text.is_empty()).count() > 1,
+        "the objects lie in several files"
+    );
+    // The crate renamed and moved to the other shelf: it stays in its file, and no other file
+    // moves by a byte.
+    let after = shards_of(&shelves("Spare crate", SHELF_B, None))?;
+    placed_by_identity(&after)?;
+    let moved = format!("{SHELF_SESSION:016x}-{MOVED_CRATE:016x}");
+    let home = holding(&before, &moved).ok_or("the file of the crate")?;
+    assert_eq!(u32::try_from(home)?, shard(MOVED_CRATE));
+    assert_eq!(holding(&after, &moved), Some(home));
+    for (shard, (old, new)) in before.iter().zip(&after).enumerate() {
+        if shard != home {
+            assert_eq!(old, new, "shard {shard}");
+        }
+    }
+    assert!(
+        after
+            .get(home)
+            .is_some_and(|text| text.contains("name = \"Spare crate\"")),
+        "the change is in the file of the crate"
+    );
+    // A whole shelf moved under the other, its crates with it: every object keeps its file.
+    let nested = shards_of(&shelves("Spare crate", SHELF_B, Some(SHELF_B)))?;
+    placed_by_identity(&nested)?;
+    for (shard, (old, new)) in before.iter().zip(&nested).enumerate() {
+        let mut was = ids_in(old);
+        let mut is = ids_in(new);
+        was.sort_unstable();
+        is.sort_unstable();
+        assert_eq!(was, is, "shard {shard}");
+    }
     Ok(())
 }
 

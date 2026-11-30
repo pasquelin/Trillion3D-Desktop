@@ -6,6 +6,9 @@
 //! its canonical form; the fields a world holds otherwise than its document.
 
 mod common;
+#[cfg(feature = "engine")]
+#[path = "common/documents.rs"]
+mod documents;
 
 use t3dd_scene::diff::tree::{
     EntrySides, ObjectSides, Place, TableAddress, TableSides, TreeVisitor, TreeWalk,
@@ -287,6 +290,7 @@ mod engine {
 
     use super::{Outcome, tree_of};
     use crate::common;
+    use crate::documents::{open_document, read_context};
 
     use t3dd_base::{RawHandle, StableId};
     use t3dd_ecs::{
@@ -301,13 +305,9 @@ mod engine {
         ProjectionDifferenceKind, RemarkSort, SceneDiff, Validation, Validator, codes, diff_trees,
         write_entry_line,
     };
-    use t3dd_scene::document::{
-        Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter,
-    };
+    use t3dd_scene::document::{Document, DocumentKey, DocumentWriter};
     use t3dd_scene::format::syntax::{SourceTree, write_source_tree};
-    use t3dd_scene::format::{
-        ComponentWriter, EntityIds, ReadReport, RecordReader, codes as format_codes,
-    };
+    use t3dd_scene::format::{ComponentWriter, EntityIds, codes as format_codes};
     use t3dd_scene::migrate::MigrationRegistry;
 
     use common::types::{
@@ -782,38 +782,10 @@ label = "box"
         assert!(names.contains(&"object_moved") && names.contains(&"object_renamed"));
     }
 
-    const LIMITS: DocumentLimits = DocumentLimits {
-        source_key_max_bytes: 256,
-    };
-
-    /// What a document of the test types is read with.
-    fn context<'c>(types: &'c FrozenTypes, migrations: &'c MigrationRegistry) -> DocumentRead<'c> {
-        DocumentRead {
-            types,
-            migrations,
-            limits: LIMITS,
-        }
-    }
-
-    /// Reads `text` as a document.
-    fn document_of(
-        text: &str,
-        context: &DocumentRead<'_>,
-    ) -> Result<Document, Box<dyn std::error::Error>> {
-        let mut document = Document::new();
-        document.read(
-            text,
-            context,
-            &mut RecordReader::new(),
-            &mut ReadReport::new(),
-        )?;
-        Ok(document)
-    }
-
     /// The canonical text of `text`: read, then written by the writer of the documents.
     fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
         let (types, migrations) = (types()?, migrations()?);
-        let document = document_of(text, &context(&types, &migrations))?;
+        let document = open_document(text, &types, &migrations)?.0;
         let mut out = String::new();
         DocumentWriter::new().write_text(&document, &mut out)?;
         Ok(out)
@@ -828,7 +800,7 @@ label = "box"
         let mut out = Validation::new();
         Validator::new().validate_text(
             text,
-            &context(&types, &migrations),
+            &read_context(&types, &migrations),
             check_canonical,
             &mut out,
         )?;
@@ -987,7 +959,7 @@ tags = []
     fn a_document_compares_as_the_file_it_writes() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
         let written = canonical(CRATE_DOCUMENT)?;
-        let document = document_of(&written, &context(&types, &migrations))?;
+        let document = open_document(&written, &types, &migrations)?.0;
         let mut diff = SceneDiff::new();
         let mut from_document = SourceTree::new();
         diff.document_tree(&document, &mut from_document)?;
@@ -1458,7 +1430,7 @@ supplier = "north"
         types: &FrozenTypes,
         migrations: &MigrationRegistry,
     ) -> Result<(Sources, Resolution), Box<dyn std::error::Error>> {
-        let document = document_of(text, &context(types, migrations))?;
+        let document = open_document(text, types, migrations)?.0;
         let key = document.key().ok_or("a document with an identity")?;
         let sources = Sources(vec![document]);
         let mut resolution = Resolution::new();
@@ -1816,7 +1788,7 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
             "{}\n[object.\"audio.source@2\"]\nvolume = 0.5\n",
             canonical(CRATE_DOCUMENT)?.trim_end()
         );
-        let document = document_of(&text, &context(&types, &migrations))?;
+        let document = open_document(&text, &types, &migrations)?.0;
         let mut diff = SceneDiff::new();
         let mut from_document = SourceTree::new();
         diff.document_tree(&document, &mut from_document)?;
@@ -1953,7 +1925,7 @@ phase = 0.5
             "{}\n[[merge_conflict]]\nkind = \"field\"\nobject = \"1f2c4a1b7e3d5f60-000000000000002a\"",
             canonical(CRATE_DOCUMENT)?
         );
-        let document = document_of(&conflicted, &context(&types, &migrations))?;
+        let document = open_document(&conflicted, &types, &migrations)?.0;
         let mut out = Validation::new();
         out.add_conflicts(document.head());
         let conflicts: Vec<_> = out

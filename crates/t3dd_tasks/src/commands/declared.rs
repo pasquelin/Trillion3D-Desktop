@@ -645,7 +645,7 @@ mod set {
     #[event_topic(name = "task.graph.installed")]
     pub type GraphInstalled = TaskEventWords;
 
-    /// A full shelf refused a token of a job, kept for later.
+    /// A full shelf refused a token of a job, of a lane or of the retirement of graphs, kept for later.
     ///
     /// The tokens refused so far; at most one per `task.overflow_report_interval_ms`.
     #[event_topic(name = "task.overflowed")]
