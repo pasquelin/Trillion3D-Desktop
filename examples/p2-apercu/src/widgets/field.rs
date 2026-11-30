@@ -238,6 +238,14 @@ impl TextField {
         self.edit.place(at, false);
     }
 
+    /// Begins editing with all of its text selected (a control reached by Tab), what Escape puts
+    /// back being that text.
+    pub(crate) fn start_selected(&mut self) {
+        self.editing = true;
+        self.edit.begin();
+        self.edit.select_all();
+    }
+
     /// Replaces its text while it is edited, all of it selected (a value stepped by a key).
     pub(crate) fn replace(&mut self, text: &str) {
         self.edit.set(text);

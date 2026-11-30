@@ -314,13 +314,7 @@ impl NumberField {
                     return Intent::Committed(self.value);
                 }
                 // A click: the field is edited, the caret where it was clicked.
-                // Values that differ, or none: the typing starts empty, never on a value unseen.
-                let formatted = format(self.value, spec, look);
-                let shown = match self.shown {
-                    Shown::Value | Shown::Follows => formatted.as_str(),
-                    Shown::Mixed | Shown::Unset => "",
-                };
-                self.field.set(shown);
+                self.set_typed_from(spec, look);
                 let room = value_room(rect, spec, look, text);
                 self.field.start(room, look, text, point.0);
                 Intent::None
@@ -330,6 +324,29 @@ impl NumberField {
             }
             _ => Intent::None,
         }
+    }
+
+    /// Puts in its text what the typing starts from: its value written, or nothing for values
+    /// that differ or none, never a value unseen.
+    fn set_typed_from(&mut self, spec: &NumberSpec, look: &Look) {
+        let formatted = format(self.value, spec, look);
+        let shown = match self.shown {
+            Shown::Value | Shown::Follows => formatted.as_str(),
+            Shown::Mixed | Shown::Unset => "",
+        };
+        self.field.set(shown);
+    }
+
+    /// Begins its editing, all its text selected, as Tab reaches it from the field before; nothing
+    /// when it cannot be played.
+    pub(crate) fn start_typing(&mut self, spec: &NumberSpec, look: &Look) {
+        if self.disabled || self.is_editing() {
+            return;
+        }
+        self.press = None;
+        self.before = self.value;
+        self.set_typed_from(spec, look);
+        self.field.start_selected();
     }
 
     /// Takes `event` while the text is edited: the arrows step the value, the rest is the field

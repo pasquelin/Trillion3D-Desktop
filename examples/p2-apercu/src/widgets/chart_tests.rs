@@ -242,6 +242,92 @@ fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_esc
 }
 
 #[test]
+fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates_first() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
+    let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
+    for event in click((30.0, 10.0)) {
+        play(&mut vector, event);
+    }
+    assert_eq!(vector.editing(), Some(0));
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("3"));
+    assert_eq!(
+        play(&mut vector, Event::Key(Key::Tab, NONE)),
+        VectorIntent::Axis(0, Intent::Committed(3.0))
+    );
+    assert_eq!(vector.editing(), Some(1), "Tab types the next axis");
+    // Its value is all selected: what is typed replaces it.
+    assert_eq!(
+        play(&mut vector, Event::Text("5")),
+        VectorIntent::Axis(1, Intent::Changed(5.0))
+    );
+    play(&mut vector, Event::Key(Key::Tab, NONE.with_shift(true)));
+    assert_eq!(vector.editing(), Some(0), "Shift and Tab, the one before");
+    play(&mut vector, Event::Key(Key::Tab, NONE.with_shift(true)));
+    assert_eq!(vector.editing(), None, "before the first, the focus leaves");
+    assert_eq!(vector.values(), [3.0, 5.0, 4.0]);
+    // A press on the padlock while an axis is typed validates it before it turns.
+    for event in click((30.0, 10.0)) {
+        play(&mut vector, event);
+    }
+    let lock = (
+        (330 - look.control_inline / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    let [down, up] = click(lock);
+    assert_eq!(
+        play(&mut vector, down),
+        VectorIntent::Axis(0, Intent::Committed(3.0))
+    );
+    assert_eq!(play(&mut vector, up), VectorIntent::Locked(true));
+}
+
+#[test]
+fn a_vector_shows_an_axis_whose_values_differ_and_cannot_be_played_whole() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 2.0, 4.0], true);
+    let mut drawn = |vector: &mut VectorField| {
+        let mut canvas = canvas(330, look.control as u32);
+        vector.draw(&mut canvas, &text, &look, &spec, rect);
+        canvas.bytes().to_vec()
+    };
+    let plain = drawn(&mut vector);
+    vector.set_shown(1, Shown::Mixed);
+    assert!(
+        drawn(&mut vector) != plain,
+        "the second axis shows its values differ"
+    );
+    vector.set_disabled(true);
+    for event in click((30.0, 10.0)) {
+        assert_eq!(
+            vector.event(event, rect, &spec, &look, &text),
+            VectorIntent::None
+        );
+    }
+    assert_eq!(
+        vector.editing(),
+        None,
+        "a vector that cannot be played is not typed"
+    );
+    let lock = (
+        (330 - look.control_inline / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    for event in click(lock) {
+        assert_eq!(
+            vector.event(event, rect, &spec, &look, &text),
+            VectorIntent::None,
+            "nor its padlock turned"
+        );
+    }
+}
+
+#[test]
 fn a_color_typed_then_undone_or_validated_unreadable_comes_back_to_the_color_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 220, look.control);
