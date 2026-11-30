@@ -117,10 +117,10 @@ l'écran (T-LAT-12) et une cadence qui suit l'écran au lieu de le supposer à 6
 | `EX-8` résolution dynamique et lissage sans oscillation due au retard de mesure | §3.12 : ce design ne lisse rien par défaut ; il publie le temps GPU avec l'image qu'il mesure (le retard de mesure est donc connu, en images) ; la boucle de résolution est à P3, qui reçoit cette donnée |
 | `EX-9` chaque source de saccade de §15.2 observable | §3.14, table « Les neuf sources de saccade et leur compteur » |
 | `EX-10` chaque action de §16 a sa commande | §9 ; table « Les actions de la spec §16 » au §9 |
-| `EX-11` âge de l'entrée indépendant du genre et de la plateforme, borné à une valeur documentée | §3.10 : une frontière, un chemin ; borne écrite au §3.10 (« L'âge à l'usage, borné ») |
+| `EX-11` âge de l'entrée indépendant du genre et de la plateforme, borné à une valeur documentée | §3.10 : une frontière, un chemin ; borne écrite au §3.10 (« L'âge à l'usage, borné ») ; **sauf les manettes sous Windows, écart déclaré DEC-263 (§13.1)** |
 | `EX-12` mouvement brut sans accélération ni lissage ; tout lissage choisi, jamais actif par défaut | §3.9 : souris brute par plateforme (table des chemins) ; `input.mouse.smoothing` vaut `off` |
 | `EX-13` cadence de chaque écran lue à l'exécution et suivie | §3.8 |
-| `EX-14` un appui plus bref qu'une image jamais perdu ; ordre gardé | §3.9 : un événement par front (appui, relâche), jamais un état échantillonné ; §3.10 : la frontière applique les fronts dans l'ordre |
+| `EX-14` un appui plus bref qu'une image jamais perdu ; ordre gardé | §3.9 : un événement par front (appui, relâche), jamais un état échantillonné ; §3.10 : la frontière applique les fronts dans l'ordre ; **sauf une manette XInput sous Windows, écart déclaré DEC-263 (§13.1)** |
 | `EX-15` image de rendu perdue comptée et observable | §3.13 : compteurs par raison ; `gpu.md` §3.20 compte du côté de la surface |
 
 ### Les douze questions
@@ -1166,8 +1166,8 @@ l'âge qu'ajoute un fil qui sonde à son rythme :
   XInput ne donne pas d'événement : un front se tire de deux états lus, et le numéro de paquet de
   l'état (G4) dit qu'un changement a eu lieu même quand les deux états lus sont égaux : un appui
   plus court que l'intervalle entre deux lectures ne se voit pas, et **se compte**
-  (`input.pad_change_unseen`) au lieu de se perdre en silence (la limite d'EX-14 propre à une
-  interface sans événement, écrite au §13.1). Les cases vides ne sont lues **qu'à l'avis
+  (`input.pad_change_unseen`) au lieu de se perdre en silence : l'appui est perdu pour le jeu,
+  seulement compté. C'est l'**écart déclaré DEC-263** contre EX-14, écrit au §13.1. Les cases vides ne sont lues **qu'à l'avis
   d'arrivée** d'un appareil de jeu (l'interrogation d'une case vide est lente d'après l'usage
   courant, non vérifié, B6), jamais à intervalle.
 - **Apple** : `GCController`, par des **gestionnaires** posés sur la file principale, comme la
@@ -1342,7 +1342,9 @@ Windows) a en plus l'écart entre son arrivée et sa lecture, écrit ci-dessus, 
 prend le plus petit des deux. Le test `input_age_same_for_every_kind` le vérifie par injection,
 **XInput compris**, avec une source de manette d'essai sans événement et des cadences de pas et
 d'image différentes (T_i ≠ T_s, dans les deux sens) : l'âge relevé tient la borne de chaque
-ligne ; B6 le mesure par genre et par plateforme sur de vrais appareils.
+ligne ; B6 le mesure par genre et par plateforme sur de vrais appareils. **Sous Windows, une
+manette a un âge plus grand qu'une touche** (les lignes XInput et gilrs ci-dessus : jusqu'à 8 ms
+de plus) : c'est l'**écart déclaré DEC-263**, écrit au §13.1, gardé par le mainteneur pour P2.
 
 ### 3.11 La caméra lue au dernier instant (T-LAT-3, T-LAT-14)
 
@@ -3353,9 +3355,8 @@ sur le backend de référence ; sur la machine de mesure, ils tournent aussi sur
    fonction pure du lacet, sans shader (protocole de C-7, pas 2) ;
 3. `exemple-L3` : un rendu bindless minimal (une passe qui lit le bloc de la caméra par son adresse
    dans l'anneau d'envoi), et la caméra relue juste avant la soumission ; il attend les premiers lots
-   de `render-graph.md` et de `shaders-et-pipelines.md`. **Écart au brief en P2**, si ces designs
-   n'ont pas de lot fusionné à la porte de P2 : l'exemple s'arrête à `exemple-L2`, et le rapport le
-   dit (§13.1).
+   de `render-graph.md` et de `shaders-et-pipelines.md`. **L'exemple entier est un critère de la
+   porte de P2** (amendement 9) : la porte attend `exemple-L3` ; aucun arrêt à `exemple-L2`.
 
 **Modules au choix** (DEC-101) : les trois essais « éteint ne coûte rien » ci-dessus ; le poids de
 chaque module dans un jeu livré, avec et sans lui, se publie au rapport, mesuré par la taille du
@@ -3371,13 +3372,13 @@ binaire de `examples/p2-fenetre`.
 | **les fils de gilrs** : la règle veut que les bibliothèques tierces passent par l'ordonnanceur ; gilrs crée les siens (G2) | jusqu'à trois fils hors de l'ordonnanceur, listés, **seulement là et tant que gilrs sert** (Linux ; Windows tant qu'une manette que XInput ne voit pas est branchée ; macOS s'il est forcé) ; ce qui les arrête quand son objet est lâché n'est pas lu (G2) | les chemins natifs (XInput, GameController) ; le lot `entrees-L3` lit la fin des fils de gilrs ; un chemin à nous sous Linux si la question 5 le choisit |
 | **C-5, « sans redessin : aucun réveil »** (DEC-241) : trois exceptions au repos (table « Les réveils au repos », §6) | sous Windows, un réveil par `input.pad.rest_poll_ms` tant qu'une manette XInput est branchée, et 125 réveils par seconde du fil de gilrs tant qu'une manette que XInput ne voit pas est branchée ; sous Linux (et là où gilrs sert), un réveil par `input.pad.idle_wait_ms` du fil des manettes ; non mesurés | XInput : GameInput, qui a des avis (pas en P2, question 4 (a), DEC-251) ; gilrs sous Windows : une lecture des manettes HID par les entrées brutes, plus tard ; Linux : une lecture des appareils du noyau en Rust sûr, arrêtable sans réveil (l'option (b) de la question 5, non retenue par DEC-251) |
 | **DEC-101, `window` éteint en marche** : le conducteur reste sur son fil dédié, le fil principal dort dans la boucle du système (§3.3) | la pile d'un fil ; aucun réveil de notre code ; ce que le système livre à une application sans fenêtre n'est pas lu (publié par `window_off_in_operation_costs_one_parked_thread`) | une boucle que winit laisse quitter sur toutes les plateformes ; ou un choix du mainteneur de rendre ce cas au démarrage seulement |
-| **EX-14 sous XInput** : XInput n'a pas d'événement ; un appui plus court que l'intervalle entre deux lectures ne se voit pas | il **se compte** (`input.pad_change_unseen`, par le numéro de paquet de l'état, G4), il ne se perd pas en silence ; l'intervalle est le plus petit du pas et de l'image (ou `input.pad.rest_poll_ms` au repos) | GameInput (question 4) |
+| **Écart déclaré DEC-263 (2026-11-30) : les manettes sous Windows, sans GameInput en P2.** Le mainteneur garde « pas de GameInput en P2 » (DEC-251) en connaissant ses deux conséquences, que le contrôle des specs a montrées : **(1) contre EX-11**, une manette a un âge plus grand qu'une touche : une manette XInput est lue juste avant chaque frontière et chaque départ d'image, donc son âge garde en plus l'écart entre son arrivée et sa lecture ; une manette que XInput ne voit pas, lue par gilrs, garde en plus sa période d'interrogation, **8 ms** (G2) ; au repos, le premier appui attend jusqu'à `input.pad.rest_poll_ms` (§3.10, table « L'âge à l'usage, borné ») ; **(2) contre EX-14**, XInput n'a pas d'événement : un appui plus court que l'intervalle entre deux lectures ne se voit pas ; il est **perdu pour le jeu, seulement compté** (`input.pad_change_unseen`, par le numéro de paquet de l'état, G4 ; §3.9) | sous Windows seulement ; les manettes sous Apple (GameController, par gestionnaires) et sous Linux (gilrs, par événements du noyau) ne sont pas touchées ; `input.status` dit par manette quel chemin sert, et `input.pad_change_unseen` compte chaque appui perdu, pour qu'un jeu et un agent le voient ; B6 mesure l'âge réel par genre sur de vrais appareils | **GameInput** sous Windows (des événements datés par le système, une API commune avec Xbox), par un lot **`entrees-gameinput`** : le chemin `[gamepad]` de Windows passe à GameInput, XInput et gilrs restent en repli, `input_age_same_for_every_kind` et un essai « appui d'une demi-image vu » tiennent sans exception. Il part dans le premier chantier qui suit P2 où existe une machine Windows de mesure et où la licence de redistribution de GameInput est lue (condition de DEC-251, M6), après une question neuve au mainteneur ; d'ici là l'écart reste, daté, à cette seule ligne, que §2 (EX-11, EX-14), §3.9 et §3.10 citent |
 | **l'heure du système** absente des événements de winit (EX-3 en partie) | l'heure de réception, sur un fil qui ne fait rien d'autre, sous Linux, Android et iOS pour le clavier et la souris | winit quand la demande n° 4562 sera publiée (W7) ; **décidé** : winit gardé, la touche datée à sa réception, l'heure du système là où un chemin natif la donne (question 1 (a) du §13.4, DEC-251) |
 | **le stylet** (T-UI-9 en partie) : winit 0.30 ne le porte pas ; le chemin natif de chaque plateforme est écrit (table des chemins, `[pen]`), sans lot en P2 | en P2, un stylet est un toucher ou une souris, sans pression ni inclinaison : une application de dessin ne s'y fait pas ; bloqué faute de lot, pas faute de matériel (DEC-142) | un lot que `interface-de-jeu.md` (P3b) porte (demande au §13.6) ; ou une version de winit qui le porte |
 | **la saisie de texte sous iOS et Android** (T-UI-9 en partie) : winit 0.30 ne la porte pas (W5) ; le chemin natif est écrit (`[text]`), sans lot en P2 | un champ de texte de P3b ne se remplit pas sur un téléphone ou une tablette tant que le lot n'est pas fait ; les touches d'un clavier matériel restent lues | un lot que `interface-de-jeu.md` (P3b) porte, avant son premier champ de texte (demande au §13.6) |
 | **les réglages d'accessibilité sous Linux et Android** (T-UI-7 en partie) : chemins écrits (`[accessibility]`), sans lot en P2 | les faits `platform.a11y.*` y sont absents, avec leur raison ; les réglages `ui_access.*` partent du défaut déclaré (`reglages.md`) | un lot que `interface-de-jeu.md` (P3b) porte (demande au §13.6) |
 | **le remappage de deux joueurs sur un écran partagé** : en P2, aucun module ne crée ni ne lie le profil d'un joueur (`reglages.md` §3.4 : « par le module qui les crée (P2, P7) ») | le jeu solo remappe (la règle du joueur seul, §3.10) ; à plusieurs, `input.row.*` et `input.shape.set` refusent par leur nom (`input.player_has_no_profile`) et chacun joue sur la carte du projet | le module des joueurs de P7 (`mecaniques-de-jeu.md`), qui crée et lie les profils (demande au §13.6, portée par le brief de P7) |
-| **l'exemple du brief de P2** (« un rendu bindless minimal, une caméra à late latching ») : `exemple-L3` attend les premiers lots de `render-graph.md` et de `shaders-et-pipelines.md` | si ces lots ne sont pas fusionnés à la porte de P2, l'exemple s'arrête à `exemple-L2` (la caméra lue au début de l'image, la mire décalée par copie) | ces lots ; le rapport de P2 dit où l'exemple s'est arrêté |
+| **l'exemple du brief de P2** (« un rendu bindless minimal, une caméra à late latching ») : **ce n'est plus un écart** (amendement 9) : `exemple-L3` est un critère de la porte de P2, qui l'attend ; l'ancienne ligne (« l'exemple s'arrête à `exemple-L2` si ces lots ne sont pas fusionnés ») était un choix d'agent qu'aucune décision ne couvrait | aucun : `render-graph.md` et `shaders-et-pipelines.md` sont deux des quatre designs du brief de P2, leurs premiers lots font donc partie du chantier ; un retard de ces lots retarde la porte, il ne retire rien | — |
 | le presse-papiers (étude de l'interface, P2) | renvoyé à `interface-de-jeu.md` (P3b), où le texte s'édite | P3b |
 | le retour de force des manettes | absent de P2 | P7 (gilrs le porte d'après sa documentation, non relue aujourd'hui) |
 | XeLL sous Direct3D 12, GameInput | bloqués, **pas en P2** (question 4 (a) du §13.4, DEC-251) | une machine Windows de mesure et la lecture de leurs licences, puis une question neuve au mainteneur |
@@ -4124,6 +4125,13 @@ Aucune allocation, aucun verrou et aucune attente ne s'ajoutent sur aucun de ces
 **`entrees-L4`**
 - *Contenu*, ajouter : « ; la bascule d'un genre écrit ses relâchés par la remise à zéro de `focus_lost`, interne à la crate et sans condition (amendement 8 point 1) ; l'écrivain de GameController, sur le fil principal, appelle `focus_lost` à la perte du focus ; `PadPoller::poll` sans le tableau (point 16) ».
 - *Critère de fin* : ajouter `game_controller_releases_on_focus_loss` (point 86) ; les axes de XInput et de GameController ramenés dans −1 à 1 avant leur anneau (point 82 (a)).
+
+**Amendement 9 (2026-11-30, écrit par l'architecte en brouillon ; sa validation revient à l'agent qui conduit, DEC-233 et DEC-263)** : ce que la réponse du mainteneur au contrôle des specs (DEC-263) et ce contrôle lui-même font écrire à ce design. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (DEC-263 ; **remplace** la ligne « EX-14 sous XInput » du §13.1, accordée en place) **Les manettes sous Windows : un écart déclaré, daté, à un seul endroit.** La ligne « Écart déclaré DEC-263 » du §13.1 dit en clair les deux conséquences gardées par le mainteneur : jusqu'à 8 ms d'âge de plus pour une manette (contre EX-11) et un appui très bref d'une manette XInput perdu pour le jeu, seulement compté (contre EX-14) ; ce qui les montre (`input.status`, `input.pad_change_unseen`, B6) ; et ce qui les ferme : le lot **`entrees-gameinput`**, dans le premier chantier après P2 qui a une machine Windows de mesure et la licence de GameInput lue (condition de DEC-251), après une question neuve au mainteneur. Les passages qui en parlent la citent, sans la répéter : §2 (lignes `EX-11` et `EX-14`, accordées en place), §3.9 (la lecture de XInput, accordée en place), §3.10 (« L'âge à l'usage, borné », une phrase ajoutée en place) | §2, §3.9, §3.10, §13.1 |
+| 2 | (contrôle des specs, troisième point de ce design ; **remplace** la ligne « l'exemple du brief de P2 » du §13.1 et la phrase « Écart au brief en P2 » du §14, accordées en place) **L'exemple entier est un critère de la porte de P2.** Le brief de P2 demande `examples/p2-fenetre` : « une fenêtre, un rendu bindless minimal, une caméra à late latching ». Le design laissait l'exemple s'arrêter à `exemple-L2` si les premiers lots de `render-graph.md` et de `shaders-et-pipelines.md` n'étaient pas fusionnés à la porte : un choix d'agent qu'aucune décision ne couvre. Rien ne l'empêche vraiment : ces deux designs font partie des quatre du brief de P2, leurs premiers lots appartiennent donc au chantier. **La porte de P2 attend `exemple-L3`** ; un retard de ces lots retarde la porte, il ne retire rien du critère. Aucune question au mainteneur. **Ligne de `docs/plan/P2-lots.md` à compléter par l'agent qui conduit** : `exemple-L3` est un critère de fin du chantier, et son critère de fin nomme le rendu bindless minimal (une passe qui lit le bloc de la caméra par son adresse) et la caméra relue juste avant la soumission | §13.1, §14 |
 
 ## 16. Validation
 
