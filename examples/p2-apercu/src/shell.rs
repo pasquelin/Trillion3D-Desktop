@@ -8,7 +8,7 @@ use crate::canvas::Pixel;
 use crate::command::{self, Action};
 use crate::icons::Icon;
 use crate::labels::Label;
-use crate::session::{Editor, PanelId};
+use crate::session::{Editor, PanelId, WindowKind};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
@@ -39,7 +39,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
     (
         Label::MenuFile,
         &[
-            Row::Inert(Label::NewScene),
+            Row::Act(Action::Window(WindowKind::NewDocument, true)),
             Row::Inert(Label::OpenProject),
             Row::Separator,
             Row::Inert(Label::Save),
@@ -58,6 +58,8 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
             Row::Separator,
             Row::Act(Action::Remove),
             Row::Act(Action::ChooseNone),
+            Row::Separator,
+            Row::Act(Action::Window(WindowKind::Modules, true)),
         ],
     ),
     (
@@ -107,8 +109,7 @@ pub(crate) const MENUS: [(Label, &[Row]); 7] = [
         Label::MenuHelp,
         &[
             Row::Inert(Label::Shortcuts),
-            Row::Inert(Label::Licences),
-            Row::Inert(Label::About),
+            Row::Act(Action::Window(WindowKind::Licences, true)),
         ],
     ),
 ];

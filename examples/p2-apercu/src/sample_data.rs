@@ -320,6 +320,130 @@ pub(crate) static ACCOUNTS: &[Account] = &[
 /// gamepad).
 pub(crate) static DEVICES: &[Label] = &[Label::DeviceKeyboard, Label::DeviceMouse];
 
+/// A module of the engine of example the window of the modules lists: its name, its sentence,
+/// the modules it requires (by their places in [`MODULES`]) and whether it is on at the opening.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SampleModule {
+    pub(crate) name: Label,
+    pub(crate) about: Label,
+    pub(crate) requires: &'static [usize],
+    pub(crate) on: bool,
+}
+
+/// The count of the modules of example.
+pub(crate) const MODULE_COUNT: usize = 6;
+
+/// The modules of example (the engine does not list its modules to the preview yet).
+pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
+    SampleModule {
+        name: Label::ModuleAnimation,
+        about: Label::ModuleAnimationAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModuleSky,
+        about: Label::ModuleSkyAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModuleAudio,
+        about: Label::ModuleAudioAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModulePhysics,
+        about: Label::ModulePhysicsAbout,
+        requires: &[],
+        on: true,
+    },
+    SampleModule {
+        name: Label::ModuleTerrain,
+        about: Label::ModuleTerrainAbout,
+        requires: &[],
+        on: false,
+    },
+    SampleModule {
+        name: Label::ModuleFoliage,
+        about: Label::ModuleFoliageAbout,
+        requires: &[4],
+        on: false,
+    },
+];
+
+/// A program shipped with the editor, as the window of the licences lists it: its name, its
+/// version, its licence (the dependencies of the preview, as its lock file pins them).
+pub(crate) static LICENCES: &[[&str; 3]] = &[
+    ["ab_glyph", "0.2.32", "Apache-2.0"],
+    ["muda", "0.21.2", "Apache-2.0 OR MIT"],
+    ["objc2", "0.6.5", "MIT"],
+    ["objc2-metal", "0.3.2", "Zlib OR Apache-2.0 OR MIT"],
+    ["objc2-quartz-core", "0.3.2", "Zlib OR Apache-2.0 OR MIT"],
+    ["raw-window-handle", "0.6.2", "MIT OR Apache-2.0 OR Zlib"],
+    ["smallvec", "1.16.5", "MIT OR Apache-2.0"],
+    ["ttf-parser", "0.25.1", "MIT OR Apache-2.0"],
+    ["winit", "0.30.13", "Apache-2.0"],
+];
+
+/// The count of the kinds of document.
+pub(crate) const KIND_COUNT: usize = 8;
+
+/// The kinds of document the window of a new document offers, in its order: their glyph, the
+/// color of their kind and their name.
+pub(crate) static DOCUMENT_KINDS: [(crate::icons::Icon, Pixel, Label); KIND_COUNT] = [
+    (
+        crate::icons::Icon::Folder,
+        crate::theme::TINT_GROUP,
+        Label::DocumentProject,
+    ),
+    (
+        crate::icons::Icon::Scene,
+        crate::theme::TINT_SCENE,
+        Label::SceneRoot,
+    ),
+    (
+        crate::icons::Icon::Sparkle,
+        crate::theme::TINT_EFFECTS,
+        Label::DocumentMaterial,
+    ),
+    (
+        crate::icons::Icon::Code,
+        crate::theme::TINT_DATA,
+        Label::DocumentScript,
+    ),
+    (
+        crate::icons::Icon::Square,
+        crate::theme::TINT_CONTROLS,
+        Label::DocumentInterface,
+    ),
+    (
+        crate::icons::Icon::Play,
+        crate::theme::TINT_ANIMATION,
+        Label::DocumentSequence,
+    ),
+    (
+        crate::icons::Icon::Cloud,
+        crate::theme::TINT_DATA,
+        Label::FieldSky,
+    ),
+    (
+        crate::icons::Icon::File,
+        crate::theme::TINT_CAMERA,
+        Label::DocumentImage,
+    ),
+];
+
+/// The templates a new document starts from: their names.
+pub(crate) static TEMPLATES: [Label; TEMPLATE_COUNT] = [Label::TemplateEmpty, Label::TemplateBasic];
+
+/// The count of the templates.
+pub(crate) const TEMPLATE_COUNT: usize = 2;
+
+/// The kind of document the window of a new document lands on: the scene.
+pub(crate) const DOCUMENT_KIND_FIRST: usize = 1;
+
 /// The values of example now, by the rank of their line in [`ROWS`].
 #[derive(Debug)]
 pub(crate) struct Samples {

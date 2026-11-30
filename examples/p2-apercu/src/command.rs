@@ -18,7 +18,7 @@ use t3dd_reflect::Reflect;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::labels::{Label, Language};
-use crate::session::PanelId;
+use crate::session::{PanelId, WindowKind};
 
 /// An entity named in the arguments of a command: its index and its generation.
 #[t3dd_command::command_args]
@@ -75,6 +75,25 @@ pub struct CameraArgs {
     pub across: f32,
     pub up: f32,
     pub closer: f32,
+}
+
+/// A window of the editor, by its number, opened or closed.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.window_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowArgs {
+    #[reflect(range(0..=2))]
+    pub window: u32,
+    pub open: bool,
+}
+
+/// A module of the engine, by its number, switched on or off.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.module_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModuleArgs {
+    pub module: u32,
+    pub on: bool,
 }
 
 /// A panel, by its number, opened or closed.
@@ -208,11 +227,11 @@ pub mod preview {
     use t3dd_math::Vec3;
 
     use super::{
-        CameraArgs, ColourArgs, EntityArgs, FilterArgs, MoveArgs, PanelArgs, PlaceArgs, RowArgs,
-        ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, codes,
+        CameraArgs, ColourArgs, EntityArgs, FilterArgs, ModuleArgs, MoveArgs, PanelArgs, PlaceArgs,
+        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
     };
     use crate::history::Edit;
-    use crate::session::{PanelId, Session};
+    use crate::session::{PanelId, Session, WindowKind};
     use crate::space::Camera;
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
 
@@ -763,6 +782,45 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Open a window of the editor (0 the modules, 1 a new document, 2 the licences), or close it.
+    ///
+    /// Asked again while open, the window comes to the front: never a second one.
+    #[command(name = "preview.window.set", effect = control,
+              example(args = r#"{"window": 0, "open": true}"#))]
+    fn window_set(args: &WindowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(kind) = WindowKind::of(args.window) {
+            let place = kind.index();
+            editor.windows_front[place] = args.open && editor.windows[place];
+            editor.windows[place] = args.open;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn window_set_plan(args: &WindowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Switch a module of the engine on or off, for the whole project.
+    #[command(name = "preview.module.set", effect = control,
+              example(args = r#"{"module": 0, "on": false}"#))]
+    fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let place = usize::try_from(args.module).unwrap_or(usize::MAX);
+        let module = editor.modules.get_mut(place).ok_or_else(|| {
+            refuse(
+                &codes::GONE,
+                t3dd_base::message!("no module of this number"),
+            )
+        })?;
+        *module = args.on;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Give a setting a value.
     ///
     /// A setting of the engine is written in its registry, in the source of the session; a line
@@ -920,6 +978,10 @@ pub(crate) enum Action {
     Fullscreen(bool),
     /// The window of settings opened, or closed.
     Settings(bool),
+    /// A window of the editor opened, or closed.
+    Window(WindowKind, bool),
+    /// A module of the engine, by its place, switched on or off.
+    Module(u32, bool),
 }
 
 /// The arguments of `entity`.
@@ -1005,6 +1067,14 @@ impl Action {
             Self::Fullscreen(on) => ("preview.fullscreen.set", switch(on)),
             Self::Settings(true) => ("preview.settings.open", none()),
             Self::Settings(false) => ("preview.settings.close", none()),
+            Self::Window(kind, open) => (
+                "preview.window.set",
+                Box::new(WindowArgs {
+                    window: u32::try_from(kind.index()).unwrap_or_default(),
+                    open,
+                }),
+            ),
+            Self::Module(module, on) => ("preview.module.set", Box::new(ModuleArgs { module, on })),
         }
     }
 
@@ -1039,7 +1109,18 @@ impl Action {
             Self::Sort(_) => Label::SortFolders,
             Self::Fullscreen(_) => Label::Fullscreen,
             Self::Settings(_) => Label::SetTitle,
+            Self::Window(kind, _) => window_row(kind),
+            Self::Module(..) => Label::ModulesTitle,
         }
+    }
+}
+
+/// The words of the row of a menu that opens the window `kind`.
+pub(crate) fn window_row(kind: WindowKind) -> Label {
+    match kind {
+        WindowKind::Modules => Label::MenuModules,
+        WindowKind::NewDocument => Label::MenuNewDocument,
+        WindowKind::Licences => Label::Licences,
     }
 }
 
@@ -1401,6 +1482,8 @@ mod tests {
             Action::Fullscreen(true),
             Action::Settings(true),
             Action::Settings(false),
+            Action::Window(WindowKind::Modules, true),
+            Action::Module(0, false),
         ] {
             for paused in [false, true] {
                 let (name, _) = action.request(paused);

@@ -34,6 +34,7 @@ use crate::command::{self, Action, Log, Source};
 use crate::config::{Config, ConfigIntent};
 use crate::dialogs::DialogWindow;
 use crate::editor::{self, Sizes, Zones};
+use crate::editor_windows::{self, EditorWindow};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
@@ -41,7 +42,7 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::{self, Gpu, Presenter, Shown};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
-use crate::session::{Host, PanelId, Session};
+use crate::session::{Host, PanelId, Session, WindowKind};
 use crate::shell::{self, FrameState, MENUS};
 use crate::snapshot;
 use crate::space::{self, Shot, Space};
@@ -334,6 +335,8 @@ struct Running {
     /// window, which alone takes the input while it is open.
     asked: Option<widgets::DialogWords<'static>>,
     dialog: Option<DialogWindow>,
+    /// The other windows of the editor open (the modules, a new document, the licences).
+    windows: Vec<EditorWindow>,
     /// The one device every window presents through: last, so that it ends after every
     /// presenter.
     gpu: Gpu,
@@ -422,6 +425,7 @@ impl Running {
             self.make_world(asked);
         }
         self.follow_settings(event_loop);
+        self.follow_windows(event_loop);
         self.system_menu
             .follow(&self.session.editor, self.session.swarm.paused());
     }
@@ -505,6 +509,13 @@ impl Running {
         )
     }
 
+    /// The system's button closed the window of the editor at `index`.
+    fn close_window_by_system(&mut self, index: usize) {
+        if let Some(kind) = self.windows.get(index).map(|window| window.kind) {
+            self.call(Action::Window(kind, false), Source::Button);
+        }
+    }
+
     /// The system's button closed the window of settings: Cancel, what waits is dropped with the
     /// window, nothing is asked.
     fn close_settings_by_system(&mut self) {
@@ -541,6 +552,61 @@ impl Running {
         pane.present(&mut self.gpu)
     }
 
+    /// Opens the windows of the editor the commands asked, closes those they closed, brings to
+    /// the front those asked again, and shows in them what the commands changed.
+    fn follow_windows(&mut self, event_loop: &ActiveEventLoop) {
+        for kind in WindowKind::ALL {
+            let place = kind.index();
+            let asked = self.session.editor.windows[place];
+            let open = self.windows.iter().position(|window| window.kind == kind);
+            match (open, asked) {
+                (None, true) => {
+                    let opened = main_marker().and_then(|main| {
+                        EditorWindow::open(
+                            (event_loop, &mut self.gpu),
+                            (&self.window, main),
+                            (kind, self.language, self.zoom),
+                        )
+                    });
+                    match opened {
+                        Ok(window) => self.windows.push(window),
+                        Err(message) => {
+                            eprintln!("p2-apercu: {message}");
+                            self.session.editor.windows[place] = false;
+                        }
+                    }
+                }
+                (Some(index), false) => {
+                    let window = self.windows.swap_remove(index);
+                    if let Err(message) = window.pane.close(&mut self.gpu) {
+                        eprintln!("p2-apercu: {message}");
+                    }
+                }
+                (Some(index), true) => self.windows[index].follow(&self.session.editor.modules),
+                (None, false) => {}
+            }
+            if std::mem::take(&mut self.session.editor.windows_front[place])
+                && let Some(window) = self.windows.iter().find(|window| window.kind == kind)
+            {
+                window.pane.window.focus_window();
+            }
+        }
+    }
+
+    /// Gives `event` to the window of the editor at `index`, in the pixels of its window, and
+    /// plays what it asks.
+    fn give_window(&mut self, index: usize, event: widgets::Event<'_>) {
+        let Some(window) = self.windows.get_mut(index) else {
+            return;
+        };
+        self.woken = true;
+        let look = &self.inputs.look;
+        if let Some(action) = window.event(event, (&self.text, look), &self.session.editor.modules)
+        {
+            self.call(action, Source::Button);
+        }
+    }
+
     /// The language the line of the language of the window of settings asks: the one the editor
     /// opened in for « System », else the one chosen.
     fn language_asked(&self) -> Language {
@@ -573,6 +639,9 @@ impl Running {
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.window.set_title(Label::SetTitle.text(asked));
             pane.stale = true;
+        }
+        for window in &mut self.windows {
+            window.set_language(asked);
         }
         if let Some(config) = self.config.as_ref() {
             self.config = Some(config.in_language(
@@ -1444,6 +1513,7 @@ impl App {
             proxy: self.proxy.clone(),
             asked: None,
             dialog: None,
+            windows: Vec::with_capacity(WindowKind::ALL.len()),
             gpu,
         })
     }
@@ -1637,6 +1707,18 @@ impl App {
                         rows: running.ui.rows(),
                         settings: running.config.is_some() && running.settings_pane.is_some(),
                         dialog: running.dialog.is_some(),
+                        windows: WindowKind::ALL
+                            .map(|kind| running.windows.iter().any(|window| window.kind == kind)),
+                        modules: std::array::from_fn(|place| {
+                            running
+                                .session
+                                .editor
+                                .modules
+                                .get(place)
+                                .copied()
+                                .unwrap_or_default()
+                        }),
+                        kind: running.windows.iter().find_map(EditorWindow::kind_chosen),
                         language: running.language,
                         opening_language: running.opening_language,
                     });
@@ -1995,6 +2077,125 @@ impl App {
         }
     }
 
+    /// An event of the window of the editor at `index`.
+    fn editor_window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        index: usize,
+        event: WindowEvent,
+    ) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let mods = mods_of(running.modifiers);
+        let at = running
+            .windows
+            .get(index)
+            .and_then(|window| window.pane.cursor)
+            .map(|at| (at.0 as f32, at.1 as f32));
+        match event {
+            // Its button of the system closes it.
+            WindowEvent::CloseRequested => running.close_window_by_system(index),
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => match control_key(&logical_key, mods) {
+                Some(key) => running.give_window(index, widgets::Event::Key(key, mods)),
+                None => {
+                    if let Some(text) = text.as_deref().filter(|_| !mods.command) {
+                        running.give_window(index, widgets::Event::Text(text));
+                    }
+                }
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = input::cursor_in_image(position);
+                if let Some(window) = running.windows.get_mut(index) {
+                    window.pane.cursor = Some(point);
+                }
+                running.give_window(
+                    index,
+                    widgets::Event::Move((point.0 as f32, point.1 as f32), mods),
+                );
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(point) = at {
+                    running.give_window(
+                        index,
+                        match state {
+                            ElementState::Pressed => widgets::Event::Down(point, mods),
+                            ElementState::Released => widgets::Event::Up(point, mods),
+                        },
+                    );
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(point) = at {
+                    let scale = running
+                        .windows
+                        .get(index)
+                        .map_or(1.0, |window| window.pane.window.scale_factor());
+                    let down = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            -lines * running.inputs.look.control as f32
+                        }
+                        MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
+                    };
+                    running.give_window(index, widgets::Event::Wheel(point, down));
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(window) = running.windows.get_mut(index) {
+                    window.pane.stale = true;
+                }
+                self.draw_window_or_fail(event_loop, index);
+            }
+            WindowEvent::RedrawRequested => self.draw_window_or_fail(event_loop, index),
+            _ => {}
+        }
+    }
+
+    /// Draws the window of the editor at `index`; a failure ends the preview.
+    fn draw_window_or_fail(&mut self, event_loop: &ActiveEventLoop, index: usize) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let Some(window) = running.windows.get_mut(index) else {
+            return;
+        };
+        let result = main_marker().and_then(|main| {
+            window.draw(
+                &mut running.gpu,
+                (&running.text, &running.inputs.look),
+                &running.session.editor.modules,
+                main,
+            )
+        });
+        if let Err(message) = result {
+            self.fail(event_loop, message);
+        }
+    }
+
     /// Draws the window of settings; a failure ends the preview.
     fn dialog_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         let by_hand = matches!(
@@ -2208,6 +2409,32 @@ impl App {
                 running.give_dialog(widgets::Event::Move(point, mods));
                 running.give_dialog(widgets::Event::Down(point, mods));
                 running.give_dialog(widgets::Event::Up(point, mods));
+                Ok(())
+            }
+            Gesture::InWindow(kind, part) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let index = running
+                    .windows
+                    .iter()
+                    .position(|window| window.kind == kind)
+                    .ok_or("the window is not open")?;
+                let point = running.windows[index]
+                    .middle_of((&running.text, &running.inputs.look), part)
+                    .ok_or("the window has no such part")?;
+                let mods = widgets::Mods::default();
+                running.give_window(index, widgets::Event::Move(point, mods));
+                running.give_window(index, widgets::Event::Down(point, mods));
+                running.give_window(index, widgets::Event::Up(point, mods));
+                Ok(())
+            }
+            Gesture::CloseWindowBySystem(kind) => {
+                let running = self.running.as_mut().ok_or("no window")?;
+                let index = running
+                    .windows
+                    .iter()
+                    .position(|window| window.kind == kind)
+                    .ok_or("the window is not open")?;
+                running.close_window_by_system(index);
                 Ok(())
             }
             Gesture::CloseSettingsBySystem => {
@@ -2463,7 +2690,13 @@ impl App {
                 .settings_pane
                 .as_ref()
                 .map(|pane| (&pane.canvas, beside(path, "settings")));
-            let shots = std::iter::once((&running.frame, path.clone())).chain(settings);
+            let windows = running.windows.iter().map(|window| {
+                let name = editor_windows::snapshot_name(window.kind);
+                (&window.pane.canvas, beside(path, name))
+            });
+            let shots = std::iter::once((&running.frame, path.clone()))
+                .chain(settings)
+                .chain(windows);
             for (canvas, path) in shots {
                 match snapshot::write(canvas, &path) {
                     Ok(()) => println!("p2-apercu: snapshot written to {}", path.display()),
@@ -2578,6 +2811,10 @@ impl ApplicationHandler<Wake> for App {
                 {
                     running.call(Action::Settings(true), Source::Menu);
                 }
+                // `--window`: a window of the editor open at the opening.
+                if let (Some(kind), Some(running)) = (self.options.window, self.running.as_mut()) {
+                    running.call(Action::Window(kind, true), Source::Menu);
+                }
             }
             Err(message) => self.fail(event_loop, message),
         }
@@ -2615,6 +2852,16 @@ impl ApplicationHandler<Wake> for App {
         }
         if settings {
             self.settings_event(event_loop, event);
+            return;
+        }
+        let window = self.running.as_ref().and_then(|running| {
+            running
+                .windows
+                .iter()
+                .position(|window| window.pane.id() == id)
+        });
+        if let Some(index) = window {
+            self.editor_window_event(event_loop, index, event);
             return;
         }
         // The self-test plays the mouse and the keys itself: those of a person at the machine
@@ -2721,9 +2968,12 @@ impl ApplicationHandler<Wake> for App {
         if let Some(dialog) = running.dialog.as_ref().filter(|dialog| dialog.pane.stale) {
             dialog.pane.window.request_redraw();
         }
-        // The window of settings draws only when what it shows changed.
+        // The window of settings and the other windows draw only when what they show changed.
         if let Some(pane) = running.settings_pane.as_ref().filter(|pane| pane.stale) {
             pane.window.request_redraw();
+        }
+        for window in running.windows.iter().filter(|window| window.pane.stale) {
+            window.pane.window.request_redraw();
         }
         let live = running.live_reason().is_some() || testing;
         if wants_image(running.woken, live, running.composes(testing)) {

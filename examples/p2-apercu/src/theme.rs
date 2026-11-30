@@ -157,6 +157,15 @@ pub(crate) const WINDOW_LEAST: (f64, f64) = (1280.0, 720.0);
 /// and the least the system lets it be resized to, in points.
 pub(crate) const SETTINGS_WINDOW: (f64, f64) = (760.0, 540.0);
 pub(crate) const SETTINGS_WINDOW_LEAST: (f64, f64) = (560.0, 420.0);
+/// The other windows of the editor (`WindowSize` of the editor of the style), each the size it
+/// opens at and the least it is resized to, in points: the modules, a new document, the licences.
+pub(crate) const MODULES_WINDOW: ((f64, f64), (f64, f64)) = ((640.0, 560.0), (420.0, 320.0));
+pub(crate) const NEW_DOCUMENT_WINDOW: ((f64, f64), (f64, f64)) = ((860.0, 680.0), (720.0, 520.0));
+pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (480.0, 360.0));
+/// The columns of the table of the licences after the name: the version, the licence.
+pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
+/// The side of a tile of a template of a new document.
+pub(crate) const TEMPLATE_TILE: f64 = 112.0;
 /// A switch: its width and its height.
 pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 pub(crate) const TOGGLE_HEIGHT: f64 = 14.0;

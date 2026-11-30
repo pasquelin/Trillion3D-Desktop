@@ -80,7 +80,11 @@ impl SystemMenu {
         brand
             .append(&PredefinedMenuItem::about(
                 Some(Label::About.text(language)),
-                None,
+                Some(muda::AboutMetadata {
+                    name: Some(Label::Brand.text(language).to_owned()),
+                    version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                    ..muda::AboutMetadata::default()
+                }),
             ))
             .map_err(failed)?;
         brand

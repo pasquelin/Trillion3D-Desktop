@@ -32,8 +32,9 @@ use winit::dpi::{LogicalSize, PhysicalSize, Size};
 use winit::keyboard::KeyCode;
 
 use crate::command::Action;
+use crate::editor_windows::Part;
 use crate::labels::Language;
-use crate::session::PanelId;
+use crate::session::{PanelId, WindowKind};
 use crate::shell::Row;
 use crate::ui::Look;
 
@@ -124,6 +125,10 @@ pub(crate) enum Gesture {
     SystemMenu(Row),
     /// The button of the system that closes the window of settings, as the system reports it.
     CloseSettingsBySystem,
+    /// Presses this part of this window of the editor, as the mouse would.
+    InWindow(WindowKind, Part),
+    /// The button of the system that closes this window of the editor.
+    CloseWindowBySystem(WindowKind),
     /// Changes the line of this name of the window of settings to these words, waiting for Apply,
     /// as typed in its control.
     Stage(&'static str, &'static str),
@@ -179,6 +184,12 @@ pub(crate) struct Seen {
     pub(crate) dialog: bool,
     /// Whether the window of settings is open.
     pub(crate) settings: bool,
+    /// Whether each window of the editor is open, by its place.
+    pub(crate) windows: [bool; 3],
+    /// Whether each module of the engine is on.
+    pub(crate) modules: [bool; crate::sample_data::MODULE_COUNT],
+    /// The kind of document the window of a new document has chosen, if it is open.
+    pub(crate) kind: Option<usize>,
     /// The language of the window, and the one it opened in.
     pub(crate) language: Language,
     pub(crate) opening_language: Language,
@@ -212,6 +223,12 @@ enum Expect {
     Settings(bool),
     /// Images where a question is open in its window, or not.
     Dialog(bool),
+    /// Images where this window of the editor is open, or not.
+    Window(WindowKind, bool),
+    /// Images where the module of this place is on, or off.
+    Module(usize, bool),
+    /// Images where the window of a new document has chosen this kind.
+    Kind(usize),
     /// Images in this language; in the language of the opening.
     Language(Language),
     OpeningLanguage,
@@ -432,6 +449,45 @@ impl SelfTest {
                 Expect::Settings(true),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
+            // The windows of the editor: each a window of the system, opened by its row of the
+            // menus; what is pressed in it plays its command; its button of the system, Escape
+            // and its button that cancels close it.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::Modules, true))),
+                Expect::Window(WindowKind::Modules, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
+                Expect::Module(0, false),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::Modules, Part::Switch(0)),
+                Expect::Module(0, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::Modules),
+                Expect::Window(WindowKind::Modules, false),
+            ),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::NewDocument, true))),
+                Expect::Window(WindowKind::NewDocument, true),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::NewDocument, Part::Kind(2)),
+                Expect::Kind(2),
+            ),
+            step(
+                Gesture::InWindow(WindowKind::NewDocument, Part::Cancel),
+                Expect::Window(WindowKind::NewDocument, false),
+            ),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::Window(WindowKind::Licences, true))),
+                Expect::Window(WindowKind::Licences, true),
+            ),
+            step(
+                Gesture::CloseWindowBySystem(WindowKind::Licences),
+                Expect::Window(WindowKind::Licences, false),
+            ),
             step(Gesture::SystemMenu(Row::Pause), Expect::Paused(true)),
             step(Gesture::SystemMenu(Row::Pause), Expect::Paused(false)),
             // The language applied changes the window, and « System » gives the first back.
@@ -664,6 +720,9 @@ impl SelfTest {
             Expect::Rows(rows) => seen.rows == rows,
             Expect::Settings(open) => seen.settings == open,
             Expect::Dialog(open) => seen.dialog == open,
+            Expect::Window(kind, open) => seen.windows[kind.index()] == open,
+            Expect::Module(place, on) => seen.modules.get(place) == Some(&on),
+            Expect::Kind(kind) => seen.kind == Some(kind),
             Expect::Played(name) => {
                 let new = self
                     .before
@@ -765,6 +824,9 @@ mod tests {
             rows: 5,
             settings: false,
             dialog: false,
+            windows: [false; 3],
+            modules: [true; crate::sample_data::MODULE_COUNT],
+            kind: None,
             language: Language::French,
             opening_language: Language::French,
         }

@@ -85,6 +85,36 @@ impl PanelId {
     }
 }
 
+/// The windows of the editor besides the main one and the settings, by their places in
+/// [`Editor::windows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowKind {
+    /// The modules of the engine, each on or off for the project.
+    Modules,
+    /// What to make: a project, a scene, a material…
+    NewDocument,
+    /// The licences of the programs shipped with the editor.
+    Licences,
+}
+
+impl WindowKind {
+    /// Every window, in the order of [`Editor::windows`].
+    pub(crate) const ALL: [Self; 3] = [Self::Modules, Self::NewDocument, Self::Licences];
+
+    /// Its place.
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|kind| *kind == self)
+            .unwrap_or_default()
+    }
+
+    /// The window of place `index`.
+    pub(crate) fn of(index: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
 /// The state of the editor, which the commands change and the window reads.
 #[derive(Debug)]
 pub(crate) struct Editor {
@@ -122,6 +152,12 @@ pub(crate) struct Editor {
     pub(crate) settings_open: bool,
     /// The window of settings was asked again while open: it is brought to the front.
     pub(crate) settings_front: bool,
+    /// The other windows open, by [`WindowKind::index`], and those asked again while open,
+    /// brought to the front.
+    pub(crate) windows: [bool; 3],
+    pub(crate) windows_front: [bool; 3],
+    /// Whether each module of the engine is on, by its place in the modules of example.
+    pub(crate) modules: Vec<bool>,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -155,6 +191,12 @@ impl Editor {
             filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
             settings_open: false,
             settings_front: false,
+            windows: [false; 3],
+            windows_front: [false; 3],
+            modules: crate::sample_data::MODULES
+                .iter()
+                .map(|module| module.on)
+                .collect(),
         }
     }
 
