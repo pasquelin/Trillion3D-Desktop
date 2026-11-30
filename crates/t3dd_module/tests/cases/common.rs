@@ -534,7 +534,7 @@ pub fn serve_until(
 ) -> bool {
     until(|| {
         serve(host, ctx);
-        host.state_of(name) == Some(state)
+        host.board().state_of(name) == Some(state)
     })
 }
 
@@ -559,7 +559,7 @@ pub fn switch_and_serve(
     let mut left = LeftOver::default();
     let reached = until(|| {
         left = left.with(serve(host, ctx).left_over);
-        host.state_of(name) == wanted
+        host.board().state_of(name) == wanted
     });
     if !reached {
         return Err(format!("{name} never reached {wanted:?}").into());

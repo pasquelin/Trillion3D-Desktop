@@ -193,7 +193,7 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     opener.request_service();
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.failed, report.served), (1, 0), "{report:?}");
-    assert_eq!(host.state_of("fragile"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("fragile"), Some(ModuleState::Off));
     assert!(!present_now(&host, "fragile"));
     assert_eq!(SERVE_HELD.removed.load(Ordering::Relaxed), 1);
     assert!(until(
@@ -218,7 +218,7 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     };
     assert_eq!(words[..2], [u64::from(place_word), head_of("fragile")]);
     assert!(SERVE_LOG.of(Step::Stop).is_empty());
-    assert_eq!(host.state_of("steady"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("steady"), Some(ModuleState::On));
     let mut trimmed = TrimReport::new();
     assert!(host.trim(TrimScope::All, &mut trimmed, None));
     assert_eq!(SERVE_LOG.of(Step::Trim), ["steady"]);
@@ -266,10 +266,10 @@ fn a_panicking_install_fails_the_start() -> Outcome {
     let mut failed = 0;
     assert!(until(|| {
         failed += serve(&mut host, &mut ctx).failed;
-        failed > 0 && host.state_of("steady") == Some(ModuleState::On)
+        failed > 0 && host.board().state_of("steady") == Some(ModuleState::On)
     }));
     assert_eq!(failed, 1);
-    assert_eq!(host.state_of("fragile"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("fragile"), Some(ModuleState::Off));
     assert!(!present_now(&host, "fragile"));
     assert_eq!(INSTALL_HELD.removed.load(Ordering::Relaxed), 1);
     assert!(until(
@@ -345,10 +345,14 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     assert_eq!(report.failed, 1, "{report:?}");
     assert_eq!(DOWN_LOG.of(Step::Stop), ["grandchild", "child"]);
     for name in ["fragile", "child", "grandchild"] {
-        assert_eq!(host.state_of(name), Some(ModuleState::Off), "{name}");
+        assert_eq!(
+            host.board().state_of(name),
+            Some(ModuleState::Off),
+            "{name}"
+        );
         assert!(!present_now(&host, name), "{name}");
     }
-    assert_eq!(host.state_of("aside"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("aside"), Some(ModuleState::On));
     let place = |name| {
         host.board()
             .place_of(name)
@@ -422,7 +426,7 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
     );
     TUNED_HELD.opener()?.request_service();
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).failed, 1);
-    assert_eq!(host.state_of("tuned"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Off));
     assert!(!tuned_on(&service)?, "the module torn down is still on");
     scheduler.stop();
     Ok(())

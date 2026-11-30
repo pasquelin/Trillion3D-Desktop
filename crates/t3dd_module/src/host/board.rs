@@ -624,20 +624,13 @@ impl ModuleBoard {
     }
 
     /// The directory of every module of the engine.
-    pub fn directory(&self) -> &'static [KnownModule] {
+    pub(crate) fn directory(&self) -> &'static [KnownModule] {
         self.directory
     }
 
     /// The place of the module present `name` in the order of the start.
     pub fn place_of(&self, name: &str) -> Option<usize> {
         self.entries.iter().position(|entry| entry.name.0 == name)
-    }
-
-    /// The modules present, in the order of the start.
-    pub fn names(&self) -> PresentNames<'_> {
-        PresentNames {
-            entries: self.entries.iter(),
-        }
     }
 
     /// The state of the module `name`: absent when the directory knows it and the program does
@@ -829,7 +822,7 @@ impl ModuleBoard {
     /// # Errors
     ///
     /// `module.absent` or `module.unknown`.
-    pub fn present_place(&self, name: &str) -> Result<usize, EngineError> {
+    pub(crate) fn present_place(&self, name: &str) -> Result<usize, EngineError> {
         self.place_of(name).ok_or_else(|| self.not_present(name))
     }
 
@@ -857,26 +850,6 @@ impl ModuleBoard {
         }
     }
 }
-
-/// The names of the modules present, in the order of the start (`ModuleBoard::names`).
-#[derive(Clone, Debug)]
-pub struct PresentNames<'a> {
-    entries: core::slice::Iter<'a, BoardEntry>,
-}
-
-impl Iterator for PresentNames<'_> {
-    type Item = ModuleName;
-
-    fn next(&mut self) -> Option<ModuleName> {
-        self.entries.next().map(|entry| entry.name)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.entries.size_hint()
-    }
-}
-
-impl ExactSizeIterator for PresentNames<'_> {}
 
 /// What a switch of a module asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

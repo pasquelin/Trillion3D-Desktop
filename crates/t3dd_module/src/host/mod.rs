@@ -35,7 +35,7 @@ use t3dd_frame::step::{OwnedStepTarget, StepSystem};
 use t3dd_settings::{DeclaredKey, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
-pub use board::{ModuleBoard, ModuleDemand, PresentNames, Switch};
+pub use board::{ModuleBoard, ModuleDemand, Switch};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
 pub use recipe::GraphRecipe;
 pub use serve::{ServeLent, ServeReport};
@@ -418,11 +418,6 @@ impl ModuleHost {
                 );
             }
         }
-    }
-
-    /// The state of the module `name`, as the commands read it.
-    pub fn state_of(&self, name: &str) -> Option<crate::state::ModuleState> {
-        self.board.state_of(name)
     }
 
     /// Writes a change of state of the module at `place` in the history, at the instant read

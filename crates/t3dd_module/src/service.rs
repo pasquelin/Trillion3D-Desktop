@@ -48,13 +48,13 @@ fn host_of(bundle: &mut Option<ServiceBundle>) -> Option<&mut ModuleHost> {
 /// Node S3 of the service lot: the modules. It holds the board of its host, so that a lot
 /// that came without the host loses no set changed.
 #[derive(Debug)]
-pub struct ModuleServiceNode {
+pub(crate) struct ModuleServiceNode {
     board: Arc<ModuleBoard>,
 }
 
 impl ModuleServiceNode {
     /// The node of the host whose board is `board`.
-    pub fn new(board: Arc<ModuleBoard>) -> Self {
+    pub(crate) fn new(board: Arc<ModuleBoard>) -> Self {
         Self { board }
     }
 }
@@ -99,13 +99,13 @@ impl ExclusiveTask for ModuleServiceNode {
 
 /// The exclusive part of node S5 for the modules: their trim, when the demand of the lot
 /// carries it.
-pub struct ModuleTrimNode {
+pub(crate) struct ModuleTrimNode {
     clock: MonotonicClock,
 }
 
 impl ModuleTrimNode {
     /// The node, with the clock of the engine its journal line is dated by.
-    pub fn new(clock: MonotonicClock) -> Self {
+    pub(crate) fn new(clock: MonotonicClock) -> Self {
         Self { clock }
     }
 }

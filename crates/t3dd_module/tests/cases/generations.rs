@@ -68,13 +68,13 @@ fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
     ask(&host, "early", true, 5)?;
     assert!(serve_until_prepared(&mut host, &mut ctx, &EARLY_LOG, 1));
     // Prepared, its graphs not in force: it waits, and node S3 runs no lot in a loop for it.
-    assert_eq!(host.state_of("early"), Some(ModuleState::Starting));
+    assert_eq!(host.board().state_of("early"), Some(ModuleState::Starting));
     assert!(EARLY_LOG.of(Step::Install).is_empty());
     assert!(!host.board().pending());
     host.graphs_in_force(host.board().wanted_generation());
     assert!(host.board().pending(), "graphs in force wake node S3");
     assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
-    assert_eq!(host.state_of("early"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("early"), Some(ModuleState::On));
     scheduler.stop();
     Ok(())
 }
@@ -98,7 +98,7 @@ fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
     host.graphs_in_force(host.board().wanted_generation());
     assert!(until(|| {
         serve_only(&mut host, &mut ctx);
-        host.state_of("late") == Some(ModuleState::On)
+        host.board().state_of("late") == Some(ModuleState::On)
     }));
     assert_eq!(LATE_LOG.of(Step::Install), ["late"]);
     scheduler.stop();
@@ -121,11 +121,11 @@ fn disable_stops_without_waiting_for_graphs() -> Outcome {
     };
     host.graphs_in_force(1);
     serve_only(&mut host, &mut ctx);
-    assert_eq!(host.state_of("off_one"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("off_one"), Some(ModuleState::On));
     let in_force = host.board().generation_in_force();
     ask(&host, "off_one", false, 7)?;
     assert_eq!(serve_only(&mut host, &mut ctx).stopped, 1);
-    assert_eq!(host.state_of("off_one"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("off_one"), Some(ModuleState::Off));
     assert_eq!(host.board().generation_in_force(), in_force);
     scheduler.stop();
     Ok(())
@@ -158,7 +158,7 @@ fn a_failed_compilation_fails_its_starts() -> Outcome {
     assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG, 1));
     let wanted = host.board().wanted_generation();
     host.graphs_refused(wanted, codes::GRAPHS_REFUSED);
-    assert_eq!(host.state_of("refused"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("refused"), Some(ModuleState::Off));
     // The module left the set wanted: a generation without it is wanted now.
     assert!(host.board().wanted_generation() > wanted);
     // Graphs said in force later install nothing: the switch-on is over.
@@ -190,7 +190,7 @@ fn an_undone_request_restores_the_state() -> Outcome {
     // wanted, which node S3 settles without a recipe; nothing prepared.
     assert_eq!(host.board().wanted_generation(), wanted + 2);
     serve_only(&mut host, &mut ctx);
-    assert_eq!(host.state_of("undone"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("undone"), Some(ModuleState::Off));
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
     assert!(!host.board().pending());
     scheduler.stop();
@@ -261,7 +261,7 @@ fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
     let mut built = false;
     assert!(until(|| {
         built |= serve_only(&mut host, &mut ctx).recipe_built;
-        built || host.state_of("bare") == Some(ModuleState::On)
+        built || host.board().state_of("bare") == Some(ModuleState::On)
     }));
     assert!(!built, "a recipe was built for a module without systems");
     assert!(host.board().take_recipe().is_none());
@@ -304,7 +304,10 @@ fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
         assert_eq!(serve_only(&mut host, &mut ctx), ServeReport::default());
     }
     assert_eq!(lots_with_work, 0);
-    assert_eq!(host.state_of("patient"), Some(ModuleState::Starting));
+    assert_eq!(
+        host.board().state_of("patient"),
+        Some(ModuleState::Starting)
+    );
     host.graphs_in_force(host.board().wanted_generation());
     assert!(host.board().pending());
     assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);

@@ -171,7 +171,7 @@ fn serve_until(
 ) -> bool {
     until(|| {
         serve_with(host, ctx, service);
-        host.state_of(name) == Some(state)
+        host.board().state_of(name) == Some(state)
     })
 }
 
@@ -364,7 +364,10 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
     ask(&host, "restart", true, 6)?;
     for _ in 0..SERVICE_POINTS_PAST {
         serve_with(&mut host, &mut ctx, &mut service);
-        assert_eq!(host.state_of("restart"), Some(ModuleState::Starting));
+        assert_eq!(
+            host.board().state_of("restart"),
+            Some(ModuleState::Starting)
+        );
         assert!(
             host.board().pending(),
             "the wait for a thread is served again"
@@ -428,7 +431,10 @@ fn a_restart_past_its_delay_fails() -> Outcome {
     ask(&host, "late_restart", true, LATE_INVOCATION)?;
     let report = serve_with(&mut host, &mut ctx, &mut service);
     assert_eq!(report.failed, 1, "{report:?}");
-    assert_eq!(host.state_of("late_restart"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of("late_restart"),
+        Some(ModuleState::Off)
+    );
     assert_eq!(LATE_SEEN.prepared(), 1);
     let place = u64::try_from(host.board().place_of("late_restart").ok_or("late")?)?;
     let said: Vec<[u64; 4]> = heard

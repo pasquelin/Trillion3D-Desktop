@@ -62,7 +62,7 @@ fn start_failure_is_said_with_its_invocation() -> Outcome {
             head_of("witness.failed")
         ]]
     );
-    assert_eq!(host.state_of("failing"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("failing"), Some(ModuleState::Off));
     scheduler.stop();
     Ok(())
 }
@@ -146,7 +146,7 @@ fn disable_during_preparation_says_both() -> Outcome {
         serve(&mut host, &mut ctx);
         heard.said(&commands).len() >= 2
     }));
-    assert_eq!(host.state_of("crossed"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("crossed"), Some(ModuleState::Off));
     let head = head_of("crossed");
     // Two topics: the sorter of the events does not order them between each other.
     let mut said: Vec<(usize, [u64; 4])> = heard
@@ -227,7 +227,7 @@ fn a_second_enable_posts_no_second_preparation() -> Outcome {
     let mut installed = 0;
     assert!(until(|| {
         installed += serve(&mut host, &mut ctx).installed;
-        host.state_of("twice") == Some(ModuleState::On)
+        host.board().state_of("twice") == Some(ModuleState::On)
     }));
     assert_eq!((TWICE_GATE.prepared(), installed), (1, 1));
     scheduler.stop();
@@ -260,7 +260,7 @@ fn a_failed_requirement_fails_its_dependents() -> Outcome {
         world: &mut world,
     };
     ask(&host, "kid", true, KID_INVOCATION)?;
-    let off = |host: &ModuleHost, name| host.state_of(name) == Some(ModuleState::Off);
+    let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
     assert!(until(|| {
         serve(&mut host, &mut ctx);
         off(&host, "parent") && off(&host, "kid")

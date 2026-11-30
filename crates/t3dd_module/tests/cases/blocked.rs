@@ -169,7 +169,7 @@ fn a_blocked_preparation_restarts_on_request() -> Outcome {
     let blocked = Some(ModuleState::Blocked { capability: CARD });
     for _ in 0..5 {
         serve(&mut host, &mut ctx);
-        assert_eq!(host.state_of("restart_watch"), blocked);
+        assert_eq!(host.board().state_of("restart_watch"), blocked);
     }
     assert_eq!(RESTART_SEEN.took_back(), [None]);
     RESTART_SEEN.card_arrives()?;
@@ -205,7 +205,7 @@ fn a_blocked_module_disabled_closes_what_it_kept() -> Outcome {
     };
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
-        host.state_of("disabled_watch"),
+        host.board().state_of("disabled_watch"),
         Some(ModuleState::Blocked { capability: CARD })
     );
     ask(&host, "disabled_watch", false, 2)?;

@@ -499,7 +499,7 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
         }
         installing.is_some()
     }));
-    assert_eq!(host.state_of("late_reader"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("late_reader"), Some(ModuleState::On));
     assert_eq!(LATE_TOLD.facts(), [(vec![READ_FACT], hot)]);
     let report = installing.ok_or("installed")?;
     assert_eq!(report.facts_told, 0, "told by the installation: {report:?}");

@@ -56,11 +56,11 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         );
         let names: Vec<&str> = host.declarations().map(|(name, _)| name.0).collect();
         assert_eq!(names, ["audio", "base", "net", "voice"]);
-        assert_eq!(host.state_of("voice"), Some(ModuleState::On));
+        assert_eq!(host.board().state_of("voice"), Some(ModuleState::On));
         let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(left.is_empty());
         assert_eq!(ORDER_LOG.of(Step::Stop), ["voice", "net", "base", "audio"]);
-        assert_eq!(host.state_of("base"), Some(ModuleState::Off));
+        assert_eq!(host.board().state_of("base"), Some(ModuleState::Off));
     }
     scheduler.stop();
     Ok(())
@@ -96,9 +96,9 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     assert_eq!((report.installed, report.failed), (2, 1));
     assert_eq!(FAIL_LOG.of(Step::Install), ["first", "second", "third"]);
     assert!(FAIL_LOG.of(Step::Stop).is_empty());
-    assert_eq!(host.state_of("third"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("third"), Some(ModuleState::Off));
     for name in ["first", "second"] {
-        assert_eq!(host.state_of(name), Some(ModuleState::On));
+        assert_eq!(host.board().state_of(name), Some(ModuleState::On));
     }
     let changes = history(&host);
     let last = changes.last().ok_or("no change recorded")?;
@@ -218,14 +218,14 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
     };
     ask(&host, "queued", true, 9)?;
     serve(&mut host, &mut ctx);
-    assert_eq!(host.state_of("queued"), Some(ModuleState::Starting));
+    assert_eq!(host.board().state_of("queued"), Some(ModuleState::Starting));
     let stopper = std::thread::spawn(move || scheduler.stop());
     if stopper.join().is_err() {
         return Err("the stop of the scheduler panicked".into());
     }
     let report = serve(&mut host, &mut ctx);
     assert_eq!(report.failed, 1, "{report:?}");
-    assert_eq!(host.state_of("queued"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("queued"), Some(ModuleState::Off));
     assert!(QUEUED_LOG.of(Step::Prepare).is_empty());
     Ok(())
 }
@@ -358,10 +358,10 @@ fn switches_follow_requirements() -> Outcome {
         world: &mut world,
     };
     install_launch(&mut host, &mut ctx)?;
-    assert_eq!(host.state_of("leaf"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("leaf"), Some(ModuleState::Off));
     assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
     switch_and_serve(&mut host, &mut ctx, "leaf", true)?;
-    assert_eq!(host.state_of("root"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("root"), Some(ModuleState::On));
     assert_eq!(SWITCH_LOG.of(Step::Install), ["root", "leaf"]);
     let text = ask(&host, "root", false, 8)
         .err()
@@ -384,7 +384,7 @@ fn switches_follow_requirements() -> Outcome {
         planned.iter().map(|name| name.0).collect::<Vec<_>>(),
         ["leaf", "root"]
     );
-    assert_eq!(host.state_of("root"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("root"), Some(ModuleState::On));
     let mut report = TrimReport::new();
     host.trim(TrimScope::All, &mut report, None);
     assert_eq!(SWITCH_LOG.of(Step::Trim), ["root", "leaf"]);
@@ -498,7 +498,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
         world: &mut world,
     };
     ask(&host, "child", true, 11)?;
-    let off = |host: &ModuleHost, name| host.state_of(name) == Some(ModuleState::Off);
+    let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
     let both_off = until(|| {
         serve(&mut host, &mut ctx);
         off(&host, "brittle") && off(&host, "child")
@@ -593,7 +593,10 @@ fn a_withheld_capability_is_absent() -> Outcome {
     let mut host = prepared_host(&[&P_OVERREACHING], true, &scheduler, &commands)?;
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (0, 1));
-    assert_eq!(host.state_of("overreaching"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of("overreaching"),
+        Some(ModuleState::Off)
+    );
     scheduler.stop();
     Ok(())
 }

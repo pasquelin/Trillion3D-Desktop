@@ -352,9 +352,9 @@ fn a_taker_restarted_waits_for_its_offer() -> Outcome {
     WAIT_SEEN.release();
     assert!(until(|| {
         serve(&mut host, &mut ctx);
-        host.state_of("wait_window") != Some(ModuleState::Starting)
+        host.board().state_of("wait_window") != Some(ModuleState::Starting)
     }));
-    assert_eq!(host.state_of("wait_window"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("wait_window"), Some(ModuleState::On));
     assert_eq!(WAIT_SEEN.found().len(), 2);
     WAIT_SEEN.release();
     scheduler.stop();
@@ -392,7 +392,10 @@ fn a_panicking_taker_gives_its_offer_back() -> Outcome {
     PANIC_SEEN.panics.store(true, Ordering::Relaxed);
     ask(&host, "panic_window", true, 8)?;
     assert!(until(|| serve(&mut host, &mut ctx).failed > 0));
-    assert_eq!(host.state_of("panic_window"), Some(ModuleState::Off));
+    assert_eq!(
+        host.board().state_of("panic_window"),
+        Some(ModuleState::Off)
+    );
     switch_and_serve(&mut host, &mut ctx, "panic_window", true)?;
     assert_eq!(PANIC_SEEN.found().last(), Some(&vec![0]));
     scheduler.stop();
@@ -437,9 +440,9 @@ fn an_offer_dies_with_its_offerer() -> Outcome {
     host.board().request("dies_ring", off)?;
     assert!(until(|| {
         serve(&mut host, &mut ctx);
-        host.state_of("dies_ring") == Some(ModuleState::Off)
+        host.board().state_of("dies_ring") == Some(ModuleState::Off)
     }));
-    assert_eq!(host.state_of("dies_window"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of("dies_window"), Some(ModuleState::Off));
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 1);
     scheduler.stop();
     Ok(())

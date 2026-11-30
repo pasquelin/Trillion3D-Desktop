@@ -284,7 +284,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
     }
     assert!(host.trim(TrimScope::All, &mut report, None));
     assert_eq!(TRIM_LOG.of(Step::Trim).len(), 6);
-    assert_eq!(host.state_of("trim_a"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of("trim_a"), Some(ModuleState::On));
     serve(&mut host, &mut ctx);
     scheduler.stop();
     Ok(())
