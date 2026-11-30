@@ -1563,7 +1563,8 @@ mod tests {
         Ok(())
     }
 
-    /// Fixed (structure): the reads of the test, each while the writer writes.
+    /// The reads of the test, each while the writer writes: a bound of the test, not a value
+    /// of the engine.
     const READS: u64 = 2_000;
 
     /// Sets its flag as it drops: the reader is done, even when an assertion failed.

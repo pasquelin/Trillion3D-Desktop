@@ -9,7 +9,8 @@
 //! A fingerprint is the fast hash of the tables of the engine (`FastHash`), 64 bits: a few
 //! nanoseconds for a text, where a cryptographic hash would build and finish a state of its
 //! own for each fact read. The facts come from the machine and the modules, never from an
-//! attacker; two values that differ give the same fingerprint about once in 2^64, and their
+//! attacker. This hash is not uniform over structured inputs, so the chance that two values
+//! that differ give the same fingerprint is not as small as 2^-64, though still remote; their
 //! module would then not be told of that one change.
 
 use core::hash::{BuildHasher, Hash, Hasher};
