@@ -132,6 +132,15 @@ pub fn check_producer(
         },
         sizes,
     ));
+    // The codes of the board the trial plays, cut to the format, and the ring it fills.
+    let codes = usize::from(shared.board.shape().button_codes.get());
+    let records = setup.ring_records.get();
+    if records <= KEPT_AT_DETACH || codes < records + KEPT_AT_DETACH {
+        return Err(failed(
+            "the setup fits the trial: a ring of more records than the keys kept at the detach, and a code for each key pressed past the ring",
+            (records, codes),
+        ));
+    }
     let mut rings = InputRings::new(Arc::clone(&shared), sizes);
     let mut ring = rings
         .open_producer(setup.producer)
@@ -230,7 +239,7 @@ fn trial(
         return Err(failed("the device is attached, on this producer", view));
     }
     // A press and a release, in their order.
-    let codes = button_codes(setup.shape);
+    let codes = button_codes(shared.board.shape());
     play(harness, &mut played, HarnessStep::Press(codes[0]));
     written += 1;
     play(harness, &mut played, HarnessStep::Release(codes[0]));
@@ -274,7 +283,7 @@ fn trial(
         .iter()
         .map(|record| (record.code, record.flags.contains(RecordFlags::SYNTHETIC)))
         .collect();
-    let mut axes = AxisSnapshot::new(setup.shape.axes);
+    let mut axes = AxisSnapshot::new(shared.board.shape().axes);
     shared.board.read_axes(slot, &mut axes, 0);
     let still_held = codes
         .iter()
@@ -322,7 +331,7 @@ fn trial(
     // boundary leaves the keys as the board holds them.
     let capacity = setup.ring_records.get();
     let presses = capacity + KEPT_AT_DETACH;
-    for code in codes.iter().copied().cycle().take(presses) {
+    for code in codes.iter().copied().take(presses) {
         play(harness, &mut played, HarnessStep::Press(code));
     }
     written += count(presses);
@@ -617,6 +626,16 @@ mod tests {
             .err()
             .ok_or("a release written as a press passes")?;
         assert_eq!(failure.check, "a press then a release, in their order");
+        // A setup the trial cannot play is refused, by name.
+        let mut wide = setup()?;
+        wide.ring_records = NonZeroUsize::new(1_000).ok_or("records")?;
+        let failure = check_producer(&mut harness(Fault::None)?, wide, &scheduler)
+            .err()
+            .ok_or("a ring past the codes of the board passes")?;
+        assert_eq!(
+            failure.check,
+            "the setup fits the trial: a ring of more records than the keys kept at the detach, and a code for each key pressed past the ring"
+        );
         // The producer of the window has no thread of its own: refused, by name.
         let mut window = setup()?;
         window.producer = ProducerKind::Window;
