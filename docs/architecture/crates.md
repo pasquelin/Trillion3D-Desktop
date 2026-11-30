@@ -141,7 +141,7 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-67 crates.
+68 crates.
 
 | Chantier | Crates |
 |:---:|--------|
