@@ -26,7 +26,7 @@ pub(crate) struct Found<'a> {
 
 /// What a table of the lines found was searched for: where the lines lie, how many, and the
 /// digest of the words.
-type Searched = (usize, usize, u64);
+pub(super) type Searched = (usize, usize, u64);
 
 /// The lines found by a list that searches, kept from one read to the next: searched again only
 /// when the words or the lines change (other lines, or as many lying elsewhere), never at each

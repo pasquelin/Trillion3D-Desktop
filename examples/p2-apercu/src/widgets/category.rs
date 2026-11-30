@@ -14,7 +14,7 @@
 
 use std::cell::{Ref, RefCell};
 
-use super::combo::{digest, holds, searches};
+use super::combo::{Searched, digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
 use super::scroll::{Scroller, bounded};
@@ -187,7 +187,7 @@ pub(crate) struct Shelves {
     /// The things found by the search, category by category in their order, and what they were
     /// found for (where the catalog lies, its count of things, the digest of the words): searched
     /// again only when one of them changes, never at each image.
-    finds: RefCell<(Vec<(usize, usize)>, Option<(usize, usize, u64)>)>,
+    finds: RefCell<(Vec<(usize, usize)>, Option<Searched>)>,
 }
 
 impl Shelves {
