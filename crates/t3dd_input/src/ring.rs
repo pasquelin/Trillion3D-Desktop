@@ -1471,6 +1471,28 @@ mod tests {
         );
         assert!(drained(&mut rings, 3).is_empty());
         assert!(rings.shared().board().is_held(keys.slot(), 3));
+        // A full ring: the releases are counted, and the next boundary writes them.
+        let mut rings = self::rings(4, 50)?;
+        let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let keys = device(&mut window, DeviceKind::Keyboard, InputPath::WindowEvents)?;
+        for code in 1..4 {
+            key(&mut window, keys, code, true, 2);
+        }
+        window.set_process_focus(false);
+        let released = window.focus_lost(7, at(3));
+        assert_eq!((released.released, released.overflowed), (0, 3));
+        let lost = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
+        let rewritten: Vec<(u16, Option<bool>)> = drained(&mut rings, 3)
+            .iter()
+            .filter(|record| record.flags == lost)
+            .map(|record| (record.code, record.pressed()))
+            .collect();
+        assert_eq!(
+            rewritten,
+            [(1, Some(false)), (2, Some(false)), (3, Some(false))]
+        );
+        assert!((1..4).all(|code| !rings.shared().board().is_held(keys.slot(), code)));
+        assert!(drained(&mut rings, 4).is_empty());
         Ok(())
     }
 
